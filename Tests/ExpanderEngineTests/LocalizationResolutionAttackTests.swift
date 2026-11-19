@@ -9,12 +9,24 @@ final class LocalizationResolutionAttackTests: XCTestCase {
     private let key = "common.cancel"
     private let appleLanguagesKey = "AppleLanguages"
     private var savedLanguage: String?
-    private var savedAppleLanguages: Any?
+    private var savedArgumentDomain: [String: Any] = [:]
+
+    /// `Locale.preferredLanguages` reads this process's real preferences, which `UserDefaults.standard`
+    /// no longer is inside a test (see TestDefaultsIsolationTests). `UserDefaults()` is the real
+    /// domain, and its argument domain is the process-local, never-persisted layer that outranks
+    /// the stored value, so a language set here is seen by `Locale` and cannot outlive the process.
+    private let realDefaults = UserDefaults()
+
+    private func setPreferredLanguages(_ languages: [String]) {
+        var domain = realDefaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        domain[appleLanguagesKey] = languages
+        realDefaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+    }
 
     override func setUp() {
         super.setUp()
         savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
-        savedAppleLanguages = UserDefaults.standard.object(forKey: appleLanguagesKey)
+        savedArgumentDomain = realDefaults.volatileDomain(forName: UserDefaults.argumentDomain)
     }
 
     override func tearDown() {
@@ -23,11 +35,7 @@ final class LocalizationResolutionAttackTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: LocalizationManager.deviceKey)
         }
-        if let savedAppleLanguages {
-            UserDefaults.standard.set(savedAppleLanguages, forKey: appleLanguagesKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: appleLanguagesKey)
-        }
+        realDefaults.setVolatileDomain(savedArgumentDomain, forName: UserDefaults.argumentDomain)
         super.tearDown()
     }
 
@@ -283,7 +291,7 @@ final class LocalizationResolutionAttackTests: XCTestCase {
 
     func testEmptyPreferredLanguagesResolveToEnglish() throws {
         let english = try tableValue(.en)
-        UserDefaults.standard.set([String](), forKey: appleLanguagesKey)
+        setPreferredLanguages([])
         guard Locale.preferredLanguages.isEmpty else {
             XCTFail("could not force an empty Locale.preferredLanguages list")
             return
@@ -304,7 +312,7 @@ final class LocalizationResolutionAttackTests: XCTestCase {
         let korean = try tableValue(.ko)
         XCTAssertNotEqual(english, korean)
 
-        UserDefaults.standard.set(["ko-KR"], forKey: appleLanguagesKey)
+        setPreferredLanguages(["ko-KR"])
         XCTAssertEqual(Locale.preferredLanguages.first?.lowercased().hasPrefix("ko"), true)
 
         let manager = makeManager(.system)
@@ -313,7 +321,7 @@ final class LocalizationResolutionAttackTests: XCTestCase {
         manager.resolutionMissHookForTesting = {
             // Writing AppleLanguages does not post the locale notification, so
             // do what that observer does: retire the in-flight candidate.
-            UserDefaults.standard.set([String](), forKey: self.appleLanguagesKey)
+            self.setPreferredLanguages([])
             NotificationCenter.default.post(
                 name: NSLocale.currentLocaleDidChangeNotification,
                 object: nil
@@ -341,12 +349,12 @@ final class LocalizationResolutionAttackTests: XCTestCase {
         let japanese = try tableValue(.ja)
         XCTAssertNotEqual(korean, japanese)
 
-        UserDefaults.standard.set(["ko-KR"], forKey: appleLanguagesKey)
+        setPreferredLanguages(["ko-KR"])
         let manager = makeManager(.system)
         XCTAssertEqual(manager.s(key), korean)
         XCTAssertEqual(manager.cachedResolvedLanguageForTesting, .ko)
 
-        UserDefaults.standard.set(["ja-JP"], forKey: appleLanguagesKey)
+        setPreferredLanguages(["ja-JP"])
         XCTAssertEqual(Locale.preferredLanguages.first?.lowercased().hasPrefix("ja"), true)
         XCTAssertEqual(
             manager.s(key),

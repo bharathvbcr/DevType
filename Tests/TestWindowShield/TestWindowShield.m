@@ -2,7 +2,10 @@
 
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,4 +151,105 @@ static void DTInstallTestWindowShield(void) {
     method_setImplementation(class_getInstanceMethod(window, init), (IMP)DTShieldInit);
     method_setImplementation(class_getInstanceMethod(window, initScreen), (IMP)DTShieldInitScreen);
     class_addMethod(window, DTMarkerSelector(), imp_implementationWithBlock(^BOOL(id _) { return YES; }), "c@:");
+}
+
+// MARK: - Private UserDefaults.standard per test process
+//
+// The xctest domain (`com.apple.dt.xctest.tool`) is one per-user file for every test process on the
+// machine. Tests that write `UserDefaults.standard` therefore raced each other across `--parallel`
+// workers and across sessions, and a test killed between its set and its restore left the value
+// behind for the next run (the domain was found holding `AppleLanguages = ja-JP`, which changed
+// what a layout test measured). Each process now gets its own suite, so `UserDefaults.standard`
+// means "this process's defaults" the way a test assumes it does. The suite sits above the global
+// domain like the real standard domain does, so unset keys such as the system language still read
+// through. Its plist is removed when the process exits.
+//
+// `DEVTYPE_TEST_SHARED_DEFAULTS=1` restores the shared domain, to debug a test against real state.
+
+static NSUserDefaults *gIsolatedDefaults;
+static NSString *gIsolatedSuite;
+
+static NSUserDefaults *DTIsolatedStandardDefaults(id self, SEL _cmd) {
+    return gIsolatedDefaults;
+}
+
+static void DTRemoveIsolatedDefaults(void) {
+    if (gIsolatedDefaults == nil || gIsolatedSuite == nil) {
+        return;
+    }
+    [gIsolatedDefaults removePersistentDomainForName:gIsolatedSuite];
+    [gIsolatedDefaults synchronize];
+    NSArray<NSString *> *library = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);
+    if (library.count > 0) {
+        NSString *plist = [[library[0] stringByAppendingPathComponent:@"Preferences"]
+            stringByAppendingPathComponent:[gIsolatedSuite stringByAppendingString:@".plist"]];
+        [[NSFileManager defaultManager] removeItemAtPath:plist error:nil];
+    }
+}
+
+/// The process that wrote `devtype.tests.defaults.<pid>.plist` may have been killed before its exit
+/// handler ran. Removes those files whose process no longer exists; a live process's is never touched.
+static void DTRemoveStaleIsolatedDefaults(void) {
+    NSArray<NSString *> *library = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);
+    if (library.count == 0) {
+        return;
+    }
+    NSString *directory = [library[0] stringByAppendingPathComponent:@"Preferences"];
+    // Plain readdir, not NSFileManager: this folder holds tens of thousands of entries (an older
+    // test leak is still in it), and building a string for each, in every test process, cost about
+    // a second per process.
+    DIR *handle = opendir(directory.fileSystemRepresentation);
+    if (handle == NULL) {
+        return;
+    }
+    const char *prefix = "devtype.tests.defaults.";
+    const size_t prefixLength = strlen(prefix);
+    NSMutableArray<NSString *> *stale = [NSMutableArray new];
+    struct dirent *entry;
+    while ((entry = readdir(handle)) != NULL) {
+        if (strncmp(entry->d_name, prefix, prefixLength) != 0) {
+            continue;
+        }
+        char *end = NULL;
+        long pid = strtol(entry->d_name + prefixLength, &end, 10);
+        if (pid <= 1 || end == NULL || strcmp(end, ".plist") != 0) {
+            continue; // not a file this hook wrote
+        }
+        if (kill((pid_t)pid, 0) == 0 || errno != ESRCH) {
+            continue; // its process still exists
+        }
+        [stale addObject:[NSString stringWithUTF8String:entry->d_name]];
+    }
+    closedir(handle);
+    for (NSString *name in stale) {
+        [[NSFileManager defaultManager] removeItemAtPath:[directory stringByAppendingPathComponent:name] error:nil];
+    }
+}
+
+__attribute__((constructor))
+static void DTInstallTestDefaultsIsolation(void) {
+    const char *shared = getenv("DEVTYPE_TEST_SHARED_DEFAULTS");
+    if (shared != NULL && strcmp(shared, "1") == 0) {
+        fprintf(stderr, "TestWindowShield: DEVTYPE_TEST_SHARED_DEFAULTS=1, tests use the shared xctest preferences\n");
+        return;
+    }
+    SEL marker = sel_registerName("dt_testDefaultsIsolationInstalled");
+    Class defaultsClass = [NSUserDefaults class];
+    if (class_getClassMethod(defaultsClass, marker) != NULL) {
+        return; // another test bundle in this process already installed it
+    }
+
+    DTRemoveStaleIsolatedDefaults();
+    gIsolatedSuite = [NSString stringWithFormat:@"devtype.tests.defaults.%d", getpid()];
+    NSUserDefaults *isolated = [[NSUserDefaults alloc] initWithSuiteName:gIsolatedSuite];
+    Method standard = class_getClassMethod(defaultsClass, @selector(standardUserDefaults));
+    if (isolated == nil || standard == NULL) {
+        fprintf(stderr, "TestWindowShield: cannot create a private defaults suite; NOT isolated\n");
+        gIsolatedSuite = nil;
+        return;
+    }
+    gIsolatedDefaults = isolated;
+    method_setImplementation(standard, (IMP)DTIsolatedStandardDefaults);
+    class_addMethod(object_getClass(defaultsClass), marker, imp_implementationWithBlock(^BOOL(id _) { return YES; }), "c@:");
+    atexit(DTRemoveIsolatedDefaults);
 }

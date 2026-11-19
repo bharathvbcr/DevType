@@ -94,7 +94,7 @@ final class InteractionFixTests: XCTestCase {
     func testFirstRunKeepsTheRequestedSizeAndCentres() throws {
         let name = "DevTypeTestWindow-\(UUID().uuidString)"
         defer { UserDefaults.standard.removeObject(forKey: "NSWindow Frame \(name)") }
-        guard let screen = NSScreen.main else {
+        guard !NSScreen.screens.isEmpty else {
             throw XCTSkip("centring needs a screen")
         }
 
@@ -107,8 +107,10 @@ final class InteractionFixTests: XCTestCase {
         window.dtRestoreFrame(named: name)
 
         XCTAssertEqual(window.frame.width, 520, accuracy: 1)
+        // Any screen: `center()` picks the window's own screen, and `NSScreen.main` is a different
+        // display whenever the machine has several and no window is key, as in a lone test run.
         XCTAssertTrue(
-            screen.visibleFrame.intersects(window.frame),
+            NSScreen.screens.contains { $0.visibleFrame.intersects(window.frame) },
             "an unsaved window must land on screen"
         )
     }

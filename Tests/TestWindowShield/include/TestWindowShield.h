@@ -12,6 +12,10 @@ NS_ASSUME_NONNULL_BEGIN
 ///
 /// Set `DEVTYPE_TEST_SHOW_WINDOWS=1` to see test windows while debugging one.
 ///
+/// The same load-time hook also gives each test process a private `UserDefaults.standard`, so
+/// tests no longer share (and leave behind) values in the machine-wide xctest preferences domain.
+/// Set `DEVTYPE_TEST_SHARED_DEFAULTS=1` to use the shared domain while debugging one.
+///
 /// Returns whether the shield is active in this process.
 BOOL DTTestWindowShieldIsInstalled(void);
 

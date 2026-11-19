@@ -71,6 +71,85 @@ final class TestWindowShieldTests: XCTestCase {
         XCTAssertEqual(try serverState(window).alpha, 0, accuracy: 0.0001)
     }
 
+    /// Most windows in this app are `NSWindow(contentViewController:)`, which AppKit builds without
+    /// going through `initWithContentRect:…`. They must be hidden too.
+    func testContentViewControllerWindowIsTransparentOnScreen() throws {
+        let controller = NSViewController()
+        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        let window = NSWindow(contentViewController: controller)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+
+        window.makeKeyAndOrderFront(nil)
+        let watched = watchPeakAlpha(of: [window], atLeast: 0.3) { window.isVisible }
+
+        XCTAssertTrue(window.isVisible, "the window must still be ordered in for the code under test")
+        XCTAssertEqual(window.alphaValue, 1, accuracy: 0.0001, "code reads the alpha it would on screen")
+        XCTAssertGreaterThan(watched.samples, 0, "the WindowServer must have listed the window")
+        XCTAssertEqual(watched.peak, 0, accuracy: 0.0001, "a contentViewController window must not be visible")
+    }
+
+    /// `NSWindow()` and a window ordered in with no explicit alpha go through no initialiser the
+    /// shield wraps either; ordering the window in is the one step every visible window shares.
+    func testPlainInitWindowIsTransparentOnScreen() throws {
+        let window = NSWindow()
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 200, height: 120))
+        defer { window.orderOut(nil) }
+
+        window.orderFront(nil)
+        let watched = watchPeakAlpha(of: [window], atLeast: 0.3) { window.isVisible }
+
+        XCTAssertTrue(window.isVisible)
+        XCTAssertGreaterThan(watched.samples, 0, "the WindowServer must have listed the window")
+        XCTAssertEqual(watched.peak, 0, accuracy: 0.0001, "a plain NSWindow() must not be visible")
+    }
+
+    /// Production code calls `NSApp.activate(ignoringOtherApps:)` when it shows a panel, and
+    /// AppKit re-applies the activated app's windows to the WindowServer when it does.
+    func testActivatingTheAppKeepsOrderedWindowsTransparent() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 200, y: 200, width: 240, height: 160),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        window.makeKeyAndOrderFront(nil)
+
+        NSApp.activate(ignoringOtherApps: true)
+        let watched = watchPeakAlpha(of: [window], atLeast: 0.6) { true }
+
+        XCTAssertGreaterThan(watched.samples, 0, "the WindowServer must have listed the window")
+        XCTAssertEqual(watched.peak, 0, accuracy: 0.0001, "activating the app must not reveal a test window")
+    }
+
+    /// `SecretSearchWindowTests` runs the window under the accessory policy. A policy change makes
+    /// AppKit register the app with the WindowServer again, and with it every window.
+    func testChangingActivationPolicyKeepsOrderedWindowsTransparent() throws {
+        let previous = NSApp.activationPolicy()
+        // A policy left changed would make every later test in this process run as another kind of app.
+        defer { XCTAssertTrue(NSApp.setActivationPolicy(previous), "the activation policy must be restored") }
+        let window = NSWindow(
+            contentRect: NSRect(x: 200, y: 200, width: 240, height: 160),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        window.makeKeyAndOrderFront(nil)
+
+        let target: NSApplication.ActivationPolicy = previous == .accessory ? .prohibited : .accessory
+        XCTAssertTrue(NSApp.setActivationPolicy(target), "the policy change itself must be accepted")
+        window.makeKeyAndOrderFront(nil)
+        let watched = watchPeakAlpha(of: [window], atLeast: 0.6) { true }
+
+        XCTAssertGreaterThan(watched.samples, 0, "the WindowServer must have listed the window")
+        XCTAssertEqual(watched.peak, 0, accuracy: 0.0001, "a policy change must not reveal a test window")
+    }
+
     /// Panels in this app fade in through `animator()`. The fade must not leak a single frame.
     func testAnimatedFadeNeverReachesTheScreen() throws {
         let panel = NSPanel(

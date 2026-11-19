@@ -66,13 +66,22 @@ jobs:
         run: env -u DEVTYPE_BENCH ./Scripts/test.sh
 
       - name: Build (release)
+        # The release configuration compiled on macOS 14 is the only place the stub path
+        # (canImport(FoundationModels) false) is built with optimisation. On macOS 26 the
+        # `package` job below runs the identical `swift build -c release` and then asserts on the
+        # bundle, so repeating it here only added about 2.5 minutes to this job's wall time.
+        if: matrix.runner == 'macos-14'
         run: swift build -c release
 
   package:
     name: Package .app
     runs-on: macos-26
     timeout-minutes: 30
-    needs: [test]
+    # No `needs: [test]`. Packaging is an independent compile on its own runner, so waiting for the
+    # two test jobs put its roughly 5 minutes behind theirs on every run. A failing test still
+    # fails this workflow (and so blocks Release, which needs the whole of it); the cost is that an
+    # unsigned bundle may be uploaded for a commit whose tests failed, which is a 14-day artifact
+    # and not something the release job consumes.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

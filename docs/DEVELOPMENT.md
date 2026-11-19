@@ -122,10 +122,17 @@ DevType maintains unit, fuzz, race, persistence, controller and stress tests, in
 
 **Test windows stay off your screen.** Every test target links `Tests/TestWindowShield`, which keeps each window, panel and sheet a test creates fully transparent at the WindowServer. The window's own state (`isVisible`, `alphaValue`, frame, key status) still reads as it would on screen, so the AppKit tests run, and are not skipped, while you keep working. `TestWindowShieldTests` checks this against the WindowServer and fails if any test target stops linking the shield. To watch the windows while debugging a test, set `DEVTYPE_TEST_SHOW_WINDOWS=1`.
 
+**Each test process has its own `UserDefaults.standard`.** The same load-time hook gives every xctest process a private defaults suite, removed when the process exits. Before this, `UserDefaults.standard` was the machine-wide `com.apple.dt.xctest.tool` domain: parallel workers raced on it, and a test killed between its set and its restore left the value for the next run (the domain was found holding `AppleLanguages = ja-JP`, which changed what a layout test measured). Unset keys, including the system language, still read through from the global domain. Code that needs `Locale.preferredLanguages` to change must not set `AppleLanguages` on `.standard`; `LocalizationResolutionAttackTests` shows the process-local way (the argument domain of `UserDefaults()`). `TestDefaultsIsolationTests` fails if the isolation stops being installed. Set `DEVTYPE_TEST_SHARED_DEFAULTS=1` to run against the shared domain while debugging.
+
+**A quick local pass: `./Scripts/test-fast.sh`.** It runs the suite with `swift test --parallel`, then runs every test that failed there again, alone, and reports a failure only if the test fails alone too. Plain `--parallel` is still not a verdict on this suite: its workers are separate processes that compete for the CPU, so a loaded machine fails timing-sensitive tests (the Paste tests) that pass alone. A test that passes in the parallel pass has passed. A test that passes only after other tests have run would fail alone as well, so check any name it reports with `./Scripts/test.sh --filter`. The reverse also happens: `SystemAuditRegressionTests.testDiagnosticSubprocessOutputIsBounded` fails in a full serial run but passed in most parallel ones, so a green fast run can sit beside a red serial one. It fails closed: no xunit report, or a re-run that matched nothing, is a failure. The merge verdict stays `./Scripts/test.sh` and `./Scripts/ci-local.sh`, and CI does not use this script. `DEVTYPE_TEST_WORKERS` sets the worker count (default: half the cores).
+
 ### Running Tests
 ```bash
 # Run all tests
 ./Scripts/test.sh
+
+# Quick parallel pass, failures re-checked alone (not a merge verdict)
+./Scripts/test-fast.sh
 
 # Instrument the suite and write coverage/lcov.info for GitPulse
 ./Scripts/test.sh --coverage
