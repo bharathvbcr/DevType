@@ -1,0 +1,45 @@
+# Contract: devtype-cli (agent and script access to the snippet library)
+#
+# Not an OpenAPI document: DevType exposes no network service. The interface a
+# script can rely on is the in-process command line product `devtype-cli`.
+# Source of truth: Sources/DevTypeCLI/, Sources/DevTypeCLIApp/main.swift,
+# docs/DEVELOPMENT.md ("Command line"), docs/USER_GUIDE.md section 12,
+# Tests/DevTypeCLITests/.
+product: devtype-cli
+launcher: Scripts/devtype
+build: swift build --product devtype-cli
+shipped_in_app_bundle: false
+output:
+  format: one pretty-printed, key-sorted JSON object per command (with --json)
+  success_field: ok
+  failure_fields: [error, message]   # nothing is written to stderr on a JSON failure
+exit_codes:
+  0: success
+  1: any failure other than usage
+  2: usage error
+error_codes:
+  - library_missing
+  - library_not_file
+  - not_found
+  - ambiguous
+  - group_not_found
+  - invalid_query
+  - duplicate_trigger
+  - secret_refused
+  - image_snippet
+  - disabled
+  - render_failed
+  - save_refused
+  - failed
+library_selection:
+  flag: --library            # a file; scratch backups go in a Backups folder beside it
+  environment: DEVTYPE_STORE_DIR   # a directory; the file inside is snippets.json
+secrets:
+  backing_store: in-memory     # the command never calls the keychain
+  list_metadata: allowed       # secret list; snippet get by id
+  value_in_or_out: never       # no value is accepted or printed
+  refused_for_secret_id: [snippet set, snippet remove, expand]
+repl:
+  prepends_flags: [--json, --allow-disabled, --library]
+  nested_repl: usage error
+  terminators: [quit, exit, end of input]

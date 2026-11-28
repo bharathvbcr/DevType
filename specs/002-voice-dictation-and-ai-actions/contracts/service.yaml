@@ -1,0 +1,38 @@
+# Contract: DevType voice and AI network and consent boundaries
+#
+# Not an OpenAPI document: DevType serves nothing. This lists the outbound
+# routes the voice and AI features may use, what each needs before data leaves
+# the process, and the bounds on responses. Sources: docs/VOICE_DICTATION.md,
+# Sources/ExpanderEngine/Voice/LocalEndpointSecurity.swift,
+# Sources/ExpanderEngine/Voice/Recognition/, Tests/ExpanderEngineTests/
+# {LocalEndpointSecurityTests,GeminiSpeechAdapterPrivacyTests}.swift.
+routes:
+  apple_speech:
+    egress: none (on-device recognition)
+    requires: [microphone permission, speech recognition permission, ready locale assets]
+  local_ai_correction:
+    egress: loopback only
+    default_endpoint: http://localhost:11434/v1/chat/completions
+    shapes: [ollama-native, openai-compatible]
+    first_choice: Apple Foundation Models on macOS 26 or later when available
+  local_whisper:
+    egress: loopback only
+    default_endpoint: http://127.0.0.1:8080/inference
+    requires: [installed whisper.cpp server, verified model]
+  gemini:
+    egress: Google Gemini API
+    requires: [user-supplied API key, separate cloud-audio consent]
+    sends: [recorded audio, steering instructions]
+    refuses_before_read_when: consent absent or revoked, including during payload preparation
+local_transport_rules:
+  hosts: exact loopback HTTP only
+  rejects: [remote authority, ambiguous authority, URL credentials, redirects]
+  does_not_inherit: [proxies, cookies, credential storage]
+  response_limits_bytes:
+    readiness: 65536
+    model_catalog: 2097152
+    correction: 1048576
+    transcription: 4194304
+delivery:
+  owner: TextInjectionPipeline   # shared with typed expansion
+  modes: [type as I speak, show in bubble then insert, show nothing then insert]

@@ -25,6 +25,11 @@ echo "==> 0. Stale module-cache preflight"
 # Hosted CI runs the same script after restoring .build.
 "${ROOT}/Scripts/purge-stale-module-cache.sh"
 
+echo "==> 0b. DevCouncil specification gate"
+# Local only: hosted runners do not carry the devcouncil binary, so this is not in
+# ci-hygiene.sh (which GitHub Actions also runs). A missing binary fails loudly.
+devcouncil spec validate --all --strict
+
 echo "==> 1. Linting & Repo Hygiene"
 "${ROOT}/Scripts/ci-hygiene.sh"
 
