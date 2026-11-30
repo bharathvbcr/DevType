@@ -4,6 +4,10 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+### Delivery
+
+- **Waylode (formerly GitPulse) terminals are recognised as terminals.** `dev.vbcr.waylode` (and its Labs build), `dev.vbcr.gitpulse` and `com.gitpulse.desktop` join the IDE list in `AXContextChecker`, so a focused xterm.js input (`AXTextArea` labelled "Terminal input") takes the clipboard path directly instead of first attempting an Accessibility write that reports success without reaching the session. Waylode's other fields, including its prompt box under agent terminals, are not classified as terminals, because the decision follows the focused field and its label, not the whole app.
+
 ### Continuous integration & build tooling
 
 - **Swift build caches are strictly isolated by runner and Xcode.** A macOS 14 restore prefix could load a macOS 26 build cache. `Scripts/ci-cache-key.sh` keys caches by runner OS, architecture, runner label, and Xcode version in `.github/actions/swift-build-cache/action.yml`, `.github/workflows/ci.yml`, and `release.yml`.
