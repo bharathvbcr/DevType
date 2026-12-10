@@ -2,12 +2,12 @@
 """Exercise the real publisher against a local Git remote and a stateful gh double."""
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.4"
@@ -164,8 +164,16 @@ class PublicationTests(unittest.TestCase):
         dist.mkdir()
         (dist / DMG).write_bytes(b"valid fixture DMG")
         self.state_path = self.base / "state.json"
-        self.state = dict(mode="ok", calls=[], downloads=0, exists=False, draft=True,
-                          body="old notes", assets=[], release_runs=[])
+        self.state = {
+            "mode": "ok",
+            "calls": [],
+            "downloads": 0,
+            "exists": False,
+            "draft": True,
+            "body": "old notes",
+            "assets": [],
+            "release_runs": [],
+        }
         bin_dir = self.base / "bin"
         bin_dir.mkdir()
         for name, code in (("gh", GH_DOUBLE), ("sleep", "pass\n")):
@@ -189,7 +197,7 @@ class PublicationTests(unittest.TestCase):
         env.pop("GITHUB_ACTIONS", None)
         result = subprocess.run(["bash", "Scripts/publish-release.sh", TAG, "dist"],
                                 cwd=self.repo, env=env, capture_output=True,
-                                text=True, timeout=20)
+                                text=True, timeout=20, check=False)
         self.state = json.loads(self.state_path.read_text())
         output = result.stdout + result.stderr
         if success:

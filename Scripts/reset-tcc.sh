@@ -19,7 +19,9 @@ if pgrep -x DevType >/dev/null 2>&1; then
     pgrep -x DevType >/dev/null 2>&1 || break
     sleep 0.2
   done
-  pgrep -x DevType >/dev/null 2>&1 && pkill -9 -x DevType 2>/dev/null || true
+  if pgrep -x DevType >/dev/null 2>&1; then
+    pkill -9 -x DevType 2>/dev/null || true
+  fi
 fi
 
 FAILED_SERVICES=()

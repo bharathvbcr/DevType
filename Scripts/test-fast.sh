@@ -123,17 +123,23 @@ if [[ -z "${confirmed}" ]]; then
     exit 1
   fi
   echo "==> PASSED: ${total} tests ran; ${count} failed only in parallel and passed alone:"
-  printf '    parallel-only: %s\n' ${failures}
+  while IFS= read -r id; do
+    printf '    parallel-only: %s\n' "${id}"
+  done <<< "${failures}"
   exit 0
 fi
 
 parallel_only="$(comm -23 <(printf '%s\n' "${failures}") <(printf '%s\n' "${confirmed}"))"
 echo "==> FAILED: these fail when run alone too:" >&2
-printf '    %s\n' ${confirmed} >&2
+while IFS= read -r id; do
+  printf '    %s\n' "${id}" >&2
+done <<< "${confirmed}"
 echo "    (A test that only passes after other tests have run also fails alone. To check a name" >&2
 echo "     against the real verdict: ./Scripts/test.sh --filter '<Target>.<Class>' )" >&2
 if [[ -n "${parallel_only}" ]]; then
   echo "    (failed only in parallel, passed alone:)" >&2
-  printf '    parallel-only: %s\n' ${parallel_only} >&2
+  while IFS= read -r id; do
+    printf '    parallel-only: %s\n' "${id}" >&2
+  done <<< "${parallel_only}"
 fi
 exit 1

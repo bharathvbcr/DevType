@@ -64,7 +64,7 @@ flowchart TD
 | **Verify Packaged Bundle** | `./Scripts/verify-packaged-bundle.sh` | Validates `.build/DevType.app` bundle structure, executable presence, Info.plist metadata, codesign validity, and required embedded resources. |
 | **Asset Verification** | `./Scripts/verify-release-asset-list.sh` | Verifies published GitHub release asset inventories to prevent missing or mismatched assets. |
 | **CI Cache Key** | `./Scripts/ci-cache-key.sh` | Generates isolated SwiftPM cache keys by runner OS, architecture, label, and Xcode version to prevent cross-image cache pollution. |
-| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Lints shell script syntax (`sh -n`), property lists (`plutil -lint`), and whitespace/formatting hygiene. Shared across local and hosted CI. |
+| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Runs shell checks (`bash -n`, `shellcheck`), Python checks (`python3 -m py_compile`, `ruff check`), GitHub workflow linting (`actionlint`), property list linting (`plutil -lint`), release fixtures (`Scripts/ci-release-fixtures.sh`), and localization table parity checks. Shared across local and hosted CI. |
 | **Purge Stale Module Cache** | `./Scripts/purge-stale-module-cache.sh` | Purges stale Swift module caches across toolchains to eliminate compiler lockups and cross-SDK corruption. |
 | **Publish Verified Draft** | `GH_REPO=owner/repo ./Scripts/publish-release.sh <tag> <dist-dir>` | Requires the remote tag to match HEAD, uploads to a draft, verifies exact notes and downloaded bytes, then publishes and rechecks. Refuses to overwrite a public release. |
 | **Seed Issues** | `./Scripts/seed-good-first-issues.sh` | Seeds curated, self-contained `good first issue` candidates for open-source contributors. |

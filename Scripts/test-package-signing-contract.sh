@@ -119,6 +119,7 @@ if grep -Eq '(^|[[:space:]])--deep([[:space:]]|$)' <<<"${sign_invocation}"; then
   printf '%s\n' "${sign_invocation}" >&2
   exit 1
 fi
+# shellcheck disable=SC2016 # literal bash source tokens in package-app.sh
 for required_token in \
   '--force' \
   '--sign "${SIGN_ARG}"' \
@@ -131,6 +132,7 @@ do
     exit 1
   fi
 done
+# shellcheck disable=SC2016 # literal bash source lines in package-app.sh
 if ! grep -Fq 'HARDENED_REQUEST="${DEVTYPE_HARDENED_RUNTIME:-auto}"' "${PACKAGE_APP}" \
   || ! grep -Fq 'devtype_effective_hardened_runtime "${HARDENED_REQUEST}" "${SIGN_KIND}"' "${PACKAGE_APP}" \
   || ! grep -Fq 'CODESIGN_EXTRA=(--entitlements "${ENTITLEMENTS}")' "${PACKAGE_APP}" \
@@ -230,14 +232,16 @@ QUOTED_DEEP="${TEST_ROOT}/quoted-deep.sh"
 ARRAY_DEEP="${TEST_ROOT}/array-deep.sh"
 COMMENT_ONLY="${TEST_ROOT}/comment-only.sh"
 CONSULTS_NOTARIZE="${TEST_ROOT}/consults-notarize.sh"
-printf '%s\n' \
-  'codesign --force --sign "${SIGN_ARG}" --de\' \
-  'ep --identifier "${BUNDLE_ID}"' \
-  > "${SPLIT_DEEP}"
+cat <<'EOF' > "${SPLIT_DEEP}"
+codesign --force --sign "${SIGN_ARG}" --de\
+ep --identifier "${BUNDLE_ID}"
+EOF
 printf '%s\n' "codesign --force --sign \"\${SIGN_ARG}\" '--deep'" > "${QUOTED_DEEP}"
 printf '%s\n' 'CODESIGN_EXTRA+=(--deep)' > "${ARRAY_DEEP}"
 printf '%s\n' '# --deep and DEVTYPE_SKIP_NOTARIZE mentioned only in a comment' > "${COMMENT_ONLY}"
-printf '%s\n' 'skip="${DEVTYPE_SKIP_NOTARIZE:-0}"' > "${CONSULTS_NOTARIZE}"
+cat <<'EOF' > "${CONSULTS_NOTARIZE}"
+skip="${DEVTYPE_SKIP_NOTARIZE:-0}"
+EOF
 if ! code_contains_token "${SPLIT_DEEP}" '--deep' \
   || ! code_contains_token "${QUOTED_DEEP}" '--deep' \
   || ! code_contains_token "${ARRAY_DEEP}" '--deep'; then
@@ -287,6 +291,7 @@ if [[ "${codesign_count}" -lt 1 || "${sign_count}" -ne 1 ]]; then
   echo "error: expected one codesign --sign invocation (found sign=${sign_count} codesign=${codesign_count})" >&2
   exit 1
 fi
+# shellcheck disable=SC2016 # literal bash source tokens in package-app.sh
 for required_token in \
   '--force' \
   '--sign "${SIGN_ARG}"' \
@@ -362,6 +367,7 @@ sign_cmd="$(
     }
   ' "${PACKAGE_APP}"
 )"
+# shellcheck disable=SC2016 # literal bash 3.2 empty-array guard in package-app.sh
 if [[ "${sign_cmd}" != *'${CODESIGN_EXTRA[@]+"${CODESIGN_EXTRA[@]}"}'* ]]; then
   echo "error: extracted sign command lost the bash 3.2 empty-array guard" >&2
   printf '%s\n' "${sign_cmd}" >&2
@@ -440,6 +446,7 @@ assert_argv "${EMPTY_ARGV}" \
   --force --sign - --identifier com.devtype.app \
   /tmp/DevType.app
 
+# shellcheck disable=SC2016 # literal bash source lines in package-app.sh
 if ! grep -Fq 'git -C "${ROOT}" diff --quiet HEAD --' "${PACKAGE_APP}" \
   || ! grep -Fq 'git -C "${ROOT}" describe --tags --always --dirty=+dirty' "${PACKAGE_APP}"; then
   echo "error: version-stamp git diff --quiet / git describe lines changed" >&2
@@ -449,6 +456,7 @@ if ! grep -Fq "DEVTYPE_SKIP_NOTARIZE: '1'" "${ROOT}/.github/workflows/release.ym
   echo "error: release workflow no longer sets DEVTYPE_SKIP_NOTARIZE=1" >&2
   exit 1
 fi
+# shellcheck disable=SC2016 # literal bash source line in release.sh
 if ! grep -Fq 'SKIP_NOTARIZE="${DEVTYPE_SKIP_NOTARIZE:-0}"' "${ROOT}/Scripts/release.sh"; then
   echo "error: release.sh no longer reads DEVTYPE_SKIP_NOTARIZE" >&2
   exit 1
