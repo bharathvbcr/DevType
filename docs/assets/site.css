@@ -208,10 +208,10 @@ h1{font-size:58px}
 .faq-section{gap:35px}
 }
 
-@media(max-width:760px){html{scroll-padding-top:85px}
-.nav{height:68px;gap:15px}
-.nav-links{gap:18px}
-.nav-links a{font-size:12px}
+@media(max-width:760px){html{scroll-padding-top:112px}
+.nav{height:auto;min-height:68px;flex-wrap:wrap;padding-block:10px;gap:8px 15px}
+.nav-links{gap:10px 18px;flex-wrap:wrap}
+.nav-links a{font-size:12px;padding-block:6px}
 .nav-download{font-size:12px;padding:7px 11px}
 .nav-download span{display:none}
 .hero{grid-template-columns:1fr;padding-block:60px;gap:50px}
@@ -252,10 +252,10 @@ h1{font-size:clamp(51px,11vw,76px)}
 }
 
 @media(max-width:390px){.wrap{width:calc(100% - 32px)}
+.nav{gap:8px 10px}
 .brand{font-size:18px;gap:6px}
 .brand img{width:29px;height:29px}
-.nav-links{gap:13px}
-.nav-links a:first-child{display:none}
+.nav-links{gap:10px 12px;flex-wrap:wrap}
 .nav-download{padding-inline:9px}
 .feature{padding:25px}
 .expansion-example{gap:12px}
