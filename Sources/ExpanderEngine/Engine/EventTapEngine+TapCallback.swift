@@ -121,6 +121,23 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
+        // Voice modifier push-to-talk chord abort and swallowed Escape cancellation.
+        // Runs off-main: never touches AppKit and dispatches cancellation asynchronously to main.
+        if !isSynthetic {
+            handleVoiceOtherKeyDown()
+            let escapeKeyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            if escapeKeyCode == Int64(kVK_Escape),
+               event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty,
+               isVoiceSessionActive,
+               !liveSecureInputProbe() {
+                resetVoiceTriggerState()
+                if let clockMark { inputClock.retract(clockMark) }
+                let cancelHandler = onVoiceEscapeCancel
+                DispatchQueue.main.async { cancelHandler?() }
+                return nil
+            }
+        }
+
         // §2.4: one lock acquisition for all four gate flags instead of four.
         lock.lock()
         let expanding = _isExpanding

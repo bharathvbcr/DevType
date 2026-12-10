@@ -143,6 +143,7 @@ extension EventTapEngine {
         // With the tap gone, nothing can observe or cancel a live hold — its debounce timer
         // would fire into a field DevType is no longer watching.
         heldCoordinator.cancelAll(reason: .unobservedInput)
+        resetVoiceTriggerState()
         if wasRunning {
             DevTypeLog.eventTap.info("[EventTap] stop — tap removed")
         }

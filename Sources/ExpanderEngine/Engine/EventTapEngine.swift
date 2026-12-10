@@ -240,6 +240,78 @@ public final class EventTapEngine {
     /// title key and a message key (see the `ai.typed.*` keys above).
     public var presentAITransformHint: ((_ titleKey: String, _ messageKey: String) -> Void)?
 
+    // MARK: - Voice modifier push-to-talk & Escape swallow
+
+    let voiceTriggerLock = UnfairLock()
+    var _voiceTriggerMachine = VoiceModifierTriggerStateMachine()
+    var _voiceHoldTimer: DispatchSourceTimer?
+    var _isVoiceSessionActive: Bool = false
+
+    /// Dispatched asynchronously on the main queue when a bound single modifier is held past the
+    /// hold threshold in Hold to Talk or Hybrid mode.
+    public var onVoiceHoldStart: (() -> Void)?
+    /// Dispatched asynchronously on the main queue when a held modifier is released.
+    public var onVoiceHoldRelease: (() -> Void)?
+    /// Dispatched asynchronously on the main queue when a quick tap (Hybrid) or tap (Toggle) starts
+    /// hands-free dictation.
+    public var onVoiceHandsFreeStart: (() -> Void)?
+    /// Dispatched asynchronously on the main queue when a second tap stops hands-free dictation.
+    public var onVoiceHandsFreeStop: (() -> Void)?
+    /// Dispatched asynchronously on the main queue when bare Escape is swallowed during an active
+    /// voice session.
+    public var onVoiceEscapeCancel: (() -> Void)?
+
+    public var isVoiceSessionActive: Bool {
+        voiceTriggerLock.withLock { _isVoiceSessionActive }
+    }
+
+    public func configureVoiceTrigger(
+        modifier: VoiceModifierKey?,
+        activationMode: VoicePreferences.ActivationMode,
+        shortcutsDisabled: Bool,
+        holdThresholdSeconds: TimeInterval = 0.25
+    ) {
+        let config = VoiceModifierTriggerStateMachine.Configuration(
+            boundModifier: modifier,
+            activationMode: activationMode,
+            shortcutsDisabled: shortcutsDisabled,
+            holdThresholdSeconds: holdThresholdSeconds
+        )
+        voiceTriggerLock.withLock {
+            let action = _voiceTriggerMachine.updateConfiguration(config)
+            if case .cancelHoldTimer = action {
+                cancelVoiceHoldTimerLocked()
+            }
+        }
+    }
+
+    public func setVoiceSessionActive(_ active: Bool) {
+        voiceTriggerLock.withLock {
+            _isVoiceSessionActive = active
+            if !active {
+                let action = _voiceTriggerMachine.notifySessionEnded()
+                if case .cancelHoldTimer = action {
+                    cancelVoiceHoldTimerLocked()
+                }
+            }
+        }
+    }
+
+    public func notifyVoiceSessionLockedHandsFree() {
+        voiceTriggerLock.withLock {
+            _voiceTriggerMachine.notifySessionLockedHandsFree()
+        }
+    }
+
+    public func resetVoiceTriggerState() {
+        voiceTriggerLock.withLock {
+            let action = _voiceTriggerMachine.notifySessionEnded()
+            if case .cancelHoldTimer = action {
+                cancelVoiceHoldTimerLocked()
+            }
+        }
+    }
+
     /// Keycodes that desync the ring buffer. Return/Tab intentionally omitted — DevType may
     /// treat them as terminators and swallow (unlike SnipKey listenOnly clearBuffer).
     public static let bufferResetKeyCodes: Set<Int64> = [
@@ -312,6 +384,9 @@ public final class EventTapEngine {
     }
 
     deinit {
+        voiceTriggerLock.withLock {
+            cancelVoiceHoldTimerLocked()
+        }
         removeAppSwitchObserver()
         removeInputSourceObserver()
         // §1.1: the worker parks in `CFRunLoopRun()` and keeps itself alive; without this a

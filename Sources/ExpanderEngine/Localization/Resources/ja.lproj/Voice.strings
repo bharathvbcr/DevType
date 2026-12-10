@@ -75,3 +75,8 @@
 "voice.hud.cancel" = "音声入力をキャンセル";
 "voice.hud.compact" = "コンパクトモード";
 "voice.hud.expand" = "HUD を展開";
+"voice.hud.mode.hold" = "長押し";
+"voice.hud.mode.handsFree" = "ハンズフリー";
+"voice.hud.lock" = "ロック";
+"voice.hud.lock.tooltip" = "キーを離しても録音を続けられるハンズフリーモードに切り替えます";
+"voice.hud.escHint" = "Esc";

@@ -33,6 +33,20 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceDisfluenciesSwitch = NSSwitch()
     let voiceSoundFeedbackSwitch = NSSwitch()
     var voiceShortcutRecorder: ShortcutRecorderView?
+    let voiceActivationModeControl = NSSegmentedControl()
+    var voiceQuickPickButtons: [VoiceModifierKey: CapsuleButton] = [:]
+    let voiceFnTipLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(10.5),
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
+    let voiceEventTapBanner = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(10.5, .medium),
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
     let voiceDictionaryTable = NSTableView()
     let voiceDictionaryEmptyLabel = DevTypeTheme.makeLabel(
         "",
@@ -233,6 +247,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         voiceSoundFeedbackSwitch.state = VoicePreferences.isSoundFeedbackEnabled ? .on : .off
 
         voiceShortcutRecorder?.setShortcut(HotkeyPreferences.voiceShortcut)
+        refreshVoiceTriggerControls()
 
         let dict = VoicePreferences.customDictionary
         voiceDictEntries = dict.map { (spoken: $0.key, replacement: $0.value) }.sorted { $0.spoken < $1.spoken }

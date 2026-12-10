@@ -11,12 +11,25 @@ import ExpanderEngine
 // file adds the value type, the persistence, and the `NSView` that records a
 // combination; Preferences wires them together.
 
-/// A Carbon-registrable shortcut. Stored as Carbon key code + Carbon modifier
-/// mask so it can go straight into `RegisterEventHotKey`.
+/// A global shortcut: either a Carbon-registrable chord (`keyCode` + `carbonModifiers`)
+/// or, for voice dictation only, a single hardware modifier key (`modifierOnly`) observed
+/// through `EventTapEngine`.
 struct DevTypeShortcut: Equatable, Codable {
     var keyCode: UInt32
     /// Carbon mask: `cmdKey | optionKey | controlKey | shiftKey`.
     var carbonModifiers: UInt32
+    /// Non-nil only for single-modifier voice push-to-talk bindings (`Fn`, `Right ⌥`, etc.).
+    var modifierOnly: VoiceModifierKey?
+
+    init(keyCode: UInt32, carbonModifiers: UInt32, modifierOnly: VoiceModifierKey? = nil) {
+        self.keyCode = keyCode
+        self.carbonModifiers = carbonModifiers
+        self.modifierOnly = modifierOnly
+    }
+
+    static func modifierOnly(_ key: VoiceModifierKey) -> DevTypeShortcut {
+        DevTypeShortcut(keyCode: UInt32(key.keyCode), carbonModifiers: 0, modifierOnly: key)
+    }
 
     static let inlineSearchDefault = DevTypeShortcut(
         keyCode: UInt32(kVK_ANSI_Slash),
@@ -35,8 +48,14 @@ struct DevTypeShortcut: Equatable, Codable {
         carbonModifiers: UInt32(cmdKey | optionKey)
     )
 
-    /// A shortcut with no modifier would swallow a plain key system-wide.
+    /// A Carbon shortcut with no modifier would swallow a plain key system-wide.
     var hasModifier: Bool { carbonModifiers != 0 }
+
+    /// True when this binding is a single hardware modifier key handled by `EventTapEngine`.
+    var isModifierOnly: Bool { modifierOnly != nil }
+
+    /// Voice dictation accepts either a single modifier key or a legacy Carbon modifier chord.
+    var isValidForVoice: Bool { hasModifier || isModifierOnly }
 
     // MARK: Conversion
 
@@ -58,7 +77,8 @@ struct DevTypeShortcut: Equatable, Codable {
     /// This is the canonical presentation used by Home, Preferences, menus, and
     /// the shortcut reference instead of each surface hardcoding old defaults.
     var keyCaps: [String] {
-        modifierKeyCaps + [Self.keyName(for: keyCode)]
+        if let modifierOnly { return [modifierOnly.displayName] }
+        return modifierKeyCaps + [Self.keyName(for: keyCode)]
     }
 
     private var modifierKeyCaps: [String] {
@@ -70,9 +90,10 @@ struct DevTypeShortcut: Equatable, Codable {
         return out
     }
 
-    /// Human-readable form, e.g. `⌘/` or `⌥Space`.
+    /// Human-readable form, e.g. `⌘/`, `⌥Space`, or `Right ⌥`.
     var displayString: String {
-        modifierSymbols + Self.keyName(for: keyCode)
+        if let modifierOnly { return modifierOnly.displayName }
+        return modifierSymbols + Self.keyName(for: keyCode)
     }
 
     /// Layout-independent name for a virtual key code.
@@ -121,12 +142,14 @@ struct DevTypeShortcut: Equatable, Codable {
     /// nothing, because a menu hint for a chord that will not fire is a lie.
     var menuKeyEquivalent: String {
         guard !HotkeyPreferences.shortcutsDisabled else { return "" }
+        guard !isModifierOnly else { return "" }
         let name = Self.keyName(for: keyCode)
         return name.count == 1 ? name.lowercased() : ""
     }
 
     /// Carbon modifier mask translated to the four flags AppKit menus understand.
     var menuModifierFlags: NSEvent.ModifierFlags {
+        guard !isModifierOnly else { return [] }
         var flags: NSEvent.ModifierFlags = []
         if carbonModifiers & UInt32(cmdKey) != 0 { flags.insert(.command) }
         if carbonModifiers & UInt32(optionKey) != 0 { flags.insert(.option) }
@@ -190,11 +213,18 @@ enum HotkeyPreferences {
 
     /// A stored shortcut that is present but unreadable falls back to the default; the fallback
     /// is logged so a shortcut that "reset itself" is explainable. Absent is the normal case.
-    private static func storedShortcut(forKey key: String, fallback: DevTypeShortcut) -> DevTypeShortcut {
+    private static func storedShortcut(
+        forKey key: String,
+        fallback: DevTypeShortcut,
+        allowModifierOnly: Bool = false
+    ) -> DevTypeShortcut {
         guard let data = UserDefaults.standard.data(forKey: key) else { return fallback }
         do {
             let decoded = try JSONDecoder().decode(DevTypeShortcut.self, from: data)
-            if decoded.hasModifier { return decoded }
+            let isValid = allowModifierOnly
+                ? decoded.isValidForVoice
+                : (decoded.hasModifier && !decoded.isModifierOnly)
+            if isValid { return decoded }
             DevTypeLog.app.error("[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; using default")
         } catch {
             DevTypeLog.app.error(
@@ -205,7 +235,11 @@ enum HotkeyPreferences {
     }
 
     static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut {
-        storedShortcut(forKey: kind.defaultsKey, fallback: kind.fallback)
+        storedShortcut(
+            forKey: kind.defaultsKey,
+            fallback: kind.fallback,
+            allowModifierOnly: kind == .voiceDictation
+        )
     }
 
     static func setShortcut(_ shortcut: DevTypeShortcut, for kind: BuiltInHotkey) {
@@ -330,18 +364,29 @@ final class ShortcutRecorderView: NSView {
     /// Fires with the newly recorded shortcut, or `nil` when cleared.
     var onChange: ((DevTypeShortcut?) -> Void)?
 
+    /// When `true` (voice dictation only), a single modifier press-and-release (`Fn`, `Right ⌥`,
+    /// `Left ⌥`, `Right ⌘`, `Control`) is accepted in addition to Carbon chords.
+    let allowsModifierOnly: Bool
+
     private(set) var shortcut: DevTypeShortcut? {
         didSet { needsDisplay = true; refreshAccessibility() }
     }
 
     private var isRecording = false {
-        didSet { needsDisplay = true; refreshAccessibility() }
+        didSet {
+            if !isRecording { pendingModifierKey = nil }
+            needsDisplay = true
+            refreshAccessibility()
+        }
     }
+
+    private var pendingModifierKey: VoiceModifierKey?
 
     private let loc = LocalizationManager.shared
 
-    init(shortcut: DevTypeShortcut?) {
+    init(shortcut: DevTypeShortcut?, allowsModifierOnly: Bool = false) {
         self.shortcut = shortcut
+        self.allowsModifierOnly = allowsModifierOnly
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -404,7 +449,51 @@ final class ShortcutRecorderView: NSView {
         if !capture(event) { super.keyDown(with: event) }
     }
 
+    override func flagsChanged(with event: NSEvent) {
+        guard allowsModifierOnly, isRecording, window?.firstResponder === self else {
+            super.flagsChanged(with: event)
+            return
+        }
+        let code = Int(event.keyCode)
+        let relevantFlags = event.modifierFlags.intersection([
+            .command, .option, .control, .shift, .function
+        ])
+        guard let modifierKey = VoiceModifierKey(keyCode: code) else {
+            // Another modifier (e.g. Shift or Left Command) was touched; cancel any pending single modifier.
+            if pendingModifierKey != nil {
+                pendingModifierKey = nil
+                needsDisplay = true
+            }
+            return
+        }
+        let expectedFlag = Self.eventModifierFlag(for: modifierKey)
+        if relevantFlags.contains(expectedFlag) {
+            if relevantFlags == expectedFlag {
+                pendingModifierKey = modifierKey
+            } else {
+                pendingModifierKey = nil
+            }
+            needsDisplay = true
+        } else if pendingModifierKey == modifierKey {
+            pendingModifierKey = nil
+            let recorded = DevTypeShortcut.modifierOnly(modifierKey)
+            isRecording = false
+            shortcut = recorded
+            onChange?(recorded)
+        }
+    }
+
+    private static func eventModifierFlag(for key: VoiceModifierKey) -> NSEvent.ModifierFlags {
+        switch key {
+        case .fn: return .function
+        case .rightOption, .leftOption: return .option
+        case .rightCommand: return .command
+        case .control, .rightControl: return .control
+        }
+    }
+
     private func capture(_ event: NSEvent) -> Bool {
+        pendingModifierKey = nil
         let code = Int(event.keyCode)
         if code == kVK_Escape {
             isRecording = false
@@ -444,7 +533,7 @@ final class ShortcutRecorderView: NSView {
         let text: String
         let color: NSColor
         if isRecording {
-            text = loc.s("shortcut.recording")
+            text = pendingModifierKey?.displayName ?? loc.s("shortcut.recording")
             color = DevTypeTheme.accentBright
         } else if let shortcut {
             text = shortcut.displayString

@@ -128,8 +128,27 @@ extension AppDelegate {
             self?.presentAIPalette()
         }
         hotkeyManager.onVoiceDictation = {
-            VoiceDictationController.shared.toggleDictation()
+            VoiceDictationController.shared.handleCarbonVoiceHotkeyPressed()
         }
+        hotkeyManager.onVoiceDictationReleased = {
+            VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
+        }
+        EventTapEngine.shared.onVoiceHoldStart = {
+            VoiceDictationController.shared.startHoldDictation()
+        }
+        EventTapEngine.shared.onVoiceHoldRelease = {
+            VoiceDictationController.shared.releaseHoldDictation()
+        }
+        EventTapEngine.shared.onVoiceHandsFreeStart = {
+            VoiceDictationController.shared.startHandsFreeDictation()
+        }
+        EventTapEngine.shared.onVoiceHandsFreeStop = {
+            VoiceDictationController.shared.stopHandsFreeDictation()
+        }
+        EventTapEngine.shared.onVoiceEscapeCancel = {
+            VoiceDictationController.shared.cancelDictation()
+        }
+        syncVoiceEventTapConfiguration()
         hotkeyManager.onInsertText = { text in
             TextInjectionPipeline.shared.inject(
                 snippet: SnippetModel(title: "Hotkey", triggerKeyword: "", replacementText: text),
@@ -168,6 +187,14 @@ extension AppDelegate {
         }
         hotkeyManager.registerAll()
         VoiceDictationController.shared.performLaunchRecovery()
+    }
+
+    func syncVoiceEventTapConfiguration() {
+        EventTapEngine.shared.configureVoiceTrigger(
+            modifier: HotkeyPreferences.voiceShortcut.modifierOnly,
+            activationMode: VoicePreferences.activationMode,
+            shortcutsDisabled: HotkeyPreferences.shortcutsDisabled
+        )
     }
 
     @objc func startSmartDictation(_ sender: Any?) {

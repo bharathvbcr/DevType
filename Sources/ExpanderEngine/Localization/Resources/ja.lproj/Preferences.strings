@@ -282,8 +282,16 @@
 "prefs.voice.proofreadBeforeInsert" = "挿入前に Apple Intelligence で校正";
 "prefs.voice.soundFeedback" = "開始および終了時に音声フィードバックを再生";
 "prefs.voice.hotkey.card" = "音声入力ショートカット";
-"prefs.voice.hotkey.hint" = "どのアプリでも直接テキストを入力できるグローバルショートカットです。";
+"prefs.voice.hotkey.hint" = "修飾キーまたはショートカットを長押しして話すか、軽くタップしてハンズフリー入力を開始します。";
 "prefs.voice.hotkey.reset" = "デフォルトに戻す";
+"prefs.voice.activationMode" = "起動モード";
+"prefs.voice.activationMode.holdToTalk" = "長押しで話す";
+"prefs.voice.activationMode.toggle" = "トグル";
+"prefs.voice.activationMode.hybrid" = "ハイブリッド";
+"prefs.voice.triggerKey" = "トリガーキー";
+"prefs.voice.hotkey.escHint" = "録音中や文字起こし中に Esc キーを押すと、テキストを挿入せずにキャンセルできます。";
+"prefs.voice.hotkey.fnTip" = "ヒント: Fn キーで絵文字や標準の音声入力が開く場合は、システム設定 → キーボード → 🌐 キーを押して の動作を「何もしない」に設定してください。";
+"prefs.voice.hotkey.eventTapInactive" = "キーボード監視が一時停止中 — 修飾キーの長押し入力にはアクセシビリティ権限が必要です。従来のショートカットでの切り替えは引き続き利用できます。";
 "prefs.voice.dict.card" = "カスタム語彙・専門用語辞書";
 "prefs.voice.dict.hint" = "音声認識フレーズを固有の表記やブランド名に変換します。";
 "prefs.voice.dict.spokenPlaceholder" = "発話フレーズ (例: デブタイプ)";

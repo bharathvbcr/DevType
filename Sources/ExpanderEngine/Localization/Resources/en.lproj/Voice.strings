@@ -75,3 +75,8 @@
 "voice.hud.cancel" = "Cancel Dictation";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";
+"voice.hud.mode.hold" = "Hold";
+"voice.hud.mode.handsFree" = "Hands-Free";
+"voice.hud.lock" = "Lock";
+"voice.hud.lock.tooltip" = "Lock into hands-free mode so you can release the key";
+"voice.hud.escHint" = "Esc";

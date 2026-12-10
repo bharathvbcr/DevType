@@ -10,6 +10,7 @@ public enum VoicePreferences {
     public static let liveDeliveryModeKey = "devtype.voice.liveDeliveryMode"
     public static let customDictionaryKey = "devtype.voice.customDictionary"
     public static let pushToTalkShortcutKey = "devtype.voice.hotkey"
+    public static let activationModeKey = "devtype.voice.activationMode"
     public static let transcriptionEngineKey = "devtype.voice.transcriptionEngine"
     public static let verbatimModeKey = "devtype.voice.verbatimMode"
     public static let perAppToneOverridesKey = "devtype.voice.perAppToneOverrides"
@@ -19,6 +20,39 @@ public enum VoicePreferences {
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
+
+    // MARK: - Activation Mode
+
+    /// How the dictation trigger activates and stops voice capture.
+    public enum ActivationMode: String, CaseIterable, Equatable, Sendable {
+        /// Hold the bound trigger to capture and release to transcribe and insert.
+        case holdToTalk
+        /// Press once to start hands-free capture and press again to stop.
+        case toggle
+        /// Hold to talk, or quick-tap below the hold threshold to lock hands-free.
+        case hybrid
+
+        public var localizationKey: String {
+            switch self {
+            case .holdToTalk: return "prefs.voice.activationMode.holdToTalk"
+            case .toggle: return "prefs.voice.activationMode.toggle"
+            case .hybrid: return "prefs.voice.activationMode.hybrid"
+            }
+        }
+    }
+
+    public static var activationMode: ActivationMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: activationModeKey),
+                  let mode = ActivationMode(rawValue: raw) else {
+                return .hybrid
+            }
+            return mode
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: activationModeKey)
+        }
+    }
 
     // MARK: - Tone
 
@@ -451,6 +485,7 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: soundFeedbackKey)
         UserDefaults.standard.removeObject(forKey: realTimeTypingKey)
         UserDefaults.standard.removeObject(forKey: liveDeliveryModeKey)
+        UserDefaults.standard.removeObject(forKey: activationModeKey)
         UserDefaults.standard.removeObject(forKey: customDictionaryKey)
         UserDefaults.standard.removeObject(forKey: customVoiceTriggersKey)
         UserDefaults.standard.removeObject(forKey: voiceWakeWordsKey)

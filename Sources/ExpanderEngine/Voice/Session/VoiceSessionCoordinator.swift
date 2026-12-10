@@ -367,6 +367,16 @@ public actor VoiceSessionCoordinator {
         return processEvent(.stopCapture, generation: generation)
     }
 
+    /// Transitions an active `.hold` capture session into `.handsFree` without interrupting audio.
+    @discardableResult
+    public func lockInHandsFree() async -> Bool {
+        let pendingCaptureStart = captureStartTask
+        await pendingCaptureStart?.value
+        guard let state = activeState, taskBag != nil else { return false }
+        let generation = state.snapshot.generation
+        return processEvent(.lockInHandsFree, generation: generation)
+    }
+
     @discardableResult
     public func cancelSession() async -> Bool {
         guard let state = activeState, taskBag != nil else { return false }

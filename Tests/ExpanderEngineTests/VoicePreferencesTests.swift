@@ -10,9 +10,24 @@ final class VoicePreferencesTests: XCTestCase {
 
     func testDefaultPreferences() {
         XCTAssertEqual(VoicePreferences.tone, .natural)
+        XCTAssertEqual(VoicePreferences.activationMode, .hybrid)
         XCTAssertTrue(VoicePreferences.isAutoPunctuateEnabled)
         XCTAssertTrue(VoicePreferences.isRemoveDisfluenciesEnabled)
         XCTAssertTrue(VoicePreferences.isSoundFeedbackEnabled)
+    }
+
+    func testActivationModePersistence() {
+        VoicePreferences.activationMode = .holdToTalk
+        XCTAssertEqual(VoicePreferences.activationMode, .holdToTalk)
+
+        VoicePreferences.activationMode = .toggle
+        XCTAssertEqual(VoicePreferences.activationMode, .toggle)
+
+        VoicePreferences.activationMode = .hybrid
+        XCTAssertEqual(VoicePreferences.activationMode, .hybrid)
+
+        VoicePreferences.resetAllForTesting()
+        XCTAssertEqual(VoicePreferences.activationMode, .hybrid)
     }
 
     func testCustomDictionaryPersistence() {

@@ -311,5 +311,86 @@ extension EventTapEngine {
         if keyCode == Int64(kVK_Function) {
             resetBuffer()
         }
+
+        let isSynthetic = event.getIntegerValueField(.eventSourceUserData) == SyntheticEventMarker.magicUserData
+        guard !isSynthetic else { return }
+
+        let hasBoundTrigger = voiceTriggerLock.withLock {
+            !_voiceTriggerMachine.configuration.shortcutsDisabled
+                && _voiceTriggerMachine.configuration.boundModifier != nil
+        }
+        guard hasBoundTrigger else { return }
+
+        // Never start or drive modifier push-to-talk during Secure Input (password fields).
+        if liveSecureInputProbe() {
+            resetVoiceTriggerState()
+            return
+        }
+
+        let action = voiceTriggerLock.withLock {
+            _voiceTriggerMachine.handleFlagsChanged(keyCode: keyCode, flags: event.flags)
+        }
+        dispatchVoiceTriggerAction(action)
+    }
+
+    func handleVoiceOtherKeyDown() {
+        let action = voiceTriggerLock.withLock {
+            _voiceTriggerMachine.handleOtherKeyDown()
+        }
+        if case .cancelHoldTimer = action {
+            voiceTriggerLock.withLock { cancelVoiceHoldTimerLocked() }
+        }
+    }
+
+    func cancelVoiceHoldTimerLocked() {
+        _voiceHoldTimer?.cancel()
+        _voiceHoldTimer = nil
+    }
+
+    private func dispatchVoiceTriggerAction(_ action: VoiceModifierTriggerStateMachine.Action) {
+        switch action {
+        case .none:
+            return
+        case .cancelHoldTimer:
+            voiceTriggerLock.withLock { cancelVoiceHoldTimerLocked() }
+        case .armHoldTimer(let token, let delay):
+            voiceTriggerLock.withLock {
+                cancelVoiceHoldTimerLocked()
+                let timer = DispatchSource.makeTimerSource(queue: processingQueue)
+                timer.schedule(deadline: .now() + delay, leeway: .milliseconds(10))
+                timer.setEventHandler { [weak self] in
+                    self?.handleVoiceHoldTimerFired(token: token)
+                }
+                _voiceHoldTimer = timer
+                timer.resume()
+            }
+        case .startHold:
+            let handler = onVoiceHoldStart
+            DispatchQueue.main.async { handler?() }
+        case .stopHold:
+            voiceTriggerLock.withLock { cancelVoiceHoldTimerLocked() }
+            let handler = onVoiceHoldRelease
+            DispatchQueue.main.async { handler?() }
+        case .startHandsFree:
+            voiceTriggerLock.withLock { cancelVoiceHoldTimerLocked() }
+            let handler = onVoiceHandsFreeStart
+            DispatchQueue.main.async { handler?() }
+        case .stopHandsFree:
+            voiceTriggerLock.withLock { cancelVoiceHoldTimerLocked() }
+            let handler = onVoiceHandsFreeStop
+            DispatchQueue.main.async { handler?() }
+        }
+    }
+
+    private func handleVoiceHoldTimerFired(token: UInt64) {
+        if liveSecureInputProbe() {
+            resetVoiceTriggerState()
+            return
+        }
+        let action = voiceTriggerLock.withLock { () -> VoiceModifierTriggerStateMachine.Action in
+            cancelVoiceHoldTimerLocked()
+            return _voiceTriggerMachine.handleHoldTimerFired(token: token)
+        }
+        dispatchVoiceTriggerAction(action)
     }
 }
