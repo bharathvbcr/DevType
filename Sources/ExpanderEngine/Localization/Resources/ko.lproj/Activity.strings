@@ -110,6 +110,7 @@
 "lab.tap.running" = "실행 중";
 "lab.tap.stopped" = "중지됨";
 "menu.smartDictation" = "스마트 받아쓰기 (음성)";
+"menu.stopSpeaking" = "말하기 중지";
 "home.status.title" = "엔진 상태";
 "home.status.active" = "DevType가 활성화되어 확장이 작동 중입니다";
 "home.status.paused" = "확장 일시 정지됨";

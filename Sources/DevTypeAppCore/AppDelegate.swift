@@ -25,6 +25,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
     var smartDictationMenuItem: NSMenuItem?
+    /// Shown only while `activeSpeakingHUDPanel.isPlaybackActive` is true.
+    var stopSpeakingMenuItem: NSMenuItem?
+    /// Allows unit tests to inject an isolated `SpeakingHUDPanel` instead of `.shared`.
+    var speakingHUDPanelOverride: SpeakingHUDPanel?
+    @MainActor var activeSpeakingHUDPanel: SpeakingHUDPanel {
+        speakingHUDPanelOverride ?? SpeakingHUDPanel.shared
+    }
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
     var menuHeaderStatusPill: PillBadgeView?
@@ -134,6 +141,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             self?.installEditMenu(force: true)
             self?.rebuildMenu()
+            MainActor.assumeIsolated {
+                self?.activeSpeakingHUDPanel.refreshLocalization()
+            }
             PreferencesWindowController.shared.refreshLocalization()
             self?.refreshSnippetManagerLocalization()
             if let recovery = self?.permissionWindowController?.contentViewController
@@ -243,6 +253,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate {
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     func rebuildMenuForTesting() { rebuildMenu() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
 }

@@ -75,3 +75,11 @@
 "voice.hud.cancel" = "Cancel Dictation";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";
+
+/* Speaking HUD */
+"speaking.hud.ax.title" = "Speaking Playback";
+"speaking.hud.status.speaking" = "Speaking";
+"speaking.hud.status.paused" = "Paused";
+"speaking.hud.pause" = "Pause Speaking";
+"speaking.hud.resume" = "Resume Speaking";
+"speaking.hud.stop" = "Stop Speaking";

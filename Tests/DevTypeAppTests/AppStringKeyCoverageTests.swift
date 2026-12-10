@@ -152,4 +152,18 @@ final class AppStringKeyCoverageTests: XCTestCase {
             origin: "AppleSpeechReadinessDisplayState.buildLacksSpeechAnalyzer"
         )
     }
+
+    func testSpeakingHUDAndStopSpeakingMenuKeysResolve() {
+        for key in [
+            "menu.stopSpeaking",
+            "speaking.hud.ax.title",
+            "speaking.hud.status.speaking",
+            "speaking.hud.status.paused",
+            "speaking.hud.pause",
+            "speaking.hud.resume",
+            "speaking.hud.stop",
+        ] {
+            assertResolves(key, origin: "SpeakingHUDPanel")
+        }
+    }
 }

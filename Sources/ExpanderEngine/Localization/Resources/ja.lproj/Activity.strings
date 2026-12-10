@@ -110,6 +110,7 @@
 "lab.tap.running" = "動作中";
 "lab.tap.stopped" = "停止中";
 "menu.smartDictation" = "スマート音声入力";
+"menu.stopSpeaking" = "読み上げを停止";
 "home.status.title" = "エンジンの状態";
 "home.status.active" = "DevType はアクティブで展開が機能しています";
 "home.status.paused" = "展開が一時停止中";

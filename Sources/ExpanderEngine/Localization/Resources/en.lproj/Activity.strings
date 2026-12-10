@@ -119,6 +119,7 @@
 "lab.tap.running" = "running";
 "lab.tap.stopped" = "stopped";
 "menu.smartDictation" = "Smart Dictation (Voice)";
+"menu.stopSpeaking" = "Stop Speaking";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";

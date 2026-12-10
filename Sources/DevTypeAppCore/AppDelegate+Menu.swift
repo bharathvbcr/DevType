@@ -153,6 +153,16 @@ extension AppDelegate {
         )
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
+
+        let stopSpeakingItem = item(
+            loc.s("menu.stopSpeaking"),
+            "speaker.slash.circle",
+            #selector(stopSpeaking(_:))
+        )
+        let isSpeaking = MainActor.assumeIsolated { activeSpeakingHUDPanel.isPlaybackActive }
+        stopSpeakingItem.isHidden = !isSpeaking
+        menu.addItem(stopSpeakingItem)
+        stopSpeakingMenuItem = stopSpeakingItem
         // The two secure-field routes. Neither needs a keystroke DevType has to observe: the menu
         // is driven by the mouse, the clipboard write is an API call, and the ⌘V is the user's own
         // key going to their own app. That is the whole reason these exist — inside a password
@@ -289,6 +299,13 @@ extension AppDelegate {
         UpdateFlow.checkManually()
     }
 
+    /// Stops active speech playback and hides `SpeakingHUDPanel` from the status menu.
+    @MainActor
+    @objc func stopSpeaking(_ sender: Any?) {
+        activeSpeakingHUDPanel.stopPlayback()
+        refreshStatusItemUI()
+    }
+
     /// Synchronize all preference-dependent and dynamic menu items.
     func updateDynamicMenuItems() {
         guard Thread.isMainThread else {
@@ -398,6 +415,9 @@ extension AppDelegate {
             }
         }()
         restartEngineMenuItem?.isHidden = !offersEngineRestart
+        let isSpeaking = MainActor.assumeIsolated { activeSpeakingHUDPanel.isPlaybackActive }
+        stopSpeakingMenuItem?.title = loc.s("menu.stopSpeaking")
+        stopSpeakingMenuItem?.isHidden = !isSpeaking
         let presentation = StatusItemPresentation(
             display: display,
             snapshot: snapshot,
