@@ -241,6 +241,15 @@
 "editor.propagateCase.help" = "オンにすると、トリガーを先頭だけ大文字、またはすべて大文字で入力したとき、展開結果も同じ形になります。入力欄の値とクリップボードのテキストは元の大文字小文字のままです。";
 "editor.wordBoundary.help" = "オンにすると、通常の単語トリガーはスペース・記号・Return・Tab の後だけで動作します。オフにすると最後の文字を入力した瞬間に展開されます。記号で始まるトリガーは常に即座に展開されます。";
 "editor.plainText.help" = "書式を取り除き、プレーンテキストとして挿入します。";
+"editor.format.bold" = "太字";
+"editor.format.italic" = "斜体";
+"editor.format.underline" = "下線";
+"editor.format.fontSize" = "フォントサイズ";
+"editor.format.color" = "テキストカラー";
+"editor.format.link" = "リンクを挿入";
+"editor.format.link.title" = "ハイパーリンクを挿入";
+"editor.format.link.prompt" = "リンク先の URL（https:// または mailto:）を入力してください。";
+"editor.format.link.remove" = "リンクを削除";
 "editor.hint.save" = "⌘↩ で保存";
 "editor.hint.macros" = "⌘⇧/ でマクロ";
 "edit.menu" = "編集";

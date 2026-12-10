@@ -79,9 +79,15 @@ extension SnippetEditorController {
             // lands, the old stored attachment remains intact and this model carries no path.
             snippet.imagePath = pickedImageURL == nil ? attachedImagePath : ""
             snippet.replacementText = ""
+            snippet.richTextRTFData = nil
         } else {
             snippet.imagePath = ""
             snippet.replacementText = replacement
+            if !plainChip.isOn, let storage = replacementView.textStorage {
+                snippet.richTextRTFData = RichTextCodec.encodeRTF(storage)
+            } else {
+                snippet.richTextRTFData = nil
+            }
         }
 
         snippet.isCaseSensitive = caseSensitive

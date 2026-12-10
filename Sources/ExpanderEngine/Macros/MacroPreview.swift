@@ -1,5 +1,6 @@
 // Adapted from SnipKey Kit (MIT) — Copyright 2026 SnipKey contributors
 
+import AppKit
 import Foundation
 
 /// Side-effect-free preview renderer for the snippet editor.
@@ -27,6 +28,80 @@ public enum MacroPreview {
         guard limit > 0 else { return "" }
         guard text.count > limit else { return text }
         return String(text.prefix(limit)) + "…"
+    }
+
+    /// Side-effect-free rich preview for `ExpansionStageView`: renders macros per attribute run so
+    /// bold, italic, underline, colors, and hyperlinks survive in the stage preview without
+    /// advancing counters or triggering side effects.
+    public static func renderAttributed(
+        _ attributed: NSAttributedString,
+        now: Date = Date()
+    ) -> NSAttributedString {
+        guard attributed.length > 0 else { return NSAttributedString() }
+        let output = NSMutableAttributedString()
+        attributed.enumerateAttributes(
+            in: NSRange(location: 0, length: attributed.length),
+            options: []
+        ) { attrs, range, _ in
+            let slice = (attributed.string as NSString).substring(with: range)
+            let rendered = render(slice, now: now)
+            guard !rendered.isEmpty else { return }
+            output.append(NSAttributedString(string: rendered, attributes: attrs))
+        }
+        return output
+    }
+
+    /// Clamps an attributed preview for the single-line `ExpansionStageView`: collapses newlines
+    /// to spaces, bounds font sizes so tall headings fit the 60pt hero strip, and truncates to
+    /// `limit` characters with an ellipsis.
+    public static func clampedAttributedForStage(
+        _ attributed: NSAttributedString,
+        limit: Int = stagePreviewLimit,
+        maxFontSize: CGFloat = 13.5,
+        minFontSize: CGFloat = 10.5
+    ) -> NSAttributedString {
+        guard limit > 0, attributed.length > 0 else { return NSAttributedString() }
+        let normalized = NSMutableAttributedString()
+        var charCount = 0
+        var truncated = false
+        var lastAttrs: [NSAttributedString.Key: Any] = [:]
+
+        attributed.enumerateAttributes(
+            in: NSRange(location: 0, length: attributed.length),
+            options: []
+        ) { attrs, range, stop in
+            var runAttrs = attrs
+            if let font = runAttrs[.font] as? NSFont {
+                let clamped = min(max(font.pointSize, minFontSize), maxFontSize)
+                if clamped != font.pointSize {
+                    runAttrs[.font] = NSFontManager.shared.convert(font, toSize: clamped)
+                }
+            }
+            // Strip paragraph styles that could force multi-line spacing or huge indents in the single-line stage.
+            runAttrs.removeValue(forKey: .paragraphStyle)
+            lastAttrs = runAttrs
+
+            let rawSlice = (attributed.string as NSString).substring(with: range)
+            let flat = rawSlice.replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            let remaining = limit - charCount
+            if flat.count <= remaining {
+                normalized.append(NSAttributedString(string: flat, attributes: runAttrs))
+                charCount += flat.count
+            } else {
+                if remaining > 0 {
+                    normalized.append(NSAttributedString(string: String(flat.prefix(remaining)), attributes: runAttrs))
+                    charCount += remaining
+                }
+                truncated = true
+                stop.pointee = true
+            }
+        }
+        if truncated {
+            normalized.append(NSAttributedString(string: "…", attributes: lastAttrs))
+        }
+        return normalized
     }
 
     /// Characters the `%case:…%` transforms may rewrite across one preview.

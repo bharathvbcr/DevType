@@ -229,6 +229,7 @@ public final class TextInjectionPipeline {
         eraseCountOverride: Int? = nil,
         erasePlan: ErasePlan? = nil,
         preResolvedText: String? = nil,
+        preResolvedRTFData: Data? = nil,
         preResolvedCursorOffset: Int? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
@@ -249,6 +250,7 @@ public final class TextInjectionPipeline {
             clipboardOverride: clipboardOverride, lastEventCharacterCount: lastEventCharacterCount,
             plan: plan, terminator: terminator, eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan, preResolvedText: preResolvedText,
+            preResolvedRTFData: preResolvedRTFData,
             preResolvedCursorOffset: preResolvedCursorOffset, trailingKeys: trailingKeys,
             snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
@@ -268,6 +270,7 @@ public final class TextInjectionPipeline {
         eraseCountOverride: Int? = nil,
         erasePlan: ErasePlan? = nil,
         preResolvedText: String? = nil,
+        preResolvedRTFData: Data? = nil,
         preResolvedCursorOffset: Int? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
@@ -322,6 +325,7 @@ public final class TextInjectionPipeline {
                 plan: plan,
                 swallowed: swallowed,
                 preResolvedText: preResolvedText,
+                preResolvedRTFData: preResolvedRTFData,
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup,
@@ -999,6 +1003,7 @@ public final class TextInjectionPipeline {
         let plan: InjectionPlan?
         let swallowed: SwallowedKey
         let preResolvedText: String?
+        let preResolvedRTFData: Data?
         let preResolvedCursorOffset: Int?
         let trailingKeys: [String]
         let snippetLookup: ((String) -> String?)?
@@ -1040,6 +1045,7 @@ public final class TextInjectionPipeline {
             InjectRequest(
                 snippet: snippet, erasePlan: erasePlan, clipboardOverride: clipboardOverride,
                 plan: plan, swallowed: swallowed, preResolvedText: preResolvedText,
+                preResolvedRTFData: preResolvedRTFData,
                 preResolvedCursorOffset: preResolvedCursorOffset, trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
@@ -1109,6 +1115,7 @@ public final class TextInjectionPipeline {
         var plan: InjectionPlan? { request.plan }
         var swallowed: SwallowedKey { request.swallowed }
         var preResolvedText: String? { request.preResolvedText }
+        var preResolvedRTFData: Data? { request.preResolvedRTFData }
         var preResolvedCursorOffset: Int? { request.preResolvedCursorOffset }
         var trailingKeys: [String] { request.trailingKeys }
         var snippetLookup: ((String) -> String?)? { request.snippetLookup }
@@ -1272,6 +1279,7 @@ public final class TextInjectionPipeline {
                 clipboardOverride: request.clipboardOverride,
                 swallowed: swallowed,
                 preResolvedText: request.preResolvedText,
+                preResolvedRTFData: request.preResolvedRTFData,
                 trailingKeys: request.trailingKeys,
                 snippetLookup: request.snippetLookup,
                 focus: .resolved(element),
@@ -1682,6 +1690,8 @@ public final class TextInjectionPipeline {
         let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
         guard let resolved = resolveText(context: context, completion: completion) else { return }
         let textToInject = resolved.text
+        let richTextRTFData = resolved.richTextRTFData
+        let isRichText = richTextRTFData != nil
         let cursorOffset = resolved.cursorOffset
         let keysToPress = resolved.trailingKeys
         let totalUTF16 = resolved.totalUTF16
@@ -1758,7 +1768,7 @@ public final class TextInjectionPipeline {
         // guard: a retarget may have replaced the element and the role.
         let focus = FocusedElementSource.resolved(context.focusedElement)
         let focusedRole = context.focusedRole
-        var preferHID = eraseCheck.requiresHID || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
+        var preferHID = isRichText || eraseCheck.requiresHID || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
             bundleID: frontBundle,
             role: focusedRole
         )
@@ -2040,12 +2050,17 @@ public final class TextInjectionPipeline {
             let focusedRole = context.focusedRole
             // What the AX and clipboard recovery insert. A partial unicode post replaces this
             // with the events that did not land, so the prefix is not inserted twice.
+            // Rich-text snippets bypass unicode key synthesis so formatting is delivered via
+            // multi-representation clipboard paste (.rtf, .html, .string).
             var recoveryText = textToInject
-            switch InjectionPlanner.insertAfterErase(
-                bundleID: context.frontBundleID,
-                text: textToInject,
-                shellLike: shellLike
-            ) {
+            let insertMode: InjectionPlanner.PostEraseInsert = isRichText
+                ? (textToInject.isEmpty ? .nothing : .clipboard)
+                : InjectionPlanner.insertAfterErase(
+                    bundleID: context.frontBundleID,
+                    text: textToInject,
+                    shellLike: shellLike
+                )
+            switch insertMode {
             case .nothing:
                 self.finishSucceeded(
                     outcome: .succeeded,
@@ -2156,6 +2171,7 @@ public final class TextInjectionPipeline {
             let hidPasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
             self.clipboard.pasteViaClipboard(
                 text: recoveryText,
+                richTextRTFData: richTextRTFData,
                 expectedText: recoveryText,
                 baseline: hidPasteBaseline,
                 focus: focus,
@@ -2257,6 +2273,7 @@ public final class TextInjectionPipeline {
     /// rendered macros, the caret offset, and the `%key:` trailing keys.
     private struct ResolvedText {
         let text: String
+        let richTextRTFData: Data?
         let cursorOffset: Int?
         let trailingKeys: [String]
 
@@ -2282,19 +2299,32 @@ public final class TextInjectionPipeline {
         let clipboardArg = context.clipboardOverride
         let cursorOffset: Int?
         let textToInject: String
+        let richTextRTFData: Data?
         let keysToPress: [String]
         if let preResolvedText = context.preResolvedText {
             textToInject = preResolvedText
+            richTextRTFData = context.snippet.hasRichText ? context.preResolvedRTFData : nil
             cursorOffset = context.preResolvedCursorOffset
             keysToPress = context.trailingKeys
         } else {
             let lookup = context.snippetLookup ?? { _ in nil }
-            let expanded = MacroRenderer.expand(
-                content: context.snippet.replacementText,
-                fillValues: [:],
-                lookup: lookup,
-                clipboardText: clipboardArg
-            )
+            let expanded: MacroExpansionResult
+            if context.snippet.hasRichText, let rtf = context.snippet.richTextRTFData {
+                expanded = MacroRenderer.expandRichText(
+                    rtfData: rtf,
+                    fallbackText: context.snippet.replacementText,
+                    fillValues: [:],
+                    lookup: lookup,
+                    clipboardText: clipboardArg
+                )
+            } else {
+                expanded = MacroRenderer.expand(
+                    content: context.snippet.replacementText,
+                    fillValues: [:],
+                    lookup: lookup,
+                    clipboardText: clipboardArg
+                )
+            }
             if let failure = expanded.failure {
                 refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
                 return nil
@@ -2309,6 +2339,7 @@ public final class TextInjectionPipeline {
                 return nil
             }
             textToInject = expanded.text
+            richTextRTFData = context.snippet.hasRichText ? expanded.richTextRTFData : nil
             cursorOffset = expanded.cursorOffset
             keysToPress = expanded.trailingKeys
         }
@@ -2321,7 +2352,12 @@ public final class TextInjectionPipeline {
             )
             return nil
         }
-        return ResolvedText(text: textToInject, cursorOffset: cursorOffset, trailingKeys: keysToPress)
+        return ResolvedText(
+            text: textToInject,
+            richTextRTFData: richTextRTFData,
+            cursorOffset: cursorOffset,
+            trailingKeys: keysToPress
+        )
     }
 
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
@@ -2446,6 +2482,7 @@ public final class TextInjectionPipeline {
         clipboardOverride: String?,
         swallowed: SwallowedKey,
         preResolvedText: String?,
+        preResolvedRTFData: Data? = nil,
         trailingKeys: [String],
         snippetLookup: ((String) -> String?)?,
         focus: FocusedElementSource,
@@ -2466,18 +2503,31 @@ public final class TextInjectionPipeline {
 
         let clipboardArg = clipboardOverride
         let textToInject: String
+        let richTextRTFData: Data?
         let keysToPress: [String]
         if let preResolvedText {
             textToInject = preResolvedText
+            richTextRTFData = snippet.hasRichText ? preResolvedRTFData : nil
             keysToPress = trailingKeys
         } else {
             let lookup = snippetLookup ?? { _ in nil }
-            let expanded = MacroRenderer.expand(
-                content: snippet.replacementText,
-                fillValues: [:],
-                lookup: lookup,
-                clipboardText: clipboardArg
-            )
+            let expanded: MacroExpansionResult
+            if snippet.hasRichText, let rtf = snippet.richTextRTFData {
+                expanded = MacroRenderer.expandRichText(
+                    rtfData: rtf,
+                    fallbackText: snippet.replacementText,
+                    fillValues: [:],
+                    lookup: lookup,
+                    clipboardText: clipboardArg
+                )
+            } else {
+                expanded = MacroRenderer.expand(
+                    content: snippet.replacementText,
+                    fillValues: [:],
+                    lookup: lookup,
+                    clipboardText: clipboardArg
+                )
+            }
             if let failure = expanded.failure {
                 refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
                 return
@@ -2492,6 +2542,7 @@ public final class TextInjectionPipeline {
                 return
             }
             textToInject = expanded.text
+            richTextRTFData = snippet.hasRichText ? expanded.richTextRTFData : nil
             keysToPress = expanded.trailingKeys
         }
 
@@ -2534,6 +2585,7 @@ public final class TextInjectionPipeline {
             : nil
         clipboard.pasteViaClipboard(
             text: textToInject,
+            richTextRTFData: richTextRTFData,
             expectedText: replaceBaseline == nil ? nil : textToInject,
             baseline: replaceBaseline,
             focus: focus,

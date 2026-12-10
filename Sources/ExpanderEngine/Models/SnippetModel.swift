@@ -14,6 +14,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var propagateCase: Bool
     public var requireWordBoundary: Bool
     public var isPlainText: Bool
+    /// Optional archived RTF payload for rich-text snippets. `nil` for plain-text, image, and
+    /// secret snippets. `replacementText` always remains populated as the plain-text fallback and
+    /// search text. Backward-compatible via `decodeIfPresent`.
+    public var richTextRTFData: Data?
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
     public var imagePath: String
@@ -43,6 +47,11 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// True when this snippet pastes an image instead of text.
     public var isImageSnippet: Bool { !isSecret && !imagePath.isEmpty }
 
+    /// True when this snippet should expand with rich formatting via clipboard representations.
+    public var hasRichText: Bool {
+        !isSecret && !isPlainText && !isImageSnippet && (richTextRTFData?.isEmpty == false)
+    }
+
     /// May this snippet expand from a *typed* trigger?
     ///
     /// Never, for a secret. Two independent reasons, either sufficient:
@@ -67,6 +76,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         propagateCase: Bool = false,
         requireWordBoundary: Bool = true,
         isPlainText: Bool = true,
+        richTextRTFData: Data? = nil,
         enabled: Bool = true,
         imagePath: String = "",
         createdAt: Date = Date(),
@@ -87,6 +97,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.propagateCase = propagateCase
         self.requireWordBoundary = requireWordBoundary
         self.isPlainText = isPlainText
+        self.richTextRTFData = richTextRTFData
         self.enabled = enabled
         self.imagePath = imagePath
         self.createdAt = createdAt
@@ -102,6 +113,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // entry. Callers hand the value to `SecretStore` and the trigger to this.
         if isSecret {
             self.replacementText = ""
+            self.richTextRTFData = nil
             self.imagePath = ""
             // No AI transform either. Nothing routes a secret to the model today, but the field
             // existing on a secret is an invitation for some future path to read it and send a
@@ -129,6 +141,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case aiTransform
         // Keychain-backed secrets — absent in every library written before them.
         case isSecret
+        // Rich-text RTF payload — absent in every library written before rich-text support.
+        case richTextRTFData
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -148,6 +162,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(propagateCase, forKey: .propagateCase)
         try c.encode(requireWordBoundary, forKey: .requireWordBoundary)
         try c.encode(isPlainText, forKey: .isPlainText)
+        try c.encodeIfPresent(isSecret ? nil : richTextRTFData, forKey: .richTextRTFData)
         try c.encode(enabled, forKey: .enabled)
         // Same reasoning as `replacementText`: a snippet that is both a secret and an image is
         // an ambiguous state every consumer would resolve differently — the copy path reads the
@@ -174,6 +189,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         propagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
         requireWordBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
+        richTextRTFData = try c.decodeIfPresent(Data.self, forKey: .richTextRTFData)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -189,6 +205,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // hand: a snippet that says it is secret never carries a value in memory either.
         if isSecret {
             replacementText = ""
+            richTextRTFData = nil
             imagePath = ""
             aiTransform = ""
         }

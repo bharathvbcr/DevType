@@ -117,14 +117,27 @@ extension EventTapEngine {
         let lookup = matchSnapshot.nestedResolver.lookup
         let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "")
 
-        let firstPass = MacroRenderer.expand(
-            content: snippet.replacementText,
-            fillValues: [:],
-            lookup: lookup,
-            clipboardText: clipboardSnapshot,
-            context: renderContext,
-            caseShape: caseShape
-        )
+        let firstPass: MacroExpansionResult
+        if snippet.hasRichText, let rtfData = snippet.richTextRTFData {
+            firstPass = MacroRenderer.expandRichText(
+                rtfData: rtfData,
+                fallbackText: snippet.replacementText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: clipboardSnapshot,
+                context: renderContext,
+                caseShape: caseShape
+            )
+        } else {
+            firstPass = MacroRenderer.expand(
+                content: snippet.replacementText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: clipboardSnapshot,
+                context: renderContext,
+                caseShape: caseShape
+            )
+        }
 
         if firstPass.needsFillIn {
             let fields = firstPass.fillFields
@@ -153,14 +166,27 @@ extension EventTapEngine {
                         }
                         // Double-arm quiescence on panel close (panel Return must not abort).
                         let postPanel = self.inputClock.arm()
-                        let resolved = MacroRenderer.expand(
-                            content: snippet.replacementText,
-                            fillValues: values,
-                            lookup: lookup,
-                            clipboardText: clipboardSnapshot,
-                            context: renderContext,
-                            caseShape: caseShape
-                        )
+                        let resolved: MacroExpansionResult
+                        if snippet.hasRichText, let rtfData = snippet.richTextRTFData {
+                            resolved = MacroRenderer.expandRichText(
+                                rtfData: rtfData,
+                                fallbackText: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                        } else {
+                            resolved = MacroRenderer.expand(
+                                content: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                        }
                         self.finishDeferredInject(
                             snippet: snippet,
                             triggerUTF16Length: triggerUTF16Length,
@@ -580,6 +606,10 @@ extension EventTapEngine {
 
         let lookup = matchSnapshot.nestedResolver.lookup
 
+        let finalRTFData = snippet.hasRichText
+            ? MacroRenderer.appendingSuffix(textSuffix, toRTFData: resolved.richTextRTFData)
+            : nil
+
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -591,6 +621,7 @@ extension EventTapEngine {
             eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan,
             preResolvedText: resolved.text + textSuffix,
+            preResolvedRTFData: finalRTFData,
             preResolvedCursorOffset: resolved.cursorOffset,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,

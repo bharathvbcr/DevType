@@ -191,12 +191,20 @@ extension SnippetEditorController {
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
 
-        replacementView.isRichText = false
-        replacementView.font = DevTypeTheme.mono(12.5)
+        let isPlain = seed?.isPlainText ?? true
+        replacementView.isRichText = !isPlain
+        replacementView.importsGraphics = false
+        replacementView.usesFontPanel = !isPlain
+        replacementView.allowsUndo = true
+        replacementView.font = isPlain ? DevTypeTheme.mono(12.5) : RichTextCodec.defaultFont
         replacementView.textColor = DevTypeTheme.textPrimary
         replacementView.backgroundColor = .clear
         replacementView.insertionPointColor = DevTypeTheme.accentBright
-        replacementView.string = seed?.replacementText ?? ""
+        if !isPlain, let rtfData = seed?.richTextRTFData, let attributed = RichTextCodec.decodeRTF(rtfData) {
+            replacementView.textStorage?.setAttributedString(attributed)
+        } else {
+            replacementView.string = seed?.replacementText ?? ""
+        }
         replacementView.delegate = self
         replacementView.textContainerInset = NSSize(width: 6, height: 6)
         replacementView.minSize = NSSize(width: 0, height: 0)
@@ -213,6 +221,21 @@ extension SnippetEditorController {
         replacementView.setAccessibilityLabel(loc.s("ax.editor.replacement"))
         scroll.documentView = replacementView
         replacementScroll = scroll
+
+        let formatBar = makeFormattingToolbar()
+        let formatRule = DevTypeTheme.makeHairline()
+        formatBar.isHidden = isPlain
+        formatRule.isHidden = isPlain
+        formattingBar = formatBar
+        formattingBarRule = formatRule
+        let formatBarHeight = formatBar.heightAnchor.constraint(
+            equalToConstant: isPlain ? 0 : Self.richFormatBarHeight
+        )
+        let formatRuleHeight = formatRule.heightAnchor.constraint(
+            equalToConstant: isPlain ? 0 : 1
+        )
+        formattingBarHeightConstraint = formatBarHeight
+        formattingBarRuleHeightConstraint = formatRuleHeight
 
         let toolbarRule = DevTypeTheme.makeHairline()
 
@@ -247,6 +270,8 @@ extension SnippetEditorController {
         charCountLabel.lineBreakMode = .byTruncatingTail
         charCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        container.addSubview(formatBar)
+        container.addSubview(formatRule)
         container.addSubview(scroll)
         container.addSubview(toolbarRule)
         container.addSubview(macro)
@@ -254,7 +279,17 @@ extension SnippetEditorController {
         container.addSubview(charCountLabel)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            formatBar.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            formatBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            formatBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            formatBarHeight,
+
+            formatRule.topAnchor.constraint(equalTo: formatBar.bottomAnchor),
+            formatRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            formatRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            formatRuleHeight,
+
+            scroll.topAnchor.constraint(equalTo: formatRule.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),

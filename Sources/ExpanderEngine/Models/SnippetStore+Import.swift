@@ -245,6 +245,7 @@ extension SnippetStore {
                 propagateCase: candidate.propagateCase,
                 requireWordBoundary: candidate.requireWordBoundary,
                 isPlainText: candidate.isPlainText,
+                richTextRTFData: candidate.richTextRTFData,
                 enabled: localSnippet.enabled,
                 imagePath: candidate.imagePath.isEmpty ? localSnippet.imagePath : candidate.imagePath,
                 createdAt: localSnippet.createdAt,
@@ -262,6 +263,7 @@ extension SnippetStore {
                 && localSnippet.propagateCase == merged.propagateCase
                 && localSnippet.requireWordBoundary == merged.requireWordBoundary
                 && localSnippet.isPlainText == merged.isPlainText
+                && localSnippet.richTextRTFData == merged.richTextRTFData
                 && localSnippet.imagePath == merged.imagePath
                 && localSnippet.tags == merged.tags
                 && localSnippet.includeApps == merged.includeApps

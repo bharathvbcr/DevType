@@ -241,6 +241,15 @@
 "editor.propagateCase.help" = "켜면 트리거를 첫 글자만 대문자로 또는 모두 대문자로 입력할 때 확장 결과도 같은 형태가 됩니다. 채우기 값과 클립보드 텍스트는 원래 대소문자를 유지합니다.";
 "editor.wordBoundary.help" = "켜면 일반 단어 트리거는 공백, 문장 부호, Return, Tab 뒤에만 실행됩니다. 끄면 마지막 글자를 입력하는 즉시 확장됩니다. 문장 부호로 시작하는 트리거는 항상 즉시 실행됩니다.";
 "editor.plainText.help" = "서식을 제거하고 일반 텍스트로 삽입합니다.";
+"editor.format.bold" = "볼드체";
+"editor.format.italic" = "이탤릭체";
+"editor.format.underline" = "밑줄";
+"editor.format.fontSize" = "글꼴 크기";
+"editor.format.color" = "텍스트 색상";
+"editor.format.link" = "링크 삽입";
+"editor.format.link.title" = "하이퍼링크 삽입";
+"editor.format.link.prompt" = "연결할 URL(https:// 또는 mailto:)을 입력하세요.";
+"editor.format.link.remove" = "링크 제거";
 "editor.hint.save" = "⌘↩ 저장";
 "editor.hint.macros" = "⌘⇧/ 매크로";
 "edit.menu" = "편집";

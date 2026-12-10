@@ -245,11 +245,6 @@ public enum TEImporter {
                     skippedEmpty += 1
                     continue
                 }
-                // Rich text and scripts have no DevType equivalent; TextExpander keeps a plain
-                // rendering alongside, so fall back through the alternatives it writes.
-                let plainText = (raw["plainText"] as? String)
-                    ?? (raw["stringValue"] as? String)
-                    ?? ""
                 let label = raw["label"] as? String ?? ""
                 let snippetType = TESnippetType(rawPlistValue: raw["snippetType"] as? Int ?? 0)
                 let mode = TEAbbreviationMode(rawPlistValue: raw["abbreviationMode"] as? Int ?? 0)
@@ -257,10 +252,31 @@ public enum TEImporter {
                 let modified = raw["modificationDate"] as? Date ?? created
                 _ = (raw["uuidString"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
 
+                var plainText = (raw["plainText"] as? String)
+                    ?? (raw["stringValue"] as? String)
+                    ?? ""
+                var richTextRTFData: Data? = nil
+                var isPlainText = true
+
                 switch snippetType {
-                case .plainText: break
-                case .script, .appleScript: scriptCount += 1
-                case .richText, .picture: richTextCount += 1
+                case .plainText:
+                    break
+                case .script, .appleScript:
+                    scriptCount += 1
+                case .richText:
+                    let candidateRTF = (raw["richText"] as? Data)
+                        ?? (raw["richText"] as? String).flatMap { $0.data(using: .utf8) }
+                    if let candidateRTF, let attributed = RichTextCodec.decodeRTF(candidateRTF) {
+                        richTextRTFData = RichTextCodec.encodeRTF(attributed) ?? candidateRTF
+                        isPlainText = false
+                        if plainText.isEmpty {
+                            plainText = attributed.string
+                        }
+                    } else {
+                        richTextCount += 1
+                    }
+                case .picture:
+                    richTextCount += 1
                 }
 
                 // Per-snippet override, when TextExpander wrote one; otherwise the group setting.
@@ -285,7 +301,8 @@ public enum TEImporter {
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
                     isCaseSensitive: mode.isCaseSensitive,
                     requireWordBoundary: snippetExpandAfter,
-                    isPlainText: snippetType.isPlainText,
+                    isPlainText: isPlainText,
+                    richTextRTFData: richTextRTFData,
                     enabled: true,
                     createdAt: created,
                     updatedAt: modified

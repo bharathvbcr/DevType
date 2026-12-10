@@ -1094,6 +1094,7 @@ public final class PasteboardBroker {
     ///     ours. Never past the payload's hard deadline (`answerHoldDeadline`).
     func pasteViaClipboard(
         text: String,
+        richTextRTFData: Data? = nil,
         expectedText: String?,
         baseline: DeliveryVerifier.FocusedTextObservation?,
         focus: FocusedElementSource,
@@ -1150,7 +1151,8 @@ public final class PasteboardBroker {
         // moment it publishes, not at the moment it asked.
         if deferForPublicationGate(publicationGate, {
             self.pasteViaClipboard(
-                text: text, expectedText: expectedText, baseline: baseline, focus: focus,
+                text: text, richTextRTFData: richTextRTFData, expectedText: expectedText,
+                baseline: baseline, focus: focus,
                 bundleID: bundleID, focusedRole: focusedRole,
                 leaveClipboardOnFailure: leaveClipboardOnFailure,
                 holdTimeoutOverride: holdTimeoutOverride,
@@ -1167,13 +1169,18 @@ public final class PasteboardBroker {
         }
 
         let pasteboard = environment.pasteboard()
-        guard let ticket = publishPayload(on: pasteboard, representations: [(.string, Data(text.utf8))]) else {
+        let representations = RichTextCodec.pasteboardRepresentations(
+            plainText: text,
+            rtfData: richTextRTFData
+        )
+        guard let ticket = publishPayload(on: pasteboard, representations: representations) else {
             completion(.notPosted)
             return
         }
 
+        let payloadBytes = max(text.utf8.count, richTextRTFData?.count ?? 0)
         let restoreDelayValue = holdTimeoutOverride
-            ?? restoreDelay(bundleID: bundleID, payloadBytes: text.utf8.count)
+            ?? restoreDelay(bundleID: bundleID, payloadBytes: payloadBytes)
         let holdTimeoutValue = holdTimeoutOverride
             ?? max(timing.holdTimeout(bundleID: bundleID), restoreDelayValue)
         // §8.12: the board must stay readable for the *host*, which is a different and longer
@@ -1181,7 +1188,7 @@ public final class PasteboardBroker {
         // override (the 8 s secure-clipboard window) from being clamped down to the ceiling.
         let unverifiedHold = timing.unverifiedPayloadResidency(
             bundleID: bundleID,
-            payloadBytes: text.utf8.count,
+            payloadBytes: payloadBytes,
             atLeast: restoreDelayValue
         )
         // The ⌘V goes to whoever is frontmost when it is posted; resolving the pid here rather

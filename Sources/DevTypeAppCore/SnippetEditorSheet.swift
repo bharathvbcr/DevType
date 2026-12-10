@@ -109,6 +109,9 @@ enum SnippetEditorSheet {
         panel.saveHandler = { [weak controller] in
             controller?.saveFromKeyboard()
         }
+        panel.richFormatHandler = { [weak controller] shortcut in
+            controller?.handleRichFormatShortcut(shortcut) ?? false
+        }
 
         activePanel = panel
         activeController = controller
@@ -154,6 +157,17 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var plainChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field has the slot.
     weak var replacementScroll: NSScrollView?
+    /// Compact rich-text formatting toolbar inside `editorContainer`, shown when `plainChip.isOn` is false.
+    var formattingBar: NSView?
+    var formattingBarRule: NSView?
+    var formattingBarHeightConstraint: NSLayoutConstraint?
+    var formattingBarRuleHeightConstraint: NSLayoutConstraint?
+    weak var boldButton: NSButton?
+    weak var italicButton: NSButton?
+    weak var underlineButton: NSButton?
+    weak var fontSizePopup: NSPopUpButton?
+    weak var colorWell: NSColorWell?
+    weak var linkButton: NSButton?
     let errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
     var editorContainer: NSView!
@@ -724,6 +738,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
         lastTextLength = (replacementView.string as NSString).length
         stage.updateTrigger(triggerField.stringValue)
+        applyRichTextMode(preserveExistingAttributes: true)
         applyGuideVisibility()
         updateImageUI()
         view = glass
@@ -774,6 +789,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         return false
     }
 
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard notification.object as? NSTextView === replacementView else { return }
+        syncFormattingToolbarState()
+    }
+
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === triggerField else { return }
         triggerDidChange()
@@ -783,6 +803,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     @objc private func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()
         if sender === caseChip { propagateCaseChip.isHidden = caseChip.isOn }
+        if sender === plainChip {
+            applyRichTextMode(preserveExistingAttributes: false)
+        }
         // Case sensitivity changes what counts as a conflict, and Word Boundary
         // changes the firing rule the guide explains — both re-run live.
         if sender === caseChip || sender === boundaryChip || sender === enabledChip {

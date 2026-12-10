@@ -354,12 +354,6 @@ public enum EspansoImporter {
             counters.skippedForm += 1
             return
         }
-        if match["html"] != nil {
-            // HTML is a rendered payload, not source text the user typed — importing the raw
-            // markup would inject angle brackets into plain-text fields.
-            counters.skippedHtml += 1
-            return
-        }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
             try appendImageSnippets(
                 from: match,
@@ -376,16 +370,23 @@ public enum EspansoImporter {
             return
         }
 
-        // §3.8: `markdown:` is source text the user typed, so import it verbatim as plain text
-        // (the same downgrade the TextExpander importer applies to rich text) instead of
-        // dropping the match entirely.
-        var importedMarkdown = false
-        let payload: String
+        enum PayloadKind {
+            case plain(String)
+            case html(String)
+            case markdown(String)
+        }
+
+        let payloadKind: PayloadKind
+        let rawPayload: String
         if let replace = match["replace"] as? String {
-            payload = replace
+            payloadKind = .plain(replace)
+            rawPayload = replace
+        } else if let html = match["html"] as? String {
+            payloadKind = .html(html)
+            rawPayload = html
         } else if let markdown = match["markdown"] as? String {
-            payload = markdown
-            importedMarkdown = true
+            payloadKind = .markdown(markdown)
+            rawPayload = markdown
         } else {
             // No static payload (and not already counted above).
             if match["form"] == nil && match["html"] == nil
@@ -398,7 +399,7 @@ public enum EspansoImporter {
         // §3.8: the old rule rejected the match on **any** `{{`, including literal braces the
         // user wanted. Only an actual Espanso variable reference — `{{identifier}}` naming
         // something DevType cannot resolve — is a reason to skip.
-        if containsUnresolvableEspansoVariable(payload) {
+        if containsUnresolvableEspansoVariable(rawPayload) {
             counters.skippedVars += 1
             return
         }
@@ -431,7 +432,41 @@ public enum EspansoImporter {
         if !includeApps.isEmpty || !excludeApps.isEmpty { counters.appScopedCount += 1 }
         // §3.8: `search_terms:` are exactly DevType tags.
         let tags = stringList(match["search_terms"])
-        let replacement = payload.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+
+        let replacement: String
+        let richTextRTFData: Data?
+        let isPlainText: Bool
+        var downgradedMarkdown = false
+
+        switch payloadKind {
+        case .plain(let text):
+            replacement = text.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+            richTextRTFData = nil
+            isPlainText = true
+        case .html(let html):
+            let normalized = html.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+            guard let attributed = RichTextCodec.attributedString(fromSanitizedHTML: normalized),
+                  let rtfData = RichTextCodec.encodeRTF(attributed) else {
+                counters.skippedHtml += 1
+                return
+            }
+            replacement = attributed.string
+            richTextRTFData = rtfData
+            isPlainText = false
+        case .markdown(let markdown):
+            let normalized = markdown.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+            if let attributed = RichTextCodec.attributedString(fromMarkdown: normalized),
+               let rtfData = RichTextCodec.encodeRTF(attributed) {
+                replacement = attributed.string
+                richTextRTFData = rtfData
+                isPlainText = false
+            } else {
+                replacement = normalized
+                richTextRTFData = nil
+                isPlainText = true
+                downgradedMarkdown = true
+            }
+        }
 
         var addedAny = false
         for trigger in triggers {
@@ -455,7 +490,8 @@ public enum EspansoImporter {
                 isCaseSensitive: false,
                 propagateCase: propagateCase,
                 requireWordBoundary: requireWordBoundary,
-                isPlainText: true,
+                isPlainText: isPlainText,
+                richTextRTFData: richTextRTFData,
                 enabled: true,
                 tags: tags,
                 includeApps: includeApps,
@@ -464,7 +500,7 @@ public enum EspansoImporter {
             counters.snippetCount += 1
             addedAny = true
         }
-        if addedAny && importedMarkdown {
+        if addedAny && downgradedMarkdown {
             counters.markdownAsPlainCount += 1
         }
     }

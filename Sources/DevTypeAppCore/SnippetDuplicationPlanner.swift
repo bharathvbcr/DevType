@@ -73,6 +73,7 @@ struct SnippetDuplicationPlanner {
             propagateCase: source.propagateCase,
             requireWordBoundary: source.requireWordBoundary,
             isPlainText: source.isPlainText,
+            richTextRTFData: isSecretDraft ? nil : source.richTextRTFData,
             enabled: isSecretDraft ? false : source.enabled,
             imagePath: imagePath,
             createdAt: timestamp,

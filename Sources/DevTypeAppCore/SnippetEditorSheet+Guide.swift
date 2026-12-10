@@ -80,9 +80,15 @@ extension SnippetEditorController {
             SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
         }
         let fillCount = MacroParser.fillFields(in: MacroParser.parse(resolved)).count
-        stage.updatePreview(
-            MacroPreview.render(resolved),
-            fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
-        )
+        let fillInsText = fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
+        if !(plainChip?.isOn ?? true), let storage = replacementView.textStorage, storage.length > 0 {
+            let styledPreview = MacroPreview.renderAttributed(storage)
+            stage.updateAttributedPreview(styledPreview, fillInsText: fillInsText)
+        } else {
+            stage.updatePreview(
+                MacroPreview.render(resolved),
+                fillInsText: fillInsText
+            )
+        }
     }
 }

@@ -11,6 +11,8 @@ public struct MacroExpansionResult: Equatable {
     public let fillFields: [FillField]
     public let needsFillIn: Bool
     public let failure: MacroRenderFailure?
+    /// Optional expanded RTF payload when expanding a rich-text snippet.
+    public let richTextRTFData: Data?
 
     public init(
         text: String,
@@ -18,7 +20,8 @@ public struct MacroExpansionResult: Equatable {
         trailingKeys: [String],
         fillFields: [FillField],
         needsFillIn: Bool,
-        failure: MacroRenderFailure? = nil
+        failure: MacroRenderFailure? = nil,
+        richTextRTFData: Data? = nil
     ) {
         self.text = text
         self.cursorOffset = cursorOffset
@@ -26,6 +29,7 @@ public struct MacroExpansionResult: Equatable {
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
         self.failure = failure
+        self.richTextRTFData = richTextRTFData
     }
 }
 
@@ -171,6 +175,367 @@ public enum MacroRenderer {
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure
         )
+    }
+
+    /// Expands a rich-text snippet's RTF payload while preserving text attributes across runs.
+    ///
+    /// Substituted macro values (`{{date}}`, `%date:...%`, `%filltext:...%`, `%clipboard`, etc.)
+    /// inherit the text attributes of the run where the macro appears. Falls back to plain-text
+    /// expansion if `rtfData` cannot be decoded.
+    public static func expandRichText(
+        rtfData: Data,
+        fallbackText: String,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten
+    ) -> MacroExpansionResult {
+        guard let attributed = RichTextCodec.decodeRTF(rtfData) else {
+            return expand(
+                content: fallbackText,
+                fillValues: fillValues,
+                lookup: lookup,
+                clipboardText: clipboardText,
+                now: now,
+                templateEngine: templateEngine,
+                environment: environment,
+                context: context,
+                caseShape: caseShape
+            )
+        }
+        return expandAttributed(
+            attributed,
+            fillValues: fillValues,
+            lookup: lookup,
+            clipboardText: clipboardText,
+            now: now,
+            templateEngine: templateEngine,
+            environment: environment,
+            context: context,
+            caseShape: caseShape
+        )
+    }
+
+    /// Expands macros inside an `NSAttributedString` so every substituted macro value inherits the
+    /// surrounding run's text attributes and every literal character retains its original styling.
+    public static func expandAttributed(
+        _ attributed: NSAttributedString,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten
+    ) -> MacroExpansionResult {
+        let renderContext = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            now: now,
+            environment: environment
+        )
+        let base = expand(
+            content: attributed.string,
+            fillValues: fillValues,
+            lookup: lookup,
+            clipboardText: renderContext.clipboardText,
+            now: renderContext.now,
+            templateEngine: templateEngine,
+            environment: renderContext.environment,
+            context: renderContext,
+            caseShape: caseShape
+        )
+        if base.failure != nil || base.needsFillIn || attributed.length == 0 {
+            return base
+        }
+
+        var nextFillFieldID = 0
+        var hasCapitalizedFirst = false
+        let expandedAttributed = renderAttributedSlice(
+            attributed,
+            fillValues: fillValues,
+            nextFillFieldID: &nextFillFieldID,
+            hasCapitalizedFirst: &hasCapitalizedFirst,
+            lookup: lookup,
+            renderContext: renderContext,
+            templateEngine: templateEngine,
+            caseShape: caseShape
+        )
+        let rtfData = RichTextCodec.encodeRTF(expandedAttributed)
+        return MacroExpansionResult(
+            text: expandedAttributed.string,
+            cursorOffset: base.cursorOffset,
+            trailingKeys: base.trailingKeys,
+            fillFields: base.fillFields,
+            needsFillIn: false,
+            failure: nil,
+            richTextRTFData: rtfData
+        )
+    }
+
+    /// Appends a plain suffix (such as a trigger terminator space) to an RTF payload while
+    /// inheriting the trailing run's attributes.
+    public static func appendingSuffix(_ suffix: String, toRTFData rtfData: Data?) -> Data? {
+        guard let rtfData, !suffix.isEmpty, let attributed = RichTextCodec.decodeRTF(rtfData) else {
+            return rtfData
+        }
+        let mutable = NSMutableAttributedString(attributedString: attributed)
+        let attrs: [NSAttributedString.Key: Any]
+        if mutable.length > 0 {
+            attrs = mutable.attributes(at: mutable.length - 1, effectiveRange: nil)
+        } else {
+            attrs = [.font: RichTextCodec.defaultFont]
+        }
+        mutable.append(NSAttributedString(string: suffix, attributes: attrs))
+        return RichTextCodec.encodeRTF(mutable)
+    }
+
+    // MARK: - Attributed Macro Scanner
+
+    private static let attributedMacroScanRegex = try? NSRegularExpression(
+        pattern: "\\{\\{[^{}]+\\}\\}|%\\||%clipboard\\b|%@[+-][^%\\s]+%|%(?:filltext|fillarea|fillpopup|fillpart|snippet|key|date|random|counter|case|uuid):(?:%%|[^%])*%?|%(?:fillpartend|caseend|uuid)%",
+        options: []
+    )
+
+    private static func renderAttributedSlice(
+        _ source: NSAttributedString,
+        fillValues: [Int: String],
+        nextFillFieldID: inout Int,
+        hasCapitalizedFirst: inout Bool,
+        lookup: @escaping (String) -> String?,
+        renderContext: MacroRenderContext,
+        templateEngine: DynamicTemplateEngine,
+        caseShape: TriggerCaseShape
+    ) -> NSAttributedString {
+        guard source.length > 0, let regex = attributedMacroScanRegex else {
+            return source
+        }
+        let raw = source.string
+        let nsRaw = raw as NSString
+        let matches = regex.matches(in: raw, options: [], range: NSRange(location: 0, length: nsRaw.length))
+        guard !matches.isEmpty else {
+            return applyCaseShape(caseShape, toLiteral: source, locale: renderContext.environment.locale, hasCapitalizedFirst: &hasCapitalizedFirst)
+        }
+
+        let output = NSMutableAttributedString()
+        var cursor = 0
+        var idx = 0
+
+        while idx < matches.count {
+            let match = matches[idx]
+            let range = match.range
+            if range.location < cursor {
+                idx += 1
+                continue
+            }
+            if range.location > cursor {
+                let literal = source.attributedSubstring(from: NSRange(location: cursor, length: range.location - cursor))
+                output.append(applyCaseShape(caseShape, toLiteral: literal, locale: renderContext.environment.locale, hasCapitalizedFirst: &hasCapitalizedFirst))
+            }
+
+            let tokenText = nsRaw.substring(with: range)
+            let tokenAttrs = source.attributes(at: range.location, effectiveRange: nil)
+
+            // Handle %fillpart:...% ... %fillpartend% blocks
+            if tokenText.hasPrefix("%fillpart:") {
+                let parsed = MacroParser.parse(tokenText)
+                if case .fillPartStart(_, let defaultOn)? = parsed.first {
+                    let fieldID = nextFillFieldID
+                    nextFillFieldID += 1
+                    let endIdx = findMatchingClose(in: matches, from: idx + 1, nsRaw: nsRaw, openPrefix: "%fillpart:", closeLiteral: "%fillpartend%")
+                    let innerStart = range.location + range.length
+                    let innerEnd = endIdx.map { matches[$0].range.location } ?? nsRaw.length
+                    let innerRange = NSRange(location: innerStart, length: max(0, innerEnd - innerStart))
+                    let innerSlice = source.attributedSubstring(from: innerRange)
+
+                    let isOn: Bool
+                    if let rawVal = fillValues[fieldID] {
+                        let lower = rawVal.lowercased()
+                        isOn = lower == "1" || lower == "true" || lower == "yes" || lower == "on"
+                    } else {
+                        isOn = defaultOn
+                    }
+
+                    if isOn {
+                        output.append(renderAttributedSlice(
+                            innerSlice,
+                            fillValues: fillValues,
+                            nextFillFieldID: &nextFillFieldID,
+                            hasCapitalizedFirst: &hasCapitalizedFirst,
+                            lookup: lookup,
+                            renderContext: renderContext,
+                            templateEngine: templateEngine,
+                            caseShape: caseShape
+                        ))
+                    } else {
+                        nextFillFieldID += MacroParser.fillFields(in: MacroParser.parse(innerSlice.string)).count
+                    }
+                    if let endIdx {
+                        cursor = matches[endIdx].range.location + matches[endIdx].range.length
+                        idx = endIdx + 1
+                    } else {
+                        cursor = nsRaw.length
+                        idx = matches.count
+                    }
+                    continue
+                }
+            }
+
+            // Handle %case:...% ... %caseend% blocks
+            if tokenText.hasPrefix("%case:") {
+                let parsed = MacroParser.parse(tokenText)
+                if case .caseStart(let transform)? = parsed.first {
+                    let endIdx = findMatchingClose(in: matches, from: idx + 1, nsRaw: nsRaw, openPrefix: "%case:", closeLiteral: "%caseend%")
+                    let innerStart = range.location + range.length
+                    let innerEnd = endIdx.map { matches[$0].range.location } ?? nsRaw.length
+                    let innerRange = NSRange(location: innerStart, length: max(0, innerEnd - innerStart))
+                    let innerSlice = source.attributedSubstring(from: innerRange)
+
+                    let renderedInner = renderAttributedSlice(
+                        innerSlice,
+                        fillValues: fillValues,
+                        nextFillFieldID: &nextFillFieldID,
+                        hasCapitalizedFirst: &hasCapitalizedFirst,
+                        lookup: lookup,
+                        renderContext: renderContext,
+                        templateEngine: templateEngine,
+                        caseShape: caseShape
+                    )
+                    output.append(applyTextCaseTransform(transform, to: renderedInner, locale: renderContext.environment.locale))
+                    if let endIdx {
+                        cursor = matches[endIdx].range.location + matches[endIdx].range.length
+                        idx = endIdx + 1
+                    } else {
+                        cursor = nsRaw.length
+                        idx = matches.count
+                    }
+                    continue
+                }
+            }
+
+            // Single fill-in tokens (%filltext:, %fillarea:, %fillpopup:)
+            if tokenText.hasPrefix("%filltext:") || tokenText.hasPrefix("%fillarea:") || tokenText.hasPrefix("%fillpopup:") {
+                let parsed = MacroParser.parse(tokenText)
+                if !MacroParser.fillFields(in: parsed).isEmpty {
+                    let fieldID = nextFillFieldID
+                    nextFillFieldID += 1
+                    let singleFill: [Int: String] = fillValues[fieldID].map { [0: $0] } ?? [:]
+                    let sub = expand(
+                        content: tokenText,
+                        fillValues: singleFill,
+                        lookup: lookup,
+                        clipboardText: renderContext.clipboardText,
+                        now: renderContext.now,
+                        templateEngine: templateEngine,
+                        environment: renderContext.environment
+                    )
+                    if !sub.text.isEmpty {
+                        output.append(NSAttributedString(string: sub.text, attributes: tokenAttrs))
+                    }
+                    cursor = range.location + range.length
+                    idx += 1
+                    continue
+                }
+            }
+
+            // All other macros (mustache {{...}}, %date:...%, %clipboard, %snippet:...%, %uuid%, %random:...%, %counter:...%, %|, %key:...%)
+            let sub = expand(
+                content: tokenText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: renderContext.clipboardText,
+                now: renderContext.now,
+                templateEngine: templateEngine,
+                environment: renderContext.environment
+            )
+            if sub.failure == nil {
+                if !sub.text.isEmpty {
+                    output.append(NSAttributedString(string: sub.text, attributes: tokenAttrs))
+                }
+            } else {
+                output.append(source.attributedSubstring(from: range))
+            }
+
+            cursor = range.location + range.length
+            idx += 1
+        }
+
+        if cursor < nsRaw.length {
+            let tail = source.attributedSubstring(from: NSRange(location: cursor, length: nsRaw.length - cursor))
+            output.append(applyCaseShape(caseShape, toLiteral: tail, locale: renderContext.environment.locale, hasCapitalizedFirst: &hasCapitalizedFirst))
+        }
+        return output
+    }
+
+    private static func findMatchingClose(
+        in matches: [NSTextCheckingResult],
+        from startIndex: Int,
+        nsRaw: NSString,
+        openPrefix: String,
+        closeLiteral: String
+    ) -> Int? {
+        var depth = 1
+        var i = startIndex
+        while i < matches.count {
+            let text = nsRaw.substring(with: matches[i].range)
+            if text.hasPrefix(openPrefix) {
+                depth += 1
+            } else if text == closeLiteral {
+                depth -= 1
+                if depth == 0 { return i }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func applyTextCaseTransform(
+        _ transform: TextCaseTransform,
+        to attributed: NSAttributedString,
+        locale: Locale
+    ) -> NSAttributedString {
+        let output = NSMutableAttributedString()
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length), options: []) { attrs, range, _ in
+            let text = (attributed.string as NSString).substring(with: range)
+            output.append(NSAttributedString(string: transform.apply(to: text, locale: locale), attributes: attrs))
+        }
+        return output
+    }
+
+    private static func applyCaseShape(
+        _ shape: TriggerCaseShape,
+        toLiteral attributed: NSAttributedString,
+        locale: Locale,
+        hasCapitalizedFirst: inout Bool
+    ) -> NSAttributedString {
+        guard shape != .asWritten, attributed.length > 0 else { return attributed }
+        let output = NSMutableAttributedString()
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length), options: []) { attrs, range, _ in
+            let text = (attributed.string as NSString).substring(with: range)
+            switch shape {
+            case .asWritten:
+                output.append(NSAttributedString(string: text, attributes: attrs))
+            case .allUpper:
+                output.append(NSAttributedString(string: text.uppercased(with: locale), attributes: attrs))
+            case .firstUpper:
+                if hasCapitalizedFirst {
+                    output.append(NSAttributedString(string: text, attributes: attrs))
+                } else if let idx = text.firstIndex(where: \.isLetter) {
+                    hasCapitalizedFirst = true
+                    var copy = text
+                    let upper = String(copy[idx]).uppercased(with: locale)
+                    copy.replaceSubrange(idx...idx, with: upper)
+                    output.append(NSAttributedString(string: copy, attributes: attrs))
+                } else {
+                    output.append(NSAttributedString(string: text, attributes: attrs))
+                }
+            }
+        }
+        return output
     }
 
     /// Resolves `{{snippet:trigger}}` mustache nested snippets (depth < 10).

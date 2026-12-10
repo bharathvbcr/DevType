@@ -150,22 +150,45 @@ extension AppDelegate {
         }
 
         let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
-        let resolved = MacroRenderer.expand(
-            content: snippet.replacementText,
-            lookup: lookup,
-            clipboardText: clipboard,
-            context: renderContext
-        )
+        let resolved: MacroExpansionResult
+        if snippet.hasRichText, let rtfData = snippet.richTextRTFData {
+            resolved = MacroRenderer.expandRichText(
+                rtfData: rtfData,
+                fallbackText: snippet.replacementText,
+                lookup: lookup,
+                clipboardText: clipboard,
+                context: renderContext
+            )
+        } else {
+            resolved = MacroRenderer.expand(
+                content: snippet.replacementText,
+                lookup: lookup,
+                clipboardText: clipboard,
+                context: renderContext
+            )
+        }
         if resolved.needsFillIn {
             FillInPanel.present(title: snippet.displayTitle, fields: resolved.fillFields) { values in
                 guard let values else { return }
-                let filled = MacroRenderer.expand(
-                    content: snippet.replacementText,
-                    fillValues: values,
-                    lookup: lookup,
-                    clipboardText: clipboard,
-                    context: renderContext
-                )
+                let filled: MacroExpansionResult
+                if snippet.hasRichText, let rtfData = snippet.richTextRTFData {
+                    filled = MacroRenderer.expandRichText(
+                        rtfData: rtfData,
+                        fallbackText: snippet.replacementText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboard,
+                        context: renderContext
+                    )
+                } else {
+                    filled = MacroRenderer.expand(
+                        content: snippet.replacementText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboard,
+                        context: renderContext
+                    )
+                }
                 self.injectSearchExpansion(snippet: snippet, resolved: filled, sourceApp: sourceApp)
             }
             return
@@ -210,6 +233,7 @@ extension AppDelegate {
                 plan: plan,
                 eraseCountOverride: 0,
                 preResolvedText: resolved.text,
+                preResolvedRTFData: snippet.hasRichText ? resolved.richTextRTFData : nil,
                 preResolvedCursorOffset: resolved.cursorOffset,
                 trailingKeys: resolved.trailingKeys,
                 secureClipboardPaste: true,

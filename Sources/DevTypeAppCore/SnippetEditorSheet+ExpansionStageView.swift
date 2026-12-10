@@ -125,6 +125,7 @@ final class ExpansionStageView: NSView {
     }
 
     func updatePreview(_ rendered: String, fillInsText: String?) {
+        previewLabel.font = DevTypeTheme.mono(11.5)
         if rendered.isEmpty {
             previewLabel.stringValue = "—"
             previewLabel.textColor = DevTypeTheme.textTertiary
@@ -132,15 +133,39 @@ final class ExpansionStageView: NSView {
             previewLabel.stringValue = MacroPreview.clampedForStage(rendered)
             previewLabel.textColor = DevTypeTheme.textSecondary
         }
+        applyFillIns(fillInsText)
+        currentPreview = rendered
+        currentFillIns = fillInsText
+        refreshAccessibility()
+    }
+
+    func updateAttributedPreview(_ rendered: NSAttributedString, fillInsText: String?) {
+        let plain = rendered.string
+        if plain.isEmpty {
+            previewLabel.font = DevTypeTheme.mono(11.5)
+            previewLabel.stringValue = "—"
+            previewLabel.textColor = DevTypeTheme.textTertiary
+        } else {
+            let clamped = MacroPreview.clampedAttributedForStage(rendered)
+            let mutable = NSMutableAttributedString(attributedString: clamped)
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
+            mutable.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: mutable.length))
+            previewLabel.attributedStringValue = mutable
+        }
+        applyFillIns(fillInsText)
+        currentPreview = plain
+        currentFillIns = fillInsText
+        refreshAccessibility()
+    }
+
+    private func applyFillIns(_ fillInsText: String?) {
         if let fillInsText {
             fillPill.update(text: fillInsText, tint: DevTypeTheme.statusOrange)
             fillPill.isHidden = false
         } else {
             fillPill.isHidden = true
         }
-        currentPreview = rendered
-        currentFillIns = fillInsText
-        refreshAccessibility()
     }
 
     /// Conflict state: the chip goes crimson so an invalid trigger is visible in
