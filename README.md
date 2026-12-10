@@ -28,6 +28,13 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 The repository's release workflow permits ad-hoc signed, unnotarized builds. Read the notes for the artifact you download; signing and Gatekeeper approval are different checks. See [installation help](docs/USER_GUIDE.md#installation).
 
+To verify a downloaded installer before opening it, check its SHA-256 checksum or GitHub SLSA build provenance:
+
+```sh
+shasum -a 256 -c DevType-<version>.dmg.sha256
+gh attestation verify DevType-<version>.dmg --owner bharathvbcr
+```
+
 ## Requirements
 
 | Feature | Requirement |

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the real publisher against a local Git remote and a stateful gh double."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.4"
 DMG = "DevType-0.1.4.dmg"
+CHECKSUM = f"{DMG}.sha256"
 
 GH_DOUBLE = r'''
 import json, os, pathlib, sys
@@ -52,8 +55,14 @@ elif a[:2] == ["release", "upload"]:
         fail("attempted to overwrite a public asset")
     if mode == "upload_failure" or (mode == "transient_upload" and s["uploads"] < 3):
         fail("upload failed")
-    s["assets"] = ["DevType-0.1.4.dmg"]
+    uploaded_paths = [pathlib.Path(x) for x in a[3:] if not x.startswith("-")]
+    s["assets"] = [up.name for up in uploaded_paths]
+    asset_bytes = s.setdefault("asset_bytes", {})
+    for up in uploaded_paths:
+        asset_bytes[up.name] = up.read_bytes().decode("latin1")
     if mode == "extra_asset": s["assets"].append("stale.zip")
+    if mode == "missing_checksum_asset":
+        s["assets"] = [name for name in s["assets"] if not name.endswith(".sha256")]
 elif a[:2] == ["release", "view"]:
     if mode == "view_failure": fail("metadata unavailable")
     body = s["body"]
@@ -74,13 +83,24 @@ elif a[:2] == ["run", "list"]:
     for status in s.get("release_runs", []): print(status)
 elif a[:2] == ["release", "download"]:
     s["downloads"] += 1
+    pattern = option("--pattern")
     if mode == "download_failure" or (mode == "transient_download" and s["downloads"] < 3):
         fail("download failed")
-    data = b"valid fixture DMG"
-    if mode == "corrupt_download" or (
-            mode in ("corrupt_public_download", "redraft_failure") and not s["draft"]):
-        data = b"corrupt download"
-    pathlib.Path(option("--dir"), option("--pattern")).write_bytes(data)
+    if mode == "missing_checksum_download" and pattern.endswith(".sha256"):
+        fail("checksum download failed")
+    stored = s.get("asset_bytes", {})
+    if pattern not in stored:
+        fail("unexpected download pattern: " + pattern)
+    data = stored[pattern].encode("latin1")
+    if pattern.endswith(".dmg"):
+        if mode == "corrupt_download" or (
+                mode in ("corrupt_public_download", "redraft_failure") and not s["draft"]):
+            data = b"corrupt download"
+    elif pattern.endswith(".sha256"):
+        if mode == "corrupt_checksum_download" or (
+                mode == "corrupt_public_checksum_download" and not s["draft"]):
+            data = ("0" * 64 + f"  {pattern[:-7]}\n").encode("utf-8")
+    pathlib.Path(option("--dir"), pattern).write_bytes(data)
 else:
     fail("unexpected gh command: " + repr(a))
 finish()
@@ -137,6 +157,39 @@ class ReleaseWorkflowTests(unittest.TestCase):
         hygiene = (ROOT / "Scripts/ci-hygiene.sh").read_text()
         self.assertIn("ci-release-fixtures.sh", hygiene)
 
+    def test_release_workflow_attests_dmg_provenance_with_job_scoped_permissions(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        before_jobs, _, jobs_section = workflow.partition("\njobs:\n")
+        ci_job, _, release_job = jobs_section.partition("\n  release:\n")
+        self.assertIn("contents: read", before_jobs)
+        self.assertNotIn("id-token: write", before_jobs)
+        self.assertNotIn("attestations: write", before_jobs)
+        self.assertIn("contents: read", ci_job)
+        self.assertNotIn("id-token: write", ci_job)
+        self.assertNotIn("attestations: write", ci_job)
+        self.assertIn("contents: write", release_job)
+        self.assertIn("id-token: write", release_job)
+        self.assertIn("attestations: write", release_job)
+        match = re.search(
+            r"uses:\s+actions/attest-build-provenance@([0-9a-f]{40})\b",
+            release_job,
+        )
+        self.assertIsNotNone(
+            match,
+            "release job must pin actions/attest-build-provenance to a full 40-char commit SHA",
+        )
+        self.assertIn("subject-path: dist/DevType-*.dmg", release_job)
+        self.assertLess(
+            release_job.index("./Scripts/release.sh"),
+            match.start(),
+            "provenance attestation must run after Scripts/release.sh",
+        )
+        self.assertLess(
+            match.start(),
+            release_job.index("./Scripts/publish-release.sh"),
+            "provenance attestation must run before Scripts/publish-release.sh",
+        )
+
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
@@ -162,10 +215,13 @@ class PublicationTests(unittest.TestCase):
         self.git("push", "-q", "origin", f"refs/tags/{TAG}")
         dist = self.repo / "dist"
         dist.mkdir()
-        (dist / DMG).write_bytes(b"valid fixture DMG")
+        dmg_bytes = b"valid fixture DMG"
+        (dist / DMG).write_bytes(dmg_bytes)
+        digest = hashlib.sha256(dmg_bytes).hexdigest()
+        (dist / CHECKSUM).write_text(f"{digest}  {DMG}\n")
         self.state_path = self.base / "state.json"
         self.state = dict(mode="ok", calls=[], downloads=0, exists=False, draft=True,
-                          body="old notes", assets=[], release_runs=[])
+                          body="old notes", assets=[], asset_bytes={}, release_runs=[])
         bin_dir = self.base / "bin"
         bin_dir.mkdir()
         for name, code in (("gh", GH_DOUBLE), ("sleep", "pass\n")):
@@ -208,6 +264,7 @@ class PublicationTests(unittest.TestCase):
         publish = next(i for i, c in enumerate(calls) if "--draft=false" in c)
         self.assertTrue(any(c[:2] == ["release", "download"] for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] for c in calls[publish + 1:]))
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
         self.assertFalse(self.state["draft"])
 
     def test_failed_draft_can_be_retried(self):
@@ -267,7 +324,7 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(any(c[:2] == ["release", "download"] for c in calls),
                         "the replacement must be downloaded back and compared")
         self.assertEqual(self.state["body"], (self.repo / f"docs/releases/{TAG}.md").read_text())
-        self.assertEqual(self.state["assets"], [DMG])
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
         # Never silently: the operator has to see what this did to a public release.
         self.assertIn("replacing the published", output)
         self.assertIn("different bytes under the same version", output)
@@ -291,11 +348,13 @@ class PublicationTests(unittest.TestCase):
 
     def test_corrupt_or_unverifiable_drafts_remain_unpublished(self):
         for mode in ("api_failure", "malformed_state", "view_failure", "malformed_metadata",
-                     "body_mismatch", "body_newline", "extra_asset", "no_assets", "wrong_tag",
-                     "wrong_title", "prerelease", "null_draft", "public_during_verification",
-                     "corrupt_download", "publish_failure"):
+                     "body_mismatch", "body_newline", "extra_asset", "missing_checksum_asset",
+                     "no_assets", "wrong_tag", "wrong_title", "prerelease", "null_draft",
+                     "public_during_verification", "corrupt_download",
+                     "missing_checksum_download", "corrupt_checksum_download", "publish_failure"):
             with self.subTest(mode=mode):
-                self.state.update(exists=False, draft=True, calls=[], downloads=0, assets=[])
+                self.state.update(exists=False, draft=True, calls=[], downloads=0,
+                                  assets=[], asset_bytes={})
                 self.publish(mode, success=False)
                 self.assertTrue(self.state["draft"])
                 if mode != "publish_failure":
@@ -308,11 +367,12 @@ class PublicationTests(unittest.TestCase):
 
     def test_transient_download_recovers(self):
         self.publish("transient_download")
-        self.assertEqual(self.state["downloads"], 4)
+        self.assertEqual(self.state["downloads"], 6)
 
     def test_transient_upload_recovers(self):
         self.publish("transient_upload")
         self.assertEqual(self.state.get("uploads"), 3)
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
         self.assertFalse(self.state["draft"])
 
     def test_public_verification_failure_returns_the_release_to_draft(self):
@@ -321,6 +381,25 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(self.state["draft"])
         self.assertTrue(any("--draft=true" in c for c in self.state["calls"]))
         self.assertIn("draft again", output)
+
+    def test_public_checksum_verification_failure_returns_the_release_to_draft(self):
+        """A corrupted public checksum download must also return the release to draft."""
+        output = self.publish("corrupt_public_checksum_download", success=False)
+        self.assertTrue(self.state["draft"])
+        self.assertTrue(any("--draft=true" in c for c in self.state["calls"]))
+        self.assertIn("draft again", output)
+
+    def test_missing_local_checksum_is_rejected_before_api_calls(self):
+        (self.repo / "dist" / CHECKSUM).unlink()
+        output = self.publish(success=False)
+        self.assertIn("checksum file is missing or empty", output)
+        self.assertEqual(self.state["calls"], [])
+
+    def test_mismatched_local_checksum_is_rejected_before_api_calls(self):
+        (self.repo / "dist" / CHECKSUM).write_text("0" * 64 + f"  {DMG}\n")
+        output = self.publish(success=False)
+        self.assertIn("local checksum verification failed", output)
+        self.assertEqual(self.state["calls"], [])
 
     def test_public_verification_failure_stays_failed_when_redraft_fails(self):
         output = self.publish("redraft_failure", success=False)

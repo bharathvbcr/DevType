@@ -24,6 +24,11 @@ DIST="$2"
 SELECTION="$("${ROOT}/Scripts/select-release-dmg.sh" "${DIST}" "${TAG#v}")"
 LOCAL_DMG="$(sed -n 's/^dmg_path=//p' <<<"${SELECTION}")"
 EXPECTED_DMG="DevType-${TAG#v}.dmg"
+EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
+LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
+[[ -s "${LOCAL_CHECKSUM}" ]] || die "checksum file is missing or empty: ${LOCAL_CHECKSUM}"
+(cd "$(dirname "${LOCAL_DMG}")" && shasum -a 256 -c "${EXPECTED_CHECKSUM}") >/dev/null \
+  || die "local checksum verification failed for ${LOCAL_DMG} using ${LOCAL_CHECKSUM}"
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
 
@@ -113,17 +118,17 @@ esac
 
 uploaded=0
 for attempt in 1 2 3 4 5; do
-  if gh release upload "${TAG}" "${LOCAL_DMG}" --clobber; then
+  if gh release upload "${TAG}" "${LOCAL_DMG}" "${LOCAL_CHECKSUM}" --clobber; then
     uploaded=1
     break
   fi
   [[ "${attempt}" -lt 5 ]] || break
   sleep "$((attempt * 2))"
 done
-[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG} after bounded retries"
+[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG} and ${LOCAL_CHECKSUM} after bounded retries"
 
 verify_release() {
-  local expected_draft="$1" downloaded=0 attempt view_ok=0
+  local expected_draft="$1" asset downloaded attempt view_ok=0
   for attempt in 1 2 3 4 5; do
     if gh release view "${TAG}" --json tagName,name,isDraft,isPrerelease,body,assets \
       > "${VERIFY_DIR}/release.json"; then
@@ -160,20 +165,27 @@ for asset in assets:
     require(isinstance(asset, dict) and isinstance(asset.get("name"), str), "invalid asset metadata")
     print(asset["name"])
 PY
-  "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
+  "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}" < "${VERIFY_DIR}/asset-names.txt"
 
-  for attempt in 1 2 3 4 5; do
-    if gh release download "${TAG}" --pattern "${EXPECTED_DMG}" --dir "${VERIFY_DIR}" --clobber; then
-      downloaded=1
-      break
-    fi
-    [[ "${attempt}" -lt 5 ]] || break
-    sleep "$((attempt * 2))"
+  for asset in "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"; do
+    downloaded=0
+    for attempt in 1 2 3 4 5; do
+      if gh release download "${TAG}" --pattern "${asset}" --dir "${VERIFY_DIR}" --clobber; then
+        downloaded=1
+        break
+      fi
+      [[ "${attempt}" -lt 5 ]] || break
+      sleep "$((attempt * 2))"
+    done
+    [[ "${downloaded}" -eq 1 ]] || die "could not download ${asset} after bounded retries"
   done
-  [[ "${downloaded}" -eq 1 ]] || die "could not download ${EXPECTED_DMG} after bounded retries"
   "${ROOT}/Scripts/select-release-dmg.sh" "${VERIFY_DIR}" "${TAG#v}" >/dev/null
   cmp -s "${LOCAL_DMG}" "${VERIFY_DIR}/${EXPECTED_DMG}" \
     || die "uploaded DMG differs from the locally built artifact"
+  cmp -s "${LOCAL_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" \
+    || die "uploaded checksum differs from the locally generated checksum"
+  (cd "${VERIFY_DIR}" && shasum -a 256 -c "${EXPECTED_CHECKSUM}") >/dev/null \
+    || die "downloaded DMG failed SHA-256 verification against ${EXPECTED_CHECKSUM}"
 }
 
 if [[ "${REPUBLISH}" -eq 1 ]]; then
@@ -215,4 +227,4 @@ else
     die "public verification of ${TAG} failed and the release could not be returned to draft; delete or re-draft it by hand so clients are not offered it"
   fi
 fi
-echo "verified GitHub release ${TAG}: curated notes and ${EXPECTED_DMG} match"
+echo "verified GitHub release ${TAG}: curated notes, ${EXPECTED_DMG}, and ${EXPECTED_CHECKSUM} match"

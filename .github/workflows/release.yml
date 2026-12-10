@@ -27,6 +27,8 @@ jobs:
     needs: [ci]
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
     # publishing a garbage-named release.
@@ -75,6 +77,11 @@ jobs:
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
         run: |
           ./Scripts/release.sh
+
+      - name: Attest DMG build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/DevType-*.dmg
 
       - name: Verify draft and publish release
         env:
