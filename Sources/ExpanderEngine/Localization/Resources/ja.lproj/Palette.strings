@@ -2,6 +2,10 @@
 "fillin.subtitle" = "以下のフィールドに入力して挿入してください。";
 "fillin.insert" = "挿入";
 "fillin.include" = "%@ を含める";
+"fillin.pin" = "パネルをピン留め";
+"fillin.unpin" = "ピン留めを解除";
+"fillin.draft.restored" = "下書きを復元しました";
+"fillin.hint.newline" = "改行";
 "search.placeholder" = "スニペット、AI、コマンドを検索…";
 "search.hint.navigate" = "移動";
 "search.hint.expand" = "実行";

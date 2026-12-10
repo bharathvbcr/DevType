@@ -28,10 +28,11 @@ final class SourceAppDeliveryTests: XCTestCase {
             return axFocus[min(axFocusIndex, axFocus.count - 1)]
         }
 
-        func start(sourcePID: pid_t = 20) {
+        func start(sourcePID: pid_t = 20, allowInitialThirdApp: Bool = false) {
             SourceAppDelivery.perform(
                 sourcePID: sourcePID,
                 ownPID: 10,
+                allowInitialThirdApp: allowInitialThirdApp,
                 environment: .init(
                     frontmostPID: { [weak self] in self?.frontmost },
                     sourceTerminated: { [weak self] in self?.terminated ?? true },
@@ -334,5 +335,35 @@ final class SourceAppDeliveryTests: XCTestCase {
         terminated.drain()
         XCTAssertEqual(terminated.deliveries, 0)
         XCTAssertEqual(terminated.failures, 1)
+    }
+
+    /// Submitting a pinned non-activating fill-in panel directly while another app is frontmost
+    /// must give `sourceApp.activate()` its poll budget instead of aborting on the initial poll.
+    func testAllowInitialThirdAppDeliversAfterPinnedPanelReactivation() {
+        let h = Harness()
+        h.frontmost = 30
+        h.start(allowInitialThirdApp: true)
+
+        XCTAssertEqual(h.activations, 1)
+        XCTAssertEqual(h.failures, 0)
+        XCTAssertEqual(h.deliveries, 0)
+        XCTAssertEqual(h.pending.count, 1)
+
+        // Original target app comes back to the front.
+        h.frontmost = 20
+        h.drain()
+        XCTAssertEqual(h.deliveries, 1)
+        XCTAssertEqual(h.failures, 0)
+    }
+
+    func testAllowInitialThirdAppStillAbortsIfUserSwitchesToFourthApp() {
+        let h = Harness()
+        h.frontmost = 30
+        h.start(allowInitialThirdApp: true)
+
+        h.frontmost = 40
+        h.drain()
+        XCTAssertEqual(h.deliveries, 0)
+        XCTAssertEqual(h.causes, [.replacedByAnotherApp])
     }
 }

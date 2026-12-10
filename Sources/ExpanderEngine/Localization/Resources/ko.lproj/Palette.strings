@@ -2,6 +2,10 @@
 "fillin.subtitle" = "아래 필드를 입력한 후 삽입하세요.";
 "fillin.insert" = "삽입";
 "fillin.include" = "%@ 포함";
+"fillin.pin" = "패널 고정";
+"fillin.unpin" = "패널 고정 해제";
+"fillin.draft.restored" = "임시 저장 내용을 복원했습니다";
+"fillin.hint.newline" = "줄 바꿈";
 "search.placeholder" = "스니펫, AI 도구, 명령 검색…";
 "search.hint.navigate" = "이동";
 "search.hint.expand" = "실행";

@@ -1026,6 +1026,7 @@ final class CapsuleButton: NSButton {
 /// have no horizontal room for a label — the glyph plus a tooltip carries them.
 final class GlassIconButton: NSButton {
     private var hovering = false { didSet { needsDisplay = true } }
+    private var isActive = false { didSet { needsDisplay = true } }
     private var symbolImage: NSImage?
     private let diameter: CGFloat
 
@@ -1068,6 +1069,25 @@ final class GlassIconButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func update(
+        symbol: String,
+        tint: NSColor = DevTypeTheme.textPrimary,
+        active: Bool = false,
+        accessibilityLabel: String? = nil
+    ) {
+        self.isActive = active
+        symbolImage = DevTypeTheme.tintedSymbol(
+            symbol,
+            size: diameter * 0.5,
+            weight: .semibold,
+            color: tint
+        )
+        if let accessibilityLabel {
+            setAccessibilityLabel(accessibilityLabel)
+        }
+        needsDisplay = true
+    }
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: diameter, height: diameter)
     }
@@ -1085,13 +1105,21 @@ final class GlassIconButton: NSButton {
         let radius = rect.height / 2
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
-        // §5.3: contrast overlays rather than white ones, so the frosted fill
-        // survives a light appearance.
-        DevTypeTheme.contrastOverlay(hovering ? 0.11 : 0.065).setFill()
-        path.fill()
-        DevTypeTheme.contrastOverlay(hovering ? 0.28 : 0.20).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        if isActive {
+            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.24 : 0.16).setFill()
+            path.fill()
+            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.65 : 0.45).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else {
+            // §5.3: contrast overlays rather than white ones, so the frosted fill
+            // survives a light appearance.
+            DevTypeTheme.contrastOverlay(hovering ? 0.11 : 0.065).setFill()
+            path.fill()
+            DevTypeTheme.contrastOverlay(hovering ? 0.28 : 0.20).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
 
         if cell?.isHighlighted == true && isEnabled {
             NSColor.black.withAlphaComponent(0.18).setFill()

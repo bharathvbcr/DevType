@@ -2,6 +2,10 @@
 "fillin.subtitle" = "Complete the fields below, then insert.";
 "fillin.insert" = "Insert";
 "fillin.include" = "Include %@";
+"fillin.pin" = "Pin panel";
+"fillin.unpin" = "Unpin panel";
+"fillin.draft.restored" = "Draft restored";
+"fillin.hint.newline" = "New line";
 "search.placeholder" = "Search snippets, AI tools, commands…";
 "search.hint.navigate" = "Navigate";
 "search.hint.expand" = "Run";
