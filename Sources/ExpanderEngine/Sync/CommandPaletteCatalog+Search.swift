@@ -588,7 +588,7 @@ extension CommandPaletteCatalog {
                 preview: loc.s(command.subtitleKey),
                 disabledReason: aiDisabledReason
             )
-        case .textOp, .navigate, .voiceDictation:
+        case .textOp, .navigate, .voiceDictation, .speakSelection, .stopSpeaking:
             return PaletteCommandHit(
                 command: command,
                 score: score,

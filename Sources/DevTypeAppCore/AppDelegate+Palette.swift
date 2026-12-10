@@ -81,6 +81,14 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .speakSelection:
+            runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
+
+        case .stopSpeaking:
+            paletteSpeechGeneration &+= 1
+            SpeechPlaybackController.shared.stop()
+            sourceApp?.activate()
+
         case .navigate(let target):
             switch target {
             case .preferences:
@@ -331,6 +339,71 @@ extension AppDelegate {
     func presentAIPalette() {
         AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
             self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+        }
+    }
+
+    private func runPaletteSpeakSelection(
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
+        paletteSpeechGeneration &+= 1
+        switch selection {
+        case .selection(let resolved):
+            sourceApp?.activate()
+            SpeechPlaybackController.shared.speak(resolved.text)
+
+        case .failure(.noFocusedElement):
+            // InlineSearchPanel.open captured selection without clipboard fallback before
+            // activating DevType. In AX-weak editors, return focus to the source app first,
+            // wait for activation, then retry with the explicit user-action clipboard fallback.
+            guard let sourceApp else {
+                presentPaletteSelectionFailure(.noFocusedElement, sourceApp: nil)
+                return
+            }
+            sourceApp.activate()
+            retryPaletteSpeakSelectionAfterFocus(sourceApp: sourceApp)
+
+        case .failure(let failure):
+            presentPaletteSelectionFailure(failure, sourceApp: sourceApp)
+        }
+    }
+
+    private func retryPaletteSpeakSelectionAfterFocus(
+        sourceApp: NSRunningApplication,
+        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
+    ) {
+        let generation = paletteSpeechGeneration
+        switch SelectionReader.sourceFocusRetryDecision(
+            sourcePID: sourceApp.processIdentifier,
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            sourceTerminated: sourceApp.isTerminated,
+            remainingPolls: remainingPolls
+        ) {
+        case .wait(let nextRemainingPolls):
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + SelectionReader.sourceFocusPollInterval
+            ) { [weak self] in
+                guard let self, self.paletteSpeechGeneration == generation else { return }
+                self.retryPaletteSpeakSelectionAfterFocus(
+                    sourceApp: sourceApp,
+                    remainingPolls: nextRemainingPolls
+                )
+            }
+
+        case .read:
+            SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+                guard let self, self.paletteSpeechGeneration == generation else { return }
+                switch outcome {
+                case .selection(let resolved):
+                    sourceApp.activate()
+                    SpeechPlaybackController.shared.speak(resolved.text)
+                case .failure(let failure):
+                    self.presentPaletteSelectionFailure(failure, sourceApp: sourceApp)
+                }
+            }
+
+        case .fail:
+            presentPaletteSelectionFailure(.noFocusedElement, sourceApp: sourceApp)
         }
     }
 }

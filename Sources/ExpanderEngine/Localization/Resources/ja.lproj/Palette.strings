@@ -189,6 +189,10 @@
 "shortcut.needsModifier" = "キーに ⌘、⌥、⌃、⇧ のいずれかを加えてください。";
 "palette.voice.dictation" = "スマート音声入力";
 "palette.voice.dictation.detail" = "音声を録音し、整えられたテキストを挿入します";
+"palette.speech.speak" = "選択テキストを読み上げ";
+"palette.speech.speak.detail" = "選択したテキストを音声で読み上げます";
+"palette.speech.stop" = "読み上げを停止";
+"palette.speech.stop.detail" = "音声の読み上げを停止します";
 "palette.nav.voice" = "音声入力設定";
 "palette.nav.voice.detail" = "音声モデル、トーン、カスタム辞書を管理";
 

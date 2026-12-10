@@ -39,6 +39,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastLoggedDisplayStatus: EngineDisplayStatus?
     /// The palette AI action whose focus wait / selection read may still act. Main-thread only.
     var paletteAIGeneration: UInt64 = 0
+    /// The palette speech action whose focus wait / selection read may still act. Main-thread only.
+    var paletteSpeechGeneration: UInt64 = 0
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).

@@ -137,6 +137,9 @@
 "editor.macro.keyEnter" = "キー: Return";
 "editor.macro.keyTab" = "キー: Tab";
 "editor.image.attach" = "画像…";
+"editor.listen" = "再生";
+"editor.listen.stop" = "停止";
+"editor.listen.help" = "スニペットの置換テキストを音声で読み上げます";
 "editor.image.remove" = "削除";
 "editor.image.attached" = "画像が添付されました — 画像として貼り付けます";
 "editor.image.removeConfirm.title" = "この画像の添付を削除しますか？";

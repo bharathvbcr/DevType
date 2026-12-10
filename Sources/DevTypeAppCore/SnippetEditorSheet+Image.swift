@@ -60,6 +60,9 @@ extension SnippetEditorController {
 
     func updateImageUI() {
         let has = hasImage
+        if has {
+            SpeechPlaybackController.shared.stop()
+        }
         editorContainer?.isHidden = has
         macroButton?.isHidden = has
         imagePreviewBar?.isHidden = !has

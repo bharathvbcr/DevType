@@ -87,6 +87,7 @@ enum SnippetEditorSheet {
             onDismiss: {
                 // §2: a macro palette left open would outlive its host sheet.
                 MacroPalettePanel.dismiss()
+                SpeechPlaybackController.shared.stop()
                 if let host = hostWindow, panel.isSheet {
                     host.endSheet(panel)
                 }
@@ -162,6 +163,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var macroButton: NSButton!
     /// The attach-image button, disabled while Secret is on: a snippet cannot be both.
     weak var imageButton: NSButton?
+    /// Auditions the replacement body aloud via `SpeechPlaybackController`.
+    weak var listenButton: ComposerPillButton?
+    private var speechListenerToken: UUID?
     var imagePreviewBar: NSView!
     let imagePreviewView = NSImageView()
     let imageNameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.textSecondary)
@@ -256,6 +260,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     required init?(coder: NSCoder) { nil }
 
     deinit {
+        if let speechListenerToken {
+            SpeechPlaybackController.shared.removeStateListener(speechListenerToken)
+        }
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
@@ -731,6 +738,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        speechListenerToken = SpeechPlaybackController.shared.addStateListener { [weak self] _ in
+            self?.updateListenButtonUI()
+        }
+        updateListenButtonUI()
         triggerDidChange()
     }
 
@@ -796,6 +807,26 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             let target = self.existing == nil ? self.titleField : self.triggerField
             self.view.window?.makeFirstResponder(target)
         }
+    }
+
+    @objc func toggleListen(_ sender: Any?) {
+        if SpeechPlaybackController.shared.isSpeaking {
+            SpeechPlaybackController.shared.stop()
+        } else {
+            _ = SpeechPlaybackController.shared.speak(replacementView.string)
+        }
+        updateListenButtonUI()
+    }
+
+    func updateListenButtonUI() {
+        guard let listenButton else { return }
+        let speaking = SpeechPlaybackController.shared.isSpeaking
+        let hasBody = !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        listenButton.update(
+            title: loc.s(speaking ? "editor.listen.stop" : "editor.listen"),
+            symbol: speaking ? "stop.fill" : "speaker.wave.2.fill"
+        )
+        listenButton.isEnabled = !hasImage && (speaking || hasBody)
     }
 
     @objc private func cancelTapped() {

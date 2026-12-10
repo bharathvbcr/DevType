@@ -191,6 +191,10 @@
 "shortcut.needsModifier" = "Add ⌘, ⌥, ⌃, or ⇧ to the key.";
 "palette.voice.dictation" = "Smart Dictation";
 "palette.voice.dictation.detail" = "Record speech and inject polished text";
+"palette.speech.speak" = "Speak Selection";
+"palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.stop" = "Stop Speaking";
+"palette.speech.stop.detail" = "Stop reading text aloud";
 "palette.nav.voice" = "Voice & Dictation Settings";
 "palette.nav.voice.detail" = "Manage speech models, tone, and dictionary";
 

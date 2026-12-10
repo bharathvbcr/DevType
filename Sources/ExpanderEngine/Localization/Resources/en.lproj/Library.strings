@@ -138,6 +138,9 @@
 "editor.macro.keyEnter" = "Key: Return";
 "editor.macro.keyTab" = "Key: Tab";
 "editor.image.attach" = "Image…";
+"editor.listen" = "Listen";
+"editor.listen.stop" = "Stop";
+"editor.listen.help" = "Read the snippet replacement text aloud";
 "editor.image.remove" = "Remove";
 "editor.image.attached" = "Image attached — expands as a pasted image";
 "editor.image.removeConfirm.title" = "Remove this image attachment?";

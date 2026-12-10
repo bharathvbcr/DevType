@@ -65,6 +65,10 @@ public enum PaletteCommandAction: Equatable, Sendable {
     case undoAI
     /// Trigger Smart Dictation recording.
     case voiceDictation
+    /// Speak the current selection aloud using text-to-speech.
+    case speakSelection
+    /// Stop active text-to-speech playback.
+    case stopSpeaking
 }
 
 /// One built-in command/tool row (not a user snippet).
@@ -264,6 +268,24 @@ public enum CommandPaletteCatalog {
                 action: .voiceDictation
             ),
             PaletteCommand(
+                id: "speech.speak",
+                section: .commands,
+                trigger: "speak",
+                titleKey: "palette.speech.speak",
+                subtitleKey: "palette.speech.speak.detail",
+                aliases: ["speak", "speak selection", "read aloud", "read selection", "tts", "text to speech", "listen", "say"],
+                action: .speakSelection
+            ),
+            PaletteCommand(
+                id: "speech.stop",
+                section: .commands,
+                trigger: "stopspeak",
+                titleKey: "palette.speech.stop",
+                subtitleKey: "palette.speech.stop.detail",
+                aliases: ["stop speaking", "stop speech", "stop reading", "stop tts", "mute speech", "quiet", "silence"],
+                action: .stopSpeaking
+            ),
+            PaletteCommand(
                 id: "nav.voice",
                 section: .commands,
                 trigger: "voiceprefs",
@@ -362,7 +384,7 @@ public enum CommandPaletteCatalog {
         "ai.proofread", "ai.rewrite", "ai.condense", "ai.mergerewrite",
         "ai.formal", "ai.friendly", "ai.expand", "ai.bulletize", "ai.paraphrase",
         "ai.translate", "ai.totelugu", "ai.tohindi",
-        "tool.upper", "tool.lower", "tool.count"
+        "tool.upper", "tool.lower", "tool.count", "speech.speak"
     ]
 
     /// Empty-palette suggestions when nothing is selected. Inserting a date or the clipboard
@@ -410,7 +432,7 @@ public enum CommandPaletteCatalog {
         switch command.action {
         case .ai, .aiCustom:
             return aiEnabled ? 25 : 0
-        case .textOp, .count:
+        case .textOp, .count, .speakSelection:
             return 15
         case .navigate:
             // A selection is live and perishable: navigating away abandons it.

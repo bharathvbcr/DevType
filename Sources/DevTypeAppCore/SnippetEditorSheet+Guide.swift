@@ -62,6 +62,7 @@ extension SnippetEditorController {
     }
 
     func refreshPreview() {
+        updateListenButtonUI()
         if hasImage {
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath

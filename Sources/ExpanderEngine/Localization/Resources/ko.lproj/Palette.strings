@@ -189,6 +189,10 @@
 "shortcut.needsModifier" = "키에 ⌘, ⌥, ⌃ 또는 ⇧를 추가하세요.";
 "palette.voice.dictation" = "스마트 받아쓰기";
 "palette.voice.dictation.detail" = "음성을 녹음하여 다듬어진 텍스트로 삽입합니다";
+"palette.speech.speak" = "선택 항목 읽기";
+"palette.speech.speak.detail" = "선택한 텍스트를 음성으로 읽습니다";
+"palette.speech.stop" = "읽기 중지";
+"palette.speech.stop.detail" = "텍스트 음성 재생을 중지합니다";
 "palette.nav.voice" = "음성 및 받아쓰기 설정";
 "palette.nav.voice.detail" = "음성 모델, 어조, 사용자 사전 관리";
 

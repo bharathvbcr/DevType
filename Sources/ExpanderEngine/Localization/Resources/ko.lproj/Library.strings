@@ -137,6 +137,9 @@
 "editor.macro.keyEnter" = "키: Return";
 "editor.macro.keyTab" = "키: Tab";
 "editor.image.attach" = "이미지…";
+"editor.listen" = "듣기";
+"editor.listen.stop" = "중지";
+"editor.listen.help" = "스니펫 치환 텍스트를 음성으로 미리 듣습니다";
 "editor.image.remove" = "제거";
 "editor.image.attached" = "이미지 첨부됨 — 이미지로 붙여넣기 됩니다";
 "editor.image.removeConfirm.title" = "이 이미지 첨부 파일을 제거할까요?";
