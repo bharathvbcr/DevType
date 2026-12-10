@@ -19,6 +19,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 - **macOS 14.0 (Sonoma)** or later (macOS 26+ required for on-device Apple Foundation Models support).
 - **Full Xcode** with a Swift 5.9+ toolchain; use an SDK containing Foundation Models for the macOS 26 AI paths. The test wrapper selects full Xcode when available.
 - Standard macOS developer utilities: `plutil`, `codesign`, `security`.
+- **Optional — `devcouncil`**: Local specification validator for `specs/`. When `devcouncil` is on `PATH`, `./Scripts/ci-local.sh` (step 0b, `Scripts/verify-specs.sh`) runs `devcouncil spec validate --all --strict` automatically. When absent, step 0b prints a `SKIPPED:` notice and continues unless `DEVTYPE_REQUIRE_DEVCOUNCIL=1` is set (for strict maintainer/release checks).
 
 ### 1. Clone the Repository
 

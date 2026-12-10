@@ -12,6 +12,7 @@ This guide covers everything you need to know to build, test, debug, package, an
 - **Full Xcode**, with its developer directory selected. The package declares Swift tools 5.9; use an SDK containing Foundation Models to compile the macOS 26 AI paths. Command Line Tools alone are not the supported test setup.
 - **Swift 5.9+** toolchain.
 - Standard developer tools (`codesign`, `plutil`, `security`, `hdiutil`).
+- **Optional — `devcouncil`**: Local specification validator for `specs/`. Step 0b (`Scripts/verify-specs.sh`) auto-detects `devcouncil` on `PATH`, prints a `SKIPPED:` notice when absent, and fails loudly when `DEVTYPE_REQUIRE_DEVCOUNCIL=1` is set.
 
 ---
 
@@ -53,7 +54,8 @@ flowchart TD
 | **Build Application** | `./Scripts/build_app.sh [release\|debug]` | Thin wrapper delegating to `package-app.sh`. |
 | **Install Application** | `./Scripts/install-app.sh [release\|debug]` | Packages if needed, validates and recoverably swaps the canonical copy into `/Applications` (falls back to `~/Applications`), then quarantines stale build artifacts and a same-bundle copy at the other canonical path. |
 | **Installer Regression** | `./Scripts/test-install-app.sh` | Hermetically exercises staged-bundle validation, rollback, quarantine uniqueness, and canonical-path cleanup entirely under a temporary directory. |
-| **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: script syntax lint, plist lint, publication/installer fixtures, unit tests, debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
+| **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: stale module-cache purge, optional DevCouncil spec gate (`Scripts/verify-specs.sh`; auto-runs when `devcouncil` is on `PATH`, skips with a `SKIPPED:` notice otherwise, or enforces with `DEVTYPE_REQUIRE_DEVCOUNCIL=1`), script syntax lint, plist lint, publication/installer fixtures, unit tests, optional release benchmark gate (`DEVTYPE_BENCH=1`), debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
+| **Verify Specifications** | `./Scripts/verify-specs.sh` | Runs `devcouncil spec validate --all --strict` when `devcouncil` is on `PATH`. Prints a `SKIPPED:` notice when absent unless `DEVTYPE_REQUIRE_DEVCOUNCIL=1` is set, in which case it exits non-zero. |
 | **Release fixtures** | `./Scripts/ci-release-fixtures.sh` | Signing, installer, DMG/asset/preflight/version, trust-boundary and publication tests. Shared by local CI, GitHub hygiene, and the Release job. |
 | **Reset Permissions** | `./Scripts/reset-tcc.sh` | Resets the macOS TCC database for `com.devtype.app` to test fresh onboarding flows. |
 | **Release & Notarize** | `./Scripts/release.sh` | Build → Developer ID sign → notarize → staple → DMG. Takes no positional arguments; see configuration below. |
@@ -71,7 +73,7 @@ flowchart TD
 | **Safari Live Harness** | `./Scripts/safari-harness.sh --dry-run \| --live \| --add-snippet` | Drives the **installed** `/Applications/DevType.app` in a real Safari with real HID key events against `Tests/Fixtures/SafariHarness/safari-harness.html`, then writes a pass/fail table, field values and DevType log lines to `tmp/`. You launch it; it types for a few minutes. See [Safari live harness](#safari-live-harness). |
 | **Snippet command** | `./Scripts/devtype [--release] …` | Runs the `devtype-cli` product against the snippet library. Build with `swift build --product devtype-cli`. Not part of `DevType.app`. See [Command line](#command-line). |
 
-The resolver and verification scripts have dedicated self-tests (`test-signing-identity.sh`, `test-release-dmg-select.sh`, `test-release-signing-preflight.sh`, `test-release-preflight.sh`, `test-release-asset-list.sh`, `test-release-guard.sh`, `test-release-version.sh`, `test-export-lcov.sh`, `test-ci-cache-isolation.sh`, `test-purge-stale-module-cache.sh`, `test-verify-packaged-bundle.sh`) that run inside local CI with stubbed environments.
+The resolver and verification scripts have dedicated self-tests (`test-signing-identity.sh`, `test-release-dmg-select.sh`, `test-release-signing-preflight.sh`, `test-release-preflight.sh`, `test-release-asset-list.sh`, `test-release-guard.sh`, `test-release-version.sh`, `test-export-lcov.sh`, `test-ci-cache-isolation.sh`, `test-purge-stale-module-cache.sh`, `test-verify-packaged-bundle.sh`, `test-release-capabilities.sh`, `test-verify-specs.sh`) that run inside local CI with stubbed environments.
 
 ### Safari live harness
 
