@@ -64,6 +64,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// second one against the same notification.
     var onboardingCloseObserver: NSObjectProtocol?
     let hotkeyManager = HotkeyManager()
+    let voiceHotkeyMonitor = VoiceHotkeyMonitor()
     let loc = LocalizationManager.shared
     /// §5.2: token for the `accessibilityDisplayOptionsDidChange` observer.
     private var accessibilityObserver: NSObjectProtocol?
@@ -153,6 +154,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            self?.syncVoiceHotkeyMonitor()
             self?.updateDynamicMenuItems()
         }
 
@@ -227,6 +229,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         PasteboardBroker.shared.restorePendingClipboardForTermination()
         SnippetStore.shared.flushUsageStats()
         EventTapEngine.shared.shutdownTapThread()
+        voiceHotkeyMonitor.shutdown()
         if let accessibilityObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
         }

@@ -1,5 +1,44 @@
 import Foundation
 
+/// How the user triggers voice dictation: a single modifier key monitored via AppKit
+/// or a traditional Carbon chord backed by `HotkeyPreferences.voiceShortcut`.
+public enum VoiceTriggerPreset: String, CaseIterable, Codable, Sendable {
+    case fn
+    case rightOption
+    case leftOption
+    case rightCommand
+    case customChord
+
+    /// Whether this preset uses a single modifier key monitored via AppKit `.flagsChanged`
+    /// rather than a Carbon chord registered through `HotkeyManager`.
+    public var isSingleModifierPreset: Bool {
+        self != .customChord
+    }
+
+    public var localizationKey: String {
+        switch self {
+        case .fn: return "prefs.voice.hotkey.preset.fn"
+        case .rightOption: return "prefs.voice.hotkey.preset.rightOption"
+        case .leftOption: return "prefs.voice.hotkey.preset.leftOption"
+        case .rightCommand: return "prefs.voice.hotkey.preset.rightCommand"
+        case .customChord: return "prefs.voice.hotkey.preset.customChord"
+        }
+    }
+}
+
+/// Whether the voice trigger operates as press-and-hold or press-to-toggle.
+public enum VoiceActivationMode: String, CaseIterable, Codable, Sendable {
+    case hold
+    case toggle
+
+    public var localizationKey: String {
+        switch self {
+        case .hold: return "prefs.voice.hotkey.activation.hold"
+        case .toggle: return "prefs.voice.hotkey.activation.toggle"
+        }
+    }
+}
+
 /// Persistence for Voice Dictation preferences (`devtype.voice.*`).
 public enum VoicePreferences {
     public static let toneKey = "devtype.voice.tone"
@@ -10,6 +49,8 @@ public enum VoicePreferences {
     public static let liveDeliveryModeKey = "devtype.voice.liveDeliveryMode"
     public static let customDictionaryKey = "devtype.voice.customDictionary"
     public static let pushToTalkShortcutKey = "devtype.voice.hotkey"
+    public static let triggerPresetKey = "devtype.voice.triggerPreset"
+    public static let activationModeKey = "devtype.voice.activationMode"
     public static let transcriptionEngineKey = "devtype.voice.transcriptionEngine"
     public static let verbatimModeKey = "devtype.voice.verbatimMode"
     public static let perAppToneOverridesKey = "devtype.voice.perAppToneOverrides"
@@ -19,6 +60,46 @@ public enum VoicePreferences {
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
+
+    // MARK: - Trigger Preset & Activation Mode
+
+    /// Selected voice dictation trigger. Defaults to `.rightOption` on fresh installs, or
+    /// preserves `.customChord` when a legacy custom Carbon shortcut was already saved.
+    public static var triggerPreset: VoiceTriggerPreset {
+        get {
+            if let raw = UserDefaults.standard.string(forKey: triggerPresetKey),
+               let preset = VoiceTriggerPreset(rawValue: raw) {
+                return preset
+            }
+            if UserDefaults.standard.object(forKey: pushToTalkShortcutKey) != nil {
+                return .customChord
+            }
+            return .rightOption
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: triggerPresetKey)
+        }
+    }
+
+    /// Whether single-modifier triggers use press-and-hold or toggle activation.
+    public static var activationMode: VoiceActivationMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: activationModeKey),
+                  let mode = VoiceActivationMode(rawValue: raw) else {
+                return .hold
+            }
+            return mode
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: activationModeKey)
+        }
+    }
+
+    /// Resets voice trigger preset and activation mode back to their defaults.
+    public static func resetTriggerPreferences() {
+        UserDefaults.standard.removeObject(forKey: triggerPresetKey)
+        UserDefaults.standard.removeObject(forKey: activationModeKey)
+    }
 
     // MARK: - Tone
 
@@ -464,5 +545,8 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
+        UserDefaults.standard.removeObject(forKey: triggerPresetKey)
+        UserDefaults.standard.removeObject(forKey: activationModeKey)
+        UserDefaults.standard.removeObject(forKey: pushToTalkShortcutKey)
     }
 }

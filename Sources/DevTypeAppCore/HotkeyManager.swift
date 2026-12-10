@@ -57,6 +57,11 @@ final class HotkeyManager {
             return
         }
         for kind in BuiltInHotkey.allCases {
+            // Single-modifier voice triggers are handled by `VoiceHotkeyMonitor` via AppKit
+            // monitors; only register the Carbon chord when Custom Chord is selected.
+            if kind == .voiceDictation && VoicePreferences.triggerPreset != .customChord {
+                continue
+            }
             register(kind)
         }
         for macro in macros where macro.keyCode != 0 {

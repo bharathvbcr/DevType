@@ -288,6 +288,17 @@
 "prefs.voice.hotkey.card" = "Dictation Shortcut";
 "prefs.voice.hotkey.hint" = "Global push-to-talk hotkey. Hold or toggle to dictate text directly into any focused app.";
 "prefs.voice.hotkey.reset" = "Reset to Default";
+"prefs.voice.hotkey.triggerKey" = "Trigger Key";
+"prefs.voice.hotkey.activation" = "Activation";
+"prefs.voice.hotkey.activation.hold" = "Hold to Talk";
+"prefs.voice.hotkey.activation.toggle" = "Toggle";
+"prefs.voice.hotkey.customShortcut" = "Custom Shortcut";
+"prefs.voice.hotkey.escapeNote" = "Press Esc while recording to cancel. Escape also reaches the frontmost app.";
+"prefs.voice.hotkey.preset.fn" = "Fn (🌐)";
+"prefs.voice.hotkey.preset.rightOption" = "Right Option (⌥)";
+"prefs.voice.hotkey.preset.leftOption" = "Left Option (⌥)";
+"prefs.voice.hotkey.preset.rightCommand" = "Right Command (⌘)";
+"prefs.voice.hotkey.preset.customChord" = "Custom Chord…";
 "prefs.voice.dict.card" = "Custom Vocabulary & Jargon";
 "prefs.voice.dict.hint" = "Map spoken phrases to exact custom spelling, brand names, or code symbols.";
 "prefs.voice.dict.spokenPlaceholder" = "Spoken phrase (e.g. dev type)";

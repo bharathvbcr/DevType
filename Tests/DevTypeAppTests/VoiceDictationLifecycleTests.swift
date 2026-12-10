@@ -71,4 +71,34 @@ final class VoiceDictationLifecycleTests: XCTestCase {
             "A provider completion must be single-consumption even if it fires twice."
         )
     }
+
+    func testHoldLifecycleBeginsFromIdleAndStopsOnRelease() {
+        var lifecycle = VoiceDictationLifecycle()
+        XCTAssertFalse(lifecycle.isSessionActive)
+
+        XCTAssertEqual(lifecycle.beginHold(), .begin(attempt: 1))
+        XCTAssertTrue(lifecycle.isSessionActive)
+        XCTAssertEqual(lifecycle.beginHold(), .ignore)
+
+        XCTAssertEqual(lifecycle.beginCoordinatorStart(attempt: 1)?.rawValue, 1)
+        XCTAssertTrue(lifecycle.coordinatorDidStart(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .active(attempt: 1))
+
+        XCTAssertEqual(lifecycle.endHold(), .stop(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .finishing(attempt: 1))
+        XCTAssertEqual(lifecycle.endHold(), .alreadyFinishing(attempt: 1))
+
+        XCTAssertNotNil(lifecycle.finish(attempt: 1))
+        XCTAssertFalse(lifecycle.isSessionActive)
+        XCTAssertEqual(lifecycle.endHold(), .none)
+    }
+
+    func testHoldReleaseDuringPreparationCancelsPreparation() {
+        var lifecycle = VoiceDictationLifecycle()
+
+        XCTAssertEqual(lifecycle.beginHold(), .begin(attempt: 1))
+        XCTAssertEqual(lifecycle.endHold(), .cancelPreparation(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .idle)
+        XCTAssertFalse(lifecycle.isSessionActive)
+    }
 }

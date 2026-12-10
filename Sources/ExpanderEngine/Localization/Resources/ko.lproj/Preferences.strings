@@ -284,6 +284,17 @@
 "prefs.voice.hotkey.card" = "받아쓰기 단축키";
 "prefs.voice.hotkey.hint" = "어느 앱에서나 텍스트를 바로 입력할 수 있는 글로벌 단축키입니다.";
 "prefs.voice.hotkey.reset" = "기본값으로 재설정";
+"prefs.voice.hotkey.triggerKey" = "트리거 키";
+"prefs.voice.hotkey.activation" = "활성화 방식";
+"prefs.voice.hotkey.activation.hold" = "길게 눌러 말하기";
+"prefs.voice.hotkey.activation.toggle" = "토글";
+"prefs.voice.hotkey.customShortcut" = "사용자 지정 단축키";
+"prefs.voice.hotkey.escapeNote" = "녹음 중 Esc 키를 누르면 취소됩니다. Esc 키는 최전면 앱에도 함께 전달됩니다.";
+"prefs.voice.hotkey.preset.fn" = "Fn (🌐)";
+"prefs.voice.hotkey.preset.rightOption" = "오른쪽 Option (⌥)";
+"prefs.voice.hotkey.preset.leftOption" = "왼쪽 Option (⌥)";
+"prefs.voice.hotkey.preset.rightCommand" = "오른쪽 Command (⌘)";
+"prefs.voice.hotkey.preset.customChord" = "사용자 지정 조합…";
 "prefs.voice.dict.card" = "사용자 맞춤 단어 사전";
 "prefs.voice.dict.hint" = "음성 발음을 특정 단어, 브랜드명 또는 기호로 자동 변환합니다.";
 "prefs.voice.dict.spokenPlaceholder" = "발음할 문구 (예: 데브타입)";

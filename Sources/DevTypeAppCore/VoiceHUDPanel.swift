@@ -26,6 +26,7 @@ public final class VoiceHUDPanel: NSPanel {
     private let micImageView: NSImageView
     private let stateLabel: NSTextField
     private let timerLabel: NSTextField
+    private let escHintLabel: NSTextField
     private let transcriptLabel: NSTextField
     private let clipboardWriter: (String) -> Bool
     /// Full user-authored/result text. The label is only a bounded visual preview and may
@@ -82,6 +83,16 @@ public final class VoiceHUDPanel: NSPanel {
             color: DevTypeTheme.textTertiary
         )
         self.timerLabel.isHidden = true
+
+        self.escHintLabel = DevTypeTheme.makeLabel(
+            "Esc",
+            font: DevTypeTheme.font(9.5, .medium),
+            color: DevTypeTheme.textTertiary
+        )
+        self.escHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        self.escHintLabel.setContentHuggingPriority(.required, for: .horizontal)
+        self.escHintLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        self.escHintLabel.setAccessibilityElement(false)
 
         self.transcriptLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.placeholder"),
@@ -162,9 +173,21 @@ public final class VoiceHUDPanel: NSPanel {
         copyBtn.setAccessibilityLabel(loc.s("voice.hud.copy"))
         copyBtn.isEnabled = false
 
-        cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording))
+        cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording), size: 22)
         cancelBtn.toolTip = loc.s("voice.hud.cancel")
         cancelBtn.setAccessibilityLabel(loc.s("voice.hud.cancel"))
+
+        let cancelChip = NSStackView(views: [escHintLabel, cancelBtn])
+        cancelChip.orientation = .horizontal
+        cancelChip.alignment = .centerY
+        cancelChip.spacing = 2
+        cancelChip.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 2)
+        cancelChip.translatesAutoresizingMaskIntoConstraints = false
+        cancelChip.wantsLayer = true
+        cancelChip.layer?.cornerRadius = 6
+        cancelChip.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.08).cgColor
+        cancelChip.layer?.borderWidth = 0.75
+        cancelChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         headerStack.addArrangedSubview(micImageView)
         headerStack.addArrangedSubview(stateLabel)
@@ -174,7 +197,7 @@ public final class VoiceHUDPanel: NSPanel {
         headerStack.addArrangedSubview(copyBtn)
         headerStack.addArrangedSubview(compactBtn)
         headerStack.addArrangedSubview(pinBtn)
-        headerStack.addArrangedSubview(cancelBtn)
+        headerStack.addArrangedSubview(cancelChip)
 
         transcriptLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         transcriptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -196,14 +219,14 @@ public final class VoiceHUDPanel: NSPanel {
         ])
     }
 
-    private func makeHeaderButton(symbol: String, action: Selector) -> NSButton {
+    private func makeHeaderButton(symbol: String, action: Selector, size: CGFloat = 16) -> NSButton {
         let btn = NSButton(image: DevTypeTheme.tintedSymbol(symbol, size: 10.5, weight: .medium, color: DevTypeTheme.textSecondary) ?? NSImage(), target: self, action: action)
         btn.isBordered = false
         btn.bezelStyle = .regularSquare
         btn.setAccessibilityRole(.button)
         btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        btn.widthAnchor.constraint(equalToConstant: size).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: size).isActive = true
         return btn
     }
 
@@ -293,6 +316,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .listening(let modelName):
             canonicalTranscript = ""
             currentModelName = modelName
+            escHintLabel.isHidden = false
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
@@ -306,6 +330,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .streaming(let transcript, let modelName):
             canonicalTranscript = transcript
             currentModelName = modelName
+            escHintLabel.isHidden = false
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
@@ -318,6 +343,7 @@ public final class VoiceHUDPanel: NSPanel {
 
         case .transcribing(let modelName):
             currentModelName = modelName
+            escHintLabel.isHidden = false
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
             fluidWaveView.isTranscribing = true
             stopTimer()
@@ -329,6 +355,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .success(let text, let diffSegments):
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
+            escHintLabel.isHidden = true
             stopTimer()
             updateStatus(loc.s("voice.hud.status.inserted"), color: DevTypeTheme.statusGreen)
             if let diffSegments, diffSegments.contains(where: { $0.isCut }) {
@@ -365,6 +392,7 @@ public final class VoiceHUDPanel: NSPanel {
 
         case .error(let message):
             terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration
+            escHintLabel.isHidden = true
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
             transcriptLabel.stringValue = message

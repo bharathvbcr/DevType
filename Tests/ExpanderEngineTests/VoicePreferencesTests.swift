@@ -59,4 +59,30 @@ final class VoicePreferencesTests: XCTestCase {
         VoicePreferences.removeVoiceTrigger(phrase: "refactor")
         XCTAssertNil(VoicePreferences.customVoiceTriggers["refactor"])
     }
+
+    func testTriggerPresetAndActivationModeDefaultsAndPersistence() {
+        XCTAssertEqual(VoicePreferences.triggerPreset, .rightOption)
+        XCTAssertEqual(VoicePreferences.activationMode, .hold)
+        XCTAssertTrue(VoicePreferences.triggerPreset.isSingleModifierPreset)
+
+        VoicePreferences.triggerPreset = .fn
+        VoicePreferences.activationMode = .toggle
+        XCTAssertEqual(VoicePreferences.triggerPreset, .fn)
+        XCTAssertEqual(VoicePreferences.activationMode, .toggle)
+
+        VoicePreferences.triggerPreset = .customChord
+        XCTAssertFalse(VoicePreferences.triggerPreset.isSingleModifierPreset)
+
+        VoicePreferences.resetTriggerPreferences()
+        XCTAssertEqual(VoicePreferences.triggerPreset, .rightOption)
+        XCTAssertEqual(VoicePreferences.activationMode, .hold)
+    }
+
+    func testLegacyStoredCustomChordDefaultsPresetToCustomChord() {
+        UserDefaults.standard.set(Data([0x01]), forKey: VoicePreferences.pushToTalkShortcutKey)
+        XCTAssertEqual(VoicePreferences.triggerPreset, .customChord)
+
+        VoicePreferences.triggerPreset = .leftOption
+        XCTAssertEqual(VoicePreferences.triggerPreset, .leftOption)
+    }
 }

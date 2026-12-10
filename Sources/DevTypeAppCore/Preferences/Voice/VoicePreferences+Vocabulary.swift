@@ -16,11 +16,15 @@ extension VoicePreferencesViewController {
         )
         hotkeyHint.translatesAutoresizingMaskIntoConstraints = false
 
-        let recorder = ShortcutRecorderView(shortcut: HotkeyPreferences.voiceShortcut)
-        recorder.onChange = { [weak self] shortcut in
-            self?.applyVoiceShortcut(shortcut)
+        voiceTriggerPresetPopup.translatesAutoresizingMaskIntoConstraints = false
+        voiceTriggerPresetPopup.removeAllItems()
+        for preset in VoiceTriggerPreset.allCases {
+            voiceTriggerPresetPopup.addItem(withTitle: loc.s(preset.localizationKey))
+            voiceTriggerPresetPopup.lastItem?.representedObject = preset.rawValue
         }
-        voiceShortcutRecorder = recorder
+        voiceTriggerPresetPopup.target = self
+        voiceTriggerPresetPopup.action = #selector(voiceTriggerPresetChanged(_:))
+        voiceTriggerPresetPopup.setAccessibilityLabel(loc.s("prefs.voice.hotkey.triggerKey"))
 
         let resetButton = CapsuleButton(
             title: loc.s("prefs.voice.hotkey.reset"),
@@ -29,12 +33,64 @@ extension VoicePreferencesViewController {
             target: self,
             action: #selector(resetVoiceShortcut)
         )
-        let recorderRow = NSStackView(views: [recorder, resetButton])
-        recorderRow.orientation = .horizontal
-        recorderRow.spacing = 10
-        recorderRow.translatesAutoresizingMaskIntoConstraints = false
+        let triggerControls = NSStackView(views: [voiceTriggerPresetPopup, resetButton])
+        triggerControls.orientation = .horizontal
+        triggerControls.alignment = .centerY
+        triggerControls.spacing = 8
+        triggerControls.translatesAutoresizingMaskIntoConstraints = false
 
-        stackInCard(hotkeyCard, views: [hotkeyHint, recorderRow])
+        let triggerRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.hotkey.triggerKey"),
+            control: triggerControls,
+            font: DevTypeTheme.font(12, .semibold)
+        )
+
+        voiceActivationSegmentedControl.translatesAutoresizingMaskIntoConstraints = false
+        voiceActivationSegmentedControl.segmentCount = VoiceActivationMode.allCases.count
+        voiceActivationSegmentedControl.trackingMode = .selectOne
+        voiceActivationSegmentedControl.segmentStyle = .rounded
+        for (index, mode) in VoiceActivationMode.allCases.enumerated() {
+            voiceActivationSegmentedControl.setLabel(loc.s(mode.localizationKey), forSegment: index)
+        }
+        voiceActivationSegmentedControl.target = self
+        voiceActivationSegmentedControl.action = #selector(voiceActivationModeChanged(_:))
+        voiceActivationSegmentedControl.setAccessibilityLabel(loc.s("prefs.voice.hotkey.activation"))
+
+        let activationRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.hotkey.activation"),
+            control: voiceActivationSegmentedControl,
+            font: DevTypeTheme.font(12, .semibold)
+        )
+
+        let recorder = ShortcutRecorderView(shortcut: HotkeyPreferences.voiceShortcut)
+        recorder.onChange = { [weak self] shortcut in
+            self?.applyVoiceShortcut(shortcut)
+        }
+        voiceShortcutRecorder = recorder
+
+        let customShortcutRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.hotkey.customShortcut"),
+            control: recorder,
+            font: DevTypeTheme.font(12, .semibold)
+        )
+        customShortcutRow.isHidden = VoicePreferences.triggerPreset != .customChord
+        voiceCustomShortcutRow = customShortcutRow
+
+        let escapeNote = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.hotkey.escapeNote"),
+            font: DevTypeTheme.font(10.5),
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        escapeNote.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(hotkeyCard, views: [
+            hotkeyHint,
+            triggerRow,
+            activationRow,
+            customShortcutRow,
+            escapeNote
+        ])
         return hotkeyCard
     }
 
@@ -230,6 +286,23 @@ extension VoicePreferencesViewController {
         column.resizingMask = [.autoresizingMask, .userResizingMask]
     }
 
+    @objc private func voiceTriggerPresetChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let preset = VoiceTriggerPreset(rawValue: raw) else { return }
+        VoicePreferences.triggerPreset = preset
+        hotkeyManager?.registerAll()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        reload()
+    }
+
+    @objc private func voiceActivationModeChanged(_ sender: NSSegmentedControl) {
+        let index = sender.selectedSegment
+        guard VoiceActivationMode.allCases.indices.contains(index) else { return }
+        VoicePreferences.activationMode = VoiceActivationMode.allCases[index]
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        reload()
+    }
+
     private func applyVoiceShortcut(_ shortcut: DevTypeShortcut?) {
         HotkeyBindingApply.commit(
             shortcut, kind: .voiceDictation, manager: hotkeyManager
@@ -237,12 +310,13 @@ extension VoicePreferencesViewController {
     }
 
     @objc private func resetVoiceShortcut() {
+        VoicePreferences.resetTriggerPreferences()
         HotkeyPreferences.resetVoiceShortcut()
         if let manager = hotkeyManager {
-            manager.apply(HotkeyPreferences.voiceShortcut, to: .voiceDictation)
-        } else {
-            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            manager.voiceShortcut = HotkeyPreferences.voiceShortcut
+            manager.registerAll()
         }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         reload()
     }
 

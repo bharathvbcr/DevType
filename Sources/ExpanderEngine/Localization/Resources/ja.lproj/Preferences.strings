@@ -284,6 +284,17 @@
 "prefs.voice.hotkey.card" = "音声入力ショートカット";
 "prefs.voice.hotkey.hint" = "どのアプリでも直接テキストを入力できるグローバルショートカットです。";
 "prefs.voice.hotkey.reset" = "デフォルトに戻す";
+"prefs.voice.hotkey.triggerKey" = "トリガーキー";
+"prefs.voice.hotkey.activation" = "起動方式";
+"prefs.voice.hotkey.activation.hold" = "長押しで入力";
+"prefs.voice.hotkey.activation.toggle" = "切り替え";
+"prefs.voice.hotkey.customShortcut" = "カスタムショートカット";
+"prefs.voice.hotkey.escapeNote" = "録音中に Esc を押すとキャンセルします。Esc キーは最前面のアプリにも送信されます。";
+"prefs.voice.hotkey.preset.fn" = "Fn (🌐)";
+"prefs.voice.hotkey.preset.rightOption" = "右 Option (⌥)";
+"prefs.voice.hotkey.preset.leftOption" = "左 Option (⌥)";
+"prefs.voice.hotkey.preset.rightCommand" = "右 Command (⌘)";
+"prefs.voice.hotkey.preset.customChord" = "カスタムショートカット…";
 "prefs.voice.dict.card" = "カスタム語彙・専門用語辞書";
 "prefs.voice.dict.hint" = "音声認識フレーズを固有の表記やブランド名に変換します。";
 "prefs.voice.dict.spokenPlaceholder" = "発話フレーズ (例: デブタイプ)";

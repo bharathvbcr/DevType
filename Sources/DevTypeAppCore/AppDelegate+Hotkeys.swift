@@ -167,7 +167,31 @@ extension AppDelegate {
             }
         }
         hotkeyManager.registerAll()
+        voiceHotkeyMonitor.onHoldStart = {
+            VoiceDictationController.shared.startHoldDictation()
+        }
+        voiceHotkeyMonitor.onHoldRelease = {
+            VoiceDictationController.shared.stopHoldDictation()
+        }
+        voiceHotkeyMonitor.onToggle = {
+            VoiceDictationController.shared.toggleDictation()
+        }
+        voiceHotkeyMonitor.onCancel = {
+            VoiceDictationController.shared.cancelDictation()
+        }
+        VoiceDictationController.shared.onSessionActiveChanged = { [weak self] isActive in
+            self?.voiceHotkeyMonitor.setSessionActive(isActive)
+        }
+        syncVoiceHotkeyMonitor()
         VoiceDictationController.shared.performLaunchRecovery()
+    }
+
+    func syncVoiceHotkeyMonitor() {
+        voiceHotkeyMonitor.configure(
+            preset: VoicePreferences.triggerPreset,
+            activationMode: VoicePreferences.activationMode,
+            shortcutsDisabled: HotkeyPreferences.shortcutsDisabled
+        )
     }
 
     @objc func startSmartDictation(_ sender: Any?) {

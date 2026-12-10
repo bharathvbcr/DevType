@@ -32,6 +32,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceAutoPunctuateSwitch = NSSwitch()
     let voiceDisfluenciesSwitch = NSSwitch()
     let voiceSoundFeedbackSwitch = NSSwitch()
+    let voiceTriggerPresetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceActivationSegmentedControl = NSSegmentedControl()
+    var voiceCustomShortcutRow: NSView?
     var voiceShortcutRecorder: ShortcutRecorderView?
     let voiceDictionaryTable = NSTableView()
     let voiceDictionaryEmptyLabel = DevTypeTheme.makeLabel(
@@ -232,6 +235,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         voiceDisfluenciesSwitch.state = VoicePreferences.isRemoveDisfluenciesEnabled ? .on : .off
         voiceSoundFeedbackSwitch.state = VoicePreferences.isSoundFeedbackEnabled ? .on : .off
 
+        let currentPreset = VoicePreferences.triggerPreset
+        if let index = VoiceTriggerPreset.allCases.firstIndex(of: currentPreset) {
+            voiceTriggerPresetPopup.selectItem(at: index)
+        }
+        let isCustomChord = currentPreset == .customChord
+        let effectiveMode: VoiceActivationMode = isCustomChord ? .toggle : VoicePreferences.activationMode
+        if let index = VoiceActivationMode.allCases.firstIndex(of: effectiveMode) {
+            voiceActivationSegmentedControl.selectedSegment = index
+        }
+        voiceActivationSegmentedControl.isEnabled = !isCustomChord
+        voiceCustomShortcutRow?.isHidden = !isCustomChord
         voiceShortcutRecorder?.setShortcut(HotkeyPreferences.voiceShortcut)
 
         let dict = VoicePreferences.customDictionary

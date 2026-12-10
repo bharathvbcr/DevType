@@ -47,6 +47,22 @@ struct VoiceDictationLifecycle {
     private(set) var phase: Phase = .idle
     private var latestAttempt: Attempt = 0
 
+    var isSessionActive: Bool {
+        phase != .idle
+    }
+
+    mutating func beginHold() -> ToggleDecision {
+        guard phase == .idle else { return .ignore }
+        latestAttempt &+= 1
+        if latestAttempt == 0 { latestAttempt = 1 }
+        phase = .preparing(attempt: latestAttempt)
+        return .begin(attempt: latestAttempt)
+    }
+
+    mutating func endHold() -> FinishDecision {
+        requestStop()
+    }
+
     mutating func toggle() -> ToggleDecision {
         switch phase {
         case .idle:
@@ -216,6 +232,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     private let lock = UnfairLock()
     private var lastToggleTime: DispatchTime?
     private var lifecycle = VoiceDictationLifecycle()
+    private var lastReportedSessionActive = false
     private var currentModelName: String = ""
     private var coordinatorStartTask: (attempt: UInt64, task: Task<Void, Never>)?
     private var callbackWiringTask: Task<Void, Never>?
@@ -228,6 +245,11 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// user is waiting on a model — and its output has to go back to the app they were dictating
     /// into, not to whatever happens to be in front when the model answers.
     private var sessionSourceApp: NSRunningApplication?
+
+    /// Invoked on the main queue whenever the dictation session transitions between idle and
+    /// active (preparing, capturing, or finalizing), so `VoiceHotkeyMonitor` can install and
+    /// tear down its temporary Escape cancellation monitor.
+    public var onSessionActiveChanged: ((Bool) -> Void)?
 
     private init() {}
 
@@ -283,7 +305,43 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     // MARK: - Entry points
 
-    /// Starts dictation, or stops it if a session is already running.
+    /// Starts hold-to-talk dictation in `DictationMode.hold` when idle.
+    public func startHoldDictation(sourceApp: NSRunningApplication? = nil) {
+        let decision: VoiceDictationLifecycle.ToggleDecision = lock.withLock {
+            lifecycle.beginHold()
+        }
+        notifySessionActiveIfChanged()
+
+        switch decision {
+        case .begin(let attempt):
+            discardActiveAITransform()
+            let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
+            startDictation(
+                attempt: attempt,
+                app: app,
+                engine: VoicePreferences.effectiveEngine,
+                liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition,
+                mode: .hold
+            )
+        case .cancelPreparation, .stop, .ignore:
+            break
+        }
+    }
+
+    /// Stops an active hold-to-talk session on modifier release and begins final transcription.
+    public func stopHoldDictation() {
+        let decision = lock.withLock { lifecycle.endHold() }
+        notifySessionActiveIfChanged()
+
+        switch decision {
+        case .stop(let attempt):
+            finishCoordinatorSession(attempt: attempt, cancel: false)
+        case .cancelPreparation, .none, .alreadyFinishing:
+            break
+        }
+    }
+
+    /// Starts dictation in `DictationMode.handsFree`, or stops it if a session is already running.
     public func toggleDictation(sourceApp: NSRunningApplication? = nil) {
         let decision: VoiceDictationLifecycle.ToggleDecision = lock.withLock {
             let now = DispatchTime.now()
@@ -294,6 +352,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             lastToggleTime = now
             return lifecycle.toggle()
         }
+        notifySessionActiveIfChanged()
 
         switch decision {
         case .begin(let attempt):
@@ -303,7 +362,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                 attempt: attempt,
                 app: app,
                 engine: VoicePreferences.effectiveEngine,
-                liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
+                liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition,
+                mode: .handsFree
             )
         case .cancelPreparation:
             break
@@ -317,6 +377,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// Abandons the session and erases anything progressive typing already inserted.
     public func cancelDictation() {
         let decision = lock.withLock { lifecycle.requestCancel() }
+        notifySessionActiveIfChanged()
         switch decision {
         case .stop(let attempt):
             finishCoordinatorSession(attempt: attempt, cancel: true)
@@ -328,13 +389,27 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
     }
 
+    private func notifySessionActiveIfChanged() {
+        let transition: (active: Bool, handler: ((Bool) -> Void)?)? = lock.withLock {
+            let active = lifecycle.isSessionActive
+            guard active != lastReportedSessionActive else { return nil }
+            lastReportedSessionActive = active
+            return (active, onSessionActiveChanged)
+        }
+        guard let transition, let handler = transition.handler else { return }
+        DispatchQueue.main.async {
+            handler(transition.active)
+        }
+    }
+
     // MARK: - Start
 
     private func startDictation(
         attempt: UInt64,
         app: NSRunningApplication?,
         engine: TranscriptionEngine,
-        liveRecognitionRequested: Bool
+        liveRecognitionRequested: Bool,
+        mode: DictationMode
     ) {
         guard lock.withLock({ lifecycle.isPreparing(attempt: attempt) }) else { return }
         lock.withLock { sessionSourceApp = app }
@@ -350,7 +425,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                 style: .informational,
                 onCancel: { [weak self] in
                     guard let self,
-                          self.lock.withLock({ self.lifecycle.finish(attempt: attempt) }) != nil else {
+                          self.finishAttempt(attempt) != nil else {
                         return
                     }
                     self.recordPreflightTerminal(VoiceTerminalDiagnostic(
@@ -373,7 +448,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                         attempt: attempt,
                         app: app,
                         engine: engine,
-                        liveRecognitionRequested: liveRecognitionRequested
+                        liveRecognitionRequested: liveRecognitionRequested,
+                        mode: mode
                     )
                 }
             )
@@ -387,7 +463,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             case .available(let key) where !key.isEmpty:
                 break
             case .unavailable:
-                guard lock.withLock({ lifecycle.finish(attempt: attempt) }) != nil else { return }
+                guard finishAttempt(attempt) != nil else { return }
                 recordPreflightTerminal(.preflightFailure(
                     code: .credentialUnavailable,
                     stage: .recognition,
@@ -400,7 +476,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                 )
                 return
             case .available, .missing:
-                guard lock.withLock({ lifecycle.finish(attempt: attempt) }) != nil else { return }
+                guard finishAttempt(attempt) != nil else { return }
                 recordPreflightTerminal(.preflightFailure(
                     code: .missingAPIKey,
                     stage: .recognition,
@@ -426,10 +502,11 @@ public final class VoiceDictationController: @unchecked Sendable {
                         attempt: attempt,
                         app: app,
                         engine: engine,
-                        liveRecognitionRequested: liveRecognitionRequested
+                        liveRecognitionRequested: liveRecognitionRequested,
+                        mode: mode
                     )
                 } else {
-                    guard self.lock.withLock({ self.lifecycle.finish(attempt: attempt) }) != nil else {
+                    guard self.finishAttempt(attempt) != nil else {
                         return
                     }
                     self.recordPreflightTerminal(.preflightFailure(
@@ -476,7 +553,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                         attempt: attempt,
                         app: app,
                         engine: engine,
-                        enableLiveRecognition: liveRecognitionRequested
+                        enableLiveRecognition: liveRecognitionRequested,
+                        mode: mode
                     )
                 } else if !engine.usesAppleSpeechForFinalTranscript {
                     // Some managed systems can remain not-determined after a request. Do not
@@ -485,10 +563,11 @@ public final class VoiceDictationController: @unchecked Sendable {
                         attempt: attempt,
                         app: app,
                         engine: engine,
-                        enableLiveRecognition: false
+                        enableLiveRecognition: false,
+                        mode: mode
                     )
                 } else {
-                    guard self.lock.withLock({ self.lifecycle.finish(attempt: attempt) }) != nil else {
+                    guard self.finishAttempt(attempt) != nil else {
                         return
                     }
                     self.recordPreflightTerminal(.preflightFailure(
@@ -505,7 +584,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             }
             return
         case .blocked:
-            guard lock.withLock({ lifecycle.finish(attempt: attempt) }) != nil else { return }
+            guard finishAttempt(attempt) != nil else { return }
             recordPreflightTerminal(.preflightFailure(
                 code: .speechRecognitionPermissionDenied,
                 stage: .recognition,
@@ -523,7 +602,8 @@ public final class VoiceDictationController: @unchecked Sendable {
             attempt: attempt,
             app: app,
             engine: engine,
-            enableLiveRecognition: enableLiveRecognition
+            enableLiveRecognition: enableLiveRecognition,
+            mode: mode
         )
     }
 
@@ -531,7 +611,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         attempt: UInt64,
         app: NSRunningApplication?,
         engine: TranscriptionEngine,
-        enableLiveRecognition: Bool
+        enableLiveRecognition: Bool,
+        mode: DictationMode
     ) {
         let localizedModelName = LocalizationManager.shared.s(engine.localizationKey)
         guard let generation = lock.withLock({ () -> SessionGeneration? in
@@ -559,7 +640,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                 await self.runCoordinatorStart(
                     attempt: attempt,
                     snapshot: snapshot,
-                    enableLiveRecognition: enableLiveRecognition
+                    enableLiveRecognition: enableLiveRecognition,
+                    mode: mode
                 )
             }
             coordinatorStartTask = (attempt, task)
@@ -574,7 +656,8 @@ public final class VoiceDictationController: @unchecked Sendable {
     private func runCoordinatorStart(
         attempt: UInt64,
         snapshot: VoiceSessionSnapshot,
-        enableLiveRecognition: Bool
+        enableLiveRecognition: Bool,
+        mode: DictationMode
     ) async {
         let wiring = callbackWiringOperation()
         await wiring.value
@@ -584,12 +667,9 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
 
         do {
-            // Every entry point (hotkey, menu, palette) is a toggle: press to start,
-            // press again to stop. `HotkeyManager` has no key-up path, so there is no
-            // hold-to-talk gesture to record.
             try await VoiceSessionCoordinator.shared.startSession(
                 snapshot: snapshot,
-                mode: .handsFree,
+                mode: mode,
                 enableLiveRecognition: enableLiveRecognition
             )
             let becameActive = lock.withLock {
@@ -649,13 +729,15 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     @discardableResult
     private func finishAttempt(_ attempt: UInt64) -> VoiceDictationLifecycle.Phase? {
-        lock.withLock {
+        let previous: VoiceDictationLifecycle.Phase? = lock.withLock {
             let previous = lifecycle.finish(attempt: attempt)
             if coordinatorStartTask?.attempt == attempt {
                 coordinatorStartTask = nil
             }
             return previous
         }
+        notifySessionActiveIfChanged()
+        return previous
     }
 
     private func clearCoordinatorStartTask(attempt: UInt64) {
@@ -725,6 +807,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             return currentModelName
         }
         guard let modelName else { return }
+        notifySessionActiveIfChanged()
 
         DispatchQueue.main.async {
             guard self.lock.withLock({ self.lifecycle.isLatestAttempt(attempt) }) else { return }

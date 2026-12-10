@@ -144,12 +144,13 @@ extension AppDelegate {
         menu.addItem(inlineItem)
         inlineSearchMenuItem = inlineItem
 
+        let usesCustomVoiceChord = VoicePreferences.triggerPreset == .customChord
         let dictationItem = item(
             loc.s("menu.smartDictation"),
             "waveform.and.mic",
             #selector(startSmartDictation(_:)),
-            key: hotkeyManager.voiceShortcut.menuKeyEquivalent,
-            modifiers: hotkeyManager.voiceShortcut.menuModifierFlags
+            key: usesCustomVoiceChord ? hotkeyManager.voiceShortcut.menuKeyEquivalent : "",
+            modifiers: usesCustomVoiceChord ? hotkeyManager.voiceShortcut.menuModifierFlags : []
         )
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
@@ -299,8 +300,13 @@ extension AppDelegate {
         inlineSearchMenuItem?.keyEquivalent = hotkeyManager.inlineSearchShortcut.menuKeyEquivalent
         inlineSearchMenuItem?.keyEquivalentModifierMask = hotkeyManager.inlineSearchShortcut.menuModifierFlags
 
-        smartDictationMenuItem?.keyEquivalent = hotkeyManager.voiceShortcut.menuKeyEquivalent
-        smartDictationMenuItem?.keyEquivalentModifierMask = hotkeyManager.voiceShortcut.menuModifierFlags
+        let usesCustomVoiceChord = VoicePreferences.triggerPreset == .customChord
+        smartDictationMenuItem?.keyEquivalent = usesCustomVoiceChord
+            ? hotkeyManager.voiceShortcut.menuKeyEquivalent
+            : ""
+        smartDictationMenuItem?.keyEquivalentModifierMask = usesCustomVoiceChord
+            ? hotkeyManager.voiceShortcut.menuModifierFlags
+            : []
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
@@ -498,6 +504,7 @@ extension AppDelegate {
             "[App] keyboard shortcuts \(HotkeyPreferences.shortcutsDisabled ? "disabled" : "enabled", privacy: .public) from status menu"
         )
         hotkeyManager.registerAll()
+        syncVoiceHotkeyMonitor()
         rebuildMenu()
     }
 
