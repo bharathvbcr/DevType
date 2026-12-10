@@ -125,11 +125,11 @@ flowchart TD
     Trigger[Snippet Triggered / AI Output / Voice Transcript] --> TargetCheck{Validate Target & Focus}
     TargetCheck -- Focus / Target Invalid --> Abort[Refuse Injection Safely]
     TargetCheck -- Valid --> AXCheck{AX Accessible & Writable?}
-    
+
     AXCheck -- Yes (Primary) --> AXWrite[AXTextWriter: Atomic Range Replacement]
     AXWrite --> CaretAX[Position Caret via AX Attribute]
     CaretAX --> Done([Injection Complete])
-    
+
     AXCheck -- No (Fallback) --> Erase[ErasePlan: Synthesize Backspaces via HID]
     Erase --> PBBackup[PasteboardBroker: Snapshot User Clipboard]
     PBBackup --> PBWrite[Set Expansion Payload on Clipboard]
@@ -173,19 +173,19 @@ flowchart LR
     Raw[Raw Snippet Template] --> Tokenize[Tokenize: Mustache {{...}} & TextExpander %...%]
     Tokenize --> Parser[AST & Token Parser]
     Parser --> Resolvers{Resolve Dynamic Tokens}
-    
+
     Resolvers --> DateCalc[Date/Time Formatter + Offsets]
     Resolvers --> MathCalc[SafeMathParser: calc: arithmetic]
     Resolvers --> GenCalc[UUID / Random / Counters]
     Resolvers --> NestCalc[Nested Snippets: depth <= 10]
     Resolvers --> ClipCalc[Literal Clipboard Ingestion]
-    
+
     DateCalc --> Assembler[Output Assembler]
     MathCalc --> Assembler
     GenCalc --> Assembler
     NestCalc --> Assembler
     ClipCalc --> Assembler
-    
+
     Assembler --> CaretExtract[Extract {{cursor}} Offset]
     CaretExtract --> FinalText[Rendered Text + Caret Plan]
 ```

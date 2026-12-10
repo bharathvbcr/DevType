@@ -42,4 +42,3 @@ enum SnippetSortMode: Int, CaseIterable {
 
     static let defaultsKey = "devtype.manager.sortMode"
 }
-

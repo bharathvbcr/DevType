@@ -2,20 +2,20 @@ import Foundation
 
 /// Engine to generate diff segments between verbatim transcript and cleaned transcript.
 public enum TranscriptDiffEngine {
-    
+
     /// A segment in the diff.
     public struct Segment: Equatable, Sendable {
         /// The text of the segment.
         public let text: String
         /// Whether the text was cut from the original transcript.
         public let isCut: Bool
-        
+
         public init(text: String, isCut: Bool) {
             self.text = text
             self.isCut = isCut
         }
     }
-    
+
     public enum OmissionReason: String, Error, Equatable, Sendable {
         case textBudget, tokenBudget, matrixBudget, cancelled
     }
@@ -64,11 +64,11 @@ public enum TranscriptDiffEngine {
         var result: [Segment] = []
         var currentTokens: [String] = []
         var currentCut: Bool? = nil
-        
+
         for (i, token) in saidTokens.enumerated() {
             let isKept = flags[i]
             let isCut = !isKept
-            
+
             if let current = currentCut {
                 if current == isCut {
                     currentTokens.append(token)
@@ -82,27 +82,27 @@ public enum TranscriptDiffEngine {
                 currentCut = isCut
             }
         }
-        
+
         if let current = currentCut, !currentTokens.isEmpty {
             result.append(Segment(text: currentTokens.joined(separator: " "), isCut: current))
         }
-        
+
         // If there's no overlap at all based on the flags, just return the cleaned text
         if !flags.contains(true) {
             return .compared([Segment(text: trimmedCleaned, isCut: false)])
         }
-        
+
         return .compared(result)
     }
-    
+
     private static func tokenize(_ text: String) -> [String] {
         text.split(maxSplits: maximumTokens, whereSeparator: { $0.isWhitespace }).map(String.init)
     }
-    
+
     private static func normalizeToken(_ token: String) -> String {
         return token.lowercased().trimmingCharacters(in: .punctuationCharacters)
     }
-    
+
     private static func lcsFlags(
         said: [String], kept: [String], isCancelled: () -> Bool
     ) -> Result<[Bool], OmissionReason> {

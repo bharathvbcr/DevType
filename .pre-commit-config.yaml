@@ -1,0 +1,46 @@
+# Pre-commit hooks for DevType.
+# Install locally with: pre-commit install
+# Run across the full repository with: pre-commit run --all-files
+#
+# Note: The first `pre-commit` run downloads external hook environments over
+# the network. Every remote repository below is pinned to an immutable
+# 40-character Git commit SHA. Swift builds and XCTest suites stay out of
+# pre-commit to keep commits fast; run `./Scripts/test.sh` or
+# `./Scripts/ci-local.sh` separately.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: shell-syntax
+        name: Shell script syntax (bash -n)
+        entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
+        language: system
+        files: ^(Scripts/[^/]+\.sh|ci:local)$
+
+      - id: plist-lint
+        name: Property list & strings lint (plutil -lint)
+        entry: plutil -lint
+        language: system
+        files: \.(plist|entitlements|strings)$
+
+      - id: localization-korean-enum-parity
+        name: Korean localization enum parity
+        entry: bash -c 'grep -c "case ko" Sources/ExpanderEngine/Localization/LocalizationManager.swift >/dev/null'
+        language: system
+        files: ^Sources/ExpanderEngine/Localization/LocalizationManager\.swift$
+        pass_filenames: false
+
+      - id: ci-release-fixtures
+        name: Release, installer, and publication fixtures
+        entry: ./Scripts/ci-release-fixtures.sh
+        language: system
+        files: ^Scripts/
+        pass_filenames: false

@@ -131,4 +131,3 @@ final class AITableFormatTests: XCTestCase {
     #endif
 
 }
-

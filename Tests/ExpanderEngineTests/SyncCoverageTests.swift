@@ -52,7 +52,7 @@ final class SyncCoverageTests: XCTestCase {
         XCTAssertEqual(PaletteTextOps.apply(.dedupeLines, to: "a\nb\na\nc\nb"), "a\nb\nc")
         XCTAssertEqual(PaletteTextOps.apply(.trimLines, to: "  a  \n  b  "), "a\nb")
         XCTAssertEqual(PaletteTextOps.apply(.numberLines, to: "first\nsecond"), "1. first\n2. second")
-        
+
         let b64 = PaletteTextOps.apply(.base64Encode, to: "hello")
         XCTAssertEqual(PaletteTextOps.apply(.base64Decode, to: b64), "hello")
         XCTAssertEqual(PaletteTextOps.apply(.base64Decode, to: "!!!invalid base64!!!"), "!!!invalid base64!!!")

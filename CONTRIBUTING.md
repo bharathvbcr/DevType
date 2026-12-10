@@ -19,6 +19,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 - **macOS 14.0 (Sonoma)** or later (macOS 26+ required for on-device Apple Foundation Models support).
 - **Full Xcode** with a Swift 5.9+ toolchain; use an SDK containing Foundation Models for the macOS 26 AI paths. The test wrapper selects full Xcode when available.
 - Standard macOS developer utilities: `plutil`, `codesign`, `security`.
+- **[`pre-commit`](https://pre-commit.com/)** *(recommended)*: install via `brew install pre-commit` (or `pipx install pre-commit`) to run local hygiene checks automatically before every commit. `./Scripts/ci-hygiene.sh` still runs standalone without Python or `pre-commit`.
 
 ### 1. Clone the Repository
 
@@ -47,7 +48,24 @@ Otherwise, generate the self-signed fallback:
 
 This creates a certificate named `DevType Local Signing` in your login keychain. Either way, your TCC grants persist across rebuilds. See [docs/PERMISSIONS_GUIDE.md](docs/PERMISSIONS_GUIDE.md) for the full resolution order.
 
-### 3. Build & Run Tests
+### 3. Install Pre-commit Hooks (Recommended)
+
+DevType configures `.pre-commit-config.yaml` with standard formatting/YAML/merge-conflict hooks (pinned to immutable commit SHAs) plus local wrappers for DevType's shell, property list, localization, and release fixture checks:
+
+```bash
+# Install the git pre-commit hook shim
+pre-commit install
+
+# Run all pre-commit hooks across the repository
+pre-commit run --all-files
+
+# Or run DevType's standalone hygiene checks without pre-commit
+./Scripts/ci-hygiene.sh
+```
+
+> **Note on network access:** The first `pre-commit` run downloads external hook environments over the network, which differs from DevType's otherwise offline-by-default developer toolchain. Subsequent runs use the local cache. Swift builds and XCTest suites are kept out of pre-commit to keep commits fast.
+
+### 4. Build & Run Tests
 
 ```bash
 # Run headless unit test suite
@@ -151,7 +169,8 @@ git checkout -b feature/my-new-feature
 ### Step 2: Make Changes & Test Thoroughly
 - Implement your changes following project conventions.
 - Add or update relevant tests.
-- Verify everything passes: `./Scripts/ci-local.sh`.
+- Run hygiene checks: `pre-commit run --all-files` (or `./Scripts/ci-hygiene.sh` if `pre-commit` is not installed).
+- Verify everything passes: `./Scripts/test.sh` and `./Scripts/ci-local.sh`.
 
 ### Step 3: Commit Conventions
 We follow clear, descriptive commit messages. Use prefixes where applicable:

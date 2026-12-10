@@ -127,3 +127,10 @@ jobs:
 
       - name: Hygiene
         run: ./Scripts/ci-hygiene.sh
+
+      - name: Validate pre-commit config and run hooks
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/pre-commit-venv"
+          "${RUNNER_TEMP}/pre-commit-venv/bin/pip" install --quiet pre-commit
+          "${RUNNER_TEMP}/pre-commit-venv/bin/pre-commit" validate-config
+          "${RUNNER_TEMP}/pre-commit-venv/bin/pre-commit" run --all-files --show-diff-on-failure

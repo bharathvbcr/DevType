@@ -12,6 +12,7 @@ This guide covers everything you need to know to build, test, debug, package, an
 - **Full Xcode**, with its developer directory selected. The package declares Swift tools 5.9; use an SDK containing Foundation Models to compile the macOS 26 AI paths. Command Line Tools alone are not the supported test setup.
 - **Swift 5.9+** toolchain.
 - Standard developer tools (`codesign`, `plutil`, `security`, `hdiutil`).
+- **[`pre-commit`](https://pre-commit.com/)** *(recommended)*: e.g. `brew install pre-commit`. Runs `.pre-commit-config.yaml` hooks automatically on commit. Note that the first `pre-commit` run downloads external hook environments over the network (pinned to immutable commit SHAs), which differs from DevType's otherwise offline-by-default toolchain. `./Scripts/ci-hygiene.sh` remains functional without Python or `pre-commit`.
 
 ---
 
@@ -24,18 +25,18 @@ flowchart TD
     subgraph Dev["1. Development & Code Intelligence"]
         Code[Write / Refactor Code] --> DevMap["DevMap: Check Impact & Affected Tests"]
     end
-    
+
     subgraph Verify["2. Local Verification"]
         DevMap --> UnitTests["Run Unit Tests<br/>(./Scripts/test.sh)"]
         UnitTests --> Coverage["Coverage & LCOV<br/>(./Scripts/test.sh --coverage)"]
         Coverage --> CI["Local CI Pipeline<br/>(./Scripts/ci-local.sh)"]
     end
-    
+
     subgraph Package["3. Packaging & Staging"]
         CI --> Pack["Package Bundle<br/>(./Scripts/package-app.sh)"]
         Pack --> Install["Local Install & Verification<br/>(./Scripts/install-app.sh)"]
     end
-    
+
     subgraph Release["4. Distribution Pipeline"]
         Install --> Preflight["Release Preflight<br/>(./Scripts/release-preflight.sh)"]
         Preflight --> Notarize["Sign, Notarize & Staple DMG<br/>(./Scripts/release.sh)"]
@@ -64,7 +65,9 @@ flowchart TD
 | **Verify Packaged Bundle** | `./Scripts/verify-packaged-bundle.sh` | Validates `.build/DevType.app` bundle structure, executable presence, Info.plist metadata, codesign validity, and required embedded resources. |
 | **Asset Verification** | `./Scripts/verify-release-asset-list.sh` | Verifies published GitHub release asset inventories to prevent missing or mismatched assets. |
 | **CI Cache Key** | `./Scripts/ci-cache-key.sh` | Generates isolated SwiftPM cache keys by runner OS, architecture, label, and Xcode version to prevent cross-image cache pollution. |
-| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Lints shell script syntax (`sh -n`), property lists (`plutil -lint`), and whitespace/formatting hygiene. Shared across local and hosted CI. |
+| **Pre-commit Install** | `pre-commit install` | Installs the Git pre-commit hook shim from `.pre-commit-config.yaml` (wraps `bash -n`, `plutil -lint`, Korean localization enum parity, release fixtures, and pinned `pre-commit-hooks`). First run downloads external hook environments over the network. |
+| **Pre-commit All Files** | `pre-commit run --all-files` | Runs all configured pre-commit hooks across the entire repository. Swift builds and XCTest suites stay out of pre-commit to keep commits fast. |
+| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Standalone hygiene checks (`bash -n`, `plutil -lint`, release fixtures, and Korean localization enum parity) requiring no Python or `pre-commit`. Shared across local and hosted CI. |
 | **Purge Stale Module Cache** | `./Scripts/purge-stale-module-cache.sh` | Purges stale Swift module caches across toolchains to eliminate compiler lockups and cross-SDK corruption. |
 | **Publish Verified Draft** | `GH_REPO=owner/repo ./Scripts/publish-release.sh <tag> <dist-dir>` | Requires the remote tag to match HEAD, uploads to a draft, verifies exact notes and downloaded bytes, then publishes and rechecks. Refuses to overwrite a public release. |
 | **Seed Issues** | `./Scripts/seed-good-first-issues.sh` | Seeds curated, self-contained `good first issue` candidates for open-source contributors. |

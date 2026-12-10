@@ -23,7 +23,7 @@ public struct GeminiTranscriptionResult: Sendable, Equatable {
     public let text: String
     /// The raw transcribed text, if any distinction exists
     public let rawText: String
-    
+
     public init(text: String, rawText: String) {
         self.text = text
         self.rawText = rawText
@@ -67,7 +67,7 @@ public actor GeminiTranscriptionClient {
     private let maximumResponseBytes: Int
     private let validationURL: URL
     private let maximumValidationResponseBytes: Int
-    
+
     /// Maximum allowed audio payload size for inline base64 data (25MB).
     public static let maxPayloadSizeBytes = 25 * 1024 * 1024
 
@@ -83,7 +83,7 @@ public actor GeminiTranscriptionClient {
     private static let productionValidationURL = URL(
         string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
     )!
-    
+
     public init() {
         self.session = Self.makeSession()
         self.baseURL = Self.productionBaseURL
@@ -115,7 +115,7 @@ public actor GeminiTranscriptionClient {
         self.validationURL = validationURL ?? Self.productionValidationURL
         self.maximumValidationResponseBytes = maximumValidationResponseBytes
     }
-    
+
     /// Transcribes audio data using the Gemini model.
     /// - Parameters:
     ///   - audioData: The audio data to transcribe
@@ -143,7 +143,7 @@ public actor GeminiTranscriptionClient {
             isRetry: false
         )
     }
-    
+
     private func transcribeWithRetry(
         audioData: Data,
         mimeType: String,
@@ -157,22 +157,22 @@ public actor GeminiTranscriptionClient {
         guard !apiKey.isEmpty else {
             throw GeminiTranscriptionError.noAPIKey
         }
-        
+
         guard !audioData.isEmpty else {
             throw GeminiTranscriptionError.emptyTranscript
         }
-        
+
         guard audioData.count <= Self.maxPayloadSizeBytes else {
             throw GeminiTranscriptionError.payloadTooLarge
         }
-        
+
         let timeout = max(60.0, 2.0 * audioDurationSeconds)
         var request = URLRequest(url: baseURL)
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
         request.addValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.timeoutInterval = timeout
-        
+
         // Build the request body
         let body: [String: Any] = [
             "systemInstruction": [
@@ -194,13 +194,13 @@ public actor GeminiTranscriptionClient {
                 ]
             ]
         ]
-        
+
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         } catch {
             throw GeminiTranscriptionError.invalidResponse("Failed to serialize request body: \(error)")
         }
-        
+
         do {
             // Consent is mutable. A session-start snapshot cannot authorize a retry that begins
             // after the user has revoked cloud-audio access, so check at every actual upload
@@ -213,7 +213,7 @@ public actor GeminiTranscriptionClient {
             }
 
             let (bytes, response) = try await session.bytes(for: request)
-            
+
             guard let httpResponse = response as? HTTPURLResponse else {
                 bytes.task.cancel()
                 throw GeminiTranscriptionError.networkError("Invalid response type")
@@ -266,14 +266,14 @@ public actor GeminiTranscriptionClient {
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     continue
                 }
-                
+
                 if let candidates = json["candidates"] as? [[String: Any]],
                    let firstCandidate = candidates.first {
-                    
+
                     if let finishReason = firstCandidate["finishReason"] as? String, finishReason == "SAFETY" {
                         throw GeminiTranscriptionError.safetyBlocked
                     }
-                    
+
                     if let content = firstCandidate["content"] as? [String: Any],
                        let parts = content["parts"] as? [[String: Any]] {
                         for part in parts {
@@ -284,14 +284,14 @@ public actor GeminiTranscriptionClient {
                     }
                 }
             }
-            
+
             let trimmed = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 throw GeminiTranscriptionError.emptyTranscript
             }
-            
+
             return GeminiTranscriptionResult(text: trimmed, rawText: accumulatedText)
-            
+
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as GeminiTranscriptionError {
@@ -335,7 +335,7 @@ public actor GeminiTranscriptionClient {
             throw GeminiTranscriptionError.networkError(error.localizedDescription)
         }
     }
-    
+
     private func checkStatusCode(_ statusCode: Int) throws {
         switch statusCode {
         case 200...299:
@@ -354,7 +354,7 @@ public actor GeminiTranscriptionClient {
             throw GeminiTranscriptionError.networkError("HTTP status \(statusCode)")
         }
     }
-    
+
     /// Validates the given API key against Google's Generative Language API.
     ///
     /// Performs format sanity verification and probes the live endpoint with `x-goog-api-key`.

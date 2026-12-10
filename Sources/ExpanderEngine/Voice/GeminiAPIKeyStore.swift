@@ -26,19 +26,19 @@ public enum GeminiAPIKeyStore {
         CFDictionary,
         UnsafeMutablePointer<CFTypeRef?>?
     ) -> OSStatus
-    
+
     /// Saves the API key to the keychain
     public static func save(_ key: String, serviceName: String = defaultServiceName) throws {
         let keyData = key.data(using: .utf8)!
-        
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
             kSecAttrAccount as String: accountName
         ]
-        
+
         var status = SecItemCopyMatching(query as CFDictionary, nil)
-        
+
         if status == errSecSuccess {
             // Update existing
             let attributesToUpdate: [String: Any] = [
@@ -65,7 +65,7 @@ public enum GeminiAPIKeyStore {
             throw NSError(domain: "GeminiAPIKeyStore", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Failed to check existing API key"])
         }
     }
-    
+
     /// Reads the API key without collapsing an absent item and an inaccessible Keychain into
     /// the same `nil`. Callers deciding provider readiness must use this typed state so a locked
     /// Keychain cannot silently switch the user's selected speech provider.
@@ -84,7 +84,7 @@ public enum GeminiAPIKeyStore {
             kSecReturnData as String: kCFBooleanTrue!,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
-        
+
         var dataTypeRef: CFTypeRef?
         let status = copyMatching(query as CFDictionary, &dataTypeRef)
 
@@ -104,7 +104,7 @@ public enum GeminiAPIKeyStore {
         guard case .available(let key) = readState(serviceName: serviceName) else { return nil }
         return key
     }
-    
+
     /// Deletes the API key from the keychain
     public static func delete(serviceName: String = defaultServiceName) throws {
         let query: [String: Any] = [
@@ -112,13 +112,13 @@ public enum GeminiAPIKeyStore {
             kSecAttrService as String: serviceName,
             kSecAttrAccount as String: accountName
         ]
-        
+
         let status = SecItemDelete(query as CFDictionary)
         if status != errSecSuccess && status != errSecItemNotFound {
             throw NSError(domain: "GeminiAPIKeyStore", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Failed to delete API key"])
         }
     }
-    
+
     /// Returns true if an API key is stored
     public static var hasKey: Bool {
         readState().hasKey

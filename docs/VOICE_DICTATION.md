@@ -10,17 +10,17 @@ Press `⌘⌥V` to use push-to-talk or toggle dictation. Configure the shortcut 
 flowchart TD
     Mic[Microphone Input: 16kHz PCM] --> AudioPool[AudioBufferPool & Journal: capture.caf]
     AudioPool --> EngineRouter{Selected Engine}
-    
+
     EngineRouter -- Apple Speech --> AppleASR["Apple SpeechAnalyzer / SFSpeechRecognizer<br/>(On-device)"]
     EngineRouter -- Local AI --> LocalAI["Apple Speech + Local Model Correction<br/>(Apple FM / Ollama)"]
     EngineRouter -- Local Whisper --> Whisper["whisper.cpp Loopback Server<br/>http://127.0.0.1:8080"]
     EngineRouter -- Gemini --> CloudGemini["Gemini Cloud Transcription<br/>(Opt-in API Key + Consent)"]
-    
+
     AppleASR --> Correction["Correction Pipeline:<br/>Filler removal · Self-correction · Custom vocab · Styling"]
     LocalAI --> Correction
     Whisper --> Correction
     CloudGemini --> Correction
-    
+
     Correction --> DeliveryRouter{Delivery Mode}
     DeliveryRouter --> Live["Type into document as I speak"]
     DeliveryRouter --> Bubble["Show words in bubble, insert at end"]
