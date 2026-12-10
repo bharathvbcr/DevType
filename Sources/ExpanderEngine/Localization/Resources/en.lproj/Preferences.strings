@@ -39,7 +39,11 @@
 "prefs.general.mutedApps" = "Muted Apps";
 "prefs.general.mutedApps.hint" = "Expansions never fire in these apps. Select one and click Remove to unmute.";
 "prefs.general.mutedApps.empty" = "No apps are muted.";
+"prefs.general.mutedApps.bundleID" = "Bundle ID (e.g. com.apple.Terminal)";
+"prefs.general.mutedApps.selfExcluded.title" = "Cannot Mute DevType";
+"prefs.general.mutedApps.selfExcluded.message" = "DevType cannot mute itself because muting DevType disables live snippet expansion in the Home scratchpad.";
 "prefs.general.muteFrontmost" = "Mute Frontmost App";
+"prefs.apps.chooseApp" = "Choose App…";
 "prefs.snippets.libraryPath" = "Library: %@";
 "prefs.snippets.library.note" = "Keep the library in an iCloud or Dropbox folder to share it between Macs. A copy is saved before every move.";
 "prefs.snippets.library.move" = "Move Library…";
@@ -153,6 +157,8 @@
 "prefs.ai.allowlist.empty" = "All apps allowed (list is empty).";
 "prefs.ai.allowlist.bundleID" = "Bundle ID (e.g. com.apple.TextEdit)";
 "prefs.ai.allowlist.addFrontmost" = "Allow Frontmost App";
+"prefs.ai.allowlist.selfExcluded.title" = "Cannot Add DevType";
+"prefs.ai.allowlist.selfExcluded.message" = "DevType cannot be added to the typed-path allowlist because restricting typed AI triggers to DevType would block them in other apps.";
 "prefs.tab.voice" = "Voice";
 "prefs.voice.permission.card" = "Voice Permissions & Privacy";
 "prefs.voice.permission.hint" = "Microphone access captures speech. Apple Speech, Local AI, and Local Whisper keep audio on this Mac. Gemini uploads recorded audio to Google only after you consent.";

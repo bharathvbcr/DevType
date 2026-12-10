@@ -81,6 +81,7 @@ enum PreferencesTab: Int, CaseIterable {
 /// a partially entered macro, dictionary item, trigger, provider endpoint, or credential.
 struct PreferencesLocalizationState: Equatable {
     let selectedTab: PreferencesTab
+    let mutedAppBundleID: String
     let macroArgument: String
     let aiAllowlistBundleID: String
     let voiceDictionarySpoken: String

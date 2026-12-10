@@ -18,12 +18,14 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     )
     private var updateStatusObserver: NSObjectProtocol?
     private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let mutedTable = NSTableView()
+    let mutedTable = NSTableView()
     private let mutedEmptyLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.font(11.5),
         color: DevTypeTheme.textTertiary
     )
+    let mutedAppField = NSTextField()
+    var muteStore: AppMuteStore = .shared
     private var mutedApps: [String] = []
 
     override init() {
@@ -113,12 +115,27 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             allowsMultipleSelection: true
         )
 
-        let muteFrontmostButton = CapsuleButton(
-            title: loc.s("prefs.general.muteFrontmost"),
-            symbol: "speaker.slash",
+        mutedAppField.translatesAutoresizingMaskIntoConstraints = false
+        mutedAppField.placeholderString = loc.s("prefs.general.mutedApps.bundleID")
+        mutedAppField.font = DevTypeTheme.font(12)
+        mutedAppField.target = self
+        mutedAppField.action = #selector(muteTypedApp)
+        mutedAppField.setAccessibilityLabel(loc.s("prefs.general.mutedApps.bundleID"))
+        mutedAppField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+
+        let chooseAppButton = CapsuleButton(
+            title: loc.s("prefs.apps.chooseApp"),
+            symbol: "plus.app",
             style: .secondary,
             target: self,
-            action: #selector(muteFrontmost)
+            action: #selector(chooseMutedApp)
+        )
+        let addMutedButton = CapsuleButton(
+            title: loc.s("common.add"),
+            symbol: "plus",
+            style: .primary,
+            target: self,
+            action: #selector(muteTypedApp)
         )
         let unmuteButton = CapsuleButton(
             title: loc.s("common.remove"),
@@ -128,12 +145,20 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             action: #selector(unmuteSelected)
         )
         bindRemovalButton(unmuteButton, to: mutedTable)
-        let mutedButtons = NSStackView(views: [muteFrontmostButton, unmuteButton])
+        let mutedButtons = NSStackView(views: [
+            chooseAppButton,
+            addMutedButton,
+            unmuteButton
+        ])
         mutedButtons.orientation = .horizontal
         mutedButtons.spacing = 8
         mutedButtons.translatesAutoresizingMaskIntoConstraints = false
 
-        stackInCard(mutedCard, views: [mutedHint, mutedArea, mutedButtons])
+        let mutedEditorRow = NSStackView(views: [mutedAppField])
+        mutedEditorRow.orientation = .horizontal
+        mutedEditorRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(mutedCard, views: [mutedHint, mutedArea, mutedEditorRow, mutedButtons])
 
         // Updates (§7.5). Off by default — the toggle governs only whether DevType checks on
         // its own; the menu bar's "Check for Updates…" works regardless.
@@ -186,7 +211,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         where language.rawValue == current {
             languagePopup.selectItem(at: index)
         }
-        mutedApps = AppMuteStore.shared.allMuted().sorted()
+        mutedApps = muteStore.allMuted().sorted()
         mutedTable.reloadData()
         mutedEmptyLabel.stringValue = mutedApps.isEmpty ? loc.s("prefs.general.mutedApps.empty") : ""
         mutedEmptyLabel.isHidden = !mutedApps.isEmpty
@@ -245,26 +270,54 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         loc.language = language
     }
 
-    @objc private func muteFrontmost() {
-        guard let bundleID = AppMuteStore.shared.muteFrontmost() else {
-            DevTypeAlert.warn(
-                title: loc.s("alert.muteFrontmost.failed.title"),
-                message: loc.s("alert.muteFrontmost.failed.message"),
-                window: view.window
-            )
-            return
+    @objc private func chooseMutedApp() {
+        presentApplicationPicker { [weak self] bundleIDs in
+            _ = self?.applyMutedApps(bundleIDs)
         }
-        DevTypeLog.app.info(
-            "[Prefs] muted \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
-        )
-        reload()
     }
 
-    @objc private func unmuteSelected() {
+    @objc func muteTypedApp() {
+        let bundleID = mutedAppField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundleID.isEmpty else { return }
+        if applyMutedApps([bundleID]) {
+            mutedAppField.stringValue = ""
+        }
+    }
+
+    @discardableResult
+    func applyMutedApps(_ rawBundleIDs: [String]) -> Bool {
+        var addedAny = false
+        var rejectedSelf = false
+        for raw in rawBundleIDs {
+            let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if muteStore.mute(bundleID) {
+                addedAny = true
+                DevTypeLog.app.info(
+                    "[Prefs] muted \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
+                )
+            } else {
+                rejectedSelf = true
+            }
+        }
+        if addedAny {
+            reload()
+        }
+        if rejectedSelf {
+            warnPresenter(
+                loc.s("prefs.general.mutedApps.selfExcluded.title"),
+                loc.s("prefs.general.mutedApps.selfExcluded.message"),
+                view.window
+            )
+        }
+        return !rejectedSelf
+    }
+
+    @objc func unmuteSelected() {
         let selected = mutedTable.selectedRowIndexes
         guard !selected.isEmpty else { return }
         for row in selected where mutedApps.indices.contains(row) {
-            AppMuteStore.shared.unmute(mutedApps[row])
+            muteStore.unmute(mutedApps[row])
         }
         reload()
     }

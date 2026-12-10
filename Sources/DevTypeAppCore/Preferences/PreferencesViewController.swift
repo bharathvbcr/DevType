@@ -442,6 +442,7 @@ final class PreferencesViewController: NSViewController {
         }
         return PreferencesLocalizationState(
             selectedTab: selectedTab,
+            mutedAppBundleID: general.mutedAppField.transientValue,
             macroArgument: hotkeys.macroArgumentField.transientValue,
             aiAllowlistBundleID: ai.aiAllowlistField.transientValue,
             voiceDictionarySpoken: voice.voiceDictSpokenField.transientValue,
@@ -455,6 +456,7 @@ final class PreferencesViewController: NSViewController {
     }
 
     private func restoreLocalizationState(_ state: PreferencesLocalizationState) {
+        general.mutedAppField.stringValue = state.mutedAppBundleID
         hotkeys.macroArgumentField.stringValue = state.macroArgument
         ai.aiAllowlistField.stringValue = state.aiAllowlistBundleID
         voice.voiceDictSpokenField.stringValue = state.voiceDictionarySpoken

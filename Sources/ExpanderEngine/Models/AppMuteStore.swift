@@ -5,6 +5,7 @@ public final class AppMuteStore {
     public static let shared = AppMuteStore()
 
     private let fileURL: URL
+    private let selfBundleIdentifierProvider: () -> String?
     private let lock = NSLock()
     /// Serializes disk persistence so the write order equals the mutation order.
     /// The mutation happens under `lock` and its write is *enqueued* under the
@@ -20,7 +21,15 @@ public final class AppMuteStore {
     /// production saves.
     var persistOverride: ((_ ids: Set<String>, _ fileURL: URL) -> Void)?
 
-    public init(fileURL: URL? = nil) {
+    public convenience init(fileURL: URL? = nil) {
+        self.init(fileURL: fileURL, selfBundleIdentifierProvider: { Bundle.main.bundleIdentifier })
+    }
+
+    init(
+        fileURL: URL? = nil,
+        selfBundleIdentifierProvider: @escaping () -> String?
+    ) {
+        self.selfBundleIdentifierProvider = selfBundleIdentifierProvider
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -30,7 +39,27 @@ public final class AppMuteStore {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             self.fileURL = dir.appendingPathComponent("muted-apps.json")
         }
-        mutedBundleIDs = Self.loadFromDisk(fileURL: self.fileURL)
+        mutedBundleIDs = Self.loadFromDisk(
+            fileURL: self.fileURL,
+            excludingSelfBundleID: selfBundleIdentifierProvider()
+        )
+    }
+
+    public static func isSelfBundleIdentifier(
+        _ bundleID: String,
+        selfBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        let candidate = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty,
+              let own = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !own.isEmpty else {
+            return false
+        }
+        return candidate.caseInsensitiveCompare(own) == .orderedSame
+    }
+
+    private func isSelfBundleID(_ bundleID: String) -> Bool {
+        Self.isSelfBundleIdentifier(bundleID, selfBundleID: selfBundleIdentifierProvider())
     }
 
     public func addListener(_ listener: @escaping () -> Void) {
@@ -40,6 +69,7 @@ public final class AppMuteStore {
     }
 
     public func isMuted(_ bundleID: String) -> Bool {
+        guard !isSelfBundleID(bundleID) else { return false }
         lock.lock()
         defer { lock.unlock() }
         return mutedBundleIDs.contains(bundleID)
@@ -82,12 +112,15 @@ public final class AppMuteStore {
         return (retained, observedCount)
     }
 
-    public func mute(_ bundleID: String) {
-        guard !bundleID.isEmpty else { return }
+    @discardableResult
+    public func mute(_ bundleID: String) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleID(trimmed) else { return false }
         persistSynchronized { locked in
-            locked.insert(bundleID)
+            locked.insert(trimmed)
         }
         // Listeners fire after the write lands, as they always have.
+        return true
     }
 
     public func unmute(_ bundleID: String) {
@@ -146,16 +179,28 @@ public final class AppMuteStore {
     }
 
     public func muteFrontmost() -> String? {
-        guard let id = AXContextChecker.shared.frontmostApplicationBundleIdentifier() else { return nil }
-        mute(id)
-        return id
+        muteFrontmost(frontmostProvider: {
+            AXContextChecker.shared.frontmostApplicationBundleIdentifier()
+        })
     }
 
-    private static func loadFromDisk(fileURL: URL) -> Set<String> {
+    func muteFrontmost(frontmostProvider: () -> String?) -> String? {
+        guard let id = frontmostProvider() else { return nil }
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mute(trimmed) else { return nil }
+        return trimmed
+    }
+
+    private static func loadFromDisk(
+        fileURL: URL,
+        excludingSelfBundleID selfBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Set<String> {
         let outcome = PersistedFileLoader.load(store: "AppMuteStore", fileURL: fileURL) {
             try JSONDecoder().decode([String].self, from: $0)
         }
-        return Set((outcome.value ?? []).filter { !$0.isEmpty })
+        return Set((outcome.value ?? []).filter {
+            !$0.isEmpty && !isSelfBundleIdentifier($0, selfBundleID: selfBundleID)
+        })
     }
 
     private static func saveToDisk(_ ids: Set<String>, fileURL: URL) {

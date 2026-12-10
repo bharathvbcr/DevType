@@ -37,7 +37,11 @@
 "prefs.general.mutedApps" = "ミュート中のアプリ";
 "prefs.general.mutedApps.hint" = "これらのアプリでは展開が実行されません。項目を選んで削除を押すと解除できます。";
 "prefs.general.mutedApps.empty" = "ミュート中のアプリはありません。";
+"prefs.general.mutedApps.bundleID" = "バンドル ID（例: com.apple.Terminal）";
+"prefs.general.mutedApps.selfExcluded.title" = "DevType はミュートできません";
+"prefs.general.mutedApps.selfExcluded.message" = "DevType 自身をミュートするとホームのスクラッチパッドでライブ展開が使えなくなるため、DevType はミュートできません。";
 "prefs.general.muteFrontmost" = "最前面のアプリをミュート";
+"prefs.apps.chooseApp" = "アプリを選択…";
 "prefs.snippets.libraryPath" = "ライブラリ: %@";
 "prefs.snippets.library.note" = "iCloud や Dropbox のフォルダにライブラリを置くと、複数の Mac で共有できます。移動前に必ずコピーが保存されます。";
 "prefs.snippets.library.move" = "ライブラリを移動…";
@@ -149,6 +153,8 @@
 "prefs.ai.allowlist.empty" = "すべてのアプリを許可（リストは空）。";
 "prefs.ai.allowlist.bundleID" = "バンドル ID（例: com.apple.TextEdit）";
 "prefs.ai.allowlist.addFrontmost" = "最前面のアプリを許可";
+"prefs.ai.allowlist.selfExcluded.title" = "DevType は追加できません";
+"prefs.ai.allowlist.selfExcluded.message" = "入力パスの許可リストに DevType を追加すると他のアプリで入力型 AI トリガーがブロックされるため、DevType は追加できません。";
 "prefs.tab.voice" = "音声";
 "prefs.voice.permission.card" = "音声の権限とプライバシー";
 "prefs.voice.permission.hint" = "マイク権限で音声を録音します。Apple Speech、ローカル AI、ローカル Whisper はこの Mac で処理し、Gemini は同意後に録音音声を Google へ送信します。";

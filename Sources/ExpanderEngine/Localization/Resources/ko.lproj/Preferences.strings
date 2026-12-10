@@ -37,7 +37,11 @@
 "prefs.general.mutedApps" = "음소거된 앱";
 "prefs.general.mutedApps.hint" = "이 앱에서는 확장이 실행되지 않습니다. 항목을 선택하고 제거를 누르세요.";
 "prefs.general.mutedApps.empty" = "음소거된 앱이 없습니다.";
+"prefs.general.mutedApps.bundleID" = "번들 ID (예: com.apple.Terminal)";
+"prefs.general.mutedApps.selfExcluded.title" = "DevType은 음소거할 수 없음";
+"prefs.general.mutedApps.selfExcluded.message" = "DevType 자체를 음소거하면 홈 스크래치패드에서 실시간 스니펫 확장이 작동하지 않으므로 DevType은 음소거할 수 없습니다.";
 "prefs.general.muteFrontmost" = "최상위 앱 음소거";
+"prefs.apps.chooseApp" = "앱 선택…";
 "prefs.snippets.libraryPath" = "라이브러리: %@";
 "prefs.snippets.library.note" = "iCloud 또는 Dropbox 폴더에 라이브러리를 두면 여러 Mac에서 공유할 수 있습니다. 이동 전 항상 복사본이 저장됩니다.";
 "prefs.snippets.library.move" = "라이브러리 이동…";
@@ -149,6 +153,8 @@
 "prefs.ai.allowlist.empty" = "모든 앱 허용(목록이 비어 있음).";
 "prefs.ai.allowlist.bundleID" = "번들 ID (예: com.apple.TextEdit)";
 "prefs.ai.allowlist.addFrontmost" = "최상위 앱 허용";
+"prefs.ai.allowlist.selfExcluded.title" = "DevType은 추가할 수 없음";
+"prefs.ai.allowlist.selfExcluded.message" = "입력 경로 허용 목록에 DevType을 추가하면 다른 앱에서 입력형 AI 트리거가 차단되므로 DevType은 추가할 수 없습니다.";
 "prefs.tab.voice" = "음성";
 "prefs.voice.permission.card" = "음성 권한 및 개인정보 보호";
 "prefs.voice.permission.hint" = "마이크 권한은 음성을 캡처합니다. Apple Speech, 로컬 AI, 로컬 Whisper는 이 Mac에서 처리되며 Gemini는 동의 후 녹음 오디오를 Google로 전송합니다.";

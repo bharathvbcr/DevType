@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import UniformTypeIdentifiers
 
 // MARK: - Card stack markers
 
@@ -20,6 +21,11 @@ class PreferencesPaneViewController: NSViewController,
     let loc = LocalizationManager.shared
     let store = SnippetStore.shared
     private var removalButtons: [ObjectIdentifier: CapsuleButton] = [:]
+    /// Test seam: defaults to `DevTypeAlert.warn`. Tests can override to observe warnings
+    /// without presenting a modal alert.
+    var warnPresenter: (_ title: String, _ message: String, _ window: NSWindow?) -> Void = { title, message, window in
+        DevTypeAlert.warn(title: title, message: message, window: window)
+    }
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -305,6 +311,29 @@ class PreferencesPaneViewController: NSViewController,
     func pinWidth(of views: [NSView], to stack: NSStackView) {
         for subview in views {
             subview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
+    /// Configures a sheet-modal application chooser rooted in `/Applications`.
+    func makeApplicationOpenPanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = loc.s("prefs.apps.chooseApp")
+        return panel
+    }
+
+    /// Presents the application chooser as a sheet attached to `view.window` and returns
+    /// the bundle identifiers of the selected `.app` bundles.
+    func presentApplicationPicker(completion: @escaping ([String]) -> Void) {
+        guard let window = view.window else { return }
+        let panel = makeApplicationOpenPanel()
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK else { return }
+            let bundleIDs = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+            completion(bundleIDs)
         }
     }
 }

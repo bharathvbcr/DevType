@@ -111,12 +111,26 @@ public enum AIPreferences {
         return list.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
 
-    public static func addTypedPathApp(_ bundleID: String) {
-        guard !bundleID.isEmpty else { return }
+    /// Test seam: overrides `Bundle.main.bundleIdentifier` when checking self-exclusion.
+    /// `nil` (the default) uses `Bundle.main.bundleIdentifier`.
+    static var selfBundleIdentifierOverride: (() -> String?)?
+
+    public static func isSelfBundleIdentifier(_ bundleID: String) -> Bool {
+        let own = selfBundleIdentifierOverride?() ?? Bundle.main.bundleIdentifier
+        return AppMuteStore.isSelfBundleIdentifier(bundleID, selfBundleID: own)
+    }
+
+    @discardableResult
+    public static func addTypedPathApp(_ bundleID: String) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return false }
         var list = typedPathAllowlist
-        if list.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) { return }
-        list.append(bundleID)
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return true
+        }
+        list.append(trimmed)
         typedPathAllowlist = list
+        return true
     }
 
     public static func removeTypedPathApps(_ bundleIDs: [String]) {

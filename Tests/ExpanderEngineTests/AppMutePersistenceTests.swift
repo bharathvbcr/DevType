@@ -158,3 +158,70 @@ final class AppMutePersistBoundTests: XCTestCase {
         XCTAssertTrue(listenerFired, "Listeners must still fire; the in-memory change is real.")
     }
 }
+
+final class AppMuteSelfExclusionTests: XCTestCase {
+
+    private func makeTempURL() throws -> (directory: URL, fileURL: URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mute-self-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (directory, directory.appendingPathComponent("muted-apps.json"))
+    }
+
+    func testMuteRejectsOwnBundleIDCaseInsensitivelyWithoutPersisting() throws {
+        let (directory, url) = try makeTempURL()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = AppMuteStore(fileURL: url, selfBundleIdentifierProvider: { "com.devtype.app" })
+        var listenerCount = 0
+        store.addListener { listenerCount += 1 }
+
+        XCTAssertFalse(store.mute("com.devtype.app"))
+        XCTAssertFalse(store.mute("COM.DEVTYPE.APP"))
+        XCTAssertFalse(store.mute("  Com.DevType.App  "))
+        XCTAssertFalse(store.mute("   "))
+        XCTAssertFalse(store.isMuted("com.devtype.app"))
+        XCTAssertFalse(store.isMuted("COM.DEVTYPE.APP"))
+        XCTAssertTrue(store.allMuted().isEmpty)
+        XCTAssertEqual(listenerCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+
+        XCTAssertTrue(store.mute("  com.apple.Terminal  "))
+        XCTAssertTrue(store.isMuted("com.apple.Terminal"))
+        XCTAssertEqual(store.allMuted(), ["com.apple.Terminal"])
+        XCTAssertEqual(listenerCount, 1)
+    }
+
+    func testMuteFrontmostRefusesOwnBundleIDAndMutesExternalApps() throws {
+        let (directory, url) = try makeTempURL()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = AppMuteStore(fileURL: url, selfBundleIdentifierProvider: { "com.devtype.app" })
+
+        XCTAssertNil(store.muteFrontmost(frontmostProvider: { "com.devtype.app" }))
+        XCTAssertNil(store.muteFrontmost(frontmostProvider: { "COM.DEVTYPE.APP" }))
+        XCTAssertTrue(store.allMuted().isEmpty)
+
+        XCTAssertEqual(
+            store.muteFrontmost(frontmostProvider: { "com.tinyspeck.slackmacgap" }),
+            "com.tinyspeck.slackmacgap"
+        )
+        XCTAssertTrue(store.isMuted("com.tinyspeck.slackmacgap"))
+    }
+
+    func testLoadFromDiskFiltersOutOwnBundleIDForAutomaticRecovery() throws {
+        let (directory, url) = try makeTempURL()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let persisted = ["com.devtype.app", "COM.DEVTYPE.APP", "com.apple.Terminal"]
+        let data = try JSONEncoder().encode(persisted)
+        try data.write(to: url, options: .atomic)
+
+        let store = AppMuteStore(fileURL: url, selfBundleIdentifierProvider: { "com.devtype.app" })
+
+        XCTAssertFalse(store.isMuted("com.devtype.app"))
+        XCTAssertFalse(store.isMuted("COM.DEVTYPE.APP"))
+        XCTAssertTrue(store.isMuted("com.apple.Terminal"))
+        XCTAssertEqual(store.allMuted(), ["com.apple.Terminal"])
+    }
+}

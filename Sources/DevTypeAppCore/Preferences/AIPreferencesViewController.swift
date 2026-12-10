@@ -24,7 +24,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     )
     private var aiPaletteRecorder: ShortcutRecorderView?
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
-    private let aiAllowlistTable = NSTableView()
+    let aiAllowlistTable = NSTableView()
     private let aiAllowlistEmptyLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.font(11.5),
@@ -254,15 +254,17 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         aiAllowlistField.translatesAutoresizingMaskIntoConstraints = false
         aiAllowlistField.placeholderString = loc.s("prefs.ai.allowlist.bundleID")
         aiAllowlistField.font = DevTypeTheme.font(12)
+        aiAllowlistField.target = self
+        aiAllowlistField.action = #selector(aiAllowlistAddTyped)
         aiAllowlistField.setAccessibilityLabel(loc.s("prefs.ai.allowlist.bundleID"))
         aiAllowlistField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
 
-        let addFrontmostButton = CapsuleButton(
-            title: loc.s("prefs.ai.allowlist.addFrontmost"),
+        let chooseAllowlistAppButton = CapsuleButton(
+            title: loc.s("prefs.apps.chooseApp"),
             symbol: "plus.app",
             style: .secondary,
             target: self,
-            action: #selector(aiAllowlistAddFrontmost)
+            action: #selector(aiAllowlistChooseApp)
         )
         let addAllowlistButton = CapsuleButton(
             title: loc.s("common.add"),
@@ -280,7 +282,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         bindRemovalButton(removeAllowlistButton, to: aiAllowlistTable)
         let allowButtons = NSStackView(views: [
-            addFrontmostButton,
+            chooseAllowlistAppButton,
             addAllowlistButton,
             removeAllowlistButton
         ])
@@ -426,29 +428,47 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         applyAIPaletteShortcut(.aiPaletteDefault)
     }
 
-    @objc private func aiAllowlistAddFrontmost() {
-        guard let bundleID = AXContextChecker.shared.frontmostApplicationBundleIdentifier(),
-              !bundleID.isEmpty else {
-            DevTypeAlert.warn(
-                title: loc.s("alert.muteFrontmost.failed.title"),
-                message: loc.s("alert.muteFrontmost.failed.message"),
-                window: view.window
-            )
-            return
+    @objc private func aiAllowlistChooseApp() {
+        presentApplicationPicker { [weak self] bundleIDs in
+            _ = self?.applyAllowlistApps(bundleIDs)
         }
-        AIPreferences.addTypedPathApp(bundleID)
-        reload()
     }
 
-    @objc private func aiAllowlistAddTyped() {
+    @objc func aiAllowlistAddTyped() {
         let bundleID = aiAllowlistField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bundleID.isEmpty else { return }
-        AIPreferences.addTypedPathApp(bundleID)
-        aiAllowlistField.stringValue = ""
-        reload()
+        if applyAllowlistApps([bundleID]) {
+            aiAllowlistField.stringValue = ""
+        }
     }
 
-    @objc private func aiAllowlistRemove() {
+    @discardableResult
+    func applyAllowlistApps(_ rawBundleIDs: [String]) -> Bool {
+        var addedAny = false
+        var rejectedSelf = false
+        for raw in rawBundleIDs {
+            let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if AIPreferences.addTypedPathApp(bundleID) {
+                addedAny = true
+            } else {
+                rejectedSelf = true
+            }
+        }
+        if addedAny {
+            reload()
+        }
+        if rejectedSelf {
+            warnPresenter(
+                loc.s("prefs.ai.allowlist.selfExcluded.title"),
+                loc.s("prefs.ai.allowlist.selfExcluded.message"),
+                view.window
+            )
+        }
+        return !rejectedSelf
+    }
+
+    @objc func aiAllowlistRemove() {
         let selected = aiAllowlistTable.selectedRowIndexes
         guard !selected.isEmpty else { return }
         let ids = selected.compactMap { aiAllowlist.indices.contains($0) ? aiAllowlist[$0] : nil }

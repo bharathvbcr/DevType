@@ -42,6 +42,29 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertTrue(AIPreferences.typedPathAllowlist.isEmpty)
     }
 
+    func testAIPreferencesAddTypedPathAppExcludesSelfBundleID() {
+        let original = AIPreferences.typedPathAllowlist
+        let originalOverride = AIPreferences.selfBundleIdentifierOverride
+        defer {
+            AIPreferences.typedPathAllowlist = original
+            AIPreferences.selfBundleIdentifierOverride = originalOverride
+        }
+
+        AIPreferences.typedPathAllowlist = []
+        AIPreferences.selfBundleIdentifierOverride = { "com.devtype.app" }
+
+        XCTAssertFalse(AIPreferences.addTypedPathApp("com.devtype.app"))
+        XCTAssertFalse(AIPreferences.addTypedPathApp("COM.DEVTYPE.APP"))
+        XCTAssertFalse(AIPreferences.addTypedPathApp("  Com.DevType.App  "))
+        XCTAssertFalse(AIPreferences.addTypedPathApp("   "))
+        XCTAssertTrue(AIPreferences.typedPathAllowlist.isEmpty)
+        XCTAssertTrue(AIPreferences.isTypedPathAllowed(bundleID: "com.apple.Safari"))
+
+        XCTAssertTrue(AIPreferences.addTypedPathApp("  com.apple.TextEdit  "))
+        XCTAssertTrue(AIPreferences.addTypedPathApp("com.apple.textedit"))
+        XCTAssertEqual(AIPreferences.typedPathAllowlist, ["com.apple.TextEdit"])
+    }
+
     func testAIPreferencesSemanticRouting() {
         let original = AIPreferences.isSemanticRoutingEnabled
         defer { AIPreferences.isSemanticRoutingEnabled = original }

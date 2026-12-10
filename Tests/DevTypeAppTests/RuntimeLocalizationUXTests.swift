@@ -168,6 +168,7 @@ final class RuntimeLocalizationUXTests: XCTestCase {
         _ = NSApplication.shared
         let state = PreferencesLocalizationState(
             selectedTab: .general,
+            mutedAppBundleID: "com.example.MutedDraft",
             macroArgument: "draft macro argument",
             aiAllowlistBundleID: "com.example.Draft",
             voiceDictionarySpoken: "spoken draft",
