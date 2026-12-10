@@ -18,11 +18,13 @@
 "prefs.title" = "環境設定";
 "prefs.tab.general" = "一般";
 "prefs.tab.snippets" = "スニペット";
+"prefs.tab.stats" = "統計";
 "prefs.tab.hotkeys" = "ショートカット";
 "prefs.tab.ai" = "AI";
 "prefs.tab.advanced" = "詳細";
 "prefs.tab.general.subtitle" = "起動、言語、アプリごとの動作を設定します。";
-"prefs.tab.snippets.subtitle" = "非公開データ、ライブラリの状態、使用状況を管理します。";
+"prefs.tab.snippets.subtitle" = "非公開データ、ライブラリ同期、バックアップ、競合を管理します。";
+"prefs.tab.stats.subtitle" = "展開回数、節約したキー入力、スニペットの使用状況を確認します。";
 "prefs.tab.hotkeys.subtitle" = "グローバルショートカットと自動化をカスタマイズします。";
 "prefs.tab.voice.subtitle" = "オンデバイス音声入力、モデル、語彙を設定します。";
 "prefs.tab.ai.subtitle" = "オンデバイス変換、出力方式、アプリへのアクセスを管理します。";

@@ -32,6 +32,7 @@ public enum DevTypePreferencesTab: String, Equatable, Sendable, CaseIterable {
     case home
     case general
     case snippets
+    case stats
     case hotkeys
     case voice
     case ai

@@ -62,6 +62,7 @@
 "manager.subtitle" = "少ない入力で、より多くを展開。";
 "manager.filter" = "フィルター";
 "manager.settings" = "環境設定";
+"manager.secrets.tooltip" = "別のシークレットウインドウを開く";
 "manager.import" = "インポート";
 "manager.export" = "書き出す";
 "manager.stats.button" = "統計";

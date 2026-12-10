@@ -226,6 +226,19 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         sortPopup.toolTip = loc.s("manager.sort.hint")
         sortPopup.setAccessibilityLabel(loc.s("manager.sort"))
 
+        let secretsButton = CapsuleButton(
+            title: loc.s("secrets.title"),
+            symbol: "key.fill",
+            trailingSymbol: "arrow.up.right.square",
+            style: .secondary,
+            target: self,
+            action: #selector(openSecrets)
+        )
+        secretsButton.identifier = NSUserInterfaceItemIdentifier("manager.secretsButton")
+        secretsButton.controlSize = .small
+        secretsButton.toolTip = loc.s("manager.secrets.tooltip")
+        secretsButton.setAccessibilityHelp(loc.s("manager.secrets.tooltip"))
+
         let settingsButton = GlassIconButton(
             symbol: "gearshape",
             accessibilityLabel: loc.s("manager.settings"),
@@ -240,6 +253,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         mainView.addSubview(densityControl)
         mainView.addSubview(sortPopup)
         mainView.addSubview(filterField)
+        mainView.addSubview(secretsButton)
         mainView.addSubview(settingsButton)
 
         // MARK: Sidebar (groups) — glass card
@@ -348,7 +362,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         listCard.translatesAutoresizingMaskIntoConstraints = false
         let listContent = listCard.contentView
 
-        // Filter Chips Bar. Nine localized labels cannot fit the list column at the
+        // Filter Chips Bar. Localized filter labels can overflow the list column at the
         // window's supported 700pt minimum. Keep the direct, glanceable chips, but put
         // them in an explicit horizontal overflow strip rather than letting Auto Layout
         // push the last controls through the card edge.
@@ -574,9 +588,12 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             settingsButton.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -20),
             settingsButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
 
-            filterField.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -10),
+            secretsButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -8),
+            secretsButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+
+            filterField.trailingAnchor.constraint(equalTo: secretsButton.leadingAnchor, constant: -8),
             filterField.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
-            filterField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
+            filterField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
             preferredFilterWidth,
 
             sortPopup.trailingAnchor.constraint(equalTo: filterField.leadingAnchor, constant: -8),

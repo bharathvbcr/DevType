@@ -41,6 +41,7 @@ final class PreferencesViewController: NSViewController {
     // is built only when its tab is first selected.
     private let general = GeneralPreferencesViewController()
     private let snippets = SnippetsPreferencesViewController()
+    private let stats = StatsPreferencesViewController()
     private let hotkeys = HotkeysPreferencesViewController()
     private let voice: VoicePreferencesViewController
     private let ai = AIPreferencesViewController()
@@ -60,9 +61,10 @@ final class PreferencesViewController: NSViewController {
         )
         super.init(nibName: nil, bundle: nil)
         refreshHotkeyManager(hotkeyManager)
-        // Resetting the library replaces what the Snippets tab shows.
+        // Resetting the library replaces what the Snippets and Statistics tabs show.
         advanced.onLibraryReset = { [weak self] in
             self?.snippets.reload()
+            self?.stats.reload()
         }
     }
 
@@ -320,6 +322,7 @@ final class PreferencesViewController: NSViewController {
         case .home: return nil
         case .general: return general
         case .snippets: return snippets
+        case .stats: return stats
         case .hotkeys: return hotkeys
         case .voice: return voice
         case .ai: return ai

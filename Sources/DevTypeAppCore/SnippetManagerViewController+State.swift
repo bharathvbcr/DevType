@@ -24,16 +24,13 @@ extension SnippetManagerViewController {
     /// manager session. Insight actions describe the whole library, so a selected group or search
     /// query must not silently narrow their result set.
     func showAllSnippets(filteredBy filterChip: SnippetFilterChip) {
-        // A navigation chip has no list state to apply: route before touching anything, so a
-        // detour to the Secrets manager cannot leave this list half-reconfigured behind it.
-        guard let filter = filterChip.listFilter else {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-            return
-        }
         _ = view
+        let filter = filterChip.listFilter
         selectedGroupID = nil
         hasResolvedInitialGroupSelection = true
         pendingRestoredSnippetIDs.removeAll()
+        filterDebounce?.cancel()
+        filterDebounce = nil
         filterField.stringValue = ""
         activeFilter = filter
         tableView.deselectAll(nil)
@@ -45,6 +42,32 @@ extension SnippetManagerViewController {
         if let button = filterChipButtons[filterChip] {
             button.scrollToVisible(button.bounds)
         }
+    }
+
+    /// Clears stale local scope so the target snippet is guaranteed to be visible, then selects
+    /// and scrolls to it in the table.
+    func selectSnippet(withID snippetID: UUID) {
+        _ = view
+        selectedGroupID = nil
+        hasResolvedInitialGroupSelection = true
+        pendingRestoredSnippetIDs.removeAll()
+        filterDebounce?.cancel()
+        filterDebounce = nil
+        filterField.stringValue = ""
+        activeFilter = .all
+        groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        for (chip, button) in filterChipButtons {
+            button.style = chip == .all ? .primary : .secondary
+        }
+        reloadGroups()
+        applyFilterAndReloadTable()
+        if let row = snippets.firstIndex(where: { $0.id == snippetID }) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            tableView.scrollRowToVisible(row)
+        } else {
+            tableView.deselectAll(nil)
+        }
+        updateBulkBar()
     }
 
     func restoreLocalizationStateWhenLaidOut() {
@@ -85,11 +108,7 @@ extension SnippetManagerViewController {
 
     @objc func filterChipTapped(_ sender: NSButton) {
         guard let chip = SnippetFilterChip(rawValue: sender.tag) else { return }
-        guard let filter = chip.listFilter else {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-            return
-        }
-        activeFilter = filter
+        activeFilter = chip.listFilter
         for (c, btn) in filterChipButtons {
             btn.style = (c == chip ? .primary : .secondary)
         }

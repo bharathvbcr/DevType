@@ -62,6 +62,7 @@
 "manager.subtitle" = "적게 입력하고, 더 많이 확장하세요.";
 "manager.filter" = "필터";
 "manager.settings" = "환경설정";
+"manager.secrets.tooltip" = "별도의 비밀 창 열기";
 "manager.import" = "가져오기";
 "manager.export" = "내보내기";
 "manager.stats.button" = "통계";
