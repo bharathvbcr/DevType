@@ -244,3 +244,21 @@
 "lab.secure.inactive" = "비활성";
 "lab.status.editable" = "편집 가능";
 "lab.status.selected" = "선택됨";
+
+/* Async Activity Coordinator */
+"activity.ops.header" = "실행 중인 작업";
+"activity.ops.runningCount" = "%d개 실행 중";
+"activity.ops.continuesInMenuBar" = "창을 닫아도 메뉴 막대에서 계속됩니다";
+"activity.ops.cancelled" = "%@ 취소됨";
+"activity.op.ai.running" = "%@ 실행 중…";
+"activity.op.whisper.title" = "로컬 Whisper 모델";
+"activity.op.whisper.downloading" = "다운로드 중…";
+"activity.op.whisper.progress" = "다운로드 중… %d%%";
+"activity.op.appleSpeech.title" = "Apple 음성 모델";
+"activity.op.appleSpeech.installing" = "기기 내 음성 에셋 설치 중…";
+"activity.op.updateCheck.title" = "업데이트 확인 중…";
+"activity.op.updateCheck.detail" = "릴리스 서버에 연결 중";
+"menu.checkForUpdates.checking" = "업데이트 확인 중…";
+"prefs.general.updates.checking" = "확인 중…";
+"ax.activity.hud.title" = "실행 중인 작업";
+"ax.activity.cancel" = "%@ 취소";

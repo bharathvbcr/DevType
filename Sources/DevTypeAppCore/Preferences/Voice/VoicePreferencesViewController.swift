@@ -29,6 +29,20 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     weak var appleSpeechAssetRow: NSView?
     let whisperServerButton = NSButton()
     let whisperModelButton = NSButton()
+    lazy var whisperProgressRow = AsyncProgressRowView(
+        operationCenter: operationCenter,
+        kind: .whisperModelDownload,
+        symbol: "waveform",
+        caption: loc.s("activity.ops.continuesInMenuBar"),
+        loc: loc
+    )
+    lazy var appleSpeechProgressRow = AsyncProgressRowView(
+        operationCenter: operationCenter,
+        kind: .appleSpeechInstall,
+        symbol: "waveform.and.mic",
+        caption: loc.s("activity.ops.continuesInMenuBar"),
+        loc: loc
+    )
     let voiceAutoPunctuateSwitch = NSSwitch()
     let voiceDisfluenciesSwitch = NSSwitch()
     let voiceSoundFeedbackSwitch = NSSwitch()
@@ -60,15 +74,16 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localAICorrectionProviderID: String?
     var appleSpeechReadinessRefresh = AppleSpeechReadinessRefreshLifecycle()
     var appleSpeechReadinessTask: Task<Void, Never>?
-    var appleSpeechAssetInstallLifecycle = AppleSpeechAssetInstallLifecycle()
-    var appleSpeechAssetInstallTask: Task<Void, Never>?
     var whisperReadinessState: WhisperServerSetup.State?
     var whisperModelStatus: WhisperModelStatus?
     var whisperReadinessRefresh = EndpointBoundRefreshLifecycle()
     var whisperReadinessTask: Task<Void, Never>?
     var whisperActionLifecycle = WhisperActionLifecycle()
-    var whisperModelDownloadTask: Task<Void, Never>?
     var whisperServerStartTask: Task<Void, Never>?
+    let operationCenter: AsyncOperationCenter
+    private var operationCenterObserverToken: UUID?
+    private var wasWhisperDownloadActive = false
+    private var wasAppleSpeechInstallActive = false
     let onLocalizationBlockingOperationDidEnd: (() -> Void)?
 
     // Voice Engine & API Settings
@@ -89,31 +104,41 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     var localModelScanTask: Task<Void, Never>?
 
-    init(onLocalizationBlockingOperationDidEnd: (() -> Void)?) {
+    init(
+        operationCenter: AsyncOperationCenter = .shared,
+        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil
+    ) {
+        self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
         super.init()
+        wasWhisperDownloadActive = operationCenter.isRunning(.whisperModelDownload)
+        wasAppleSpeechInstallActive = operationCenter.isRunning(.appleSpeechInstall)
+        operationCenterObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
+            self?.handleOperationCenterUpdate()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        if let operationCenterObserverToken {
+            operationCenter.removeObserver(operationCenterObserverToken)
+        }
         appleSpeechReadinessTask?.cancel()
-        appleSpeechAssetInstallTask?.cancel()
         whisperReadinessTask?.cancel()
-        whisperModelDownloadTask?.cancel()
         whisperServerStartTask?.cancel()
         localModelScanTask?.cancel()
         geminiKeyValidationTask?.cancel()
     }
 
-    /// Cancels every provider operation this pane owns. The host calls it as the window goes
-    /// away; every step is idempotent, and only an operation that was live reports its end.
+    /// Cancels every view-scoped provider operation this pane owns. Coordinator-owned
+    /// downloads (Whisper model download and Apple Speech install) deliberately survive
+    /// closing Preferences and remain observable from the menu bar and reopened Preferences.
     func retireLiveOperations() {
         appleSpeechReadinessTask?.cancel()
         appleSpeechReadinessTask = nil
         appleSpeechReadinessRefresh.invalidate()
-        invalidateAppleSpeechAssetInstall()
         invalidateGeminiKeyValidation(resetPresentation: false)
         invalidateLocalModelScan(resetPresentation: true)
         whisperReadinessTask?.cancel()
@@ -125,8 +150,31 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     var blocksLocalizationReplacement: Bool {
         geminiKeyValidationLifecycle.isActive
-            || appleSpeechAssetInstallLifecycle.isActive
             || whisperActionLifecycle.activeAction != nil
+            || operationCenter.hasPreferencesLocalizationBlockingOperation
+    }
+
+    private func handleOperationCenterUpdate() {
+        let whisperDownloading = operationCenter.isRunning(.whisperModelDownload)
+        let appleInstalling = operationCenter.isRunning(.appleSpeechInstall)
+        let whisperEnded = wasWhisperDownloadActive && !whisperDownloading
+        let appleEnded = wasAppleSpeechInstallActive && !appleInstalling
+        wasWhisperDownloadActive = whisperDownloading
+        wasAppleSpeechInstallActive = appleInstalling
+
+        if isViewLoaded {
+            applyWhisperReadinessPresentation()
+            applyAppleSpeechAssetPresentation()
+            if whisperEnded {
+                refreshWhisperReadiness()
+            }
+            if appleEnded {
+                refreshAppleSpeechReadiness()
+            }
+        }
+        if whisperEnded || appleEnded {
+            onLocalizationBlockingOperationDidEnd?()
+        }
     }
 
     override func build(into stack: NSStackView) {

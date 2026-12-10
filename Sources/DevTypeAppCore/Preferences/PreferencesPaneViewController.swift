@@ -5,7 +5,7 @@ import ExpanderEngine
 
 /// Marker views let the shared card stack stretch rows and table areas while
 /// preserving intrinsic widths for individual controls and buttons.
-final class PreferenceRowView: NSView {}
+class PreferenceRowView: NSView {}
 final class PreferenceTableAreaView: NSView {}
 
 // MARK: - Pane controller

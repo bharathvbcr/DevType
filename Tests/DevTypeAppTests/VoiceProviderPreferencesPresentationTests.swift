@@ -130,34 +130,35 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
     }
 
     func testAppleSpeechAssetDependencyCancellationReleasesControllerOwnershipAndReportsSafely() throws {
-        let source = try PreferencesSource.read()
-        let installStart = try XCTUnwrap(source.range(of: "@objc private func installAppleSpeechAssets()"))
-        let finishStart = try XCTUnwrap(
-            source.range(
-                of: "private func finishAppleSpeechAssetInstall(showFailure:",
-                range: installStart.upperBound..<source.endIndex
-            )
+        let preferencesSource = try PreferencesSource.read()
+        XCTAssertTrue(
+            preferencesSource.contains("operationCenter.startAppleSpeechAssetInstall("),
+            "Voice Preferences must delegate Apple Speech installs to AsyncOperationCenter so closing Preferences keeps them running."
         )
-        let invalidationStart = try XCTUnwrap(
-            source.range(
-                of: "func invalidateAppleSpeechAssetInstall()",
-                range: finishStart.upperBound..<source.endIndex
-            )
+        XCTAssertTrue(
+            preferencesSource.contains("onLocalizationBlockingOperationDidEnd?()"),
+            "Voice Preferences must notify localization replacement when coordinator-owned operations end."
         )
-        let installBody = source[installStart.lowerBound..<finishStart.lowerBound]
-        let finishBody = source[finishStart.lowerBound..<invalidationStart.lowerBound]
+
+        let coordinatorURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/DevTypeAppCore/AsyncOperationCenter.swift")
+        let coordinatorSource = try String(contentsOf: coordinatorURL, encoding: .utf8)
+        let installStart = try XCTUnwrap(
+            coordinatorSource.range(of: "func startAppleSpeechAssetInstall(")
+        )
+        let installBody = coordinatorSource[installStart.lowerBound..<coordinatorSource.endIndex]
 
         XCTAssertTrue(installBody.contains("claimCancellation("))
         XCTAssertTrue(installBody.contains("case .reportFailure:"))
-        XCTAssertTrue(installBody.contains("finishAppleSpeechAssetInstall(showFailure: true)"))
         XCTAssertFalse(
             installBody.contains("catch is CancellationError {\n                return"),
             "An unexpected adapter CancellationError must not strand localization ownership."
         )
-        XCTAssertTrue(finishBody.contains("appleSpeechAssetInstallTask = nil"))
-        XCTAssertTrue(finishBody.contains("onLocalizationBlockingOperationDidEnd?()"))
-        XCTAssertTrue(finishBody.contains("DevTypeAlert.warn("))
-        XCTAssertTrue(finishBody.contains("refreshAppleSpeechReadiness()"))
+        XCTAssertTrue(installBody.contains("finish(id: operationID)"))
+        XCTAssertTrue(installBody.contains("DevTypeAlert.warn("))
     }
 
     func testAppleSpeechAssetControlsExposeOnlyAnExplicitSafeInstallAction() {
@@ -242,12 +243,18 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
 
     func testPreferencesOwnsReachableAnalyzerSetupAndTeardown() throws {
         let source = try PreferencesSource.read()
+        let coordinatorURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/DevTypeAppCore/AsyncOperationCenter.swift")
+        let coordinatorSource = try String(contentsOf: coordinatorURL, encoding: .utf8)
 
         XCTAssertTrue(source.contains("AppleSpeechAnalyzerAdapter(locale:"))
-        XCTAssertTrue(source.contains("adapter.installAssets("))
+        XCTAssertTrue(coordinatorSource.contains("adapter.installAssets("))
         XCTAssertTrue(source.contains("#selector(installAppleSpeechAssets)"))
         XCTAssertTrue(source.contains("appleSpeechAssetButton.setAccessibilityLabel"))
-        XCTAssertTrue(source.contains("invalidateAppleSpeechAssetInstall()"))
+        XCTAssertTrue(source.contains("operationCenter.hasPreferencesLocalizationBlockingOperation"))
         XCTAssertFalse(
             source.contains("let adapter = LegacyAppleSpeechAdapter()\n        let endpoint"),
             "Preferences must probe analyzer and legacy readiness separately."

@@ -18,8 +18,25 @@ extension VoicePreferencesViewController {
             control: appleSpeechAssetButton,
             font: DevTypeTheme.font(11.5, .medium)
         )
-        appleSpeechAssetRow = appleAssetRow
-        return appleAssetRow
+        let container = NSStackView(views: [appleAssetRow, appleSpeechProgressRow])
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 8
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let wrapper = PreferenceRowView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            container.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            container.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+            appleAssetRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            appleSpeechProgressRow.widthAnchor.constraint(equalTo: container.widthAnchor)
+        ])
+        appleSpeechAssetRow = wrapper
+        return wrapper
     }
 
     func refreshAppleSpeechReadiness() {
@@ -116,11 +133,11 @@ extension VoicePreferencesViewController {
         return false
     }
 
-    private func applyAppleSpeechAssetPresentation() {
+    func applyAppleSpeechAssetPresentation() {
         let presentation = AppleSpeechAssetControlsPresentation.resolve(
             platformSupportsAnalyzer: platformSupportsAppleSpeechAnalyzer,
             analyzerReadiness: appleSpeechAnalyzerReadiness,
-            isInstalling: appleSpeechAssetInstallLifecycle.isActive
+            isInstalling: operationCenter.isRunning(.appleSpeechInstall)
         )
         appleSpeechAssetRow?.isHidden = presentation.isHidden
         appleSpeechAssetButton.title = loc.s(presentation.titleKey)
@@ -129,66 +146,11 @@ extension VoicePreferencesViewController {
     }
 
     @objc private func installAppleSpeechAssets() {
-        guard platformSupportsAppleSpeechAnalyzer,
-              let request = appleSpeechAssetInstallLifecycle.begin() else { return }
-        applyAppleSpeechAssetPresentation()
-
-        let locale = Locale.current
-        let adapter = AppleSpeechAnalyzerAdapter(locale: locale)
-        appleSpeechAssetInstallTask = Task { @MainActor [weak self] in
-            let succeeded: Bool
-            do {
-                _ = try await adapter.installAssets(
-                    for: locale,
-                    deadline: Date().addingTimeInterval(15 * 60)
-                )
-                succeeded = true
-            } catch is CancellationError {
-                guard let self else { return }
-                switch self.appleSpeechAssetInstallLifecycle.claimCancellation(
-                    request,
-                    taskIsCancelled: Task.isCancelled
-                ) {
-                case .ignore:
-                    return
-                case .retireSilently:
-                    self.finishAppleSpeechAssetInstall(showFailure: false)
-                case .reportFailure:
-                    self.finishAppleSpeechAssetInstall(showFailure: true)
-                }
-                return
-            } catch {
-                succeeded = false
-            }
-
-            guard !Task.isCancelled,
-                  let self,
-                  self.appleSpeechAssetInstallLifecycle.claimCompletion(request) else { return }
-            self.finishAppleSpeechAssetInstall(showFailure: !succeeded)
-        }
-    }
-
-    private func finishAppleSpeechAssetInstall(showFailure: Bool) {
-        appleSpeechAssetInstallTask = nil
-        defer { onLocalizationBlockingOperationDidEnd?() }
-        if showFailure {
-            DevTypeAlert.warn(
-                title: loc.s("prefs.voice.appleAssets.failed.title"),
-                message: loc.s("prefs.voice.appleAssets.failed.message"),
-                window: view.window
-            )
-        }
-        refreshAppleSpeechReadiness()
-    }
-
-    func invalidateAppleSpeechAssetInstall() {
-        let wasActive = appleSpeechAssetInstallLifecycle.isActive
-        appleSpeechAssetInstallTask?.cancel()
-        appleSpeechAssetInstallTask = nil
-        appleSpeechAssetInstallLifecycle.invalidate()
-        if wasActive {
-            onLocalizationBlockingOperationDidEnd?()
-        }
+        guard platformSupportsAppleSpeechAnalyzer else { return }
+        _ = operationCenter.startAppleSpeechAssetInstall(
+            locale: .current,
+            loc: loc
+        )
     }
 
 }

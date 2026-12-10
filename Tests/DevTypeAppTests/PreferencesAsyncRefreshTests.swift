@@ -362,13 +362,12 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         XCTAssertTrue(source.contains("geminiKeyValidationLifecycle.claim("))
         XCTAssertTrue(source.contains("prepareForLocalizationReplacement()"))
         XCTAssertTrue(source.contains("invalidateGeminiKeyValidation(resetPresentation: true)"))
-        XCTAssertTrue(source.contains("whisperActionLifecycle.allowsProgress("))
         XCTAssertTrue(source.contains("whisperActionLifecycle.claimCompletion("))
-        XCTAssertTrue(source.contains("whisperActionLifecycle.begin(.modelDownload)"))
+        XCTAssertTrue(source.contains("operationCenter.startWhisperModelDownload("))
         XCTAssertTrue(source.contains("whisperActionLifecycle.begin(.serverStart)"))
         XCTAssertTrue(source.contains("WhisperControlsPresentation.resolve("))
         XCTAssertTrue(source.contains("WhisperServerToggleDecision.resolve("))
-        XCTAssertTrue(source.contains("whisperModelDownloadTask = Task { @MainActor [weak self] in"))
+        XCTAssertTrue(source.contains("operationCenter.hasPreferencesLocalizationBlockingOperation"))
         XCTAssertTrue(source.contains("whisperServerStartTask = Task { @MainActor [weak self] in"))
         XCTAssertTrue(source.contains("WhisperServerSetup.detect(endpoint: endpoint)"))
         XCTAssertTrue(source.contains("applyWhisperReadinessPresentation()"))
@@ -382,7 +381,7 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         )
         XCTAssertTrue(
             source.contains("current.blocksLocalizationReplacement"),
-            "Controller replacement must wait while its Gemini or Whisper operation owns the UI."
+            "Controller replacement must wait while its Gemini, Whisper, or coordinator-owned operation owns the UI."
         )
         XCTAssertTrue(
             source.contains("retryDeferredLocalizationRefresh()"),
@@ -390,8 +389,8 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         )
         XCTAssertEqual(
             source.components(separatedBy: "onLocalizationBlockingOperationDidEnd?()").count - 1,
-            8,
-            "Gemini, Apple asset, and Whisper completion/cancel/invalidation paths must all release the deferred rebuild."
+            6,
+            "Gemini, Whisper server start, and coordinator-owned download/install completion paths must all release the deferred rebuild."
         )
 
         let toggleStart = try XCTUnwrap(source.range(of: "@objc private func toggleWhisperServer()"))

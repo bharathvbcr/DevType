@@ -244,3 +244,21 @@
 "lab.secure.inactive" = "非アクティブ";
 "lab.status.editable" = "編集可能";
 "lab.status.selected" = "選択済み";
+
+/* Async Activity Coordinator */
+"activity.ops.header" = "実行中のタスク";
+"activity.ops.runningCount" = "%d件実行中";
+"activity.ops.continuesInMenuBar" = "閉じてもメニューバーで継続します";
+"activity.ops.cancelled" = "%@をキャンセルしました";
+"activity.op.ai.running" = "%@を実行中…";
+"activity.op.whisper.title" = "ローカルWhisperモデル";
+"activity.op.whisper.downloading" = "ダウンロード中…";
+"activity.op.whisper.progress" = "ダウンロード中… %d%%";
+"activity.op.appleSpeech.title" = "Apple音声モデル";
+"activity.op.appleSpeech.installing" = "オンデバイス音声アセットをインストール中…";
+"activity.op.updateCheck.title" = "アップデートを確認中…";
+"activity.op.updateCheck.detail" = "リリースサーバーに接続中";
+"menu.checkForUpdates.checking" = "アップデートを確認中…";
+"prefs.general.updates.checking" = "確認中…";
+"ax.activity.hud.title" = "実行中のタスク";
+"ax.activity.cancel" = "%@をキャンセル";

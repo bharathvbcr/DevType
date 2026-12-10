@@ -1,0 +1,439 @@
+import AppKit
+import DevTypeSafety
+import ExpanderEngine
+
+/// Slim Crimson Glass determinate progress bar shared by `ActivityStatusHUDPanel`,
+/// `AsyncProgressRowView`, and menu bar active-operation rows.
+final class AsyncProgressBarView: NSView {
+    private let trackLayer = CALayer()
+    private let fillLayer = CALayer()
+
+    var fraction: Double = 0 {
+        didSet {
+            let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+            if clamped != fraction {
+                fraction = clamped
+                return
+            }
+            updateFillFrame()
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.addSublayer(trackLayer)
+        layer?.addSublayer(fillLayer)
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: 5)
+    }
+
+    override func layout() {
+        super.layout()
+        let radius = bounds.height / 2
+        trackLayer.frame = bounds
+        trackLayer.cornerRadius = radius
+        fillLayer.cornerRadius = radius
+        updateFillFrame()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        trackLayer.backgroundColor = DevTypeTheme.contrastOverlay(0.14).cgColor
+        fillLayer.backgroundColor = DevTypeTheme.accent.cgColor
+    }
+
+    private func updateFillFrame() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(DevTypeAccessibility.reduceMotion)
+        let width = bounds.width * CGFloat(fraction)
+        fillLayer.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        CATransaction.commit()
+    }
+}
+
+/// Compact non-activating floating HUD anchored near the menu bar that displays
+/// active foreground operations from `AsyncOperationCenter` with live progress
+/// and cancellation controls.
+@MainActor
+final class ActivityStatusHUDPanel: NSPanel {
+    static let shared = ActivityStatusHUDPanel()
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    private static let panelWidth: CGFloat = 320
+
+    private let operationCenter: AsyncOperationCenter
+    private let loc: LocalizationManager
+    private var observerToken: UUID?
+    private var displayOptionsObserver: NSObjectProtocol?
+    private var lastAnnouncedOperationIDs: Set<UUID> = []
+
+    private let surfaceView = NSView()
+    private var visualEffectView: NSVisualEffectView?
+    private let headerTitleLabel: NSTextField
+    private let headerCountLabel: NSTextField
+    private let rowsStack = NSStackView()
+    private(set) var renderedOperations: [AsyncOperation] = []
+
+    convenience init() {
+        self.init(operationCenter: .shared, loc: .shared)
+    }
+
+    init(
+        operationCenter: AsyncOperationCenter,
+        loc: LocalizationManager = .shared
+    ) {
+        self.operationCenter = operationCenter
+        self.loc = loc
+        self.headerTitleLabel = DevTypeTheme.makeLabel(
+            loc.s("activity.ops.header"),
+            font: DevTypeTheme.font(12.5, .semibold),
+            color: DevTypeTheme.textPrimary
+        )
+        self.headerCountLabel = DevTypeTheme.makeLabel(
+            "",
+            font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+            color: DevTypeTheme.textSecondary
+        )
+
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 92),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        DevTypeTheme.styleFloatingPanel(self)
+        level = .statusBar
+        ignoresMouseEvents = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        isMovableByWindowBackground = false
+
+        setAccessibilityTitle(loc.s("ax.activity.hud.title"))
+        setAccessibilityLabel(loc.s("ax.activity.hud.title"))
+
+        setupLayout()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            MainActor.assumeIsolated {
+                self?.refreshSurfaceAppearance()
+                self?.rebuildRows(for: self?.renderedOperations ?? [])
+            }
+        }
+        observerToken = operationCenter.addObserver(deliverInitial: true) { [weak self] operations in
+            self?.apply(operations: operations)
+        }
+    }
+
+    deinit {
+        if let observerToken {
+            operationCenter.removeObserver(observerToken)
+        }
+        if let displayOptionsObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+        }
+    }
+
+    /// Ensures the shared singleton is initialized and observing `AsyncOperationCenter`.
+    static func bindShared() {
+        _ = shared
+    }
+
+    private func setupLayout() {
+        surfaceView.wantsLayer = true
+        surfaceView.layer?.cornerRadius = DevTypeTheme.Radius.card
+        surfaceView.layer?.masksToBounds = true
+        surfaceView.layer?.borderWidth = 1
+        surfaceView.translatesAutoresizingMaskIntoConstraints = false
+
+        let effect = NSVisualEffectView()
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.translatesAutoresizingMaskIntoConstraints = false
+        surfaceView.addSubview(effect)
+        visualEffectView = effect
+
+        let headerRow = NSStackView(views: [headerTitleLabel, NSView(), headerCountLabel])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerTitleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        headerCountLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let headerDivider = DevTypeTheme.makeHairline()
+
+        rowsStack.orientation = .vertical
+        rowsStack.alignment = .leading
+        rowsStack.spacing = 0
+        rowsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let rootStack = NSStackView(views: [headerRow, headerDivider, rowsStack])
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 0
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.setCustomSpacing(8, after: headerRow)
+
+        surfaceView.addSubview(rootStack)
+        contentView = surfaceView
+
+        NSLayoutConstraint.activate([
+            surfaceView.widthAnchor.constraint(equalToConstant: Self.panelWidth),
+
+            effect.topAnchor.constraint(equalTo: surfaceView.topAnchor),
+            effect.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor),
+            effect.trailingAnchor.constraint(equalTo: surfaceView.trailingAnchor),
+            effect.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor),
+
+            rootStack.topAnchor.constraint(equalTo: surfaceView.topAnchor, constant: 10),
+            rootStack.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: surfaceView.trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor),
+
+            headerRow.leadingAnchor.constraint(equalTo: rootStack.leadingAnchor, constant: 14),
+            headerRow.trailingAnchor.constraint(equalTo: rootStack.trailingAnchor, constant: -14),
+            headerDivider.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            rowsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
+        ])
+
+        refreshSurfaceAppearance()
+    }
+
+    private func refreshSurfaceAppearance() {
+        let reduceTransparency = DevTypeAccessibility.reduceTransparency
+        visualEffectView?.isHidden = reduceTransparency
+        surfaceView.layer?.backgroundColor = reduceTransparency
+            ? DevTypeTheme.cardBackgroundSolid.cgColor
+            : NSColor.clear.cgColor
+        surfaceView.layer?.borderColor = DevTypeTheme.hairline.cgColor
+    }
+
+    private func apply(operations: [AsyncOperation]) {
+        let foreground = operations.filter(\.showsInFloatingHUD)
+        renderedOperations = foreground
+
+        let currentIDs = Set(foreground.map(\.id))
+        let newlyAdded = foreground.filter { !lastAnnouncedOperationIDs.contains($0.id) }
+        lastAnnouncedOperationIDs = currentIDs
+        for op in newlyAdded {
+            let announcement = [op.title, op.detail]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: ". ")
+            DevTypeAccessibility.announce(announcement)
+        }
+
+        guard !foreground.isEmpty else {
+            hidePanel()
+            return
+        }
+
+        headerTitleLabel.stringValue = loc.s("activity.ops.header")
+        headerCountLabel.stringValue = loc.s("activity.ops.runningCount", foreground.count)
+        rebuildRows(for: foreground)
+        showPanel()
+    }
+
+    private func rebuildRows(for operations: [AsyncOperation]) {
+        for subview in rowsStack.arrangedSubviews {
+            rowsStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        for (index, op) in operations.enumerated() {
+            let row = makeRowView(for: op)
+            rowsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+
+            if index < operations.count - 1 {
+                let divider = DevTypeTheme.makeHairline()
+                rowsStack.addArrangedSubview(divider)
+                divider.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+            }
+        }
+
+        surfaceView.layoutSubtreeIfNeeded()
+        let fittingHeight = max(72, surfaceView.fittingSize.height)
+        setContentSize(NSSize(width: Self.panelWidth, height: fittingHeight))
+        positionNearMenuBar()
+    }
+
+    private func makeRowView(for operation: AsyncOperation) -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let topRow = NSStackView()
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.spacing = 8
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+
+        if operation.progress == .indeterminate {
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.isIndeterminate = true
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            if !DevTypeAccessibility.reduceMotion {
+                spinner.startAnimation(nil)
+            }
+            topRow.addArrangedSubview(spinner)
+        }
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            operation.title,
+            font: DevTypeTheme.font(12, .medium),
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textStack = NSStackView(views: [titleLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let detail = operation.detail, !detail.isEmpty {
+            let detailLabel = DevTypeTheme.makeLabel(
+                detail,
+                font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+                color: DevTypeTheme.textSecondary
+            )
+            detailLabel.lineBreakMode = .byTruncatingTail
+            detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            textStack.addArrangedSubview(detailLabel)
+        }
+        topRow.addArrangedSubview(textStack)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        topRow.addArrangedSubview(spacer)
+
+        if operation.isCancellable {
+            let cancelButton = NSButton(
+                title: loc.s("common.cancel"),
+                target: self,
+                action: #selector(cancelOperationTapped(_:))
+            )
+            cancelButton.bezelStyle = .rounded
+            cancelButton.controlSize = .small
+            cancelButton.identifier = NSUserInterfaceItemIdentifier(operation.id.uuidString)
+            cancelButton.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
+            cancelButton.setContentHuggingPriority(.required, for: .horizontal)
+            cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+            topRow.addArrangedSubview(cancelButton)
+        }
+
+        let rowStack = NSStackView(views: [topRow])
+        rowStack.orientation = .vertical
+        rowStack.alignment = .leading
+        rowStack.spacing = 7
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let fraction = operation.progress.clampedFraction {
+            let progressBar = AsyncProgressBarView()
+            progressBar.fraction = fraction
+            rowStack.addArrangedSubview(progressBar)
+            progressBar.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+            progressBar.heightAnchor.constraint(equalToConstant: 5).isActive = true
+        }
+
+        container.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+            topRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor)
+        ])
+        return container
+    }
+
+    @objc private func cancelOperationTapped(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let id = UUID(uuidString: raw) else { return }
+        operationCenter.cancel(id: id)
+    }
+
+    private func positionNearMenuBar() {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        guard let frame = screen?.visibleFrame else { return }
+        let size = self.frame.size
+        setFrameOrigin(
+            NSPoint(
+                x: frame.maxX - size.width - 16,
+                y: frame.maxY - size.height - 12
+            )
+        )
+    }
+
+    private func showPanel() {
+        positionNearMenuBar()
+        if !isVisible {
+            if DevTypeAccessibility.reduceMotion {
+                alphaValue = 1
+                WindowOrdering.logCaught(
+                    DTOrderFrontRegardlessCatchingException(self),
+                    context: "ActivityStatusHUD"
+                )
+            } else {
+                alphaValue = 0
+                WindowOrdering.logCaught(
+                    DTOrderFrontRegardlessCatchingException(self),
+                    context: "ActivityStatusHUD"
+                )
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.14
+                    self.animator().alphaValue = 1
+                }
+            }
+        } else {
+            alphaValue = 1
+            WindowOrdering.logCaught(
+                DTOrderFrontRegardlessCatchingException(self),
+                context: "ActivityStatusHUD"
+            )
+        }
+    }
+
+    private func hidePanel() {
+        guard isVisible else { return }
+        if DevTypeAccessibility.reduceMotion {
+            orderOut(nil)
+            alphaValue = 1
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.12
+            self.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.renderedOperations.isEmpty else {
+                    self?.alphaValue = 1
+                    return
+                }
+                self.orderOut(nil)
+                self.alphaValue = 1
+            }
+        })
+    }
+}

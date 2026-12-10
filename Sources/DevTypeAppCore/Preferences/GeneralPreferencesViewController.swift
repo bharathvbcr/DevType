@@ -17,6 +17,9 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
     private var updateStatusObserver: NSObjectProtocol?
+    private var operationObserverToken: UUID?
+    private var checkNowButton: CapsuleButton?
+    private let operationCenter: AsyncOperationCenter
     private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let mutedTable = NSTableView()
     private let mutedEmptyLabel = DevTypeTheme.makeLabel(
@@ -26,7 +29,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     )
     private var mutedApps: [String] = []
 
-    override init() {
+    init(operationCenter: AsyncOperationCenter = .shared) {
+        self.operationCenter = operationCenter
         super.init()
         updateStatusObserver = NotificationCenter.default.addObserver(
             forName: UpdatePreferences.didChangeNotification,
@@ -34,6 +38,9 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             queue: .main
         ) { [weak self] _ in
             self?.refreshUpdateStatusLabel()
+        }
+        operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
+            self?.refreshUpdateCheckButton()
         }
     }
 
@@ -43,6 +50,9 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     deinit {
         if let updateStatusObserver {
             NotificationCenter.default.removeObserver(updateStatusObserver)
+        }
+        if let operationObserverToken {
+            operationCenter.removeObserver(operationObserverToken)
         }
     }
 
@@ -158,6 +168,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(checkForUpdatesNow)
         )
+        self.checkNowButton = checkNowButton
+        refreshUpdateCheckButton()
         let updatesButtons = NSStackView(views: [checkNowButton])
         updatesButtons.orientation = .horizontal
         updatesButtons.spacing = 8
@@ -181,6 +193,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         automaticUpdateSwitch.state = UpdatePreferences.automaticCheckEnabled ? .on : .off
         expansionUndoSwitch.state = TextInjectionPipeline.shared.expansionUndoEnabled ? .on : .off
         refreshUpdateStatusLabel()
+        refreshUpdateCheckButton()
         let current = loc.language.rawValue
         for (index, language) in AppLanguage.allCases.enumerated()
         where language.rawValue == current {
@@ -200,8 +213,19 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func checkForUpdatesNow() {
         // Reports every outcome, including failures — the user asked.
-        UpdateFlow.checkManually(window: view.window)
+        UpdateFlow.checkManually(window: view.window, operationCenter: operationCenter, checker: nil)
     }
+
+    private func refreshUpdateCheckButton() {
+        guard let checkNowButton else { return }
+        let checking = operationCenter.isRunning(.updateCheck)
+        checkNowButton.isEnabled = !checking
+        checkNowButton.title = loc.s(
+            checking ? "prefs.general.updates.checking" : "prefs.general.updates.checkNow"
+        )
+    }
+
+    var checkNowButtonForTesting: CapsuleButton? { checkNowButton }
 
     /// Shows the running version plus when a check last *succeeded*.
     ///
