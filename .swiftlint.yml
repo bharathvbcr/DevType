@@ -1,0 +1,84 @@
+# SwiftLint configuration for DevType.
+# Enforced via ./Scripts/ci-swift-lint.sh (--strict) in CI and ./Scripts/ci-local.sh.
+#
+# Formatting rules owned by .swiftformat are disabled here so running
+# swiftformat never introduces a SwiftLint violation.
+
+included:
+  - Sources
+  - Tests
+
+excluded:
+  - .build
+  - Sources/DevTypeSafety
+  - Tests/TestWindowShield
+  - Tests/DevTypeSafetyOrderFrontTests
+
+analyzer_rules:
+  - unused_import
+
+disabled_rules:
+  # Owned by .swiftformat to prevent formatter/linter conflicts:
+  - colon
+  - comma
+  - leading_whitespace
+  - opening_brace
+  - return_arrow_whitespace
+  - statement_position
+  - trailing_comma
+  - trailing_newline
+  - trailing_semicolon
+  - trailing_whitespace
+  - vertical_whitespace
+  # Metric rules deferred during baseline rollout; safety & correctness rules stay strict:
+  - cyclomatic_complexity
+  - file_length
+  - function_body_length
+  - function_parameter_count
+  - identifier_name
+  - large_tuple
+  - line_length
+  - nesting
+  - type_body_length
+  - type_name
+
+opt_in_rules:
+  - empty_count
+  - empty_string
+  - redundant_nil_coalescing
+  - unowned_variable_capture
+
+force_cast: error
+force_try: error
+
+custom_rules:
+  # CONTRIBUTING.md — Zero Telemetry & Absolute Privacy
+  no_telemetry_imports:
+    name: "No Telemetry or Analytics SDK Imports"
+    regex: '^\s*import\s+(FirebaseAnalytics|FirebaseCrashlytics|Sentry|Mixpanel|Amplitude|PostHog|Datadog|TelemetryDeck|AppCenter|Bugsnag|Segment)\b'
+    message: "DevType enforces zero telemetry. Never import analytics, telemetry, or crash-reporting SDKs (see CONTRIBUTING.md)."
+    severity: error
+
+  # CONTRIBUTING.md — Secrets Protection & Unified Logging
+  no_print_in_app_sources:
+    name: "No print() in App or Engine Sources"
+    included:
+      - "Sources/ExpanderEngine/.*"
+      - "Sources/DevTypeAppCore/.*"
+      - "Sources/DevTypeApp/.*"
+    regex: '\b(print|debugPrint|dump)\s*\('
+    match_kinds:
+      - identifier
+    message: "Use os.Logger / DevLogMirror instead of print()/debugPrint()/dump() in app and engine targets to protect secrets and diagnostics (see CONTRIBUTING.md)."
+    severity: warning
+
+  # CONTRIBUTING.md — Offline by Default & Ephemeral Network Sessions
+  no_urlsession_shared:
+    name: "No URLSession.shared in Sources"
+    included:
+      - "Sources/.*"
+    regex: '\bURLSession\.shared\b'
+    match_kinds:
+      - identifier
+    message: "Use an explicit ephemeral URLSessionConfiguration with no cookie or credential storage instead of URLSession.shared (see CONTRIBUTING.md)."
+    severity: error
