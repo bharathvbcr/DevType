@@ -10,6 +10,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private lazy var stats = StatsViewController(store: store)
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
+    private var resolveConflictsButton: CapsuleButton?
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.mono(10.5),
@@ -113,7 +114,21 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(rescanConflicts)
         )
-        stackInCard(conflictCard, views: [conflictsLabel, rescan])
+        let resolveButton = CapsuleButton(
+            title: loc.s("stats.insight.conflicts.action"),
+            symbol: "wrench.and.screwdriver",
+            style: .primary,
+            target: self,
+            action: #selector(resolveConflictsClicked)
+        )
+        resolveButton.isHidden = true
+        resolveButton.isEnabled = false
+        resolveConflictsButton = resolveButton
+        let conflictButtons = NSStackView(views: [rescan, resolveButton])
+        conflictButtons.orientation = .horizontal
+        conflictButtons.spacing = 8
+        conflictButtons.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(conflictCard, views: [conflictsLabel, conflictButtons])
 
         stack.addArrangedSubview(statsView)
         stack.addArrangedSubview(libraryCard)
@@ -402,7 +417,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func rescanConflicts() {
         let conflicts = TriggerConflictsCache.shared.conflicts(in: store)
-        guard !conflicts.isEmpty else {
+        let hasConflicts = !conflicts.isEmpty
+        resolveConflictsButton?.isHidden = !hasConflicts
+        resolveConflictsButton?.isEnabled = hasConflicts
+        guard hasConflicts else {
             conflictsLabel.stringValue = loc.s("prefs.snippets.conflicts.none")
             conflictsLabel.textColor = DevTypeTheme.statusGreen
             return
@@ -427,6 +445,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
         conflictsLabel.stringValue = lines.joined(separator: "\n")
         conflictsLabel.textColor = DevTypeTheme.statusOrange
+    }
+
+    @objc private func resolveConflictsClicked() {
+        SnippetConflictResolverSheet.present(from: view.window, store: store) { [weak self] in
+            self?.rescanConflicts()
+            self?.stats.refresh()
+        }
     }
 
     @objc private func exportLibrary() {

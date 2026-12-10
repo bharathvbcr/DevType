@@ -338,6 +338,11 @@
 "conflict.resolver.stale.message" = "そのスニペットはライブラリに存在しません。競合リストを更新しました。";
 "conflict.resolver.ax.table" = "トリガーの競合";
 "conflict.resolver.ax.item" = "%@、トリガー %@、グループ %@";
+"conflict.resolver.ax.rename" = "%@ のトリガー名を変更";
+"conflict.resolver.ax.edit" = "%@ を編集";
+"conflict.resolver.ax.renameField" = "%@ の新しいトリガー";
+"conflict.resolver.ax.saveRename" = "%@ の変更後のトリガーを保存";
+"conflict.resolver.ax.cancelRename" = "%@ のトリガー名変更をキャンセル";
 "conflict.resolver.ax.disable" = "%@ を無効化";
 "conflict.resolver.ax.delete" = "%@ を削除";
 "conflict.issue.empty" = "使用不可: 空のトリガー";
@@ -345,6 +350,8 @@
 "conflict.winner.shorter" = "優先: 先に発火（接頭辞）";
 "conflict.winner.case" = "優先: 大文字小文字を区別";
 "conflict.action.rename" = "トリガー名を変更…";
+"conflict.action.edit" = "スニペットを編集…";
+"conflict.action.save" = "保存";
 "conflict.action.disable" = "無効化";
 "conflict.action.delete" = "削除";
 

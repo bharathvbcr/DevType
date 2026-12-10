@@ -338,6 +338,11 @@
 "conflict.resolver.stale.message" = "해당 스니펫이 더 이상 라이브러리에 없습니다. 충돌 목록을 새로 고쳤습니다.";
 "conflict.resolver.ax.table" = "트리거 충돌";
 "conflict.resolver.ax.item" = "%@, 트리거 %@, 그룹 %@";
+"conflict.resolver.ax.rename" = "%@ 트리거 이름 변경";
+"conflict.resolver.ax.edit" = "%@ 편집";
+"conflict.resolver.ax.renameField" = "%@의 새 트리거";
+"conflict.resolver.ax.saveRename" = "%@의 변경된 트리거 저장";
+"conflict.resolver.ax.cancelRename" = "%@의 트리거 이름 변경 취소";
 "conflict.resolver.ax.disable" = "%@ 비활성화";
 "conflict.resolver.ax.delete" = "%@ 삭제";
 "conflict.issue.empty" = "사용 불가: 빈 트리거";
@@ -345,6 +350,8 @@
 "conflict.winner.shorter" = "우선순위: 먼저 실행됨 (접두사)";
 "conflict.winner.case" = "우선순위: 대소문자 구분";
 "conflict.action.rename" = "트리거 이름 변경…";
+"conflict.action.edit" = "스니펫 편집…";
+"conflict.action.save" = "저장";
 "conflict.action.disable" = "비활성화";
 "conflict.action.delete" = "삭제";
 

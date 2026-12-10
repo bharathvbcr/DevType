@@ -22,6 +22,12 @@ final class HomeViewController: NSViewController {
     private let recentStack = NSStackView()
     private let warningBanner = NSView()
     private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
+    private lazy var warningResolveBtn = CapsuleButton(
+        title: loc.s("stats.insight.conflicts.action"),
+        style: .secondary,
+        target: self,
+        action: #selector(resolveConflictsTapped)
+    )
     private let searchShortcutPill = PillBadgeView(
         text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
         tint: DevTypeTheme.accent
@@ -201,9 +207,12 @@ final class HomeViewController: NSViewController {
         icon.translatesAutoresizingMaskIntoConstraints = false
 
         warningLabel.translatesAutoresizingMaskIntoConstraints = false
+        warningResolveBtn.controlSize = .small
+        warningResolveBtn.translatesAutoresizingMaskIntoConstraints = false
 
         warningBanner.addSubview(icon)
         warningBanner.addSubview(warningLabel)
+        warningBanner.addSubview(warningResolveBtn)
 
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: warningBanner.leadingAnchor, constant: 12),
@@ -212,9 +221,14 @@ final class HomeViewController: NSViewController {
             icon.heightAnchor.constraint(equalToConstant: 16),
 
             warningLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            warningLabel.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
+            warningLabel.trailingAnchor.constraint(lessThanOrEqualTo: warningResolveBtn.leadingAnchor, constant: -10),
             warningLabel.topAnchor.constraint(equalTo: warningBanner.topAnchor, constant: 8),
-            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8)
+            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8),
+
+            warningResolveBtn.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -10),
+            warningResolveBtn.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
+            warningResolveBtn.topAnchor.constraint(greaterThanOrEqualTo: warningBanner.topAnchor, constant: 6),
+            warningResolveBtn.bottomAnchor.constraint(lessThanOrEqualTo: warningBanner.bottomAnchor, constant: -6)
         ])
     }
 
@@ -556,6 +570,12 @@ final class HomeViewController: NSViewController {
 
     @objc private func importTapped() {
         SnippetImportFlow.present(from: view.window, store: store) { [weak self] in
+            self?.refresh()
+        }
+    }
+
+    @objc private func resolveConflictsTapped() {
+        SnippetConflictResolverSheet.present(from: view.window, store: store) { [weak self] in
             self?.refresh()
         }
     }

@@ -114,6 +114,62 @@ final class ConflictResolverStateTests: XCTestCase {
         )
         XCTAssertGreaterThan(fifty, five)
         XCTAssertTrue(fifty.isFinite)
+
+        let expandedOne = ConflictResolverLayout.rowHeight(snippetCount: 1, hasExpandedInlineRename: true)
+        XCTAssertEqual(expandedOne - one, ConflictResolverLayout.inlineRenameExtraHeight)
+        XCTAssertEqual(
+            ConflictResolverLayout.snippetItemHeight(isRenaming: true)
+                - ConflictResolverLayout.snippetItemHeight(isRenaming: false),
+            ConflictResolverLayout.inlineRenameExtraHeight
+        )
+    }
+
+    func testInlineRenameValidatorBlocksEmptyOverLengthAndConflictingTriggers() {
+        let target = snippet(":dup", title: "Target")
+        let duplicatePeer = snippet(":dup", title: "Peer")
+        let sensitivePeer = snippet(":Case", title: "Sensitive", caseSensitive: true)
+        let prefixPeer = snippet("`go", title: "Short")
+        let groups = [SnippetGroup(name: "G", snippets: [target, duplicatePeer, sensitivePeer, prefixPeer])]
+
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(rawTrigger: "   ", for: target, in: groups, detectionEnabled: true),
+            .empty
+        )
+
+        let tooLong = ":" + String(repeating: "x", count: AbbreviationMatcher.matchableTriggerLimit)
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(rawTrigger: tooLong, for: target, in: groups, detectionEnabled: true),
+            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        )
+
+        if case .conflict(let conflict) = ConflictInlineRenameValidator.validate(
+            rawTrigger: ":dup", for: target, in: groups, detectionEnabled: true
+        ) {
+            XCTAssertEqual(conflict.kind, .duplicateTrigger)
+        } else {
+            XCTFail("Expected duplicateTrigger conflict")
+        }
+
+        if case .conflict(let conflict) = ConflictInlineRenameValidator.validate(
+            rawTrigger: ":case", for: target, in: groups, detectionEnabled: true
+        ) {
+            XCTAssertEqual(conflict.kind, .caseShadow)
+        } else {
+            XCTFail("Expected caseShadow conflict")
+        }
+
+        if case .conflict(let conflict) = ConflictInlineRenameValidator.validate(
+            rawTrigger: "`going", for: target, in: groups, detectionEnabled: true
+        ) {
+            XCTAssertEqual(conflict.kind, .prefixShadow)
+        } else {
+            XCTFail("Expected prefixShadow conflict")
+        }
+
+        XCTAssertEqual(
+            ConflictInlineRenameValidator.validate(rawTrigger: " :unique ", for: target, in: groups, detectionEnabled: true),
+            .valid(":unique")
+        )
     }
 
     func testConflictResolverCopyExistsInEveryLanguage() {
@@ -126,8 +182,16 @@ final class ConflictResolverStateTests: XCTestCase {
             "conflict.resolver.stale.title",
             "conflict.resolver.stale.message",
             "conflict.resolver.ax.table",
+            "conflict.resolver.ax.rename",
+            "conflict.resolver.ax.edit",
+            "conflict.resolver.ax.renameField",
+            "conflict.resolver.ax.saveRename",
+            "conflict.resolver.ax.cancelRename",
             "conflict.resolver.ax.disable",
             "conflict.resolver.ax.delete",
+            "conflict.action.rename",
+            "conflict.action.edit",
+            "conflict.action.save",
         ]
 
         for language in AppLanguage.concreteCases {
@@ -172,5 +236,17 @@ final class ConflictResolverStateTests: XCTestCase {
         XCTAssertTrue(source.contains("heightOfRow row:"))
         XCTAssertTrue(source.contains("case .refused(let outcome):"))
         XCTAssertTrue(source.contains("case .failed(let reason):"))
+        XCTAssertTrue(source.contains("conflict.action.rename"))
+        XCTAssertTrue(source.contains("conflict.action.edit"))
+        XCTAssertTrue(source.contains("SnippetEditorSheet.present("))
+        XCTAssertTrue(source.contains(".renameTrigger("))
+
+        let prefs = try SourceTree.text("Sources/DevTypeAppCore/Preferences/SnippetsPreferencesViewController.swift")
+        XCTAssertTrue(prefs.contains("stats.insight.conflicts.action"))
+        XCTAssertTrue(prefs.contains("SnippetConflictResolverSheet.present("))
+
+        let home = try SourceTree.text("Sources/DevTypeAppCore/HomeViewController.swift")
+        XCTAssertTrue(home.contains("stats.insight.conflicts.action"))
+        XCTAssertTrue(home.contains("SnippetConflictResolverSheet.present("))
     }
 }
