@@ -20,6 +20,14 @@ public final class AppMuteStore {
     /// production saves.
     var persistOverride: ((_ ids: Set<String>, _ fileURL: URL) -> Void)?
 
+    /// Test seam: supplies DevType's own bundle identifier for self-exclusion checks.
+    var selfBundleIdentifierProvider: () -> String? = { Bundle.main.bundleIdentifier }
+
+    /// Test seam: supplies the live frontmost application's bundle identifier for `muteFrontmost()`.
+    var frontmostBundleIdentifierProvider: () -> String? = {
+        AXContextChecker.shared.frontmostApplicationBundleIdentifier()
+    }
+
     public init(fileURL: URL? = nil) {
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
@@ -39,10 +47,23 @@ public final class AppMuteStore {
         lock.unlock()
     }
 
+    public func isSelfBundleIdentifier(_ bundleID: String) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let selfID = selfBundleIdentifierProvider()?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !selfID.isEmpty else {
+            return false
+        }
+        return trimmed.caseInsensitiveCompare(selfID) == .orderedSame
+    }
+
     public func isMuted(_ bundleID: String) -> Bool {
+        guard !bundleID.isEmpty, !isSelfBundleIdentifier(bundleID) else { return false }
         lock.lock()
         defer { lock.unlock() }
-        return mutedBundleIDs.contains(bundleID)
+        if mutedBundleIDs.contains(bundleID) { return true }
+        return mutedBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
 
     public func allMuted() -> [String] {
@@ -83,16 +104,21 @@ public final class AppMuteStore {
     }
 
     public func mute(_ bundleID: String) {
-        guard !bundleID.isEmpty else { return }
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
         persistSynchronized { locked in
-            locked.insert(bundleID)
+            if !locked.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                locked.insert(trimmed)
+            }
         }
         // Listeners fire after the write lands, as they always have.
     }
 
     public func unmute(_ bundleID: String) {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         persistSynchronized { locked in
-            locked.remove(bundleID)
+            locked = locked.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
         }
     }
 
@@ -146,7 +172,12 @@ public final class AppMuteStore {
     }
 
     public func muteFrontmost() -> String? {
-        guard let id = AXContextChecker.shared.frontmostApplicationBundleIdentifier() else { return nil }
+        guard let id = frontmostBundleIdentifierProvider()?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty,
+              !isSelfBundleIdentifier(id) else {
+            return nil
+        }
         mute(id)
         return id
     }

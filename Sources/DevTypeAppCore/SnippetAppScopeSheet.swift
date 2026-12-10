@@ -16,37 +16,8 @@ struct SnippetAppScope: Equatable {
     var isScoped: Bool { !includeApps.isEmpty || !excludeApps.isEmpty }
 }
 
-/// Canonical normalization and duplicate detection for both typed bundle IDs and multi-selection
-/// from NSOpenPanel. The working set grows as additions are accepted, so duplicates inside one
-/// batch are rejected with the same case-insensitive rule as already-saved entries.
-struct SnippetAppScopeEntryPlan: Equatable {
-    let additions: [String]
-    let duplicateCount: Int
-
-    init(rawValues: [String], existing: [String]) {
-        var accepted = existing.map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        var additions: [String] = []
-        var duplicateCount = 0
-
-        for raw in rawValues {
-            let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !candidate.isEmpty else { continue }
-            if accepted.contains(where: {
-                $0.caseInsensitiveCompare(candidate) == .orderedSame
-            }) {
-                duplicateCount += 1
-            } else {
-                accepted.append(candidate)
-                additions.append(candidate)
-            }
-        }
-
-        self.additions = additions
-        self.duplicateCount = duplicateCount
-    }
-}
+/// Shared entry normalization and duplicate detection extracted into `AppListEntryPlan`.
+typealias SnippetAppScopeEntryPlan = AppListEntryPlan
 
 /// Editor for `SnippetModel.includeApps` / `excludeApps`.
 ///
@@ -313,16 +284,9 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     /// identifier out of the bundle is what makes it exact — a typo here does not error, it
     /// silently scopes the snippet to an app that does not exist.
     @objc private func chooseApp() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.application]
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.prompt = loc.s("appscope.chooseApp")
         guard let window = view.window else { return }
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .OK else { return }
-            self.addEntries(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
+        AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] ids in
+            self?.addEntries(ids)
         }
     }
 

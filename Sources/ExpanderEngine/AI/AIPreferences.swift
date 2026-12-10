@@ -111,11 +111,26 @@ public enum AIPreferences {
         return list.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
     }
 
+    /// Test seam: supplies DevType's own bundle identifier for self-exclusion checks.
+    static var selfBundleIdentifierProvider: () -> String? = { Bundle.main.bundleIdentifier }
+
+    public static func isSelfBundleIdentifier(_ bundleID: String) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let selfID = selfBundleIdentifierProvider()?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !selfID.isEmpty else {
+            return false
+        }
+        return trimmed.caseInsensitiveCompare(selfID) == .orderedSame
+    }
+
     public static func addTypedPathApp(_ bundleID: String) {
-        guard !bundleID.isEmpty else { return }
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSelfBundleIdentifier(trimmed) else { return }
         var list = typedPathAllowlist
-        if list.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) { return }
-        list.append(bundleID)
+        if list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) { return }
+        list.append(trimmed)
         typedPathAllowlist = list
     }
 

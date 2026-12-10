@@ -18,16 +18,44 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     )
     private var updateStatusObserver: NSObjectProtocol?
     private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let mutedTable = NSTableView()
-    private let mutedEmptyLabel = DevTypeTheme.makeLabel(
-        "",
-        font: DevTypeTheme.font(11.5),
-        color: DevTypeTheme.textTertiary
-    )
-    private var mutedApps: [String] = []
+    let mutedAppsEditor: AppListEditorView
+
+    var mutedAppsField: NSTextField { mutedAppsEditor.bundleIDField }
 
     override init() {
+        let loc = LocalizationManager.shared
+        mutedAppsEditor = AppListEditorView(
+            configuration: AppListEditorConfiguration(
+                columnIdentifier: "muted",
+                tableAccessibilityLabel: loc.s("prefs.general.mutedApps"),
+                emptyMessage: loc.s("prefs.general.mutedApps.empty"),
+                bundleIDPlaceholder: loc.s("prefs.general.mutedApps.bundleID"),
+                quickActionSymbol: "speaker.slash",
+                quickActionTitleFormat: { loc.s("prefs.general.muteRecent", $0) },
+                noRecentAppTitle: loc.s("applist.noRecentApp"),
+                chooseAppTitle: loc.s("appscope.chooseApp"),
+                addTitle: loc.s("common.add"),
+                removeTitle: loc.s("common.remove"),
+                duplicateMessage: loc.s("appscope.bundleID.duplicate"),
+                selfExcludedMessage: loc.s("applist.error.selfExcluded")
+            )
+        )
         super.init()
+        mutedAppsEditor.onAdd = { [weak self] bundleIDs in
+            for bundleID in bundleIDs {
+                AppMuteStore.shared.mute(bundleID)
+                DevTypeLog.app.info(
+                    "[Prefs] muted \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
+                )
+            }
+            self?.reload()
+        }
+        mutedAppsEditor.onRemove = { [weak self] bundleIDs in
+            for bundleID in bundleIDs {
+                AppMuteStore.shared.unmute(bundleID)
+            }
+            self?.reload()
+        }
         updateStatusObserver = NotificationCenter.default.addObserver(
             forName: UpdatePreferences.didChangeNotification,
             object: nil,
@@ -105,35 +133,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         )
         mutedHint.translatesAutoresizingMaskIntoConstraints = false
 
-        let mutedArea = makeTableArea(
-            table: mutedTable,
-            accessibilityLabel: loc.s("prefs.general.mutedApps"),
-            columnIdentifier: "muted",
-            emptyLabel: mutedEmptyLabel,
-            allowsMultipleSelection: true
-        )
-
-        let muteFrontmostButton = CapsuleButton(
-            title: loc.s("prefs.general.muteFrontmost"),
-            symbol: "speaker.slash",
-            style: .secondary,
-            target: self,
-            action: #selector(muteFrontmost)
-        )
-        let unmuteButton = CapsuleButton(
-            title: loc.s("common.remove"),
-            symbol: "trash",
-            style: .destructive,
-            target: self,
-            action: #selector(unmuteSelected)
-        )
-        bindRemovalButton(unmuteButton, to: mutedTable)
-        let mutedButtons = NSStackView(views: [muteFrontmostButton, unmuteButton])
-        mutedButtons.orientation = .horizontal
-        mutedButtons.spacing = 8
-        mutedButtons.translatesAutoresizingMaskIntoConstraints = false
-
-        stackInCard(mutedCard, views: [mutedHint, mutedArea, mutedButtons])
+        stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
 
         // Updates (§7.5). Off by default — the toggle governs only whether DevType checks on
         // its own; the menu bar's "Check for Updates…" works regardless.
@@ -186,12 +186,11 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         where language.rawValue == current {
             languagePopup.selectItem(at: index)
         }
-        mutedApps = AppMuteStore.shared.allMuted().sorted()
-        mutedTable.reloadData()
-        mutedEmptyLabel.stringValue = mutedApps.isEmpty ? loc.s("prefs.general.mutedApps.empty") : ""
-        mutedEmptyLabel.isHidden = !mutedApps.isEmpty
-        refreshRemovalButton(for: mutedTable)
+        mutedAppsEditor.setItems(AppMuteStore.shared.allMuted().sorted())
+        mutedAppsEditor.refreshQuickAction()
     }
+
+    override var refreshesOnSelect: Bool { true }
 
     @objc private func automaticUpdateCheckChanged() {
         UpdatePreferences.automaticCheckEnabled = automaticUpdateSwitch.state == .on
@@ -243,40 +242,5 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         guard let raw = languagePopup.selectedItem?.representedObject as? String,
               let language = AppLanguage(rawValue: raw) else { return }
         loc.language = language
-    }
-
-    @objc private func muteFrontmost() {
-        guard let bundleID = AppMuteStore.shared.muteFrontmost() else {
-            DevTypeAlert.warn(
-                title: loc.s("alert.muteFrontmost.failed.title"),
-                message: loc.s("alert.muteFrontmost.failed.message"),
-                window: view.window
-            )
-            return
-        }
-        DevTypeLog.app.info(
-            "[Prefs] muted \(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public)"
-        )
-        reload()
-    }
-
-    @objc private func unmuteSelected() {
-        let selected = mutedTable.selectedRowIndexes
-        guard !selected.isEmpty else { return }
-        for row in selected where mutedApps.indices.contains(row) {
-            AppMuteStore.shared.unmute(mutedApps[row])
-        }
-        reload()
-    }
-
-    // MARK: Muted apps list
-
-    override func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView === mutedTable ? mutedApps.count : 0
-    }
-
-    override func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard tableView === mutedTable, mutedApps.indices.contains(row) else { return nil }
-        return makeRowLabel(in: tableView, column: tableColumn, text: mutedApps[row])
     }
 }

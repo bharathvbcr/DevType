@@ -238,6 +238,7 @@ class PreferencesPaneViewController: NSViewController,
                 || subview is NSScrollView
                 || subview is PreferenceRowView
                 || subview is PreferenceTableAreaView
+                || subview is AppListEditorView
                 || (subview as? NSStackView)?.orientation == .horizontal {
                 subview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             } else {
