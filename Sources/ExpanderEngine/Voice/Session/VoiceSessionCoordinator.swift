@@ -52,6 +52,8 @@ public actor VoiceSessionCoordinator {
     private let postCaptureWatchdogArmPreparation: (@Sendable () async -> Void)?
     private let captureWatchdogArmPreparation: (@Sendable () async -> Void)?
     private let startStatePreparation: (@Sendable (SessionGeneration) async -> Void)?
+    /// Releases any active audio output graph (e.g. TTS playback) before opening the microphone.
+    private let beforeStartAudio: (@Sendable () async -> Void)?
     /// The latest caller admitted to the pre-state portion of `startSession`. The actor is
     /// reentrant at cleanup and MainActor hops, so a task bag alone is not installed early enough
     /// to prevent an older caller from resuming and publishing stale state.
@@ -115,6 +117,7 @@ public actor VoiceSessionCoordinator {
         postCaptureWatchdogArmPreparation = nil
         captureWatchdogArmPreparation = nil
         startStatePreparation = nil
+        beforeStartAudio = { await SpeechSynthesisCoordinator.shared.stopForDictation() }
         captureCleanupPreparation = nil
     }
 
@@ -130,7 +133,8 @@ public actor VoiceSessionCoordinator {
         postCaptureWatchdogArmPreparation: (@Sendable () async -> Void)? = nil,
         captureWatchdogArmPreparation: (@Sendable () async -> Void)? = nil,
         startStatePreparation: (@Sendable (SessionGeneration) async -> Void)? = nil,
-        captureCleanupPreparation: (@Sendable () async -> Void)? = nil
+        captureCleanupPreparation: (@Sendable () async -> Void)? = nil,
+        beforeStartAudio: (@Sendable () async -> Void)? = nil
     ) {
         self.capture = capture
         self.store = store
@@ -142,6 +146,7 @@ public actor VoiceSessionCoordinator {
         self.captureWatchdogArmPreparation = captureWatchdogArmPreparation
         self.startStatePreparation = startStatePreparation
         self.captureCleanupPreparation = captureCleanupPreparation
+        self.beforeStartAudio = beforeStartAudio
     }
 
     /// Test seam: install a bag so `performStartAudioCapture` has a generation to compare against.
@@ -220,6 +225,10 @@ public actor VoiceSessionCoordinator {
 
         let admissionID = UUID()
         startAdmissionID = admissionID
+
+        // Release any active TTS output graph before opening the microphone for dictation.
+        await beforeStartAudio?()
+        try requireStartAdmission(admissionID)
 
         // A terminal command from the prior generation may have scheduled capture teardown just
         // before retiring its task bag. Join it before any new setup can reach the capture actor.

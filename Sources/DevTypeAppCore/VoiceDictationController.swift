@@ -298,6 +298,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         switch decision {
         case .begin(let attempt):
             discardActiveAITransform()
+            Task { @MainActor in VoiceSpeechController.shared.stopForDictation() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
             startDictation(
                 attempt: attempt,

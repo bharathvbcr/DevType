@@ -55,6 +55,7 @@
 "voice.hud.placeholder" = "자연스럽게 말씀하세요…";
 "voice.hud.listening" = "듣는 중";
 "voice.hud.status.listening" = "듣는 중";
+"voice.hud.status.speaking" = "읽는 중";
 "voice.hud.listeningEllipsis" = "듣는 중…";
 "voice.hud.live" = "실시간";
 "voice.hud.status.live" = "실시간";

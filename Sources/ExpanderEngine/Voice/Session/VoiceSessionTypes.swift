@@ -98,6 +98,7 @@ public enum ProviderAvailability {
 
 public typealias SpeechProviderProbe = [(descriptor: SpeechProviderDescriptor, readiness: ProviderReadiness)]
 public typealias CorrectionProviderProbe = [(descriptor: CorrectionProviderDescriptor, readiness: ProviderReadiness)]
+public typealias SynthesisProviderProbe = [(descriptor: SynthesisProviderDescriptor, readiness: ProviderReadiness)]
 
 public struct SpeechProviderDescriptor: Hashable, Codable, Sendable {
     public let id: String
@@ -149,6 +150,51 @@ public struct CorrectionProviderDescriptor: Hashable, Codable, Sendable {
 }
 
 extension CorrectionProviderDescriptor: PrivacyIdentified {}
+
+public struct SynthesisProviderDescriptor: Hashable, Codable, Sendable {
+    public static let appleOnDevicePrefix = "com.apple."
+
+    public let id: String
+    public let displayName: String
+    public let modelVersion: String
+    public let privacyRoute: PrivacyRoute
+    public let allowsThirdPartyVoiceExtensions: Bool
+
+    public init(
+        id: String,
+        displayName: String,
+        modelVersion: String,
+        privacyRoute: PrivacyRoute,
+        allowsThirdPartyVoiceExtensions: Bool = false
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.modelVersion = modelVersion
+        self.privacyRoute = privacyRoute
+        self.allowsThirdPartyVoiceExtensions = allowsThirdPartyVoiceExtensions
+    }
+
+    /// Default on-device Apple speech synthesis provider using `AVSpeechSynthesizer`
+    /// buffer capture with the `com.apple.` voice allowlist.
+    public static let appleOnDevice = SynthesisProviderDescriptor(
+        id: "apple.avspeech.ondevice",
+        displayName: "Apple Speech Synthesis (On-Device)",
+        modelVersion: "system",
+        privacyRoute: .onDeviceOnly,
+        allowsThirdPartyVoiceExtensions: false
+    )
+
+    /// Returns `true` only for built-in Apple on-device voices (`com.apple.` prefix).
+    /// Third-party `AVSpeechSynthesisProviderAudioUnit` extensions use non-Apple prefixes
+    /// and are rejected under `PrivacyRoute.onDeviceOnly`.
+    public static func isAllowedOnDeviceVoiceIdentifier(_ identifier: String) -> Bool {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.hasPrefix(appleOnDevicePrefix)
+    }
+}
+
+extension SynthesisProviderDescriptor: PrivacyIdentified {}
 
 public struct ProviderEvidence: Hashable, Codable, Sendable {
     public let providerID: String

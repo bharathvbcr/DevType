@@ -55,6 +55,7 @@
 "voice.hud.placeholder" = "自然に話してください…";
 "voice.hud.listening" = "聞き取り中";
 "voice.hud.status.listening" = "聞き取り中";
+"voice.hud.status.speaking" = "読み上げ中";
 "voice.hud.listeningEllipsis" = "聞き取り中…";
 "voice.hud.live" = "ライブ";
 "voice.hud.status.live" = "ライブ";

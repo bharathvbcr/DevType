@@ -19,6 +19,10 @@ public enum VoicePreferences {
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
+    public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
+    public static let ttsRateKey = "devtype.voice.tts.rate"
+    public static let ttsPitchKey = "devtype.voice.tts.pitch"
+    public static let ttsVolumeKey = "devtype.voice.tts.volume"
 
     // MARK: - Tone
 
@@ -444,6 +448,78 @@ public enum VoicePreferences {
         customVoiceTriggers = triggers
     }
 
+    // MARK: - Text-to-Speech Preferences
+
+    /// Default speaking rate in AVSpeechUtterance's normalized [0.0, 1.0] range.
+    public static let defaultTTSRate: Float = 0.5
+    /// Default pitch multiplier in AVSpeechUtterance's [0.5, 2.0] range.
+    public static let defaultTTSPitch: Float = 1.0
+    /// Default playback volume in [0.0, 1.0] range.
+    public static let defaultTTSVolume: Float = 1.0
+
+    /// Selected on-device Apple voice identifier (e.g. `com.apple.voice.compact.en-US.Samantha`).
+    /// Nil selects the system default on-device Apple voice.
+    public static var ttsVoiceIdentifier: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: ttsVoiceIdentifierKey),
+                  !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            return raw
+        }
+        set {
+            if let value = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                UserDefaults.standard.set(value, forKey: ttsVoiceIdentifierKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+            }
+        }
+    }
+
+    /// Speech synthesis rate clamped to [0.0, 1.0].
+    public static var ttsRate: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: ttsRateKey) != nil else {
+                return defaultTTSRate
+            }
+            return Self.clamped(UserDefaults.standard.float(forKey: ttsRateKey), to: 0.0...1.0, fallback: defaultTTSRate)
+        }
+        set {
+            UserDefaults.standard.set(Self.clamped(newValue, to: 0.0...1.0, fallback: defaultTTSRate), forKey: ttsRateKey)
+        }
+    }
+
+    /// Speech synthesis pitch multiplier clamped to [0.5, 2.0].
+    public static var ttsPitch: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: ttsPitchKey) != nil else {
+                return defaultTTSPitch
+            }
+            return Self.clamped(UserDefaults.standard.float(forKey: ttsPitchKey), to: 0.5...2.0, fallback: defaultTTSPitch)
+        }
+        set {
+            UserDefaults.standard.set(Self.clamped(newValue, to: 0.5...2.0, fallback: defaultTTSPitch), forKey: ttsPitchKey)
+        }
+    }
+
+    /// Speech playback output volume clamped to [0.0, 1.0].
+    public static var ttsVolume: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: ttsVolumeKey) != nil else {
+                return defaultTTSVolume
+            }
+            return Self.clamped(UserDefaults.standard.float(forKey: ttsVolumeKey), to: 0.0...1.0, fallback: defaultTTSVolume)
+        }
+        set {
+            UserDefaults.standard.set(Self.clamped(newValue, to: 0.0...1.0, fallback: defaultTTSVolume), forKey: ttsVolumeKey)
+        }
+    }
+
+    private static func clamped(_ value: Float, to range: ClosedRange<Float>, fallback: Float) -> Float {
+        guard value.isFinite else { return fallback }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
     public static func resetAllForTesting() {
         UserDefaults.standard.removeObject(forKey: toneKey)
         UserDefaults.standard.removeObject(forKey: autoPunctuateKey)
@@ -464,5 +540,9 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
+        UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: ttsRateKey)
+        UserDefaults.standard.removeObject(forKey: ttsPitchKey)
+        UserDefaults.standard.removeObject(forKey: ttsVolumeKey)
     }
 }

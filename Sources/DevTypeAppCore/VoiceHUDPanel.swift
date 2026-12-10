@@ -8,6 +8,7 @@ public enum VoiceHUDState: Equatable, Sendable {
     case listening(modelName: String)
     case streaming(transcript: String, modelName: String)
     case transcribing(modelName: String)
+    case speaking(text: String, voiceName: String)
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
     case error(message: String)
 }
@@ -255,6 +256,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     @objc private func cancelRecording() {
         stopTimer()
+        VoiceSpeechController.shared.cancelSpeaking()
         VoiceDictationController.shared.cancelDictation()
         hide()
     }
@@ -293,7 +295,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .listening(let modelName):
             canonicalTranscript = ""
             currentModelName = modelName
-            updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
+            updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent, symbol: "mic.fill")
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
             fluidWaveView.isTranscribing = false
@@ -306,7 +308,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .streaming(let transcript, let modelName):
             canonicalTranscript = transcript
             currentModelName = modelName
-            updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
+            updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent, symbol: "mic.fill")
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
             transcriptLabel.textColor = DevTypeTheme.textPrimary
@@ -318,12 +320,26 @@ public final class VoiceHUDPanel: NSPanel {
 
         case .transcribing(let modelName):
             currentModelName = modelName
-            updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
+            updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent, symbol: "mic.fill")
             fluidWaveView.isTranscribing = true
             stopTimer()
             updateAudioLevel(0)
             blobContainer.setActive(true)
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
+            showOnScreen()
+
+        case .speaking(let text, let voiceName):
+            canonicalTranscript = text
+            currentModelName = voiceName
+            stopTimer()
+            updateStatus(loc.s("voice.hud.status.speaking"), color: DevTypeTheme.accent, symbol: "speaker.wave.2.fill")
+            let preview = text.count > 140 ? String(text.prefix(137)) + "…" : text
+            transcriptLabel.stringValue = preview
+            transcriptLabel.textColor = DevTypeTheme.textPrimary
+            fluidWaveView.isTranscribing = false
+            blobContainer.setActive(true)
+            scheduleSize(forText: isCompactMode ? "" : preview)
+            updateAccessibility(status: stateLabel.stringValue, transcript: preview)
             showOnScreen()
 
         case .success(let text, let diffSegments):
@@ -383,9 +399,12 @@ public final class VoiceHUDPanel: NSPanel {
         }
     }
 
-    private func updateStatus(_ text: String, color: NSColor) {
+    private func updateStatus(_ text: String, color: NSColor, symbol: String = "mic.fill") {
         stateLabel.stringValue = text
         stateLabel.textColor = color
+        if let icon = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .medium, color: color) {
+            micImageView.image = icon
+        }
         micImageView.contentTintColor = color
         fluidWaveView.tintColor = color
     }
@@ -404,6 +423,16 @@ public final class VoiceHUDPanel: NSPanel {
     public func updateAudioLevel(_ level: Float) {
         fluidWaveView.updateLevel(level)
         blobContainer.updateAudioLevel(level)
+    }
+
+    /// Test seam exposing the current live waveform audio level.
+    var currentAudioLevelForTesting: Float {
+        fluidWaveView.currentAudioLevelForTesting
+    }
+
+    /// Test seam exposing whether the waveform visualizer is actively animating.
+    var isWaveAnimatingForTesting: Bool {
+        fluidWaveView.isAnimatingForTesting
     }
 
     // MARK: - Dynamic Liquid Blob Expansion
@@ -841,6 +870,9 @@ final class FluidWaveVisualizerView: NSView {
     private var phase: Double = 0.0
     private var displayLink: CADisplayLink?
     private var animationEnabled = false
+
+    var currentAudioLevelForTesting: Float { currentAudioLevel }
+    var isAnimatingForTesting: Bool { animationEnabled }
 
     var tintColor: NSColor = DevTypeTheme.textSecondary {
         didSet { needsDisplay = true }

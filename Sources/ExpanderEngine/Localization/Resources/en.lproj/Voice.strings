@@ -55,6 +55,7 @@
 "voice.hud.placeholder" = "Speak naturally…";
 "voice.hud.listening" = "Listening";
 "voice.hud.status.listening" = "Listening";
+"voice.hud.status.speaking" = "Speaking";
 "voice.hud.listeningEllipsis" = "Listening…";
 "voice.hud.live" = "Live";
 "voice.hud.status.live" = "Live";
