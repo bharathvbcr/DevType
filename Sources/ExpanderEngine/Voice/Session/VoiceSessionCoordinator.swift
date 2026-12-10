@@ -942,6 +942,8 @@ public actor VoiceSessionCoordinator {
                         audio: audio,
                         locale: Locale(identifier: snapshot.localeIdentifier),
                         vocabulary: snapshot.vocabularySnapshot,
+                        tone: snapshot.toneCategory,
+                        verbatim: snapshot.correctionPolicy.tone == .exact,
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
                         privacyRoute: snapshot.privacyRoute
                     )

@@ -1453,8 +1453,8 @@ final class SourceContractTests: XCTestCase {
 
         XCTAssertEqual(
             uses,
-            6,
-            "Five list/table cards plus the helper declaration must flow through makeTableArea."
+            7,
+            "Six list/table cards plus the helper declaration must flow through makeTableArea."
         )
         XCTAssertTrue(
             preferences.contains("macroEmptyLabel"),

@@ -139,12 +139,22 @@ public struct CloudAudioConsentRequiredError: LocalizedError, Sendable {
 /// Automatic tone category inferred from the frontmost app's bundle ID.
 /// Sent as part of the Gemini steering prompt so the model formats transcription
 /// output appropriately for the context (email vs. chat vs. code).
-public enum ToneCategory: String, CaseIterable, Sendable {
+public enum ToneCategory: String, CaseIterable, Sendable, Codable {
     case email
     case workChat
     case personalChat
     case code
     case neutral
+
+    public var localizationKey: String {
+        switch self {
+        case .email: return "prefs.voice.toneCategory.email"
+        case .workChat: return "prefs.voice.toneCategory.workChat"
+        case .personalChat: return "prefs.voice.toneCategory.personalChat"
+        case .code: return "prefs.voice.toneCategory.code"
+        case .neutral: return "prefs.voice.toneCategory.neutral"
+        }
+    }
 
     /// The steering prompt fragment for this tone category.
     public var promptBlock: String {

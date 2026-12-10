@@ -16,6 +16,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
     public let privacyRoute: PrivacyRoute
     public let vocabularySnapshot: VocabularySnapshot
     public let correctionPolicy: CorrectionPolicy
+    public let toneCategory: ToneCategory
     public let targetLease: TargetLease
     public let timeoutSeconds: Double
 
@@ -32,6 +33,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         privacyRoute: PrivacyRoute,
         vocabularySnapshot: VocabularySnapshot = VocabularySnapshot(),
         correctionPolicy: CorrectionPolicy = CorrectionPolicy(),
+        toneCategory: ToneCategory = .neutral,
         targetLease: TargetLease,
         timeoutSeconds: Double = 30.0
     ) {
@@ -47,6 +49,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         self.privacyRoute = privacyRoute
         self.vocabularySnapshot = vocabularySnapshot
         self.correctionPolicy = correctionPolicy
+        self.toneCategory = toneCategory
         self.targetLease = targetLease
         self.timeoutSeconds = SessionWatchdog.normalizedSeconds(timeoutSeconds)
     }
@@ -65,6 +68,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         privacyRoute: PrivacyRoute,
         vocabularySnapshot: VocabularySnapshot = VocabularySnapshot(),
         correctionPolicy: CorrectionPolicy = CorrectionPolicy(),
+        toneCategory: ToneCategory = .neutral,
         targetLease: TargetLease,
         timeoutSeconds: Double = 30.0
     ) {
@@ -81,6 +85,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
             privacyRoute: privacyRoute,
             vocabularySnapshot: vocabularySnapshot,
             correctionPolicy: correctionPolicy,
+            toneCategory: toneCategory,
             targetLease: targetLease,
             timeoutSeconds: timeoutSeconds
         )
@@ -99,6 +104,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         case privacyRoute
         case vocabularySnapshot
         case correctionPolicy
+        case toneCategory
         case targetLease
         case timeoutSeconds
     }
@@ -126,6 +132,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         privacyRoute = try values.decode(PrivacyRoute.self, forKey: .privacyRoute)
         vocabularySnapshot = try values.decode(VocabularySnapshot.self, forKey: .vocabularySnapshot)
         correctionPolicy = try values.decode(CorrectionPolicy.self, forKey: .correctionPolicy)
+        toneCategory = try values.decodeIfPresent(ToneCategory.self, forKey: .toneCategory) ?? .neutral
         targetLease = try values.decode(TargetLease.self, forKey: .targetLease)
         timeoutSeconds = SessionWatchdog.normalizedSeconds(
             try values.decode(Double.self, forKey: .timeoutSeconds)

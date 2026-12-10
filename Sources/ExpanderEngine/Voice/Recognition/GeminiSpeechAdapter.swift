@@ -352,8 +352,8 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
         )
         return TranscriptionSteeringPrompt.build(
             vocabulary: vocabulary,
-            tone: .neutral,
-            verbatim: VoicePreferences.isVerbatimModeEnabled
+            tone: request.tone,
+            verbatim: request.verbatim
         )
     }
 

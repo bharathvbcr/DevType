@@ -359,6 +359,42 @@ final class GeminiSpeechAdapterPrivacyTests: XCTestCase {
         }
     }
 
+    func testSteeringPromptUsesRequestToneAndVerbatimFlags() async throws {
+        let originalVerbatim = VoicePreferences.isVerbatimModeEnabled
+        defer { VoicePreferences.isVerbatimModeEnabled = originalVerbatim }
+
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gemini-steering-prompt-\(UUID().uuidString).invalid")
+        try Data([0, 1, 2, 3]).write(to: audioURL)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        let captured = CapturedString()
+        let adapter = GeminiSpeechAdapter(
+            consentGranted: { true },
+            credentialState: { .available("test-key-never-sent") },
+            transcribe: { _, _, _, prompt, _, _ in
+                captured.value = prompt
+                return GeminiTranscriptionResult(text: "ok", rawText: "ok")
+            }
+        )
+
+        // Even if live VoicePreferences.isVerbatimModeEnabled is true, request.verbatim == false
+        // and request.tone == .email must govern the steering prompt.
+        VoicePreferences.isVerbatimModeEnabled = true
+        let emailRequest = makeRequest(audioURL: audioURL, byteCount: 4, tone: .email, verbatim: false)
+        for try await _ in adapter.transcribe(emailRequest) {}
+        XCTAssertTrue(captured.value.contains("Tone: professional email"))
+        XCTAssertFalse(captured.value.contains("Transcribe verbatim"))
+
+        // Conversely, request.verbatim == true must produce the verbatim prompt even if live
+        // VoicePreferences.isVerbatimModeEnabled is false.
+        VoicePreferences.isVerbatimModeEnabled = false
+        let verbatimRequest = makeRequest(audioURL: audioURL, byteCount: 4, tone: .code, verbatim: true)
+        for try await _ in adapter.transcribe(verbatimRequest) {}
+        XCTAssertTrue(captured.value.contains("Transcribe verbatim"))
+        XCTAssertFalse(captured.value.contains("Technical dictation"))
+    }
+
     private func transcriptionFailure(
         from adapter: GeminiSpeechAdapter,
         request: SpeechRequest
@@ -400,7 +436,13 @@ final class GeminiSpeechAdapterPrivacyTests: XCTestCase {
         )
     }
 
-    private func makeRequest(sessionID: VoiceSessionID = VoiceSessionID(), audioURL: URL, byteCount: Int64) -> SpeechRequest {
+    private func makeRequest(
+        sessionID: VoiceSessionID = VoiceSessionID(),
+        audioURL: URL,
+        byteCount: Int64,
+        tone: ToneCategory = .neutral,
+        verbatim: Bool = false
+    ) -> SpeechRequest {
         SpeechRequest(
             sessionID: sessionID,
             generation: SessionGeneration(rawValue: 1),
@@ -415,6 +457,8 @@ final class GeminiSpeechAdapterPrivacyTests: XCTestCase {
                 sha256Hex: "redacted",
                 gapCount: 0
             ),
+            tone: tone,
+            verbatim: verbatim,
             deadline: Date().addingTimeInterval(1),
             privacyRoute: .cloudPermitted
         )
@@ -443,4 +487,14 @@ private final class ThreadSafeCounter: @unchecked Sendable {
 
     var value: Int { lock.withLock { storage } }
     func increment() { lock.withLock { storage += 1 } }
+}
+
+private final class CapturedString: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = ""
+
+    var value: String {
+        get { lock.withLock { storage } }
+        set { lock.withLock { storage = newValue } }
+    }
 }

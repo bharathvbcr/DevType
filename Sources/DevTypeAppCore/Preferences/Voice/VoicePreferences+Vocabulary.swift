@@ -5,6 +5,69 @@ import ExpanderEngine
 
 extension VoicePreferencesViewController {
 
+    func makeVoicePerAppToneCard() -> GlassCardView {
+        let card = makeCard(title: loc.s("prefs.voice.perAppTone.card"), symbol: "slider.horizontal.3")
+        let hint = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.perAppTone.hint"),
+            font: DevTypeTheme.font(10.5),
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        hint.translatesAutoresizingMaskIntoConstraints = false
+
+        let tableArea = makeTableArea(
+            table: voicePerAppToneTable,
+            accessibilityLabel: loc.s("prefs.voice.perAppTone.card"),
+            columnIdentifier: "voicePerAppBundleID",
+            emptyLabel: voicePerAppToneEmptyLabel,
+            height: 110
+        )
+        configureVoicePerAppToneTable()
+
+        voicePerAppBundleField.translatesAutoresizingMaskIntoConstraints = false
+        voicePerAppBundleField.placeholderString = loc.s("prefs.voice.perAppTone.bundlePlaceholder")
+        voicePerAppBundleField.font = DevTypeTheme.font(12)
+        voicePerAppBundleField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+        voicePerAppBundleField.setAccessibilityLabel(loc.s("prefs.voice.perAppTone.column.app"))
+
+        voicePerAppTonePopup.translatesAutoresizingMaskIntoConstraints = false
+        voicePerAppTonePopup.removeAllItems()
+        for category in ToneCategory.allCases {
+            voicePerAppTonePopup.addItem(withTitle: loc.s(category.localizationKey))
+            voicePerAppTonePopup.lastItem?.representedObject = category.rawValue
+        }
+        voicePerAppTonePopup.setAccessibilityLabel(loc.s("prefs.voice.perAppTone.column.tone"))
+
+        let addButton = CapsuleButton(
+            title: loc.s("common.add"),
+            symbol: "plus",
+            style: .primary,
+            target: self,
+            action: #selector(voicePerAppToneAddEntry)
+        )
+        let removeButton = CapsuleButton(
+            title: loc.s("common.remove"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(voicePerAppToneRemoveEntry)
+        )
+        bindRemovalButton(removeButton, to: voicePerAppToneTable)
+
+        let controlsRow = NSStackView(views: [
+            voicePerAppBundleField,
+            voicePerAppTonePopup,
+            addButton,
+            removeButton
+        ])
+        controlsRow.orientation = .horizontal
+        controlsRow.spacing = 8
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(card, views: [hint, tableArea, controlsRow])
+        return card
+    }
+
     func makeVoiceHotkeyCard() -> GlassCardView {
         // 3. Hotkey Card
         let hotkeyCard = makeCard(title: loc.s("prefs.voice.hotkey.card"), symbol: "keyboard")
@@ -192,6 +255,12 @@ extension VoicePreferencesViewController {
         var autoresizing: NSTableView.ColumnAutoresizingStyle
     }
 
+    private static let perAppToneLayout = VoiceTableLayout(
+        first: VoiceColumnSpec(titleKey: "prefs.voice.perAppTone.column.app", minWidth: 180, width: 280, identifier: "voicePerAppBundleID"),
+        added: VoiceColumnSpec(titleKey: "prefs.voice.perAppTone.column.tone", minWidth: 140, width: 220, identifier: "voicePerAppTone"),
+        autoresizing: .lastColumnOnlyAutoresizingStyle
+    )
+
     private static let dictionaryLayout = VoiceTableLayout(
         first: VoiceColumnSpec(titleKey: "prefs.voice.dict.column.spoken", minWidth: 160, width: 250, identifier: "voiceDictSpoken"),
         added: VoiceColumnSpec(titleKey: "prefs.voice.dict.column.replacement", minWidth: 160, width: 250, identifier: "voiceDictReplacement"),
@@ -203,6 +272,10 @@ extension VoicePreferencesViewController {
         added: VoiceColumnSpec(titleKey: "prefs.voice.triggers.column.action", minWidth: 160, width: 240, identifier: "voiceTriggerAction"),
         autoresizing: .lastColumnOnlyAutoresizingStyle
     )
+
+    private func configureVoicePerAppToneTable() {
+        configureVoiceTable(voicePerAppToneTable, layout: Self.perAppToneLayout)
+    }
 
     private func configureVoiceDictionaryTable() {
         configureVoiceTable(voiceDictionaryTable, layout: Self.dictionaryLayout)
@@ -244,6 +317,23 @@ extension VoicePreferencesViewController {
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         }
         reload()
+    }
+
+    @objc private func voicePerAppToneAddEntry() {
+        let bundleID = voicePerAppBundleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundleID.isEmpty,
+              let rawTone = voicePerAppTonePopup.selectedItem?.representedObject as? String,
+              let tone = ToneCategory(rawValue: rawTone) else { return }
+
+        VoicePreferences.setPerAppToneOverride(tone, forBundleID: bundleID)
+        voicePerAppBundleField.stringValue = ""
+        reload()
+    }
+
+    @objc private func voicePerAppToneRemoveEntry() {
+        removeSelectedVoiceRow(in: voicePerAppToneTable, entries: voicePerAppToneEntries) {
+            VoicePreferences.removePerAppToneOverride(forBundleID: $0.bundleID)
+        }
     }
 
     @objc private func voiceDictAddEntry() {
