@@ -381,6 +381,56 @@
 "import.preview.status.new" = "New";
 "import.preview.status.update" = "Update";
 "import.preview.status.conflict" = "Conflict";
+"import.preview.notes.title" = "Import Notes";
+
+/* Guided Migration Wizard & CSV Mapper */
+"import.wizard.title" = "Import Snippets";
+"import.wizard.step.source" = "1. Choose Source";
+"import.wizard.step.columns" = "2. Map Columns";
+"import.wizard.step.preview" = "3. Preview & Import";
+"import.wizard.source.heading" = "Where are your snippets coming from?";
+"import.wizard.source.subtitle" = "Select a source app or file format to see export tips and choose your file.";
+"import.wizard.source.chooseFile" = "Choose File…";
+"import.wizard.source.hint.title" = "How to export";
+"import.wizard.source.devtype.title" = "DevType JSON";
+"import.wizard.source.devtype.subtitle" = ".json library export";
+"import.wizard.source.devtype.hint" = "Export from DevType via File → Export Snippets… and choose DevType JSON. Groups, flags, tags, and app scopes are preserved.";
+"import.wizard.source.raycast.title" = "Raycast";
+"import.wizard.source.raycast.subtitle" = ".json snippets export";
+"import.wizard.source.raycast.hint" = "In Raycast, run the “Export Snippets” command to save a .json file. {cursor} and {clipboard} placeholders map automatically.";
+"import.wizard.source.alfred.title" = "Alfred";
+"import.wizard.source.alfred.subtitle" = ".alfredsnippets archive";
+"import.wizard.source.alfred.hint" = "In Alfred Preferences → Features → Snippets, right-click a collection and choose Export to save an .alfredsnippets archive.";
+"import.wizard.source.textexpander.title" = "TextExpander";
+"import.wizard.source.textexpander.subtitle" = "XML folder or 6+ .csv";
+"import.wizard.source.textexpander.hint" = "Choose a legacy .textexpandersettings folder, or export a .csv file from TextExpander 6+ / Web to map columns interactively.";
+"import.wizard.source.espanso.title" = "Espanso";
+"import.wizard.source.espanso.subtitle" = ".yml file or match folder";
+"import.wizard.source.espanso.hint" = "Select your Espanso config folder, match directory, package folder, or any individual .yml / .yaml match file.";
+"import.wizard.source.csv.title" = "CSV Spreadsheet";
+"import.wizard.source.csv.subtitle" = ".csv or .tsv file";
+"import.wizard.source.csv.hint" = "Pick any comma-, semicolon-, or tab-separated spreadsheet. You can assign Trigger, Replacement, Title, and Group columns in the next step.";
+"import.wizard.csv.heading" = "Map CSV Columns";
+"import.wizard.csv.summary" = "%1$@ · %2$d rows detected";
+"import.wizard.csv.firstRowHeader" = "First row is header";
+"import.wizard.csv.delimiter" = "Delimiter";
+"import.wizard.csv.delimiter.comma" = "Comma (,)";
+"import.wizard.csv.delimiter.semicolon" = "Semicolon (;)";
+"import.wizard.csv.delimiter.tab" = "Tab (\\t)";
+"import.wizard.csv.preset" = "Preset";
+"import.wizard.csv.preset.custom" = "Custom CSV";
+"import.wizard.csv.preset.devtype" = "DevType CSV";
+"import.wizard.csv.preset.textexpander" = "TextExpander";
+"import.wizard.csv.role.trigger" = "Trigger";
+"import.wizard.csv.role.replacement" = "Replacement";
+"import.wizard.csv.role.title" = "Title";
+"import.wizard.csv.role.group" = "Group";
+"import.wizard.csv.role.ignore" = "Ignore";
+"import.wizard.csv.column.fallback" = "Column %d";
+"import.wizard.csv.status.valid" = "Trigger and Replacement mapped";
+"import.wizard.csv.status.invalid" = "Assign both Trigger and Replacement columns to continue";
+"import.wizard.action.back" = "Back";
+"import.wizard.action.continuePreview" = "Continue to Preview";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";

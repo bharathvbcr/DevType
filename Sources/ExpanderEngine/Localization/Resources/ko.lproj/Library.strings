@@ -362,6 +362,56 @@
 "import.preview.status.new" = "신규";
 "import.preview.status.update" = "업데이트";
 "import.preview.status.conflict" = "충돌";
+"import.preview.notes.title" = "가져오기 참고 사항";
+
+/* Guided Migration Wizard & CSV Mapper */
+"import.wizard.title" = "스니펫 가져오기";
+"import.wizard.step.source" = "1. 소스 선택";
+"import.wizard.step.columns" = "2. 열 매핑";
+"import.wizard.step.preview" = "3. 미리보기 및 가져오기";
+"import.wizard.source.heading" = "어디에서 스니펫을 가져오시겠습니까?";
+"import.wizard.source.subtitle" = "소스 앱이나 파일 형식을 선택하면 내보내기 안내를 보고 파일을 선택할 수 있습니다.";
+"import.wizard.source.chooseFile" = "파일 선택…";
+"import.wizard.source.hint.title" = "내보내기 방법";
+"import.wizard.source.devtype.title" = "DevType JSON";
+"import.wizard.source.devtype.subtitle" = ".json 라이브러리 내보내기";
+"import.wizard.source.devtype.hint" = "DevType의 파일 → 스니펫 내보내기…에서 DevType JSON을 선택해 내보낸 파일입니다. 그룹, 플래그, 태그, 앱 범위가 유지됩니다.";
+"import.wizard.source.raycast.title" = "Raycast";
+"import.wizard.source.raycast.subtitle" = ".json 스니펫 내보내기";
+"import.wizard.source.raycast.hint" = "Raycast에서 “Export Snippets” 명령을 실행해 .json 파일을 저장하세요. {cursor}와 {clipboard}가 자동으로 변환됩니다.";
+"import.wizard.source.alfred.title" = "Alfred";
+"import.wizard.source.alfred.subtitle" = ".alfredsnippets 아카이브";
+"import.wizard.source.alfred.hint" = "Alfred 설정 → Features → Snippets에서 컬렉션을 오른쪽 클릭하고 Export를 선택해 .alfredsnippets 파일을 저장하세요.";
+"import.wizard.source.textexpander.title" = "TextExpander";
+"import.wizard.source.textexpander.subtitle" = "XML 폴더 또는 6+ .csv";
+"import.wizard.source.textexpander.hint" = "기존 .textexpandersettings 폴더를 선택하거나 TextExpander 6+ / 웹에서 내보낸 .csv 파일을 선택해 열을 매핑하세요.";
+"import.wizard.source.espanso.title" = "Espanso";
+"import.wizard.source.espanso.subtitle" = ".yml 파일 또는 match 폴더";
+"import.wizard.source.espanso.hint" = "Espanso 설정 폴더, match 디렉터리, 패키지 폴더 또는 개별 .yml / .yaml 매치 파일을 선택하세요.";
+"import.wizard.source.csv.title" = "CSV 스프레드시트";
+"import.wizard.source.csv.subtitle" = ".csv 또는 .tsv 파일";
+"import.wizard.source.csv.hint" = "쉼표, 세미콜론 또는 탭으로 구분된 스프레드시트를 선택하세요. 다음 단계에서 트리거, 치환 텍스트, 제목, 그룹 열을 지정할 수 있습니다.";
+"import.wizard.csv.heading" = "CSV 열 매핑";
+"import.wizard.csv.summary" = "%1$@ · %2$d개 행 감지됨";
+"import.wizard.csv.firstRowHeader" = "첫 번째 행을 헤더로 사용";
+"import.wizard.csv.delimiter" = "구분 기호";
+"import.wizard.csv.delimiter.comma" = "쉼표 (,)";
+"import.wizard.csv.delimiter.semicolon" = "세미콜론 (;)";
+"import.wizard.csv.delimiter.tab" = "탭 (\\t)";
+"import.wizard.csv.preset" = "프리셋";
+"import.wizard.csv.preset.custom" = "사용자 지정 CSV";
+"import.wizard.csv.preset.devtype" = "DevType CSV";
+"import.wizard.csv.preset.textexpander" = "TextExpander";
+"import.wizard.csv.role.trigger" = "트리거";
+"import.wizard.csv.role.replacement" = "치환 텍스트";
+"import.wizard.csv.role.title" = "제목";
+"import.wizard.csv.role.group" = "그룹";
+"import.wizard.csv.role.ignore" = "무시";
+"import.wizard.csv.column.fallback" = "열 %d";
+"import.wizard.csv.status.valid" = "트리거 및 치환 텍스트가 매핑됨";
+"import.wizard.csv.status.invalid" = "계속하려면 트리거와 치환 텍스트 열을 모두 지정하세요";
+"import.wizard.action.back" = "뒤로";
+"import.wizard.action.continuePreview" = "미리보기로 계속";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "기본";

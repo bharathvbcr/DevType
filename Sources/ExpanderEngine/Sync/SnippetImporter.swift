@@ -69,9 +69,142 @@ public enum SnippetImporter {
         }
     }
 
-    public enum SourceKind: String, Equatable {
+    public enum SourceKind: String, Equatable, CaseIterable, Sendable {
+        case devTypeJSON = "DevType JSON"
+        case raycastJSON = "Raycast"
+        case alfred = "Alfred"
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case csv = "CSV"
+    }
+
+    /// Explicit column and dialect configuration for importing CSV spreadsheets.
+    public struct CSVMapping: Equatable, Sendable {
+        public enum Delimiter: String, CaseIterable, Equatable, Sendable {
+            case comma = ","
+            case semicolon = ";"
+            case tab = "\t"
+
+            public var character: Character {
+                switch self {
+                case .comma: return ","
+                case .semicolon: return ";"
+                case .tab: return "\t"
+                }
+            }
+        }
+
+        public enum ColumnRole: String, CaseIterable, Equatable, Sendable {
+            case trigger
+            case replacement
+            case title
+            case group
+            case ignore
+        }
+
+        public enum Preset: String, CaseIterable, Equatable, Sendable {
+            case custom
+            case devType
+            case textExpander
+        }
+
+        public var triggerColumn: Int
+        public var replacementColumn: Int
+        public var titleColumn: Int?
+        public var groupColumn: Int?
+        public var delimiter: Delimiter
+        public var hasHeaderRow: Bool
+        public var stripFormulaApostrophe: Bool
+
+        public init(
+            triggerColumn: Int,
+            replacementColumn: Int,
+            titleColumn: Int? = nil,
+            groupColumn: Int? = nil,
+            delimiter: Delimiter = .comma,
+            hasHeaderRow: Bool = true,
+            stripFormulaApostrophe: Bool = false
+        ) {
+            self.triggerColumn = triggerColumn
+            self.replacementColumn = replacementColumn
+            self.titleColumn = titleColumn
+            self.groupColumn = groupColumn
+            self.delimiter = delimiter
+            self.hasHeaderRow = hasHeaderRow
+            self.stripFormulaApostrophe = stripFormulaApostrophe
+        }
+
+        /// Both Trigger and Replacement must be assigned to distinct, non-negative columns.
+        public var isValid: Bool {
+            triggerColumn >= 0 && replacementColumn >= 0 && triggerColumn != replacementColumn
+        }
+
+        /// Returns the assigned role for `columnIndex`.
+        public func role(for columnIndex: Int) -> ColumnRole {
+            if triggerColumn == columnIndex { return .trigger }
+            if replacementColumn == columnIndex { return .replacement }
+            if titleColumn == columnIndex { return .title }
+            if groupColumn == columnIndex { return .group }
+            return .ignore
+        }
+
+        /// Returns a copy with `columnIndex` assigned to `role`, clearing any prior
+        /// conflicting assignment of that role on another column.
+        public func assigning(_ role: ColumnRole, to columnIndex: Int) -> CSVMapping {
+            var copy = self
+            // Clear whatever role `columnIndex` previously held.
+            if copy.triggerColumn == columnIndex { copy.triggerColumn = -1 }
+            if copy.replacementColumn == columnIndex { copy.replacementColumn = -1 }
+            if copy.titleColumn == columnIndex { copy.titleColumn = nil }
+            if copy.groupColumn == columnIndex { copy.groupColumn = nil }
+
+            // Assign the new role exclusively to `columnIndex`.
+            switch role {
+            case .trigger:
+                copy.triggerColumn = columnIndex
+            case .replacement:
+                copy.replacementColumn = columnIndex
+            case .title:
+                copy.titleColumn = columnIndex
+            case .group:
+                copy.groupColumn = columnIndex
+            case .ignore:
+                break
+            }
+            return copy
+        }
+    }
+
+    /// Bounded sample of a CSV file used by the interactive column mapper UI.
+    public struct CSVPreviewSample: Equatable, Sendable {
+        public let fileName: String
+        public let totalRowCount: Int
+        public let columnCount: Int
+        public let headers: [String]
+        public let sampleRows: [[String]]
+        public let detectedDelimiter: CSVMapping.Delimiter
+        public let detectedPreset: CSVMapping.Preset
+        public let suggestedMapping: CSVMapping
+
+        public init(
+            fileName: String,
+            totalRowCount: Int,
+            columnCount: Int,
+            headers: [String],
+            sampleRows: [[String]],
+            detectedDelimiter: CSVMapping.Delimiter,
+            detectedPreset: CSVMapping.Preset,
+            suggestedMapping: CSVMapping
+        ) {
+            self.fileName = fileName
+            self.totalRowCount = totalRowCount
+            self.columnCount = columnCount
+            self.headers = headers
+            self.sampleRows = sampleRows
+            self.detectedDelimiter = detectedDelimiter
+            self.detectedPreset = detectedPreset
+            self.suggestedMapping = suggestedMapping
+        }
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -89,6 +222,7 @@ public enum SnippetImporter {
         case appScopePreserved(Int)
         case uppercaseStyleNotAdapted(Int)
         case unsupportedMatchSkipped(Int)
+        case secretSnippetSkipped(Int)
     }
 
     /// A detected on-disk location the user can import from.
@@ -196,7 +330,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings) or an Espanso config folder, match directory, package, or .yml file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType JSON, Raycast JSON, Alfred .alfredsnippets, TextExpander folder or CSV, Espanso folder or YAML, or CSV spreadsheet."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -384,7 +518,28 @@ public enum SnippetImporter {
         if !isDir.boolValue {
             try budget.registerFile(url)
             let ext = url.pathExtension.lowercased()
-            return (ext == "yml" || ext == "yaml") ? .espanso : nil
+            switch ext {
+            case "yml", "yaml":
+                return .espanso
+            case "alfredsnippets":
+                return .alfred
+            case "csv", "tsv":
+                return .csv
+            case "json":
+                guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+                    return nil
+                }
+                try budget.consumeBytes(data.count, from: url)
+                if DevTypeJSONImporter.canDecode(data) {
+                    return .devTypeJSON
+                }
+                if RaycastImporter.canDecode(data) {
+                    return .raycastJSON
+                }
+                return nil
+            default:
+                return nil
+            }
         }
 
         let ext = url.pathExtension.lowercased()
@@ -419,6 +574,25 @@ public enum SnippetImporter {
         return foundEspanso ? .espanso : nil
     }
 
+    // MARK: - CSV Preview
+
+    /// Reads a bounded preview sample of a CSV file for interactive column mapping.
+    public static func previewCSV(
+        at url: URL,
+        delimiter: CSVMapping.Delimiter? = nil,
+        hasHeaderRow: Bool? = nil,
+        maxSampleRows: Int = 6,
+        limits: ResourceLimits = .production
+    ) throws -> CSVPreviewSample {
+        try CSVImporter.preview(
+            at: url,
+            delimiter: delimiter,
+            hasHeaderRow: hasHeaderRow,
+            maxSampleRows: maxSampleRows,
+            limits: limits
+        )
+    }
+
     // MARK: - Import
 
     /// Parses the source exactly once and freezes the result that preview and
@@ -427,14 +601,16 @@ public enum SnippetImporter {
     public static func prepareImport(
         from url: URL,
         imageStore: ImageAttachmentStore = .shared,
-        limits: ResourceLimits = .production
+        limits: ResourceLimits = .production,
+        csvMapping: CSVMapping? = nil
     ) throws -> ImportPlan {
         let budget = ResourceBudget(limits: limits)
         let parsed = try parseImport(
             from: url,
             imageStore: imageStore,
             budget: budget,
-            stageAttachments: true
+            stageAttachments: true,
+            csvMapping: csvMapping
         )
         let plan = ImportPlan(
             result: parsed.result,
@@ -447,18 +623,20 @@ public enum SnippetImporter {
         return plan
     }
 
-    /// Imports snippets from `url`, auto-detecting TextExpander vs Espanso.
+    /// Imports snippets from `url`, auto-detecting the source format.
     public static func importFrom(
         _ url: URL,
         imageStore: ImageAttachmentStore = .shared,
-        limits: ResourceLimits = .production
+        limits: ResourceLimits = .production,
+        csvMapping: CSVMapping? = nil
     ) throws -> ImportResult {
         let budget = ResourceBudget(limits: limits)
         return try parseImport(
             from: url,
             imageStore: imageStore,
             budget: budget,
-            stageAttachments: false
+            stageAttachments: false,
+            csvMapping: csvMapping
         ).result
     }
 
@@ -466,17 +644,112 @@ public enum SnippetImporter {
         from url: URL,
         imageStore: ImageAttachmentStore,
         budget: ResourceBudget,
-        stageAttachments: Bool
+        stageAttachments: Bool,
+        csvMapping: CSVMapping?
     ) throws -> (result: ImportResult, stagedAttachments: [StagedAttachment]) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else {
             throw ImportError.pathNotFound(url.path)
         }
-        guard let kind = try detectKind(at: url, budget: budget) else {
+        let detectedKind: SourceKind?
+        if csvMapping != nil {
+            detectedKind = .csv
+        } else {
+            detectedKind = try detectKind(at: url, budget: budget)
+        }
+        guard let kind = detectedKind else {
             throw ImportError.unrecognizedSource(url.path)
         }
 
         switch kind {
+        case .devTypeJSON:
+            let result = try DevTypeJSONImporter.importFile(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            if result.skippedSecrets > 0 {
+                notes.append(.secretSnippetSkipped(result.skippedSecrets))
+            }
+            if result.skippedImages > 0 {
+                notes.append(.imageMatchSkipped(result.skippedImages))
+            }
+            return (ImportResult(
+                kind: .devTypeJSON,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
+        case .raycastJSON:
+            let result = try RaycastImporter.importFile(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .raycastJSON,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
+        case .alfred:
+            let result = try AlfredImporter.importArchive(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            if result.skippedInvalidEntries > 0 {
+                notes.append(.unsupportedMatchSkipped(result.skippedInvalidEntries))
+            }
+            return (ImportResult(
+                kind: .alfred,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
+        case .csv:
+            let result = try CSVImporter.importFile(url, mapping: csvMapping, budget: budget)
+            var notes: [ImportNote] = []
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            if result.skippedImages > 0 {
+                notes.append(.imageMatchSkipped(result.skippedImages))
+            }
+            return (ImportResult(
+                kind: .csv,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
         case .textExpander:
             let result = try TEImporter.importFolder(url, budget: budget)
             var notes: [ImportNote] = []

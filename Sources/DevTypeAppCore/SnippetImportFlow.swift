@@ -121,8 +121,8 @@ enum SnippetImportFlow {
     /// committed; a second entry point can never race it with a second read-modify-write.
     private static let operationGate = SnippetOperationGate()
 
-    /// Presents the open panel, imports with `.merge`, and reports the result.
-    /// `window` makes both the panel and the result alert sheets.
+    /// Presents the guided migration wizard sheet, preserving `operationGate` serialization
+    /// across source selection, optional CSV column mapping, preview, and commit.
     static func present(
         from window: NSWindow?,
         store: SnippetStore = .shared,
@@ -138,35 +138,59 @@ enum SnippetImportFlow {
             return
         }
 
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = loc.s("alert.import.prompt")
-        panel.message = loc.s("alert.import.message")
-
-        if let first = SnippetImporter.detectedSources().first {
-            panel.directoryURL = first.kind == .textExpander
-                ? first.url.deletingLastPathComponent()
-                : first.url
-        }
-
-        let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else {
+        SnippetMigrationSheet.present(
+            from: window,
+            store: store,
+            onCommit: { preview, mode in
+                commit(
+                    preview: preview,
+                    mode: mode,
+                    store: store,
+                    window: window,
+                    completion: completion
+                )
+            },
+            onCancel: {
                 resetImportState()
-                return
             }
-            perform(url: url, store: store, window: window, completion: completion)
-        }
+        )
+    }
 
-        if let window {
-            panel.beginSheetModal(for: window, completionHandler: finish)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            panel.begin(completionHandler: finish)
+    /// Prepares an immutable `ImportPlan` for the chosen source URL (with optional CSV column mapping).
+    static func preparePlan(
+        from url: URL,
+        csvMapping: SnippetImporter.CSVMapping? = nil
+    ) throws -> SnippetImporter.ImportPlan {
+        if let csvMapping {
+            return try SnippetImporter.prepareImport(from: url, csvMapping: csvMapping)
+        }
+        return try SnippetImporter.prepareImport(from: url)
+    }
+
+    private static func commit(
+        preview: SnippetStore.ImportPreview,
+        mode: SnippetStore.ImportMode,
+        store: SnippetStore,
+        window: NSWindow?,
+        completion: (() -> Void)?
+    ) {
+        let loc = LocalizationManager.shared
+        let committingProgress = DevTypeProgressPresentation.present(
+            title: loc.s("alert.import.progress.committing.title"),
+            message: loc.s("alert.import.progress.committing.message"),
+            window: window
+        )
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome: ImportOutcome = .success(store.commitImport(preview.plan, mode: mode))
+            DispatchQueue.main.async {
+                committingProgress.dismiss()
+                operationGate.finish()
+                report(outcome, window: window, loc: loc, completion: completion)
+            }
         }
     }
 
+    /// Retains the single-URL background parse+preview path for callers/tests referencing progress presentation.
     private static func perform(
         url: URL,
         store: SnippetStore,
@@ -191,23 +215,13 @@ enum SnippetImportFlow {
                         from: window,
                         preview: preview
                     ) { mode in
-                        let committingProgress = DevTypeProgressPresentation.present(
-                            title: loc.s("alert.import.progress.committing.title"),
-                            message: loc.s("alert.import.progress.committing.message"),
-                            window: window
+                        commit(
+                            preview: preview,
+                            mode: mode,
+                            store: store,
+                            window: window,
+                            completion: completion
                         )
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            let outcome: Result<
-                                (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
-                                Error
-                            >
-                            outcome = .success(store.commitImport(preview.plan, mode: mode))
-                            DispatchQueue.main.async {
-                                committingProgress.dismiss()
-                                operationGate.finish()
-                                report(outcome, window: window, loc: loc, completion: completion)
-                            }
-                        }
                     } onCancel: {
                         resetImportState()
                     }
@@ -410,6 +424,30 @@ enum SnippetImportFlow {
             case .parseFailed: return loc.s("alert.import.failed.malformed")
             }
         }
+        if let devTypeError = error as? DevTypeJSONImporter.ImportError {
+            switch devTypeError {
+            case .pathNotFound: return loc.s("alert.import.failed.unavailable")
+            case .parseFailed: return loc.s("alert.import.failed.malformed")
+            }
+        }
+        if let raycastError = error as? RaycastImporter.ImportError {
+            switch raycastError {
+            case .pathNotFound: return loc.s("alert.import.failed.unavailable")
+            case .parseFailed: return loc.s("alert.import.failed.malformed")
+            }
+        }
+        if let csvError = error as? CSVImporter.ImportError {
+            switch csvError {
+            case .pathNotFound: return loc.s("alert.import.failed.unavailable")
+            case .parseFailed, .invalidMapping: return loc.s("alert.import.failed.malformed")
+            }
+        }
+        if let alfredError = error as? AlfredImporter.ImportError {
+            switch alfredError {
+            case .pathNotFound: return loc.s("alert.import.failed.unavailable")
+            case .invalidArchive, .unsafeArchivePath: return loc.s("alert.import.failed.malformed")
+            }
+        }
 
         let cocoaError = error as NSError
         if cocoaError.domain == NSCocoaErrorDomain {
@@ -456,6 +494,8 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.uppercaseStyle", count: count, count)
         case .unsupportedMatchSkipped(let count):
             return loc.p("alert.import.note.unsupported", count: count, count)
+        case .secretSnippetSkipped(let count):
+            return loc.p("alert.import.note.secretSkipped", count: count, count)
         }
     }
 

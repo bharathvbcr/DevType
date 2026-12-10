@@ -362,6 +362,56 @@
 "import.preview.status.new" = "新規";
 "import.preview.status.update" = "更新";
 "import.preview.status.conflict" = "競合";
+"import.preview.notes.title" = "インポートに関する注意";
+
+/* Guided Migration Wizard & CSV Mapper */
+"import.wizard.title" = "スニペットをインポート";
+"import.wizard.step.source" = "1. ソースを選択";
+"import.wizard.step.columns" = "2. 列をマッピング";
+"import.wizard.step.preview" = "3. プレビューとインポート";
+"import.wizard.source.heading" = "どのソースからインポートしますか？";
+"import.wizard.source.subtitle" = "アプリまたはファイル形式を選ぶと、エクスポート手順を確認してファイルを選択できます。";
+"import.wizard.source.chooseFile" = "ファイルを選択…";
+"import.wizard.source.hint.title" = "エクスポート方法";
+"import.wizard.source.devtype.title" = "DevType JSON";
+"import.wizard.source.devtype.subtitle" = ".json ライブラリ書き出し";
+"import.wizard.source.devtype.hint" = "DevType のファイル → スニペットを書き出す… から DevType JSON を選択したファイルです。グループ、フラグ、タグ、アプリ範囲が保持されます。";
+"import.wizard.source.raycast.title" = "Raycast";
+"import.wizard.source.raycast.subtitle" = ".json スニペット書き出し";
+"import.wizard.source.raycast.hint" = "Raycast で「Export Snippets」コマンドを実行して .json ファイルを保存してください。{cursor} と {clipboard} は自動で変換されます。";
+"import.wizard.source.alfred.title" = "Alfred";
+"import.wizard.source.alfred.subtitle" = ".alfredsnippets アーカイブ";
+"import.wizard.source.alfred.hint" = "Alfred 環境設定 → Features → Snippets でコレクションを右クリックし、Export を選んで .alfredsnippets を保存してください。";
+"import.wizard.source.textexpander.title" = "TextExpander";
+"import.wizard.source.textexpander.subtitle" = "XML フォルダまたは 6+ .csv";
+"import.wizard.source.textexpander.hint" = "従来の .textexpandersettings フォルダ、または TextExpander 6+ / Web から書き出した .csv ファイルを選択できます。";
+"import.wizard.source.espanso.title" = "Espanso";
+"import.wizard.source.espanso.subtitle" = ".yml ファイルまたは match フォルダ";
+"import.wizard.source.espanso.hint" = "Espanso の設定フォルダ、match ディレクトリ、パッケージフォルダ、または個別の .yml / .yaml ファイルを選択してください。";
+"import.wizard.source.csv.title" = "CSV スプレッドシート";
+"import.wizard.source.csv.subtitle" = ".csv または .tsv ファイル";
+"import.wizard.source.csv.hint" = "カンマ、セミコロン、またはタブ区切りのスプレッドシートを選択します。次のステップでトリガー・置換テキスト・タイトル・グループの列を指定できます。";
+"import.wizard.csv.heading" = "CSV の列をマッピング";
+"import.wizard.csv.summary" = "%1$@ · %2$d 行を検出";
+"import.wizard.csv.firstRowHeader" = "1 行目をヘッダーとして扱う";
+"import.wizard.csv.delimiter" = "区切り文字";
+"import.wizard.csv.delimiter.comma" = "カンマ (,)";
+"import.wizard.csv.delimiter.semicolon" = "セミコロン (;)";
+"import.wizard.csv.delimiter.tab" = "タブ (\\t)";
+"import.wizard.csv.preset" = "プリセット";
+"import.wizard.csv.preset.custom" = "カスタム CSV";
+"import.wizard.csv.preset.devtype" = "DevType CSV";
+"import.wizard.csv.preset.textexpander" = "TextExpander";
+"import.wizard.csv.role.trigger" = "トリガー";
+"import.wizard.csv.role.replacement" = "置換テキスト";
+"import.wizard.csv.role.title" = "タイトル";
+"import.wizard.csv.role.group" = "グループ";
+"import.wizard.csv.role.ignore" = "無視";
+"import.wizard.csv.column.fallback" = "列 %d";
+"import.wizard.csv.status.valid" = "トリガーと置換テキストがマッピング済み";
+"import.wizard.csv.status.invalid" = "続行するにはトリガーと置換テキストの両方の列を指定してください";
+"import.wizard.action.back" = "戻る";
+"import.wizard.action.continuePreview" = "プレビューへ進む";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "快適";

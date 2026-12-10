@@ -48,6 +48,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private let preview: SnippetStore.ImportPreview
     private let onConfirm: (SnippetImportMode) -> Void
     private let onCancel: (() -> Void)?
+    private let embeddedInWizard: Bool
     private let loc = LocalizationManager.shared
 
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -55,12 +56,22 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private var didConfirm = false
     private var didCancel = false
 
+    var selectedImportMode: SnippetStore.ImportMode {
+        switch modePopup.indexOfSelectedItem {
+        case 1: return .skipConflicts
+        case 2: return .intoNewGroup
+        default: return .merge
+        }
+    }
+
     init(
         preview: SnippetStore.ImportPreview,
+        embeddedInWizard: Bool = false,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)?
     ) {
         self.preview = preview
+        self.embeddedInWizard = embeddedInWizard
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -85,6 +96,12 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
+
+        let formatBadge = PillBadgeView(
+            text: preview.plan.kind.rawValue,
+            tint: DevTypeTheme.accent
+        )
+        formatBadge.translatesAutoresizingMaskIntoConstraints = false
 
         let countLabel = DevTypeTheme.makeLabel(
             loc.s("import.preview.count", preview.plan.snippetCount, preview.plan.groupCount),
@@ -125,6 +142,47 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         modeRow.spacing = 8
         modeRow.translatesAutoresizingMaskIntoConstraints = false
 
+        // Optional inline warning banner for structured ImportNote diagnostics.
+        let notesBanner: NSView?
+        if !preview.plan.notes.isEmpty {
+            let banner = GlassCardView(
+                cornerRadius: DevTypeTheme.Radius.control,
+                tint: DevTypeTheme.statusOrange.withAlphaComponent(0.10)
+            )
+            banner.translatesAutoresizingMaskIntoConstraints = false
+            banner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.35).cgColor
+
+            let title = DevTypeTheme.makeLabel(
+                loc.s("import.preview.notes.title"),
+                font: DevTypeTheme.font(11.5, .semibold),
+                color: DevTypeTheme.statusOrange
+            )
+            let detailsText = preview.plan.notes
+                .map { "• " + SnippetImportFlow.localizedNote($0, loc: loc) }
+                .joined(separator: "\n")
+            let details = DevTypeTheme.makeLabel(
+                detailsText,
+                font: DevTypeTheme.font(11),
+                color: DevTypeTheme.textSecondary,
+                wrapping: true
+            )
+            let stack = NSStackView(views: [title, details])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 4
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            banner.contentView.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: banner.contentView.topAnchor, constant: 8),
+                stack.bottomAnchor.constraint(equalTo: banner.contentView.bottomAnchor, constant: -8),
+                stack.leadingAnchor.constraint(equalTo: banner.contentView.leadingAnchor, constant: 10),
+                stack.trailingAnchor.constraint(equalTo: banner.contentView.trailingAnchor, constant: -10)
+            ])
+            notesBanner = banner
+        } else {
+            notesBanner = nil
+        }
+
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
@@ -142,54 +200,78 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("importItemCol")))
         scroll.documentView = tableView
 
-        let cancelBtn = CapsuleButton(
-            title: loc.s("common.cancel"),
-            style: .secondary,
-            target: self,
-            action: #selector(cancelTapped)
-        )
-
-        let confirmBtn = CapsuleButton(
-            title: loc.s("import.preview.confirm"),
-            style: .primary,
-            target: self,
-            action: #selector(confirmTapped)
-        )
-
-        let buttonsRow = NSStackView(views: [cancelBtn, confirmBtn])
-        buttonsRow.orientation = .horizontal
-        buttonsRow.spacing = 8
-        buttonsRow.translatesAutoresizingMaskIntoConstraints = false
-
         root.addSubview(header)
+        root.addSubview(formatBadge)
         root.addSubview(countLabel)
         root.addSubview(statsRow)
         root.addSubview(modeRow)
+        if let notesBanner {
+            root.addSubview(notesBanner)
+        }
         root.addSubview(scroll)
-        root.addSubview(buttonsRow)
 
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+        let topAnchorForScroll = notesBanner?.bottomAnchor ?? statsRow.bottomAnchor
+        var constraints: [NSLayoutConstraint] = [
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: embeddedInWizard ? 4 : 16),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: embeddedInWizard ? 0 : 16),
+
+            formatBadge.leadingAnchor.constraint(equalTo: header.trailingAnchor, constant: 10),
+            formatBadge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
 
             countLabel.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-            countLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            countLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor),
 
             statsRow.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 10),
-            statsRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            statsRow.leadingAnchor.constraint(equalTo: header.leadingAnchor),
 
             modeRow.leadingAnchor.constraint(greaterThanOrEqualTo: statsRow.trailingAnchor, constant: 12),
-            modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: embeddedInWizard ? 0 : -16),
             modeRow.centerYAnchor.constraint(equalTo: statsRow.centerYAnchor),
 
-            scroll.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            scroll.bottomAnchor.constraint(equalTo: buttonsRow.topAnchor, constant: -12),
+            scroll.topAnchor.constraint(equalTo: topAnchorForScroll, constant: 10),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: embeddedInWizard ? 0 : 14),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: embeddedInWizard ? 0 : -14)
+        ]
 
-            buttonsRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            buttonsRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
-        ])
+        if let notesBanner {
+            constraints.append(contentsOf: [
+                notesBanner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 10),
+                notesBanner.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+                notesBanner.trailingAnchor.constraint(equalTo: modeRow.trailingAnchor)
+            ])
+        }
+
+        if embeddedInWizard {
+            constraints.append(scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor))
+        } else {
+            let cancelBtn = CapsuleButton(
+                title: loc.s("common.cancel"),
+                style: .secondary,
+                target: self,
+                action: #selector(cancelTapped)
+            )
+
+            let confirmBtn = CapsuleButton(
+                title: loc.s("import.preview.confirm"),
+                style: .primary,
+                target: self,
+                action: #selector(confirmTapped)
+            )
+
+            let buttonsRow = NSStackView(views: [cancelBtn, confirmBtn])
+            buttonsRow.orientation = .horizontal
+            buttonsRow.spacing = 8
+            buttonsRow.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(buttonsRow)
+
+            constraints.append(contentsOf: [
+                scroll.bottomAnchor.constraint(equalTo: buttonsRow.topAnchor, constant: -12),
+                buttonsRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                buttonsRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         view = root
     }
@@ -201,12 +283,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @objc private func confirmTapped() {
         didConfirm = true
-        let mode: SnippetStore.ImportMode
-        switch modePopup.indexOfSelectedItem {
-        case 1: mode = .skipConflicts
-        case 2: mode = .intoNewGroup
-        default: mode = .merge
-        }
+        let mode = selectedImportMode
         closeSheet()
         onConfirm(mode)
     }
