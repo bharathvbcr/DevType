@@ -791,6 +791,7 @@ final class CaptureInterruptionTests: XCTestCase {
 final class FakeCaptureInput: CaptureInput, @unchecked Sendable {
     let format: AVAudioFormat
     let stallBound: TimeInterval = 60
+    let isVoiceProcessingEnabled: Bool
 
     private let lock = NSLock()
     private var pool: AudioBufferPool?
@@ -798,6 +799,8 @@ final class FakeCaptureInput: CaptureInput, @unchecked Sendable {
     private var started = false
     private var stops = 0
     private var shouldFailStart = false
+    private var cues: [VoiceFeedbackCue] = []
+    private var drainTimeouts: [TimeInterval] = []
 
     /// When set, `start` throws as an engine that cannot start does — already stopped.
     var failStart: Bool {
@@ -805,17 +808,27 @@ final class FakeCaptureInput: CaptureInput, @unchecked Sendable {
         set { lock.withLock { shouldFailStart = newValue } }
     }
 
-    init() throws {
-        format = try XCTUnwrap(AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 48_000,
-            channels: 1,
-            interleaved: false
-        ))
+    init(
+        format: AVAudioFormat? = nil,
+        isVoiceProcessingEnabled: Bool = false
+    ) throws {
+        if let format {
+            self.format = format
+        } else {
+            self.format = try XCTUnwrap(AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 48_000,
+                channels: 1,
+                interleaved: false
+            ))
+        }
+        self.isVoiceProcessingEnabled = isVoiceProcessingEnabled
     }
 
     var wasStarted: Bool { lock.withLock { started } }
     var stopCount: Int { lock.withLock { stops } }
+    var playedCues: [VoiceFeedbackCue] { lock.withLock { cues } }
+    var drainCueTimeouts: [TimeInterval] { lock.withLock { drainTimeouts } }
 
     func start(into pool: AudioBufferPool, onDeviceChange: @escaping @Sendable () -> Void) throws {
         if failStart {
@@ -829,6 +842,18 @@ final class FakeCaptureInput: CaptureInput, @unchecked Sendable {
         }
     }
 
+    func playCue(_ cue: VoiceFeedbackCue) {
+        lock.withLock {
+            cues.append(cue)
+        }
+    }
+
+    func drainPendingCues(timeout: TimeInterval) {
+        lock.withLock {
+            drainTimeouts.append(timeout)
+        }
+    }
+
     func stop() {
         lock.withLock {
             stops += 1
@@ -836,16 +861,31 @@ final class FakeCaptureInput: CaptureInput, @unchecked Sendable {
         }
     }
 
-    /// Enqueues `chunks` 100 ms buffers (4800 frames each). With `hostSeconds`, each buffer is
+    /// Enqueues `chunks` 100 ms buffers in this input's format. With `hostSeconds`, each buffer is
     /// stamped on the host clock as a real tap's would be, back to back from that time.
     func deliver(chunks: Int, hostSeconds: Double? = nil) throws {
         guard let pool = lock.withLock({ pool }) else {
             return XCTFail("delivered into a stopped input")
         }
+        let framesPerChunk = AVAudioFrameCount((format.sampleRate * 0.1).rounded(.up))
         for index in 0..<chunks {
-            let buffer = try CaptureInterruptionTests.monoBuffer(frames: 4800, sampleRate: 48_000)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: framesPerChunk))
+            buffer.frameLength = framesPerChunk
+            if let channelData = buffer.floatChannelData {
+                for channel in 0..<Int(format.channelCount) {
+                    for frame in 0..<Int(framesPerChunk) {
+                        channelData[channel][frame] = sinf(Float(frame) * 0.05) * 0.5
+                    }
+                }
+            }
             let hostTime = hostSeconds.map { AVAudioTime.hostTime(forSeconds: $0 + Double(index) * 0.1) } ?? 0
-            XCTAssertTrue(pool.enqueue(buffer: buffer, sampleTime: Double(index * 4800), hostTime: hostTime))
+            XCTAssertTrue(
+                pool.enqueue(
+                    buffer: buffer,
+                    sampleTime: Double(index * Int(framesPerChunk)),
+                    hostTime: hostTime
+                )
+            )
         }
     }
 

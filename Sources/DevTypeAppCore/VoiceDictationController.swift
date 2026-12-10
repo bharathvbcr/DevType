@@ -596,7 +596,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                 lifecycle.coordinatorDidStart(attempt: attempt)
             }
             if becameActive && VoicePreferences.isSoundFeedbackEnabled {
-                await MainActor.run { NSSound.beep() }
+                await DurableVoiceCapture.shared.playFeedbackCue(.start)
             }
         } catch is CancellationError {
             clearCoordinatorStartTask(attempt: attempt)
@@ -639,6 +639,9 @@ public final class VoiceDictationController: @unchecked Sendable {
                 }
             } else {
                 await pendingStart?.value
+                if VoicePreferences.isSoundFeedbackEnabled {
+                    await DurableVoiceCapture.shared.playFeedbackCue(.finish)
+                }
                 let accepted = await VoiceSessionCoordinator.shared.stopSession()
                 // A pre-coordinator cancellation has no terminal phase callback to release the
                 // finishing state. A real Stop stays single-flight until its terminal phase.

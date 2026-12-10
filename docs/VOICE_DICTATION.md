@@ -87,7 +87,9 @@ Insertion is automatic; these modes do not add an approval step. Apple final tra
 
 Keep the intended document focused. Delivery rechecks the target and session before changing text. It can refuse when focus, selection, permissions, or the session changes. A final correction that would remove too much visible dictated text is refused so the existing words remain. If delivery is **posted, unverified**, inspect the destination before retrying: posting a paste is not proof that the editor accepted it.
 
-A session that detects silence automatically terminates after 2.5 s for wired microphones and 6.0 s for Bluetooth/AirPlay devices, preventing endless recording into a dead input. Switching or disconnecting your microphone mid-dictation automatically migrates capture to the new default input into the same recording (retrying transient Core Audio -10868 errors and accommodating up to two device migrations per session).
+A session that detects silence automatically terminates after 2.5 s for wired microphones and 6.0 s for Bluetooth/AirPlay devices, preventing endless recording into a dead input. DevType enables Apple Voice Processing IO on the capture `AVAudioEngine` for real-time acoustic echo cancellation and plays start/finish feedback cues through an attached `AVAudioPlayerNode` in the same audio graph so system audio and cues are attenuated before reaching the recorder. Switching or disconnecting your microphone or output device mid-dictation automatically drains pending cues, resets the engine, and migrates capture to the new default route into the same recording (retrying transient Core Audio -10868 errors and accommodating up to two device migrations per session). If Voice Processing IO is unsupported or fails to start on the active hardware, DevType falls back cleanly to standard `AVAudioEngine` capture.
+
+> **Bluetooth headsets:** Enabling Apple Voice Processing IO while a Bluetooth headset is active can cause macOS to negotiate bidirectional Hands-Free Profile (HFP), which temporarily lowers playback audio quality for other apps while dictation is recording. DevType restores normal audio routing when dictation stops and falls back to standard capture if Voice Processing IO cannot start.
 
 ## Correction and vocabulary
 
@@ -113,7 +115,8 @@ Detailed voice tracing is **off by default** and can include dictated text when 
 
 - **Not ready:** read the selected engine's reason in Voice preferences. Resolve its permission, asset, model, or endpoint requirement before recording again.
 - **Specific capture failures:** DevType diagnoses capture issues distinctly: refused buffers, full rings, disconnected microphones, and audio device stalls each emit targeted diagnostics rather than a generic "No speech detected" message. "No audio was captured" is kept strictly for stops before the first buffer arrives.
-- **No microphone:** check the selected input device and Microphone grant; reconnecting headphones can change the active device.
+- **Bluetooth playback quality during dictation:** Voice Processing IO can switch Bluetooth headsets into bidirectional HFP mode while recording to enable echo cancellation. Playback quality returns to normal when dictation ends.
+- **No microphone:** check the selected input device and Microphone grant; reconnecting headphones can change the active input or output route.
 - **Local server unavailable:** start the configured server and confirm its model is loaded. Readiness of the server and installation of its model are separate checks.
 - **Cloud refuses before capture:** both the API key and the explicit cloud-audio consent must be present. Choosing Gemini alone grants neither.
 - **Words did not arrive:** inspect the target, delivery outcome, and saved session before retrying. Refocus the intended field; avoid replaying an ambiguous paste.

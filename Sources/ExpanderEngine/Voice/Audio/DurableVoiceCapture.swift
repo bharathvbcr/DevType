@@ -56,6 +56,7 @@ public actor DurableVoiceCapture {
     private var cancelRequestedDuringStart = false
 
     private let makeInput: @Sendable () throws -> any CaptureInput
+    private let makeFallbackInput: @Sendable () throws -> any CaptureInput
     private let hasInputDevice: @Sendable () -> Bool
 
     /// Device switches absorbed per capture before the session stops instead. Bounds a device
@@ -68,6 +69,9 @@ public actor DurableVoiceCapture {
     /// `cancelCapture` cannot await, and the drain must still be joined. The drain queue never
     /// takes this actor, so the bounded wait cannot deadlock the executor.
     private static let drainJoinTimeout: TimeInterval = 2
+    /// Bounded wait for a short finish cue (~75 ms) to play out through `AVAudioPlayerNode`
+    /// before tearing down the engine on normal stop.
+    private static let cueDrainTimeout: TimeInterval = 0.12
 
     public var onAudioLevelUpdate: (@Sendable (Float) -> Void)?
     public var onPCMBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)?
@@ -75,10 +79,21 @@ public actor DurableVoiceCapture {
 
     init(
         makeInput: @escaping @Sendable () throws -> any CaptureInput = { try AVAudioEngineCaptureInput() },
+        makeFallbackInput: @escaping @Sendable () throws -> any CaptureInput = {
+            try AVAudioEngineCaptureInput(enableVoiceProcessing: false)
+        },
         hasInputDevice: @escaping @Sendable () -> Bool = { InputDeviceInspector.defaultInputDevice() != nil }
     ) {
         self.makeInput = makeInput
+        self.makeFallbackInput = makeFallbackInput
         self.hasInputDevice = hasInputDevice
+    }
+
+    /// Plays a short feedback cue through the active capture engine's `AVAudioPlayerNode` so
+    /// Voice Processing IO cancels its acoustic echo from the microphone stream.
+    public func playFeedbackCue(_ cue: VoiceFeedbackCue) {
+        guard let segment = session?.segment, !stopping else { return }
+        segment.input.playCue(cue)
     }
 
     public func setOnInterruption(_ handler: (@Sendable (CaptureInterruption) -> Void)?) {
@@ -211,7 +226,7 @@ public actor DurableVoiceCapture {
         }
 
         if let segment = current.segment {
-            await retire(segment)
+            await retire(segment, drainCuesTimeout: Self.cueDrainTimeout)
         }
         guard let finished = session else {
             throw VoiceFailure(
@@ -328,12 +343,27 @@ public actor DurableVoiceCapture {
 
     /// Builds and starts one input lifetime writing into `writer`. On a throw nothing is left
     /// running: the input stops itself and the drain was never started.
-    private func openSegment(input: any CaptureInput, writer: CAFSessionWriter) throws -> Segment {
+    ///
+    /// Reads `input.format` after Voice Processing IO is enabled so `AudioBufferPool` sizing and
+    /// `AVAudioConverter` creation always match the post-enable tap format. If a voice-processed
+    /// input reports an unconvertible format or fails to start on unsupported hardware, falls back
+    /// cleanly to a standard `AVAudioEngine` input without failing the session.
+    private func openSegment(
+        input: any CaptureInput,
+        writer: CAFSessionWriter,
+        allowVoiceProcessingFallback: Bool = true
+    ) throws -> Segment {
         let target = writer.targetFormat
         var converter: AVAudioConverter?
         if input.format != target {
             guard let built = AVAudioConverter(from: input.format, to: target) else {
                 input.stop()
+                if allowVoiceProcessingFallback, input.isVoiceProcessingEnabled {
+                    return try openVoiceProcessingFallbackSegment(
+                        writer: writer,
+                        reason: "No converter from voice-processing format \(Self.formatSummary(input.format))"
+                    )
+                }
                 throw VoiceFailure(
                     stage: .audioCapture,
                     code: .audioEncodingFailed,
@@ -359,8 +389,18 @@ public actor DurableVoiceCapture {
             inputStallSeconds: input.stallBound
         )
         let id = UUID()
-        try input.start(into: pool) { [weak self] in
-            Task { await self?.handleDeviceChange(segmentID: id) }
+        do {
+            try input.start(into: pool) { [weak self] in
+                Task { await self?.handleDeviceChange(segmentID: id) }
+            }
+        } catch {
+            if allowVoiceProcessingFallback, input.isVoiceProcessingEnabled {
+                return try openVoiceProcessingFallbackSegment(
+                    writer: writer,
+                    reason: "Voice-processing input failed to start: \(DevTypeLog.errorMetadata(error))"
+                )
+            }
+            throw error
         }
         drain.start()
         return Segment(
@@ -374,10 +414,22 @@ public actor DurableVoiceCapture {
         )
     }
 
-    /// Stops a segment's input, joins its drain (which flushes the converter), and folds its
-    /// counts into the session.
+    private func openVoiceProcessingFallbackSegment(
+        writer: CAFSessionWriter,
+        reason: String
+    ) throws -> Segment {
+        DevTypeLog.voice.info(
+            "[Voice] falling back to standard capture input reason=\(reason, privacy: .public)"
+        )
+        let fallback = try makeFallbackInput()
+        return try openSegment(input: fallback, writer: writer, allowVoiceProcessingFallback: false)
+    }
+
+    /// Drains pending cue playback, stops a segment's input, joins its drain (which flushes the
+    /// converter), and folds its counts into the session.
     @discardableResult
-    private func retire(_ segment: Segment) async -> PCMCaptureDrain.Outcome {
+    private func retire(_ segment: Segment, drainCuesTimeout: TimeInterval = 0) async -> PCMCaptureDrain.Outcome {
+        await drainCues(segment.input, timeout: drainCuesTimeout)
         segment.input.stop()
         let outcome = await join(segment.drain)
         let poolDrops = Self.int64(saturating: segment.pool.droppedFrames)
@@ -444,7 +496,9 @@ public actor DurableVoiceCapture {
     private func rebuildInput(replacing old: Segment, detectedAt: Double) async {
         defer { rebuildTask = nil }
         let reopenStart = DispatchTime.now().uptimeNanoseconds
-        let previous = await retire(old)
+        // Immediately drain/cancel pending cue playback and reset the old voice-processing engine
+        // before opening the new input on the switched input or output route.
+        let previous = await retire(old, drainCuesTimeout: 0)
         guard let current = session else { return }
 
         if cancelRequestedDuringRebuild {
@@ -497,6 +551,19 @@ public actor DurableVoiceCapture {
                 "[Voice] could not reopen input after device change \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
             old.latch.trip(.deviceChanged)
+        }
+    }
+
+    private func drainCues(_ input: any CaptureInput, timeout: TimeInterval) async {
+        guard timeout > 0 else {
+            input.drainPendingCues(timeout: 0)
+            return
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                input.drainPendingCues(timeout: timeout)
+                continuation.resume()
+            }
         }
     }
 
