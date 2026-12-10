@@ -1429,6 +1429,12 @@ public actor AITextTransformer {
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void
     ) async throws -> String {
+        // Compute input constructs once for this generation (including any re-roll and
+        // every streamed snapshot). Skip entirely under `.preserve` so `.toTable` and
+        // disabled-stripping runs do zero probe work.
+        let preservedConstructs: AIMarkdownConstruct = markdownPolicy == .preserve
+            ? []
+            : AIMarkdownStripper.constructs(in: input)
         var lastFailure = AITransformError.languageDrift
         for extraAttempt in 0...1 {
             // Never spend a re-roll on a request the caller has already taken back.
@@ -1438,6 +1444,7 @@ public actor AITextTransformer {
                 instructions: instructions,
                 input: input,
                 markdownPolicy: markdownPolicy,
+                preservedConstructs: preservedConstructs,
                 maxResponseTokens: maxResponseTokens,
                 attempt: attempt + extraAttempt,
                 streamPartials: streamPartials,
@@ -1508,6 +1515,7 @@ public actor AITextTransformer {
         instructions: String,
         input: String,
         markdownPolicy: AIMarkdownPolicy,
+        preservedConstructs: AIMarkdownConstruct,
         maxResponseTokens: Int,
         attempt: Int,
         streamPartials: Bool,
@@ -1540,7 +1548,7 @@ public actor AITextTransformer {
                 session: session,
                 prompt: prompt,
                 markdownPolicy: markdownPolicy,
-                input: input,
+                preservedConstructs: preservedConstructs,
                 options: options,
                 streamPartials: streamPartials,
                 onPartial: onPartial,
@@ -1567,7 +1575,7 @@ public actor AITextTransformer {
                 let shown = AIMarkdownStripper.strip(
                     lastText,
                     policy: markdownPolicy,
-                    original: input
+                    preservedConstructs: preservedConstructs
                 )
                 onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
             }
@@ -1589,7 +1597,11 @@ public actor AITextTransformer {
             ),
             input: input
         )
-        let cleaned = AIMarkdownStripper.strip(unwrapped, policy: markdownPolicy, original: input)
+        let cleaned = AIMarkdownStripper.strip(
+            unwrapped,
+            policy: markdownPolicy,
+            preservedConstructs: preservedConstructs
+        )
         if cleaned != unwrapped {
             // Counts only — this line never carries the user's text.
             DevTypeLog.store.debug(
@@ -1635,7 +1647,7 @@ public actor AITextTransformer {
         session: LanguageModelSession,
         prompt: String,
         markdownPolicy: AIMarkdownPolicy,
-        input: String,
+        preservedConstructs: AIMarkdownConstruct,
         options: GenerationOptions,
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
@@ -1667,7 +1679,13 @@ public actor AITextTransformer {
                 try Task.checkCancellation()
                 guard let markdown = AITableFormat.markdown(from: snapshot.rawContent) else { continue }
                 lastMarkdown = markdown
-                onPartial(AIMarkdownStripper.strip(markdown, policy: markdownPolicy, original: input))
+                onPartial(
+                    AIMarkdownStripper.strip(
+                        markdown,
+                        policy: markdownPolicy,
+                        preservedConstructs: preservedConstructs
+                    )
+                )
             }
             guard let lastMarkdown else {
                 record(
