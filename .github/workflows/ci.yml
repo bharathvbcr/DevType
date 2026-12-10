@@ -20,7 +20,8 @@ concurrency:
   # Called workflows inherit the caller's workflow name. Keep this distinct
   # from Release's group so CI cannot cancel or deadlock its own caller.
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel only superseded PR runs; let main, manual dispatch, and release calls finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

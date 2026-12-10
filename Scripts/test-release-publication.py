@@ -105,6 +105,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # Reusable workflows inherit github.workflow from the caller. A distinct
         # group avoids cancelling/deadlocking the parent Release workflow.
         self.assertIn("group: ci-${{ github.workflow }}-${{ github.ref }}", ci)
+        # Cancel only superseded PR runs so main, manual dispatch, and release calls finish.
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci)
+        self.assertNotIn("cancel-in-progress: true", ci)
+        self.assertIn("cancel-in-progress: false", workflow)
 
     def test_tag_push_does_not_start_a_second_ci_suite(self):
         """Release already calls CI. A parallel `on.push.tags` suite contended
