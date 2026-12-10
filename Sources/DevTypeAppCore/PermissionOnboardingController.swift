@@ -37,13 +37,51 @@ final class PermissionOnboardingController: NSViewController {
         PermissionCopy.localized(using: loc)
     }
 
+    private struct VerifyStatusRow {
+        let container: NSView
+        let iconView: NSImageView
+        let titleField: NSTextField
+        let stateField: NSTextField
+
+        func update(title: String, state: String, symbol: String, tint: NSColor) {
+            iconView.image = DevTypeTheme.tintedSymbol(
+                symbol,
+                size: 15,
+                weight: .semibold,
+                color: tint
+            )
+            titleField.stringValue = title
+            stateField.stringValue = state
+            stateField.textColor = tint
+            container.dtApplyAccessibility(
+                role: .group,
+                label: "\(title): \(state)"
+            )
+        }
+    }
+
     private let titleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
-    private let identityLabel = NSTextField(wrappingLabelWithString: "")
+    private let verifyStatusList = NSView()
+    private var textReplacementRow: VerifyStatusRow?
+    private var keyboardListeningRow: VerifyStatusRow?
+    private var terminalSupportRow: VerifyStatusRow?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let anomalyBanner = NSView()
+    private let anomalyLabel = NSTextField(wrappingLabelWithString: "")
+    private let troubleshootingDisclosureButton = NSButton(
+        title: LocalizationManager.shared.s("onboarding.troubleshooting.title"),
+        target: nil,
+        action: nil
+    )
+    private let identityBlock = NSView()
+    private let identityLabel = NSTextField(wrappingLabelWithString: "")
+    private var isTroubleshootingExpanded = false
+
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
-    private let tertiaryButton = NSButton(
+    private var utilityButton: CapsuleButton?
+    private let cancelButton = NSButton(
         title: LocalizationManager.shared.s("onboarding.skip"),
         target: nil,
         action: nil
@@ -80,6 +118,7 @@ final class PermissionOnboardingController: NSViewController {
     /// turn of the run loop and never reached the screen. Holding the hint here lets `render()`
     /// re-apply it, and lets a real state change clear it.
     private var transientHint: (text: String, color: NSColor)?
+    private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
 
     init(onFinished: @escaping () -> Void) {
@@ -154,14 +193,84 @@ final class PermissionOnboardingController: NSViewController {
         statusLabel.textColor = DevTypeTheme.textSecondary
         statusLabel.preferredMaxLayoutWidth = 500
 
-        // Identity readout inside a dark inset block.
-        let identityBlock = NSView()
+        // Structured 3-row plain-language status list shown on Step 4 (Verify).
+        verifyStatusList.wantsLayer = true
+        verifyStatusList.translatesAutoresizingMaskIntoConstraints = false
+        verifyStatusList.layer?.cornerRadius = 10
+        verifyStatusList.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.20).cgColor
+        verifyStatusList.layer?.borderWidth = 1
+        verifyStatusList.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        verifyStatusList.isHidden = true
+
+        let textRow = makeVerifyStatusRow()
+        let listenRow = makeVerifyStatusRow()
+        let terminalRow = makeVerifyStatusRow()
+        textReplacementRow = textRow
+        keyboardListeningRow = listenRow
+        terminalSupportRow = terminalRow
+
+        let verifyRowsStack = NSStackView(views: [
+            textRow.container,
+            DevTypeTheme.makeHairline(),
+            listenRow.container,
+            DevTypeTheme.makeHairline(),
+            terminalRow.container
+        ])
+        verifyRowsStack.orientation = .vertical
+        verifyRowsStack.alignment = .width
+        verifyRowsStack.spacing = 0
+        verifyRowsStack.translatesAutoresizingMaskIntoConstraints = false
+        verifyStatusList.addSubview(verifyRowsStack)
+        NSLayoutConstraint.activate([
+            verifyRowsStack.topAnchor.constraint(equalTo: verifyStatusList.topAnchor),
+            verifyRowsStack.leadingAnchor.constraint(equalTo: verifyStatusList.leadingAnchor),
+            verifyRowsStack.trailingAnchor.constraint(equalTo: verifyStatusList.trailingAnchor),
+            verifyRowsStack.bottomAnchor.constraint(equalTo: verifyStatusList.bottomAnchor)
+        ])
+
+        // Calm inline anomaly banner — only shown when an actual install anomaly is detected
+        // (unpackaged binary, duplicate running copy, dual install, or stale legacy process).
+        anomalyBanner.wantsLayer = true
+        anomalyBanner.translatesAutoresizingMaskIntoConstraints = false
+        anomalyBanner.layer?.cornerRadius = 10
+        anomalyBanner.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.12).cgColor
+        anomalyBanner.layer?.borderWidth = 1
+        anomalyBanner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.35).cgColor
+        anomalyBanner.isHidden = true
+
+        anomalyLabel.font = DevTypeTheme.font(11.5, .medium)
+        anomalyLabel.textColor = DevTypeTheme.statusOrange
+        anomalyLabel.preferredMaxLayoutWidth = 476
+        anomalyLabel.translatesAutoresizingMaskIntoConstraints = false
+        anomalyBanner.addSubview(anomalyLabel)
+        NSLayoutConstraint.activate([
+            anomalyLabel.topAnchor.constraint(equalTo: anomalyBanner.topAnchor, constant: 9),
+            anomalyLabel.leadingAnchor.constraint(equalTo: anomalyBanner.leadingAnchor, constant: 12),
+            anomalyLabel.trailingAnchor.constraint(equalTo: anomalyBanner.trailingAnchor, constant: -12),
+            anomalyLabel.bottomAnchor.constraint(equalTo: anomalyBanner.bottomAnchor, constant: -9)
+        ])
+
+        // Hairline separator + collapsed "Troubleshooting details" disclosure row.
+        let troubleshootingSeparator = DevTypeTheme.makeHairline()
+
+        troubleshootingDisclosureButton.target = self
+        troubleshootingDisclosureButton.action = #selector(toggleTroubleshootingDetails)
+        troubleshootingDisclosureButton.isBordered = false
+        troubleshootingDisclosureButton.alignment = .left
+        troubleshootingDisclosureButton.imagePosition = .imageLeading
+        troubleshootingDisclosureButton.font = DevTypeTheme.font(12, .medium)
+        troubleshootingDisclosureButton.contentTintColor = DevTypeTheme.textSecondary
+        troubleshootingDisclosureButton.translatesAutoresizingMaskIntoConstraints = false
+        troubleshootingDisclosureButton.setAccessibilityRole(.button)
+
+        // Technical identity & diagnostic readout inside a dark inset block, collapsed by default.
         identityBlock.wantsLayer = true
         identityBlock.translatesAutoresizingMaskIntoConstraints = false
         identityBlock.layer?.cornerRadius = 10
         identityBlock.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.26).cgColor
         identityBlock.layer?.borderWidth = 1
         identityBlock.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        identityBlock.isHidden = true
 
         identityLabel.font = DevTypeTheme.mono(10.5)
         identityLabel.textColor = DevTypeTheme.accentBright
@@ -176,19 +285,31 @@ final class PermissionOnboardingController: NSViewController {
             identityLabel.bottomAnchor.constraint(equalTo: identityBlock.bottomAnchor, constant: -10)
         ])
 
+        for label in [titleLabel, bodyLabel, statusLabel, anomalyLabel, identityLabel] {
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
+
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        let contentStack = NSStackView(views: [titleLabel, bodyLabel, identityBlock, statusLabel])
+        let contentStack = NSStackView(views: [
+            titleLabel,
+            bodyLabel,
+            verifyStatusList,
+            statusLabel,
+            anomalyBanner,
+            troubleshootingSeparator,
+            troubleshootingDisclosureButton,
+            identityBlock
+        ])
         contentStack.orientation = .vertical
-        contentStack.alignment = .leading
+        contentStack.alignment = .width
         contentStack.spacing = 12
+        contentStack.detachesHiddenViews = true
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(contentStack)
 
-        for arranged in [titleLabel, bodyLabel, identityBlock, statusLabel] {
-            arranged.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
-        }
+        updateTroubleshootingDisclosure()
 
         NSLayoutConstraint.activate([
             contentStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
@@ -218,11 +339,13 @@ final class PermissionOnboardingController: NSViewController {
             action: #selector(secondaryAction)
         )
         secondaryButton = secondary
-
-        // Return activates the step's main action; Escape is Cancel, matching every other Mac
-        // wizard. Neither key did anything before, so keyboard-only users could not advance.
-        primary.keyEquivalent = "\r"
-        tertiaryButton.keyEquivalent = "\u{1b}"
+        let utility = CapsuleButton(
+            title: loc.s("onboarding.relaunch"),
+            style: .secondary,
+            target: self,
+            action: #selector(utilityAction)
+        )
+        utilityButton = utility
 
         let back = CapsuleButton(
             title: loc.s("onboarding.back"),
@@ -232,22 +355,37 @@ final class PermissionOnboardingController: NSViewController {
         )
         backButton = back
 
-        tertiaryButton.target = self
-        tertiaryButton.action = #selector(skipAction)
-        tertiaryButton.isBordered = false
-        tertiaryButton.font = DevTypeTheme.font(11)
-        tertiaryButton.contentTintColor = DevTypeTheme.textTertiary
-        tertiaryButton.translatesAutoresizingMaskIntoConstraints = false
+        // Return activates the step's main action; Escape is bound exclusively to cancelButton
+        // ("Skip for now") on every step and never triggers relaunch or System Settings.
+        primary.keyEquivalent = "\r"
+        secondary.keyEquivalent = ""
+        utility.keyEquivalent = ""
+        back.keyEquivalent = ""
+        cancelButton.keyEquivalent = "\u{1b}"
 
-        let leftStack = NSStackView(views: [back, tertiaryButton])
+        cancelButton.target = self
+        cancelButton.action = #selector(dismissOnboarding)
+        cancelButton.isBordered = false
+        cancelButton.font = DevTypeTheme.font(11.5)
+        cancelButton.contentTintColor = DevTypeTheme.textTertiary
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let leftStack = NSStackView(views: [back, cancelButton])
         leftStack.orientation = .horizontal
         leftStack.alignment = .centerY
-        leftStack.spacing = 12
+        leftStack.spacing = 10
+        leftStack.detachesHiddenViews = true
         leftStack.translatesAutoresizingMaskIntoConstraints = false
 
-        mainView.addSubview(primary)
-        mainView.addSubview(secondary)
+        let rightStack = NSStackView(views: [utility, secondary, primary])
+        rightStack.orientation = .horizontal
+        rightStack.alignment = .centerY
+        rightStack.spacing = 8
+        rightStack.detachesHiddenViews = true
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+
         mainView.addSubview(leftStack)
+        mainView.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 44),
@@ -265,16 +403,14 @@ final class PermissionOnboardingController: NSViewController {
             scrollView.topAnchor.constraint(equalTo: progressStack.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: leftStack.topAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: rightStack.topAnchor, constant: -12),
 
             leftStack.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
-            leftStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16),
-            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: secondary.leadingAnchor, constant: -12),
+            leftStack.centerYAnchor.constraint(equalTo: rightStack.centerYAnchor),
+            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
 
-            secondary.trailingAnchor.constraint(equalTo: primary.leadingAnchor, constant: -10),
-            secondary.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16),
-            primary.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
-            primary.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
+            rightStack.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
+            rightStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
         ])
 
         self.view = mainView
@@ -409,10 +545,82 @@ final class PermissionOnboardingController: NSViewController {
         }
     }
 
+    private func makeVerifyStatusRow() -> VerifyStatusRow {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let iconView = NSImageView()
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyDown
+
+        let titleField = NSTextField(labelWithString: "")
+        titleField.font = DevTypeTheme.font(13, .semibold)
+        titleField.textColor = DevTypeTheme.textPrimary
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+
+        let stateField = NSTextField(labelWithString: "")
+        stateField.font = DevTypeTheme.font(12, .medium)
+        stateField.alignment = .right
+        stateField.translatesAutoresizingMaskIntoConstraints = false
+        stateField.setContentHuggingPriority(.required, for: .horizontal)
+        stateField.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        container.addSubview(iconView)
+        container.addSubview(titleField)
+        container.addSubview(stateField)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            iconView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            titleField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            titleField.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            titleField.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+            titleField.trailingAnchor.constraint(lessThanOrEqualTo: stateField.leadingAnchor, constant: -10),
+
+            stateField.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            stateField.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+
+        return VerifyStatusRow(
+            container: container,
+            iconView: iconView,
+            titleField: titleField,
+            stateField: stateField
+        )
+    }
+
+    private func updateTroubleshootingDisclosure() {
+        let symbolName = isTroubleshootingExpanded ? "chevron.down" : "chevron.right"
+        let description = loc.s(
+            isTroubleshootingExpanded ? "ax.symbol.disclosureOpen" : "ax.symbol.disclosureClosed"
+        )
+        troubleshootingDisclosureButton.title = loc.s("onboarding.troubleshooting.title")
+        troubleshootingDisclosureButton.image = DevTypeTheme.tintedSymbol(
+            symbolName,
+            size: 11,
+            weight: .semibold,
+            color: DevTypeTheme.textSecondary,
+            description: description
+        )
+        troubleshootingDisclosureButton.setAccessibilityLabel(loc.s("onboarding.troubleshooting.title"))
+        troubleshootingDisclosureButton.setAccessibilityExpanded(isTroubleshootingExpanded)
+        identityBlock.isHidden = !isTroubleshootingExpanded
+    }
+
+    @objc private func toggleTroubleshootingDetails() {
+        isTroubleshootingExpanded.toggle()
+        updateTroubleshootingDisclosure()
+    }
+
     private func render() {
         assertMainThread()
         lastRenderedSignature = currentRenderSignature()
         updateStepIndicator()
+        updateTroubleshootingDisclosure()
+
         let identity = ProcessIdentity.shared
         let snapshot = PermissionProbe().snapshot()
         let siblings = identity.siblingPaths()
@@ -424,27 +632,36 @@ final class PermissionOnboardingController: NSViewController {
         let hashText = cdHashLoadFinished
             ? (cdHash ?? loc.s("onboarding.identity.unavailable"))
             : loc.s("onboarding.identity.loading")
+
+        let unpackagedWarning = permissionCopy.unpackagedBinaryWarning(bundlePath: identity.bundlePath)
+        let dualInstallWarning = permissionCopy.dualInstallWarning(
+            runningPath: identity.bundlePath,
+            applicationsExists: appsExists,
+            buildBundleExists: buildPresent
+        )
+        let duplicateWarning = permissionCopy.duplicateProcessWarning(siblingPaths: siblings)
+        let staleLegacyWarning = permissionCopy.staleLegacyBundleWarning(runningBundleIDs: runningIDs)
+
+        // Technical identity and mismatch diagnostics live exclusively inside the collapsible
+        // "Troubleshooting details" block so first-run users on clean installs never see raw
+        // Bundle IDs, paths, CDHashes, or live preflight output by default.
         var identityLines = [
             loc.s("onboarding.identity.bundleID", identity.bundleIdentifier),
             loc.s("onboarding.identity.path", identity.bundlePath),
             loc.s("onboarding.identity.cdHash", hashText),
             permissionCopy.livePreflightSummary(snapshot: snapshot)
         ]
-        if let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: identity.bundlePath) {
-            identityLines.append(unpackaged)
+        if let unpackagedWarning {
+            identityLines.append(unpackagedWarning)
         }
-        if let dual = permissionCopy.dualInstallWarning(
-            runningPath: identity.bundlePath,
-            applicationsExists: appsExists,
-            buildBundleExists: buildPresent
-        ) {
-            identityLines.append(dual)
+        if let dualInstallWarning {
+            identityLines.append(dualInstallWarning)
         }
-        if let dup = permissionCopy.duplicateProcessWarning(siblingPaths: siblings) {
-            identityLines.append(dup)
+        if let duplicateWarning {
+            identityLines.append(duplicateWarning)
         }
-        if let stale = permissionCopy.staleLegacyBundleWarning(runningBundleIDs: runningIDs) {
-            identityLines.append(stale)
+        if let staleLegacyWarning {
+            identityLines.append(staleLegacyWarning)
         }
         if !snapshot.isFullyCapable {
             identityLines.append(
@@ -457,15 +674,32 @@ final class PermissionOnboardingController: NSViewController {
         }
         identityLabel.stringValue = identityLines.joined(separator: "\n")
 
-        guard let primaryButton, let secondaryButton else { return }
+        // Surface a concise inline notice only when an actual installation anomaly exists.
+        let hasInstallAnomaly = unpackagedWarning != nil
+            || dualInstallWarning != nil
+            || duplicateWarning != nil
+            || staleLegacyWarning != nil
+        anomalyBanner.isHidden = !hasInstallAnomaly
+        if hasInstallAnomaly {
+            anomalyLabel.stringValue = loc.s("onboarding.anomaly.notice")
+        }
+
+        guard let primaryButton, let secondaryButton, let utilityButton else { return }
         secondaryButton.isHidden = false
         secondaryButton.isEnabled = true
-        tertiaryButton.isHidden = false
-        tertiaryButton.title = loc.s("onboarding.skip")
+        utilityButton.isHidden = true
+        utilityButton.isEnabled = true
+        utilityButton.keyEquivalent = ""
+        cancelButton.isHidden = false
+        cancelButton.title = loc.s("onboarding.skip")
+        cancelButton.keyEquivalent = "\u{1b}"
+        backButton?.title = loc.s("onboarding.back")
         primaryButton.isEnabled = true
         // Welcome is the first step, and Done is past the point where re-answering an earlier
         // step means anything — everything between them is revisitable.
         backButton?.isHidden = (step == .welcome || step == .done)
+        verifyStatusList.isHidden = (step != .verify)
+        statusLabel.isHidden = false
 
         switch step {
         case .welcome:
@@ -482,6 +716,7 @@ final class PermissionOnboardingController: NSViewController {
                 statusLabel.stringValue = loc.s("onboarding.welcome.siblings")
                 statusLabel.textColor = DevTypeTheme.statusOrange
             }
+            lastStatusSummaryForVoiceOver = statusLabel.stringValue
             primaryButton.title = loc.s("onboarding.continue")
             secondaryButton.isHidden = true
             primaryButton.isEnabled = true
@@ -489,8 +724,7 @@ final class PermissionOnboardingController: NSViewController {
         case .inputMonitoring:
             DevTypeLog.permission.debug("[Permission] onboarding step=inputMonitoring")
             titleLabel.stringValue = loc.s("onboarding.im.title")
-            bodyLabel.stringValue = permissionCopy.unlockDescription(for: .inputMonitoring)
-                + "\n\n" + loc.s("onboarding.im.body")
+            bodyLabel.stringValue = loc.s("onboarding.im.body")
             if snapshot.canListenTap {
                 statusLabel.stringValue = loc.s("onboarding.im.granted")
             } else if didAttemptInputMonitoringRequest {
@@ -501,6 +735,7 @@ final class PermissionOnboardingController: NSViewController {
                 statusLabel.stringValue = loc.s("onboarding.im.missing")
             }
             statusLabel.textColor = snapshot.canListenTap ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
+            lastStatusSummaryForVoiceOver = statusLabel.stringValue
             if snapshot.canListenTap {
                 primaryButton.title = loc.s("onboarding.continue")
             } else if ProcessIdentity.canAdvanceFromInputMonitoring(
@@ -520,19 +755,18 @@ final class PermissionOnboardingController: NSViewController {
         case .accessibilityAndPost:
             DevTypeLog.permission.debug("[Permission] onboarding step=accessibilityAndPost")
             titleLabel.stringValue = loc.s("onboarding.ax.title")
-            bodyLabel.stringValue = permissionCopy.unlockDescription(for: .accessibility)
-                + "\n\n" + permissionCopy.unlockDescription(for: .postEvent)
-                + "\n\n" + loc.s("onboarding.ax.body")
+            bodyLabel.stringValue = loc.s("onboarding.ax.body")
             var bits: [String] = []
             bits.append(snapshot.canUseAX ? loc.s("onboarding.ax.ok") : loc.s("onboarding.ax.missing"))
             bits.append(snapshot.canPostEvents ? loc.s("onboarding.post.ok") : loc.s("onboarding.post.optional"))
             statusLabel.stringValue = bits.joined(separator: " · ")
             statusLabel.textColor = snapshot.canUseAX
                 ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
+            lastStatusSummaryForVoiceOver = statusLabel.stringValue
             if !snapshot.canUseAX {
                 primaryButton.title = loc.s("onboarding.requestAccessibility")
             } else if !snapshot.canPostEvents {
-                // Allow advance without Post (degraded AX-only per README).
+                // Allow advance without Post (basic mode).
                 primaryButton.title = loc.s("onboarding.continueAXOnly")
             } else {
                 primaryButton.title = loc.s("onboarding.continue")
@@ -554,41 +788,71 @@ final class PermissionOnboardingController: NSViewController {
                 tapRunning: tap,
                 canUseAX: snapshot.canUseAX
             )
-            let listenTapIncomplete = !snapshot.canListenTap || !tap
-            bodyLabel.stringValue = snapshot.canUseAX
-                ? loc.s("onboarding.verify.body.ok")
-                : loc.s("onboarding.verify.body.blocked")
-            var lines: [String] = []
-            lines.append(snapshot.canListenTap
-                ? loc.s("onboarding.verify.listen.ok")
-                : loc.s("onboarding.verify.listen.missing"))
-            lines.append(snapshot.canUseAX
-                ? loc.s("onboarding.verify.ax.ok")
-                : loc.s("onboarding.verify.ax.missing"))
-            lines.append(snapshot.canPostEvents
-                ? loc.s("onboarding.verify.post.ok")
-                : loc.s("onboarding.verify.post.missing"))
-            lines.append(tap
-                ? loc.s("onboarding.verify.tap.running")
-                : loc.s("onboarding.verify.tap.stopped"))
-            if snapshot.isDegradedInject {
-                lines.append(permissionCopy.degradedInjectTooltip(snapshot: snapshot))
-            }
+            let listenReady = snapshot.canListenTap && tap
+            let listenTapIncomplete = !listenReady
             if !snapshot.canUseAX {
-                lines.append(loc.s("onboarding.verify.blocked"))
-            } else if listenTapIncomplete {
-                lines.append(loc.s("onboarding.verify.incomplete"))
+                bodyLabel.stringValue = loc.s("onboarding.verify.body.blocked")
+            } else if listenReady && snapshot.canPostEvents {
+                bodyLabel.stringValue = loc.s("onboarding.verify.body.allReady")
+            } else {
+                bodyLabel.stringValue = loc.s("onboarding.verify.body.ok")
             }
-            statusLabel.stringValue = lines.joined(separator: "\n")
-            statusLabel.textColor = canAdvance
-                ? (listenTapIncomplete || !snapshot.canPostEvents
-                    ? DevTypeTheme.statusOrange : DevTypeTheme.greenStatus)
-                : DevTypeTheme.redBright
 
-            // Continue when AX is OK; Post optional; Listen/tap incomplete does not block.
-            primaryButton.title = canAdvance && !snapshot.canPostEvents
-                ? loc.s("onboarding.continueAXOnly")
-                : loc.s("onboarding.continue")
+            textReplacementRow?.update(
+                title: loc.s("onboarding.verify.row.textReplacement"),
+                state: snapshot.canUseAX
+                    ? loc.s("onboarding.verify.state.granted")
+                    : loc.s("onboarding.verify.state.required"),
+                symbol: snapshot.canUseAX ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+                tint: snapshot.canUseAX ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
+            )
+            keyboardListeningRow?.update(
+                title: loc.s("onboarding.verify.row.keyboardListening"),
+                state: listenReady
+                    ? loc.s("onboarding.verify.state.granted")
+                    : loc.s("onboarding.verify.state.notEnabled"),
+                symbol: listenReady ? "checkmark.circle.fill" : "clock.fill",
+                tint: listenReady ? DevTypeTheme.greenStatus : DevTypeTheme.statusOrange
+            )
+            terminalSupportRow?.update(
+                title: loc.s("onboarding.verify.row.terminalSupport"),
+                state: snapshot.canPostEvents
+                    ? loc.s("onboarding.verify.state.granted")
+                    : loc.s("onboarding.verify.state.optional"),
+                symbol: snapshot.canPostEvents ? "checkmark.circle.fill" : "circle",
+                tint: snapshot.canPostEvents ? DevTypeTheme.greenStatus : DevTypeTheme.textTertiary
+            )
+
+            var voiceOverLines: [String] = [
+                snapshot.canUseAX
+                    ? loc.s("onboarding.verify.ax.ok")
+                    : loc.s("onboarding.verify.ax.missing"),
+                snapshot.canListenTap
+                    ? loc.s("onboarding.verify.listen.ok")
+                    : loc.s("onboarding.verify.listen.missing"),
+                snapshot.canPostEvents
+                    ? loc.s("onboarding.verify.post.ok")
+                    : loc.s("onboarding.verify.post.missing"),
+                tap
+                    ? loc.s("onboarding.verify.tap.running")
+                    : loc.s("onboarding.verify.tap.stopped")
+            ]
+            if !snapshot.canUseAX {
+                statusLabel.stringValue = loc.s("onboarding.verify.blocked")
+                statusLabel.textColor = DevTypeTheme.redBright
+                voiceOverLines.append(loc.s("onboarding.verify.blocked"))
+            } else if listenTapIncomplete {
+                statusLabel.stringValue = loc.s("onboarding.verify.incomplete")
+                statusLabel.textColor = DevTypeTheme.statusOrange
+                voiceOverLines.append(loc.s("onboarding.verify.incomplete"))
+            } else {
+                statusLabel.stringValue = ""
+                statusLabel.isHidden = (transientHint == nil)
+            }
+            lastStatusSummaryForVoiceOver = voiceOverLines.joined(separator: ". ")
+
+            // Continue when Accessibility is OK; Post optional; Listen/tap incomplete does not block.
+            primaryButton.title = loc.s("onboarding.continue")
             primaryButton.isEnabled = canAdvance
             if let missing = SettingsDeepLinker.preferredKindForMissingCapabilities(
                 canListenTap: snapshot.canListenTap,
@@ -596,12 +860,11 @@ final class PermissionOnboardingController: NSViewController {
                 canPostEvents: snapshot.canPostEvents
             ) {
                 secondaryButton.title = permissionCopy.openSettingsButtonTitle(for: missing)
-                tertiaryButton.title = loc.s("onboarding.relaunch")
-                tertiaryButton.isHidden = false
+                utilityButton.title = loc.s("onboarding.relaunch")
+                utilityButton.isHidden = false
             } else {
                 secondaryButton.title = loc.s("onboarding.relaunch")
-                tertiaryButton.title = loc.s("onboarding.skip")
-                tertiaryButton.isHidden = false
+                utilityButton.isHidden = true
             }
             secondaryButton.isHidden = false
 
@@ -625,7 +888,17 @@ final class PermissionOnboardingController: NSViewController {
             } else {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.ready")
             }
-            var doneLines = [permissionCopy.missingCapabilitiesSummary(snapshot)]
+            let summaryLine: String
+            if snapshot.isFullyCapable && !listenTapIncomplete {
+                summaryLine = loc.s("onboarding.done.summary.allReady")
+            } else if snapshot.canUseAX && !listenTapIncomplete {
+                summaryLine = loc.s("onboarding.done.summary.readyOptional")
+            } else if snapshot.canUseAX {
+                summaryLine = loc.s("onboarding.done.summary.textOnly")
+            } else {
+                summaryLine = loc.s("onboarding.done.summary.missingRequired")
+            }
+            var doneLines = [summaryLine]
             if !cdHashLoadFinished {
                 doneLines.append(loc.s("onboarding.done.waitingHash"))
             } else if cdHash == nil {
@@ -648,29 +921,37 @@ final class PermissionOnboardingController: NSViewController {
                 ? (snapshot.isFullyCapable && !listenTapIncomplete
                     ? DevTypeTheme.greenStatus : DevTypeTheme.statusOrange)
                 : DevTypeTheme.redBright
+            lastStatusSummaryForVoiceOver = statusLabel.stringValue
             primaryButton.title = loc.s("onboarding.finish")
             primaryButton.isEnabled = canFinish
             secondaryButton.title = loc.s("onboarding.testExpansion")
             secondaryButton.isHidden = false
             if snapshot.canListenTap && snapshot.canUseAX && !snapshot.canPostEvents {
-                tertiaryButton.title = loc.s("onboarding.requestPostEvents")
-                tertiaryButton.isHidden = false
+                utilityButton.title = loc.s("onboarding.requestPostEvents")
+                utilityButton.isEnabled = !requestInFlight
+                utilityButton.isHidden = false
             } else if let missing = SettingsDeepLinker.preferredKindForMissingCapabilities(
                 canListenTap: snapshot.canListenTap,
                 canUseAX: snapshot.canUseAX,
                 canPostEvents: snapshot.canPostEvents
             ), missing != .postEvent {
-                tertiaryButton.title = permissionCopy.openSettingsButtonTitle(for: missing)
-                tertiaryButton.isHidden = false
+                utilityButton.title = permissionCopy.openSettingsButtonTitle(for: missing)
+                utilityButton.isHidden = false
             } else {
-                tertiaryButton.isHidden = true
+                utilityButton.isHidden = true
             }
         }
 
         // Re-applied after the step branch, which owns `statusLabel` outright.
         if let transientHint {
-            statusLabel.stringValue += "\n" + transientHint.text
+            statusLabel.isHidden = false
+            statusLabel.stringValue = statusLabel.stringValue.isEmpty
+                ? transientHint.text
+                : statusLabel.stringValue + "\n" + transientHint.text
             statusLabel.textColor = transientHint.color
+            lastStatusSummaryForVoiceOver = lastStatusSummaryForVoiceOver.isEmpty
+                ? transientHint.text
+                : lastStatusSummaryForVoiceOver + ". " + transientHint.text
         }
         announceStatusIfNeeded()
     }
@@ -678,7 +959,10 @@ final class PermissionOnboardingController: NSViewController {
     /// VoiceOver gets nothing from a label whose text is swapped in place, so the step title and
     /// current status are announced explicitly whenever they change.
     private func announceStatusIfNeeded() {
-        let announcement = "\(titleLabel.stringValue). \(statusLabel.stringValue)"
+        let summary = lastStatusSummaryForVoiceOver.isEmpty
+            ? statusLabel.stringValue
+            : lastStatusSummaryForVoiceOver
+        let announcement = "\(titleLabel.stringValue). \(summary)"
         guard announcement != lastAnnouncedStatus else { return }
         guard let window = view.window, window.isVisible else { return }
         // Do not consume the announcement while the controller is still being laid out or is
@@ -923,21 +1207,25 @@ final class PermissionOnboardingController: NSViewController {
         TestExpansionLab.run(from: view.window)
     }
 
-    @objc private func skipAction() {
-        // On Verify with missing permissions, tertiary is Relaunch; on Done Post-only, Request Post.
-        if step == .verify {
-            let snapshot = PermissionProbe().snapshot()
+    @objc private func dismissOnboarding() {
+        DevTypeLog.permission.info("[Permission] onboarding skipped")
+        // Allow skipping to recovery later; do not mark onboarding completed.
+        onFinished()
+        view.window?.close()
+    }
+
+    @objc private func utilityAction() {
+        let snapshot = PermissionProbe().snapshot()
+        switch step {
+        case .verify:
             if SettingsDeepLinker.preferredKindForMissingCapabilities(
                 canListenTap: snapshot.canListenTap,
                 canUseAX: snapshot.canUseAX,
                 canPostEvents: snapshot.canPostEvents
             ) != nil {
                 relaunchApp()
-                return
             }
-        }
-        if step == .done {
-            let snapshot = PermissionProbe().snapshot()
+        case .done:
             if snapshot.canListenTap && snapshot.canUseAX && !snapshot.canPostEvents {
                 requestPostEvents()
                 return
@@ -948,13 +1236,10 @@ final class PermissionOnboardingController: NSViewController {
                 canPostEvents: snapshot.canPostEvents
             ), missing != .postEvent {
                 presentOpenSettings(for: missing)
-                return
             }
+        default:
+            break
         }
-        DevTypeLog.permission.info("[Permission] onboarding skipped")
-        // Allow skipping to recovery later; do not mark onboarding completed.
-        onFinished()
-        view.window?.close()
     }
 
     private func presentOpenSettings(for kind: PermissionKind) {
@@ -996,5 +1281,23 @@ final class PermissionOnboardingController: NSViewController {
             setTransientHint(loc.s("onboarding.relaunchFailed"), color: DevTypeTheme.redBright)
             return
         }
+    }
+
+    // MARK: - Testing hooks
+
+    var cancelButtonForTesting: NSButton { cancelButton }
+    var utilityButtonForTesting: NSButton? { utilityButton }
+    var secondaryButtonForTesting: NSButton? { secondaryButton }
+    var primaryButtonForTesting: NSButton? { primaryButton }
+    var backButtonForTesting: NSButton? { backButton }
+    var troubleshootingToggleButtonForTesting: NSButton { troubleshootingDisclosureButton }
+    var troubleshootingBlockForTesting: NSView { identityBlock }
+    var troubleshootingTextForTesting: String { identityLabel.stringValue }
+    var isTroubleshootingExpandedForTesting: Bool { isTroubleshootingExpanded }
+
+    func setStepForTesting(_ newStep: Step) {
+        step = newStep
+        transientHint = nil
+        render()
     }
 }
