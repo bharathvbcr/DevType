@@ -56,6 +56,9 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     /// Reloads that actually applied a new library revision. A second call with the same
     /// revision is the listener echoing a save `finishMutation` already drew.
     var appliedReloadCount = 0
+    /// Test seam for intercepting image duplication off the main thread without touching
+    /// process-global attachment directories. Production leaves this nil.
+    var duplicateImageOverride: ((String) throws -> String)?
 
     var groupOutline = KeyCommandOutlineView()
     var groupScroll = NSScrollView()

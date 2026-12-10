@@ -13,44 +13,64 @@ extension SnippetManagerViewController {
     /// Flips the first snippet through `mutate`, the same path a toolbar toggle uses.
     /// A test that only calls `store.mutateGroups` never reaches `finishMutation`.
     func performLibraryToggleForTesting() -> SnippetStore.GroupMutationResult {
-        mutate("test-toggle") { groups in
+        var result: SnippetStore.GroupMutationResult?
+        mutate("test-toggle", completion: { result = $0 }) { groups in
             guard !groups.isEmpty, !groups[0].snippets.isEmpty else { return }
             groups[0].snippets[0].enabled.toggle()
         }
+        let deadline = Date().addingTimeInterval(5)
+        while result == nil && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        return result ?? .refused(.failed("Timed out waiting for async mutation"))
     }
 
-    @discardableResult
     func mutate(
         _ actionName: String,
         stagedImagePaths: [String] = [],
         onCommit: (() -> Void)? = nil,
-        _ body: (inout [SnippetGroup]) -> Void
-    ) -> SnippetStore.GroupMutationResult {
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil,
+        _ body: @escaping (inout [SnippetGroup]) -> Void
+    ) {
         mutateValidated(
             actionName,
             stagedImagePaths: stagedImagePaths,
-            onCommit: onCommit
+            onCommit: onCommit,
+            completion: completion
         ) { latest in
             body(&latest)
             return true
         }
     }
 
-    @discardableResult
     func mutateValidated(
         _ actionName: String,
         stagedImagePaths: [String] = [],
         onCommit: (() -> Void)? = nil,
-        _ body: (inout [SnippetGroup]) -> Bool
-    ) -> SnippetStore.GroupMutationResult {
-        let result = library.mutateGroups(body)
-        finishMutation(
-            result,
-            actionName: actionName,
-            stagedImagePaths: stagedImagePaths,
-            onCommit: onCommit
-        )
-        return result
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil,
+        _ body: @escaping (inout [SnippetGroup]) -> Bool
+    ) {
+        let store = library
+        store.mutationQueue.async { [weak self] in
+            let result = store.mutateGroups(body)
+            let cleanupOutcome = SnippetManagerMutationCommitter.finish(
+                result,
+                stagedImagePaths: stagedImagePaths,
+                deleteImage: { path in
+                    Self.deleteManagedImage(path, in: store)
+                }
+            )
+            DispatchQueue.main.async {
+                self?.applyMutationCompletion(
+                    result,
+                    completion: cleanupOutcome,
+                    actionName: actionName,
+                    hadStagedImages: !stagedImagePaths.isEmpty,
+                    onCommit: onCommit
+                )
+                completion?(result)
+            }
+        }
     }
 
     func finishMutation(
@@ -59,12 +79,30 @@ extension SnippetManagerViewController {
         stagedImagePaths: [String] = [],
         onCommit: (() -> Void)? = nil
     ) {
+        let store = library
         let completion = SnippetManagerMutationCommitter.finish(
             result,
             stagedImagePaths: stagedImagePaths,
-            deleteImage: deleteManagedImage
+            deleteImage: { path in
+                Self.deleteManagedImage(path, in: store)
+            }
         )
+        applyMutationCompletion(
+            result,
+            completion: completion,
+            actionName: actionName,
+            hadStagedImages: !stagedImagePaths.isEmpty,
+            onCommit: onCommit
+        )
+    }
 
+    func applyMutationCompletion(
+        _ result: SnippetStore.GroupMutationResult,
+        completion: SnippetManagerMutationCommitter.Outcome,
+        actionName: String,
+        hadStagedImages: Bool = false,
+        onCommit: (() -> Void)? = nil
+    ) {
         switch (result, completion) {
         case let (.saved(before, after), .committed(allowsUndo, cleanupFailures)):
             if allowsUndo {
@@ -90,7 +128,7 @@ extension SnippetManagerViewController {
         case let (.unchanged, .unchanged(cleanupFailures)):
             // A staged duplicate becoming a no-op means its target disappeared while the action
             // was in flight. The staged file was compensated; make the stale action visible.
-            if !stagedImagePaths.isEmpty {
+            if hadStagedImages {
                 DevTypeAlert.warn(
                     title: loc.s("library.save.title"),
                     message: loc.s("manager.action.stale.message"),
@@ -106,8 +144,8 @@ extension SnippetManagerViewController {
         reloadGroups()
     }
 
-    private func deleteManagedImage(_ path: String) -> Bool {
-        let result = library.deleteImageIfUnreferenced(path) { candidate in
+    static func deleteManagedImage(_ path: String, in store: SnippetStore) -> Bool {
+        let result = store.deleteImageIfUnreferenced(path) { candidate in
             if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) { return true }
             return false
         }
@@ -136,11 +174,27 @@ extension SnippetManagerViewController {
     ) {
         snippetUndoManager.registerUndo(withTarget: snippetUndoTarget) { target in
             guard let owner = target.owner else { return }
-            let result = owner.library.replaceGroups(
-                ifCurrent: expectedCurrent,
-                with: snapshot
-            )
-            owner.finishMutation(result, actionName: actionName)
+            let store = owner.library
+            store.mutationQueue.async { [weak target] in
+                let result = store.replaceGroups(
+                    ifCurrent: expectedCurrent,
+                    with: snapshot
+                )
+                let completion = SnippetManagerMutationCommitter.finish(
+                    result,
+                    stagedImagePaths: [],
+                    deleteImage: { path in
+                        Self.deleteManagedImage(path, in: store)
+                    }
+                )
+                DispatchQueue.main.async {
+                    target?.owner?.applyMutationCompletion(
+                        result,
+                        completion: completion,
+                        actionName: actionName
+                    )
+                }
+            }
         }
         snippetUndoManager.setActionName(actionName)
     }
@@ -209,20 +263,18 @@ extension SnippetManagerViewController {
     }
 
     private func presentEditor(for existing: SnippetModel?, draft: SnippetModel?) {
+        let store = library
+        let fallbackGroupID = selectedGroupID
+        let actionName = loc.s(existing != nil ? "manager.undo.edit" : "manager.undo.add")
         SnippetEditorSheet.present(
             from: view.window,
             existing: existing,
             draft: draft,
             groups: groups,
-            currentGroupID: selectedGroupID,
+            currentGroupID: fallbackGroupID,
             completion: { [weak self] snippet, chosenGroupID in
-                guard let self else {
-                    return .refused(.failed("Snippet manager is unavailable"))
-                }
-                let isEdit = existing != nil
-                let actionName = self.loc.s(isEdit ? "manager.undo.edit" : "manager.undo.add")
                 return .mutating(
-                    store: self.library,
+                    store: store,
                     mutation: { latest in
                         if let existing {
                             guard latest.flatMap(\.snippets).first(where: { $0.id == existing.id }) == existing else {
@@ -233,7 +285,7 @@ extension SnippetManagerViewController {
                             snippet: snippet,
                             existingID: existing?.id,
                             chosenGroupID: chosenGroupID,
-                            fallbackGroupID: self.selectedGroupID,
+                            fallbackGroupID: fallbackGroupID,
                             to: latest
                         ) else { return false }
                         latest = after
@@ -291,40 +343,122 @@ extension SnippetManagerViewController {
     @objc func duplicateSelectedSnippet() {
         let row = tableView.selectedRow
         guard row >= 0, row < snippets.count else { return }
-        let renderedSource = snippets[row]
-        var stagedImagePaths: [String] = []
-        var duplicationError: Error?
-        let result = library.mutateGroups { latest in
-            guard let target = SnippetDuplicationPlanner.validatedTargets(
-                for: [renderedSource],
-                in: latest
-            )?.first else { return false }
-            var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
-            do {
-                let copy = try planner.duplicate(target.snippet) { path in
-                    let copied = try self.duplicateImageAttachment(path)
-                    stagedImagePaths.append(copied)
-                    return copied
+        duplicateSnippets([snippets[row]], actionName: loc.s("manager.undo.duplicate"))
+    }
+
+    /// Runs single and bulk duplication asynchronously on `library.mutationQueue`:
+    /// 1. Validates targets and copies image attachments **outside** `rmwLock`.
+    /// 2. Re-validates targets and applies pre-staged image paths inside `mutateGroups`.
+    /// 3. Cleans up staged files off-main on failure, rejection, or refusal, then updates UI on main.
+    func duplicateSnippets(
+        _ selectedSnippets: [SnippetModel],
+        actionName: String,
+        completion: ((SnippetStore.GroupMutationResult?) -> Void)? = nil
+    ) {
+        let store = library
+        let imageDuplicator = duplicateImageOverride
+        store.mutationQueue.async { [weak self] in
+            let preflightGroups = store.loadGroups()
+            guard let preflightTargets = SnippetDuplicationPlanner.validatedTargets(
+                for: selectedSnippets,
+                in: preflightGroups
+            ) else {
+                DispatchQueue.main.async {
+                    self?.applyMutationCompletion(
+                        .rejected(current: preflightGroups),
+                        completion: .stale(cleanupFailures: 0),
+                        actionName: actionName,
+                        hadStagedImages: false
+                    )
+                    completion?(.rejected(current: preflightGroups))
                 }
-                latest[target.groupIndex].snippets.append(copy)
-                return true
+                return
+            }
+
+            var stagedBySnippetID: [UUID: String] = [:]
+            var stagedImagePaths: [String] = []
+            do {
+                for target in preflightTargets where target.snippet.isImageSnippet {
+                    let copied = try Self.duplicateImageAttachment(
+                        target.snippet.imagePath,
+                        override: imageDuplicator
+                    )
+                    guard !copied.isEmpty else {
+                        throw ImageAttachmentStore.StoreError.saveFailed(target.snippet.imagePath)
+                    }
+                    stagedBySnippetID[target.snippet.id] = copied
+                    stagedImagePaths.append(copied)
+                }
             } catch {
-                duplicationError = error
-                return false
+                let cleanupFailures = stagedImagePaths.reduce(into: 0) { failures, path in
+                    if !Self.deleteManagedImage(path, in: store) { failures += 1 }
+                }
+                DispatchQueue.main.async {
+                    self?.presentFailedDuplication(error, cleanupFailures: cleanupFailures)
+                    completion?(nil)
+                }
+                return
+            }
+
+            let result = store.mutateGroups { latest in
+                guard let targets = SnippetDuplicationPlanner.validatedTargets(
+                    for: selectedSnippets,
+                    in: latest
+                ) else { return false }
+
+                var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
+                var duplicatesByGroupIndex: [Int: [SnippetModel]] = [:]
+                do {
+                    for target in targets {
+                        let duplicate = try planner.duplicate(target.snippet) { _ in
+                            guard let preStaged = stagedBySnippetID[target.snippet.id] else {
+                                throw ImageAttachmentStore.StoreError.saveFailed(target.snippet.imagePath)
+                            }
+                            return preStaged
+                        }
+                        duplicatesByGroupIndex[target.groupIndex, default: []].append(duplicate)
+                    }
+                    for groupIndex in latest.indices {
+                        latest[groupIndex].snippets.append(
+                            contentsOf: duplicatesByGroupIndex[groupIndex] ?? []
+                        )
+                    }
+                    return true
+                } catch {
+                    return false
+                }
+            }
+
+            let cleanupOutcome = SnippetManagerMutationCommitter.finish(
+                result,
+                stagedImagePaths: stagedImagePaths,
+                deleteImage: { path in
+                    Self.deleteManagedImage(path, in: store)
+                }
+            )
+            DispatchQueue.main.async {
+                self?.applyMutationCompletion(
+                    result,
+                    completion: cleanupOutcome,
+                    actionName: actionName,
+                    hadStagedImages: !stagedImagePaths.isEmpty
+                )
+                completion?(result)
             }
         }
-        if let duplicationError {
-            finishFailedDuplication(duplicationError, stagedImagePaths: stagedImagePaths)
-            return
-        }
-        finishMutation(
-            result,
-            actionName: loc.s("manager.undo.duplicate"),
-            stagedImagePaths: stagedImagePaths
-        )
     }
 
     func duplicateImageAttachment(_ path: String) throws -> String {
+        try Self.duplicateImageAttachment(path, override: duplicateImageOverride)
+    }
+
+    private static func duplicateImageAttachment(
+        _ path: String,
+        override: ((String) throws -> String)?
+    ) throws -> String {
+        if let override {
+            return try override(path)
+        }
         guard let sourceURL = ImageAttachmentStore.shared.resolvedURL(forImagePath: path) else {
             throw ImageAttachmentStore.StoreError.unreadableImage(path)
         }
@@ -339,13 +473,18 @@ extension SnippetManagerViewController {
         )
     }
 
-    func finishFailedDuplication(_ error: Error, stagedImagePaths: [String]) {
-        let cleanupFailures = stagedImagePaths.reduce(into: 0) { failures, path in
-            if !deleteManagedImage(path) { failures += 1 }
-        }
+    private func presentFailedDuplication(_ error: Error, cleanupFailures: Int) {
         presentDuplicationFailure(error)
         if cleanupFailures > 0 { presentResourceCleanupFailure(count: cleanupFailures) }
         reloadGroups()
+    }
+
+    func finishFailedDuplication(_ error: Error, stagedImagePaths: [String]) {
+        let store = library
+        let cleanupFailures = stagedImagePaths.reduce(into: 0) { failures, path in
+            if !Self.deleteManagedImage(path, in: store) { failures += 1 }
+        }
+        presentFailedDuplication(error, cleanupFailures: cleanupFailures)
     }
 
     @objc func moveSelectedSnippetToGroup(_ sender: NSMenuItem) {

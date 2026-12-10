@@ -26,6 +26,25 @@ extension SnippetStore {
         }
     }
 
+    /// Asynchronous counterpart to `resetToDefaults()`. Runs on `mutationQueue` and delivers
+    /// listeners and `completion` on the main thread.
+    public func resetToDefaultsAsync(
+        completion: ((GroupMutationResult) -> Void)? = nil
+    ) {
+        mutateGroupsAsync(
+            { [weak self] groups in
+                guard let self else { return false }
+                let secrets = SnippetDocument(groups: groups).secrets
+                groups = SnippetDocument(groups: [SnippetGroup(
+                    name: SnippetDocument.defaultGroupName,
+                    snippets: self.defaultSnippets()
+                )], secrets: secrets).transactionGroups
+                return true
+            },
+            completion: completion
+        )
+    }
+
     public func search(_ query: String, limit: Int? = nil) -> [SearchHit] {
         let snapshot = loadGroupsWithRevision()
         return SnippetSearch.run(

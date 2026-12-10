@@ -59,6 +59,9 @@ final class SecretEditorController: NSViewController {
     private var hasLoadedStoredValue = false
     /// A prompt is already on screen; a second click must not stack another one behind it.
     private var isAuthenticating = false
+    /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
+    private(set) var isSaving = false
+    private var saveButton: CapsuleButton?
 
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
@@ -122,6 +125,7 @@ final class SecretEditorController: NSViewController {
 
         let save = CapsuleButton(title: loc.s("secrets.save"), style: .primary, target: self, action: #selector(saveTapped))
         save.keyEquivalent = "\r"
+        self.saveButton = save
         let cancel = CapsuleButton(title: loc.s("common.cancel"), target: self, action: #selector(cancelTapped))
         cancel.keyEquivalent = "\u{1b}"
         let buttonSpacer = NSView()
@@ -303,6 +307,7 @@ final class SecretEditorController: NSViewController {
     }
 
     @objc func saveTapped() {
+        guard !isSaving else { return }
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 256 else {
             errorLabel.stringValue = loc.s("secrets.name.required")
@@ -320,34 +325,46 @@ final class SecretEditorController: NSViewController {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         candidate.enabled = enabledButton.state == .on
         candidate.updatedAt = Date()
-        let outcome = transaction.save(
-            snippet: candidate.snippetAdapter, existing: existing?.snippetAdapter, pickedImageURL: nil,
-            secretIntent: value.isEmpty ? .unchanged : .set(value), groupID: nil
-        ) { [store, existing] _, _ in
-            .mutating(store: store, mutation: { groups in
-                SecretLibraryEdit.applying(candidate, replacing: existing, to: &groups)
-            }, finalize: { _, _ in })
-        }
-        switch outcome {
-        case .committed:
-            clearValueFields()
-            onDismiss()
-        case .committedWithWarning:
-            errorLabel.stringValue = loc.s("editor.transaction.commitWarning.message")
-        case .failed(let failure):
-            let key: String
-            switch failure {
-            case .secretRead: key = "editor.transaction.secretReadFailed"
-            case .secretWrite: key = "editor.transaction.secretWriteFailed"
-            case .rollback: key = "editor.transaction.rollbackFailed"
-            case .persistence: key = "secrets.save.failed"
-            case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
+        isSaving = true
+        saveButton?.isEnabled = false
+        transaction.saveAsync(
+            on: store.mutationQueue,
+            snippet: candidate.snippetAdapter,
+            existing: existing?.snippetAdapter,
+            pickedImageURL: nil,
+            secretIntent: value.isEmpty ? .unchanged : .set(value),
+            groupID: nil,
+            persist: { [store, existing] _, _ in
+                .mutating(store: store, mutation: { groups in
+                    SecretLibraryEdit.applying(candidate, replacing: existing, to: &groups)
+                }, finalize: { _, _ in })
             }
-            errorLabel.stringValue = loc.s(key)
+        ) { [weak self] outcome in
+            guard let self else { return }
+            self.isSaving = false
+            self.saveButton?.isEnabled = true
+            switch outcome {
+            case .committed:
+                self.clearValueFields()
+                self.onDismiss()
+            case .committedWithWarning:
+                self.errorLabel.stringValue = self.loc.s("editor.transaction.commitWarning.message")
+            case .failed(let failure):
+                let key: String
+                switch failure {
+                case .secretRead: key = "editor.transaction.secretReadFailed"
+                case .secretWrite: key = "editor.transaction.secretWriteFailed"
+                case .rollback: key = "editor.transaction.rollbackFailed"
+                case .persistence: key = "secrets.save.failed"
+                case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
+                }
+                self.errorLabel.stringValue = self.loc.s(key)
+            }
         }
     }
 
     @objc func cancelTapped() {
+        guard !isSaving else { return }
         guard transaction.cancel() == .clean else {
             errorLabel.stringValue = loc.s("editor.transaction.rollbackFailed")
             return

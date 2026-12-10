@@ -2,54 +2,78 @@ import CryptoKit
 import Foundation
 
 extension SnippetStore {
+    struct SerializedCommit {
+        let write: DiskWrite
+        let notify: (() -> Void)?
+    }
+
+    func deliverListenersOnMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
+    func withRMWLock<T>(_ body: () -> (T, (() -> Void)?)) -> T {
+        rmwLock.lock()
+        let (value, notify) = body()
+        rmwLock.unlock()
+        if let notify {
+            deliverListenersOnMain(notify)
+        }
+        return value
+    }
+
     /// `@discardableResult` because most callers genuinely cannot act on a failed save, but the
     /// outcome is now *available*: `saveGroups` and `importGroups` both report theirs, and this
     /// one silently dropped it, so a caller that wanted to check had no way to.
     @discardableResult
     public func saveSnippets(_ snippets: [SnippetModel]) -> SaveOutcome {
         // Same RMW serialization as `importGroups`: read baseline, merge, save.
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-        lock.lock()
-        let existing = _cachedGroups ?? loadGroupsUnlocked()
-        lock.unlock()
+        withRMWLock {
+            lock.lock()
+            let existing = _cachedGroups ?? loadGroupsUnlocked()
+            lock.unlock()
 
-        let replacement = SnippetDocument(snippets: Self.sanitize(snippets))
-        let sanitized = replacement.groups.flatMap(\.snippets)
-        var updated = SnippetDocument(groups: existing).groups
+            let replacement = SnippetDocument(snippets: Self.sanitize(snippets))
+            let sanitized = replacement.groups.flatMap(\.snippets)
+            var updated = SnippetDocument(groups: existing).groups
 
-        if updated.isEmpty {
-            updated = [SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: sanitized)]
-        } else if updated.count == 1 {
-            updated[0].snippets = sanitized
-        } else {
-            var byID: [UUID: SnippetModel] = [:]
-            for snippet in sanitized { byID[snippet.id] = snippet }
-            let keepIDs = Set(sanitized.map(\.id))
-            var placed = Set<UUID>()
-            for gi in updated.indices {
-                for si in updated[gi].snippets.indices {
-                    let id = updated[gi].snippets[si].id
-                    if let replacement = byID[id] {
-                        updated[gi].snippets[si] = replacement
-                        placed.insert(id)
+            if updated.isEmpty {
+                updated = [SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: sanitized)]
+            } else if updated.count == 1 {
+                updated[0].snippets = sanitized
+            } else {
+                var byID: [UUID: SnippetModel] = [:]
+                for snippet in sanitized { byID[snippet.id] = snippet }
+                let keepIDs = Set(sanitized.map(\.id))
+                var placed = Set<UUID>()
+                for gi in updated.indices {
+                    for si in updated[gi].snippets.indices {
+                        let id = updated[gi].snippets[si].id
+                        if let replacement = byID[id] {
+                            updated[gi].snippets[si] = replacement
+                            placed.insert(id)
+                        }
+                    }
+                    updated[gi].snippets.removeAll { !keepIDs.contains($0.id) }
+                }
+                let orphans = sanitized.filter { !placed.contains($0.id) }
+                if !orphans.isEmpty {
+                    if let generalIndex = updated.firstIndex(where: { $0.name == SnippetDocument.defaultGroupName }) {
+                        updated[generalIndex].snippets.append(contentsOf: orphans)
+                    } else {
+                        updated.insert(SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: orphans), at: 0)
                     }
                 }
-                updated[gi].snippets.removeAll { !keepIDs.contains($0.id) }
             }
-            let orphans = sanitized.filter { !placed.contains($0.id) }
-            if !orphans.isEmpty {
-                if let generalIndex = updated.firstIndex(where: { $0.name == SnippetDocument.defaultGroupName }) {
-                    updated[generalIndex].snippets.append(contentsOf: orphans)
-                } else {
-                    updated.insert(SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: orphans), at: 0)
-                }
-            }
-        }
 
-        // `rmwLock` is already held for this whole read-modify-write; the public
-        // `saveGroups` would try to re-acquire it and deadlock.
-        return saveGroupsSerialized(SnippetDocument(groups: updated, secrets: replacement.secrets).transactionGroups)
+            // `rmwLock` is already held for this whole read-modify-write; the public
+            // `saveGroups` would try to re-acquire it and deadlock.
+            let commit = saveGroupsSerialized(SnippetDocument(groups: updated, secrets: replacement.secrets).transactionGroups)
+            return (commit.write.outcome, commit.notify)
+        }
     }
 
     /// Commits `groups` as the whole library. The sanitize → write → cache-commit
@@ -60,9 +84,10 @@ extension SnippetStore {
     /// canonical cache around each deletion; it never extends this mutation lock across securityd.
     @discardableResult
     public func saveGroups(_ groups: [SnippetGroup]) -> SaveOutcome {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-        return saveGroupsSerialized(groups)
+        withRMWLock {
+            let commit = saveGroupsSerialized(groups)
+            return (commit.write.outcome, commit.notify)
+        }
     }
 
     /// Applies a logical mutation to the latest in-process library while holding the same lock
@@ -76,22 +101,41 @@ extension SnippetStore {
     public func mutateGroups(
         _ mutation: (inout [SnippetGroup]) -> Bool
     ) -> GroupMutationResult {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
+        withRMWLock {
+            lock.lock()
+            let before = _cachedGroups ?? loadGroupsUnlocked()
+            lock.unlock()
+            invokeConcurrencyProbe(\.mutationDidRead)
 
-        lock.lock()
-        let before = _cachedGroups ?? loadGroupsUnlocked()
-        lock.unlock()
-        invokeConcurrencyProbe(\.mutationDidRead)
+            var after = before
+            guard mutation(&after) else { return (.rejected(current: before), nil) }
+            guard after != before else { return (.unchanged(current: before), nil) }
 
-        var after = before
-        guard mutation(&after) else { return .rejected(current: before) }
-        guard after != before else { return .unchanged(current: before) }
+            let sanitized = Self.sanitizeGroups(after)
+            let commit = saveGroupsSerialized(sanitized)
+            guard commit.write.outcome.didSave else {
+                return (.refused(commit.write.outcome), commit.notify)
+            }
+            return (.saved(before: before, after: sanitized), commit.notify)
+        }
+    }
 
-        let sanitized = Self.sanitizeGroups(after)
-        let outcome = saveGroupsSerialized(sanitized)
-        guard outcome.didSave else { return .refused(outcome) }
-        return .saved(before: before, after: sanitized)
+    /// Asynchronous counterpart to `mutateGroups(_:)`. Executes the read-modify-write and disk
+    /// persistence on `mutationQueue` (off the main thread), releases `rmwLock` before notifying
+    /// store listeners, and delivers listeners and `completion` on the main thread.
+    public func mutateGroupsAsync(
+        _ mutation: @escaping (inout [SnippetGroup]) -> Bool,
+        completion: ((GroupMutationResult) -> Void)? = nil
+    ) {
+        mutationQueue.async { [weak self] in
+            guard let self else { return }
+            let result = self.mutateGroups(mutation)
+            if let completion {
+                DispatchQueue.main.async {
+                    completion(result)
+                }
+            }
+        }
     }
 
     /// Replaces the whole library only when it is still exactly the state an earlier operation
@@ -109,6 +153,23 @@ extension SnippetStore {
         }
     }
 
+    /// Asynchronous counterpart to `replaceGroups(ifCurrent:with:)`. Runs on `mutationQueue`
+    /// and delivers store listeners and `completion` on the main thread.
+    public func replaceGroupsAsync(
+        ifCurrent expected: [SnippetGroup],
+        with replacement: [SnippetGroup],
+        completion: ((GroupMutationResult) -> Void)? = nil
+    ) {
+        mutateGroupsAsync(
+            { current in
+                guard current == expected else { return false }
+                current = replacement
+                return true
+            },
+            completion: completion
+        )
+    }
+
     /// Body of `saveGroups`. The caller must already hold `rmwLock`: either the
     /// public wrapper above, or one of the RMW mutations that reached here after
     /// their own merge. (`rmwLock` is a plain `NSLock` — non-reentrant — which is
@@ -119,8 +180,8 @@ extension SnippetStore {
     /// listener fired unconditionally, so the UI reported success for writes that
     /// were refused by `blockedReason()` or the digest guard — and every edit was
     /// lost at quit.
-    func saveGroupsSerialized(_ groups: [SnippetGroup]) -> SaveOutcome {
-        commitGroupsSerialized(groups, safetyKind: nil, bypassLatch: false).outcome
+    func saveGroupsSerialized(_ groups: [SnippetGroup]) -> SerializedCommit {
+        commitGroupsSerialized(groups, safetyKind: nil, bypassLatch: false)
     }
 
     /// `safetyKind` makes the write keep whatever it replaces as that kind of backup, or not
@@ -130,7 +191,7 @@ extension SnippetStore {
         _ groups: [SnippetGroup],
         safetyKind: LibraryBackupStore.Kind?,
         bypassLatch: Bool
-    ) -> DiskWrite {
+    ) -> SerializedCommit {
         let sanitized = Self.sanitizeGroups(groups)
         let liveSecretIDs = Set(
             sanitized
@@ -151,8 +212,10 @@ extension SnippetStore {
             let failure = SaveOutcome.failed(
                 "A referenced secret is still being removed; retry after cleanup finishes."
             )
-            publishSaveFailure(failure)
-            return DiskWrite(outcome: failure, backupURL: nil)
+            return SerializedCommit(
+                write: DiskWrite(outcome: failure, backupURL: nil),
+                notify: recordSaveFailureNotification(failure)
+            )
         }
         defer { secretCommitLease?.end() }
 
@@ -162,16 +225,20 @@ extension SnippetStore {
             // restored library references as new, so each must still have a stored value.
             guard let previouslyLiveSecretIDs = committedLiveSecretIDs() ?? (bypassLatch ? [] : nil) else {
                 let failure = SaveOutcome.failed("Secret state is unavailable; the library was not changed.")
-                publishSaveFailure(failure)
-                return DiskWrite(outcome: failure, backupURL: nil)
+                return SerializedCommit(
+                    write: DiskWrite(outcome: failure, backupURL: nil),
+                    notify: recordSaveFailureNotification(failure)
+                )
             }
             newlyReferencedIDs = liveSecretIDs.subtracting(previouslyLiveSecretIDs)
             guard newlyReferencedIDs.allSatisfy({ secretStore.hasSecret(for: $0) }) else {
                 let failure = SaveOutcome.failed(
                     "A newly referenced secret has no stored value; the library was not changed."
                 )
-                publishSaveFailure(failure)
-                return DiskWrite(outcome: failure, backupURL: nil)
+                return SerializedCommit(
+                    write: DiskWrite(outcome: failure, backupURL: nil),
+                    notify: recordSaveFailureNotification(failure)
+                )
             }
         }
 
@@ -187,8 +254,10 @@ extension SnippetStore {
             DevTypeLog.store.error(
                 "[Store] Save did not land outcome=\(outcome.diagnosticLabel, privacy: .public)"
             )
-            publishSaveFailure(outcome)
-            return write
+            return SerializedCommit(
+                write: write,
+                notify: recordSaveFailureNotification(outcome)
+            )
         }
         if bypassLatch {
             saveBlockLock.lock()
@@ -207,12 +276,8 @@ extension SnippetStore {
         let groupListenersCopy = groupListeners
         lock.unlock()
 
-        publishSaveFailure(nil)
-
+        let failureNotify = recordSaveFailureNotification(nil)
         let flat = sanitized.flatMap(\.snippets)
-
-        for listener in snippetListeners.values { listener(flat) }
-        for listener in groupListenersCopy.values { listener(sanitized) }
 
         // Only after bytes, cache, and deterministic notifications have committed. Keychain and
         // encrypted-archive operations may stall; enqueueing is bounded and coalesced, while the
@@ -220,7 +285,12 @@ extension SnippetStore {
         if secretPurgeEnabled {
             requestOrphanSecretCleanupRetry()
         }
-        return write
+        let notify: () -> Void = {
+            failureNotify?()
+            for listener in snippetListeners.values { listener(flat) }
+            for listener in groupListenersCopy.values { listener(sanitized) }
+        }
+        return SerializedCommit(write: write, notify: notify)
     }
 
     /// Drop keychain entries for snippets that no longer exist.

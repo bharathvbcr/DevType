@@ -340,18 +340,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             message: loc.s("manager.delete.confirm.secret", secret.displayTitle), style: .warning,
             buttons: [loc.s("secrets.delete"), loc.s("common.cancel")]) { [weak self] index in
             guard index == 0, let self else { return }
-            let result = self.store.mutateGroups { groups in
+            self.store.mutateGroupsAsync({ groups in
                 SecretLibraryEdit.applying(nil, replacing: secret, to: &groups)
-            }
-            self.reload()
-            switch result {
-            case .saved, .unchanged:
-                self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
-                    DispatchQueue.main.async { self?.reload() }
+            }) { [weak self] result in
+                guard let self else { return }
+                self.reload()
+                switch result {
+                case .saved, .unchanged:
+                    self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
+                        DispatchQueue.main.async { self?.reload() }
+                    }
+                case .rejected, .refused:
+                    self.status.stringValue = self.loc.s("secrets.save.failed")
+                    self.status.isHidden = false
                 }
-            case .rejected, .refused:
-                self.status.stringValue = self.loc.s("secrets.save.failed")
-                self.status.isHidden = false
             }
         }
     }

@@ -141,7 +141,11 @@ struct SnippetEditorPersistenceReceipt {
                     case .rejected:
                         return .blockedByRemoteChange
                     case .refused(let outcome):
-                        LibraryHealthMonitor.shared.refresh()
+                        if Thread.isMainThread {
+                            LibraryHealthMonitor.shared.refresh()
+                        } else {
+                            DispatchQueue.main.async { LibraryHealthMonitor.shared.refresh() }
+                        }
                         return outcome
                     }
                 },
@@ -162,7 +166,11 @@ struct SnippetEditorPersistenceReceipt {
             return .refused(.blockedByRemoteChange)
 
         case .refused(let outcome):
-            LibraryHealthMonitor.shared.refresh()
+            if Thread.isMainThread {
+                LibraryHealthMonitor.shared.refresh()
+            } else {
+                DispatchQueue.main.async { LibraryHealthMonitor.shared.refresh() }
+            }
             return .refused(outcome)
         }
     }
@@ -223,6 +231,45 @@ final class SnippetEditTransaction {
 
     init(resources: SnippetEditResourceAccess = .live) {
         self.resources = resources
+    }
+
+    /// Runs the full edit transaction off the main thread on `queue`, deferring `receipt.finalize`
+    /// and `completion` to the main thread only after durable commit and resource cleanup succeed.
+    func saveAsync(
+        on queue: DispatchQueue = SnippetStore.shared.mutationQueue,
+        snippet originalCandidate: SnippetModel,
+        existing: SnippetModel?,
+        pickedImageURL: URL?,
+        secretIntent: SnippetEditSecretIntent,
+        groupID: UUID?,
+        persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
+        completion: @escaping (SnippetEditTransactionOutcome) -> Void
+    ) {
+        queue.async { [self] in
+            var deferredFinalize: (() -> Void)?
+            let outcome = self.save(
+                snippet: originalCandidate,
+                existing: existing,
+                pickedImageURL: pickedImageURL,
+                secretIntent: secretIntent,
+                groupID: groupID,
+                persist: { candidate, chosenGroupID in
+                    let receipt = persist(candidate, chosenGroupID)
+                    return SnippetEditorPersistenceReceipt(
+                        outcome: receipt.outcome,
+                        rollback: receipt.rollback,
+                        finalize: {
+                            deferredFinalize = receipt.finalize
+                        },
+                        cleanupImage: receipt.cleanupImage
+                    )
+                }
+            )
+            DispatchQueue.main.async {
+                deferredFinalize?()
+                completion(outcome)
+            }
+        }
     }
 
     func save(

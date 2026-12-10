@@ -51,6 +51,14 @@ final class SecretManagementTests: XCTestCase {
 
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
+    private func waitForSave(_ editor: SecretEditorController, timeout: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while editor.isSaving && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertFalse(editor.isSaving, "Secret editor save did not complete within \(timeout)s")
+    }
+
     func testEditorCreatesSecretWithoutTriggerOrSnippetAndNeverPrefillsValue() throws {
         let store = try store()
         let values = Values()
@@ -65,6 +73,7 @@ final class SecretManagementTests: XCTestCase {
         editor.nameField.stringValue = "Synthetic login"
         editor.valueField.stringValue = "synthetic-{{verbatim}}"
         editor.saveTapped()
+        waitForSave(editor)
         XCTAssertTrue(dismissed)
         let secret = try XCTUnwrap(store.loadSecrets().first)
         XCTAssertEqual(values.values[secret.id], "synthetic-{{verbatim}}")
@@ -118,6 +127,7 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertEqual(values.reads, 0)
         editor.nameField.stringValue = "Renamed"
         editor.saveTapped()
+        waitForSave(editor)
         XCTAssertTrue(dismissed)
         XCTAssertEqual(values.writes, 0)
         XCTAssertEqual(values.values[secret.id], "synthetic")
@@ -140,6 +150,7 @@ final class SecretManagementTests: XCTestCase {
         newer.title = "Concurrent rename"
         _ = store.mutateGroups { SecretLibraryEdit.applying(newer, replacing: secret, to: &$0) }
         editor.saveTapped()
+        waitForSave(editor)
         XCTAssertEqual(values.values[secret.id], "original synthetic")
         XCTAssertEqual(store.loadSecrets(), [newer])
     }
@@ -157,6 +168,7 @@ final class SecretManagementTests: XCTestCase {
             _ = editor.view
             editor.valueField.stringValue = "replacement synthetic"
             editor.saveTapped()
+            waitForSave(editor)
             XCTAssertEqual(values.values[secret.id], "original synthetic")
             XCTAssertEqual(try Data(contentsOf: store.activeLocationURL), before)
             XCTAssertFalse(descendants(editor.view).compactMap { $0 as? NSTextField }
@@ -279,6 +291,7 @@ final class SecretManagementTests: XCTestCase {
         editor.nameField.stringValue = "Revealed login"
         editor.revealedField.stringValue = "synthetic-revealed-value"
         editor.saveTapped()
+        waitForSave(editor)
 
         XCTAssertTrue(dismissed)
         let secret = try XCTUnwrap(store.loadSecrets().first)

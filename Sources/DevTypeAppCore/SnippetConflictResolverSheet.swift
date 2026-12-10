@@ -221,26 +221,29 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         target: SnippetStore.TriggerConflictTarget,
         action: SnippetStore.TriggerConflictResolutionAction
     ) {
-        switch store.resolveTriggerConflict(target: target, action: action) {
-        case .persisted:
-            reloadConflicts()
-        case .targetUnavailable:
-            reloadConflicts()
-            DevTypeAlert.warn(
-                title: loc.s("conflict.resolver.stale.title"),
-                message: loc.s("conflict.resolver.stale.message"),
-                window: view.window
-            )
-        case .refused(let outcome):
-            // `saveGroupsSerialized` leaves the cache untouched on refusal. Re-render that
-            // unchanged state, refresh the persistent health banner, and explain why it remains.
-            reloadConflicts()
-            LibraryHealthMonitor.shared.refresh()
-            DevTypeAlert.warn(
-                title: loc.s("library.save.title"),
-                message: saveFailureMessage(for: outcome),
-                window: view.window
-            )
+        store.resolveTriggerConflictAsync(target: target, action: action) { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .persisted:
+                self.reloadConflicts()
+            case .targetUnavailable:
+                self.reloadConflicts()
+                DevTypeAlert.warn(
+                    title: self.loc.s("conflict.resolver.stale.title"),
+                    message: self.loc.s("conflict.resolver.stale.message"),
+                    window: self.view.window
+                )
+            case .refused(let outcome):
+                // `saveGroupsSerialized` leaves the cache untouched on refusal. Re-render that
+                // unchanged state, refresh the persistent health banner, and explain why it remains.
+                self.reloadConflicts()
+                LibraryHealthMonitor.shared.refresh()
+                DevTypeAlert.warn(
+                    title: self.loc.s("library.save.title"),
+                    message: self.saveFailureMessage(for: outcome),
+                    window: self.view.window
+                )
+            }
         }
     }
 
