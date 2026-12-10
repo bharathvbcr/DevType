@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 
 /// §8.1 / §1.7: the whole clipboard snapshot → paste → restore invariant, in one place.
@@ -491,6 +492,7 @@ public final class PasteboardBroker {
     func expansionImageRepresentations(
         image: NSImage,
         imagePath: String?,
+        imageStore: ImageAttachmentStore = .shared,
         attributes: ((URL) -> NativeImageFileAttributes?)? = nil,
         read: ((URL) -> Data?)? = nil
     ) -> ExpansionImageRepresentations {
@@ -500,7 +502,7 @@ public final class PasteboardBroker {
               let pasteboardType = Self.nativeImagePasteboardType(for: imagePath) else {
             return fallbackExpansionImageRepresentations(image)
         }
-        guard let url = ImageAttachmentStore.shared.resolvedURL(forImagePath: imagePath) else {
+        guard let url = imageStore.resolvedURL(forImagePath: imagePath) else {
             return fallbackExpansionImageRepresentations(image)
         }
         guard let stat = attributeOf(url),
@@ -582,14 +584,22 @@ public final class PasteboardBroker {
     }
 
     /// Reads at most one byte past the import cap so an over-cap file is discarded
-    /// without a re-encode and without caching those bytes.
+    /// without a re-encode and without caching those bytes. Opens with `O_NOFOLLOW`
+    /// and verifies `fstat` reports a regular file to prevent TOCTOU symlink swaps.
     private static func readNativeImageFile(at url: URL) -> Data? {
         let cap = ImageAttachmentStore.maxImportedImageBytes
         let limit = cap >= Int.max ? Int.max : max(0, cap) + 1
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
         do {
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            return try handle.read(upToCount: limit)
+            return try handle.read(upToCount: limit) ?? Data()
         } catch {
             return nil
         }

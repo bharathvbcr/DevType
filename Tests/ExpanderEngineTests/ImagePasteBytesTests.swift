@@ -306,30 +306,30 @@ final class ImagePasteBytesTests: XCTestCase {
         assertFallback(result, image: image)
     }
 
-    func testAbsolutePathIsResolvedAndRead() throws {
+    func testAbsolutePathIsRejectedAndFallsBackWithoutReading() throws {
         let broker = PasteboardBroker()
         let image = try oneByOneImage()
         let path = "/tmp/devtype-image-bytes-\(UUID().uuidString).png"
-        let bytes = Data("absolute-legacy-bytes".utf8)
-        var seen: URL?
+        let bytes = Data("absolute-outside-bytes".utf8)
+        var stats = 0
         var reads = 0
         let result = broker.expansionImageRepresentations(
             image: image,
             imagePath: path,
-            attributes: { url in
-                seen = url
+            attributes: { _ in
+                stats += 1
                 return PasteboardBroker.NativeImageFileAttributes(byteCount: bytes.count, modifiedAt: Date(timeIntervalSince1970: 30))
             },
-            read: { url in
+            read: { _ in
                 reads += 1
-                XCTAssertEqual(url.path, URL(fileURLWithPath: path).path)
                 return bytes
             }
         )
-        XCTAssertEqual(reads, 1)
-        XCTAssertEqual(seen?.path, URL(fileURLWithPath: path).path)
-        XCTAssertEqual(ImageAttachmentStore.shared.resolvedURL(forImagePath: path)?.path, URL(fileURLWithPath: path).path)
-        assertNative(result, type: .png, bytes: bytes)
+        XCTAssertEqual(stats, 0)
+        XCTAssertEqual(reads, 0)
+        XCTAssertNil(ImageAttachmentStore.shared.resolvedURL(forImagePath: path))
+        assertFallback(result, image: image)
+        XCTAssertFalse(result.items.contains { $0.1 == bytes })
     }
 
     func testCacheHitDoesNotRereadOrRefreshAge() throws {
@@ -900,8 +900,10 @@ final class ImagePasteBytesTests: XCTestCase {
             .appendingPathComponent("devtype-image-bytes-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let store = ImageAttachmentStore(directory: root)
 
-        let smallURL = root.appendingPathComponent("shot copy.JpEg")
+        let smallName = "shot copy.JpEg"
+        let smallURL = root.appendingPathComponent(smallName)
         let stored = Data((0..<24).map { UInt8($0) })
         let mutated = Data((0..<24).map { UInt8(255 &- $0) })
         let rewritten = Data((0..<20).map { UInt8($0 &+ 9) })
@@ -913,10 +915,10 @@ final class ImagePasteBytesTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: anchor], ofItemAtPath: smallURL.path)
         let observed = try fileModificationDate(smallURL)
 
-        let first = broker.expansionImageRepresentations(image: image, imagePath: smallURL.path)
+        let first = broker.expansionImageRepresentations(image: image, imagePath: smallName, imageStore: store)
         assertNative(first, type: jpegType, bytes: stored)
         XCTAssertEqual(first.items.map(\.0.rawValue), ["public.jpeg"])
-        let second = broker.expansionImageRepresentations(image: image, imagePath: smallURL.path)
+        let second = broker.expansionImageRepresentations(image: image, imagePath: smallName, imageStore: store)
         assertNative(second, type: jpegType, bytes: stored)
         XCTAssertEqual(try Data(contentsOf: smallURL), stored)
 
@@ -925,7 +927,7 @@ final class ImagePasteBytesTests: XCTestCase {
         let afterRewrite = try fileModificationDate(smallURL)
         let heldSize = try fileByteCount(smallURL) == stored.count
         let heldMtime = afterRewrite == observed
-        let third = broker.expansionImageRepresentations(image: image, imagePath: smallURL.path)
+        let third = broker.expansionImageRepresentations(image: image, imagePath: smallName, imageStore: store)
         if heldMtime && heldSize {
             assertNative(third, type: jpegType, bytes: stored)
             XCTAssertEqual(try Data(contentsOf: smallURL), mutated)
@@ -938,25 +940,27 @@ final class ImagePasteBytesTests: XCTestCase {
             [.modificationDate: observed.addingTimeInterval(5)],
             ofItemAtPath: smallURL.path
         )
-        let fourth = broker.expansionImageRepresentations(image: image, imagePath: smallURL.path)
+        let fourth = broker.expansionImageRepresentations(image: image, imagePath: smallName, imageStore: store)
         assertNative(fourth, type: jpegType, bytes: rewritten)
         XCTAssertEqual(try Data(contentsOf: smallURL), rewritten)
 
-        let exactURL = root.appendingPathComponent("exact.PNG")
+        let exactName = "exact.PNG"
+        let exactURL = root.appendingPathComponent(exactName)
         let exact = Data(repeating: 0x5A, count: cap)
         let exactMutated = Data(repeating: 0xA5, count: cap)
         try exact.write(to: exactURL)
         try FileManager.default.setAttributes([.modificationDate: anchor], ofItemAtPath: exactURL.path)
         let exactMtime = try fileModificationDate(exactURL)
-        let exactResult = broker.expansionImageRepresentations(image: image, imagePath: exactURL.path)
+        let exactResult = broker.expansionImageRepresentations(image: image, imagePath: exactName, imageStore: store)
         assertNative(exactResult, type: .png, bytes: exact)
         XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().entryCount, 1)
         XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().payloadBytes, cap)
 
-        let overURL = root.appendingPathComponent("over.png")
+        let overName = "over.png"
+        let overURL = root.appendingPathComponent(overName)
         let over = Data(repeating: 0x22, count: cap + 1)
         try over.write(to: overURL)
-        let overResult = broker.expansionImageRepresentations(image: image, imagePath: overURL.path)
+        let overResult = broker.expansionImageRepresentations(image: image, imagePath: overName, imageStore: store)
         assertFallback(overResult, image: image)
         XCTAssertFalse(overResult.items.contains { $0.1 == over })
         XCTAssertFalse(overResult.items.contains { $0.1 == Data(over.prefix(cap)) })
@@ -968,14 +972,14 @@ final class ImagePasteBytesTests: XCTestCase {
         let exactAfter = try fileModificationDate(exactURL)
         let exactSize = try fileByteCount(exactURL)
         let exactHeld = exactAfter == exactMtime && exactSize == cap
-        let exactAgain = broker.expansionImageRepresentations(image: image, imagePath: exactURL.path)
+        let exactAgain = broker.expansionImageRepresentations(image: image, imagePath: exactName, imageStore: store)
         if exactHeld {
             assertNative(exactAgain, type: .png, bytes: exact)
             XCTAssertEqual(try Data(contentsOf: exactURL), exactMutated)
         } else {
             XCTFail("exact-cap stat was not preserved after=\(exactAfter.timeIntervalSince1970) original=\(exactMtime.timeIntervalSince1970)")
         }
-        let overAgain = broker.expansionImageRepresentations(image: image, imagePath: overURL.path)
+        let overAgain = broker.expansionImageRepresentations(image: image, imagePath: overName, imageStore: store)
         assertFallback(overAgain, image: image)
         XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().entryCount, 1)
         XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().payloadBytes, cap)
@@ -990,23 +994,26 @@ final class ImagePasteBytesTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-image-bytes-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let locked = root.appendingPathComponent("locked.TIFF")
+        let store = ImageAttachmentStore(directory: root)
+        let lockedName = "locked.TIFF"
+        let locked = root.appendingPathComponent(lockedName)
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path)
             try? FileManager.default.removeItem(at: root)
         }
 
-        let directory = root.appendingPathComponent("folder.PNG", isDirectory: true)
+        let directoryName = "folder.PNG"
+        let directory = root.appendingPathComponent(directoryName, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for _ in 0..<2 {
-            let result = broker.expansionImageRepresentations(image: image, imagePath: directory.path)
+            let result = broker.expansionImageRepresentations(image: image, imagePath: directoryName, imageStore: store)
             assertFallback(result, image: image)
             XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().entryCount, 0)
         }
 
-        let missing = root.appendingPathComponent("missing.GIF").path
+        let missingName = "missing.GIF"
         for _ in 0..<2 {
-            let result = broker.expansionImageRepresentations(image: image, imagePath: missing)
+            let result = broker.expansionImageRepresentations(image: image, imagePath: missingName, imageStore: store)
             assertFallback(result, image: image)
             XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().entryCount, 0)
         }
@@ -1014,7 +1021,7 @@ final class ImagePasteBytesTests: XCTestCase {
         try Data("secret-tiff".utf8).write(to: locked)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
         for _ in 0..<2 {
-            let result = broker.expansionImageRepresentations(image: image, imagePath: locked.path)
+            let result = broker.expansionImageRepresentations(image: image, imagePath: lockedName, imageStore: store)
             assertFallback(result, image: image)
             XCTAssertFalse(result.items.contains { $0.1 == Data("secret-tiff".utf8) })
             XCTAssertEqual(broker.nativeImagePayloadCacheSnapshot().entryCount, 0)

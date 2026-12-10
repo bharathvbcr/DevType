@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -7,8 +8,8 @@ import ImageIO
 /// Images are copied into a dedicated `Images/` directory next to the snippet
 /// store so snippets stay self-contained (Espanso `image_path` targets and
 /// user-picked files are duplicated, not referenced). `SnippetModel.imagePath`
-/// stores just the file name inside this directory; absolute paths are passed
-/// through for backwards compatibility.
+/// stores a relative path inside this directory; absolute paths, traversal
+/// sequences, and symlinks are rejected.
 ///
 /// §3.7: the directory is resolved **on every access** from
 /// `SnippetStore.activeLibraryDirectory`. It used to be captured once in `init`,
@@ -258,10 +259,20 @@ public final class ImageAttachmentStore {
             throw StoreError.oversizedImage(sourceURL.path)
         }
 
+        let fd = open(sourceURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            throw StoreError.unreadableImage(sourceURL.path)
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
+            throw StoreError.unreadableImage(sourceURL.path)
+        }
+
         let data: Data
         do {
-            let handle = try FileHandle(forReadingFrom: sourceURL)
-            defer { try? handle.close() }
             data = try handle.read(upToCount: Self.maxImportedImageBytes + 1) ?? Data()
         } catch {
             throw StoreError.unreadableImage(sourceURL.path)
@@ -361,25 +372,74 @@ public final class ImageAttachmentStore {
         return fileName
     }
 
-    /// §3.7: containment-checked resolution. Returns `nil` when `path` escapes the
-    /// store. A hand-edited `imagePath: "../../../x"` used to resolve happily,
-    /// because this appended without any traversal check.
+    /// §3.7: strict symlink-safe containment-checked resolution. Returns `nil` when
+    /// `path` is empty, absolute, contains traversal/separator anomalies, traverses
+    /// any symlink component, or points to a non-regular file or a canonical target
+    /// outside the store's `Images/` directory.
     public func resolvedURL(forImagePath path: String) -> URL? {
-        guard !path.isEmpty else { return nil }
-        // Legacy absolute references (Espanso `image_path`, hand-written configs)
-        // are read-only pass-throughs and are never deleted or collected.
-        if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
-        guard !path.contains("..") else { return nil }
+        guard !path.isEmpty,
+              !path.hasPrefix("/"),
+              !path.hasPrefix("\\"),
+              !path.hasSuffix("/"),
+              !path.contains("\0"),
+              !path.contains("\\"),
+              !path.contains("..") else {
+            return nil
+        }
 
-        let directory = resolvedDirectory().standardizedFileURL
-        let candidate = directory.appendingPathComponent(path).standardizedFileURL
-        let base = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
-        guard candidate.path.hasPrefix(base), candidate.path != directory.path else { return nil }
-        return candidate
+        let rawRoot = resolvedDirectory().standardizedFileURL
+        let rawCandidate = rawRoot.appendingPathComponent(path).standardizedFileURL
+        let rawRootParts = (rawRoot.path as NSString).pathComponents
+        let rawCandidateParts = (rawCandidate.path as NSString).pathComponents
+        guard rawCandidateParts.count > rawRootParts.count,
+              Array(rawCandidateParts.prefix(rawRootParts.count)) == rawRootParts else {
+            return nil
+        }
+
+        let relativeComponents = Array(rawCandidateParts.dropFirst(rawRootParts.count))
+        guard !relativeComponents.isEmpty,
+              relativeComponents.allSatisfy({ !$0.isEmpty && $0 != "/" && $0 != "." && $0 != ".." }) else {
+            return nil
+        }
+
+        let canonicalRoot = rawRoot.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalRootParts = (canonicalRoot.path as NSString).pathComponents
+
+        // Walk every component between the canonical store root and the target so
+        // intermediate directory symlinks, leaf symlinks, and non-regular files
+        // are rejected before any read, duplication, or deletion.
+        var current = canonicalRoot
+        for (index, component) in relativeComponents.enumerated() {
+            current.appendPathComponent(component, isDirectory: false)
+            var info = stat()
+            if lstat(current.path, &info) == 0 {
+                let fileType = info.st_mode & S_IFMT
+                guard fileType != S_IFLNK else { return nil }
+                let isLeaf = (index == relativeComponents.count - 1)
+                if isLeaf {
+                    guard fileType == S_IFREG else { return nil }
+                } else {
+                    guard fileType == S_IFDIR else { return nil }
+                }
+            } else if errno == ENOENT {
+                continue
+            } else {
+                return nil
+            }
+        }
+
+        let canonicalCandidate = current.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalCandidateParts = (canonicalCandidate.path as NSString).pathComponents
+        guard canonicalCandidateParts.count > canonicalRootParts.count,
+              Array(canonicalCandidateParts.prefix(canonicalRootParts.count)) == canonicalRootParts else {
+            return nil
+        }
+
+        return rawCandidate
     }
 
-    /// Resolves a stored `imagePath` (file name) to a file URL.
-    /// Absolute paths pass through untouched.
+    /// Resolves a stored `imagePath` to a file URL inside the store.
+    /// Rejected paths map to a deterministic non-existent placeholder inside the store.
     public func url(forImagePath path: String) -> URL {
         if let resolved = resolvedURL(forImagePath: path) { return resolved }
         return resolvedDirectory().appendingPathComponent(Self.rejectedPathPlaceholder)
@@ -387,23 +447,37 @@ public final class ImageAttachmentStore {
 
     public func loadImage(path: String) -> NSImage? {
         guard !path.isEmpty, let url = resolvedURL(forImagePath: path) else { return nil }
-        return NSImage(contentsOf: url)
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        do {
+            guard let data = try handle.readToEnd(), !data.isEmpty else { return nil }
+            return NSImage(data: data)
+        } catch {
+            return nil
+        }
     }
 
     public func deleteImage(path: String) {
         _ = deleteImageReportingResult(path: path)
     }
 
-    internal enum DeletionResult: Equatable {
+    public enum DeletionResult: Equatable {
         case removed
         case failed
     }
 
-    /// Result-bearing variant used by import transactions. It deliberately does
-    /// not log the path or filesystem error: the transaction emits aggregate,
-    /// content-free attempted/removed/failed counts instead.
+    /// Result-bearing variant used by import and edit transactions. It deliberately
+    /// does not log raw paths or filesystem errors: callers emit aggregate or
+    /// content-free metadata instead.
     @discardableResult
-    internal func deleteImageReportingResult(path: String) -> DeletionResult {
+    public func deleteImageReportingResult(path: String) -> DeletionResult {
         guard !path.isEmpty, !path.hasPrefix("/") else { return .failed }
         guard let url = resolvedURL(forImagePath: path) else {
             // §3.7: `hasPrefix("/")` alone was the only guard here, so a relative
@@ -411,6 +485,11 @@ public final class ImageAttachmentStore {
             DevTypeLog.store.error(
                 "[Store] Refused to delete image outside the attachment store \(DevTypeLog.publicPathMetadata(path), privacy: .public)"
             )
+            return .failed
+        }
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
             return .failed
         }
         do {

@@ -324,11 +324,13 @@ extension SnippetManagerViewController {
         )
     }
 
-    func duplicateImageAttachment(_ path: String) throws -> String {
-        guard let sourceURL = ImageAttachmentStore.shared.resolvedURL(forImagePath: path) else {
-            throw ImageAttachmentStore.StoreError.unreadableImage(path)
+    func duplicateImageAttachment(_ path: String, imageStore: ImageAttachmentStore = .shared) throws -> String {
+        guard let sourceURL = imageStore.resolvedURL(forImagePath: path) else {
+            let candidateName = (path as NSString).lastPathComponent
+            let safeLabel = (candidateName.isEmpty || candidateName == "/") ? "attachment" : candidateName
+            throw ImageAttachmentStore.StoreError.unreadableImage(safeLabel)
         }
-        return try ImageAttachmentStore.shared.importImage(from: sourceURL)
+        return try imageStore.importImage(from: sourceURL)
     }
 
     private func presentDuplicationFailure(_ error: Error) {
