@@ -86,6 +86,7 @@ final class PreferencesViewController: NSViewController {
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        ai.dismissOutputModesSheet()
         voice.retireLiveOperations()
     }
 
@@ -97,6 +98,7 @@ final class PreferencesViewController: NSViewController {
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
         )
+        ai.dismissOutputModesSheet()
     }
 
     // MARK: Layout
