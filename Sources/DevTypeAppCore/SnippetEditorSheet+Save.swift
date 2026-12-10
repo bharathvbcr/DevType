@@ -29,7 +29,7 @@ extension SnippetEditorController {
         }
 
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replacement = replacementView.string
+        let replacement = replacementView.serializedReplacementText
         // A cleared body used to resurrect the previous text on save — or plant a
         // "Hello World" placeholder into a brand-new snippet — silently undoing what
         // the user just deleted. Refuse the save instead. Attached images carry no body

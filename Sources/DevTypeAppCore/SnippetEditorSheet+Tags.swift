@@ -17,7 +17,7 @@ extension SnippetEditorController {
         suggestionTask?.cancel()
         suggestionTask = nil
         guard existing == nil, SnippetTagSuggester.isActive else { return }
-        let body = replacementView.string
+        let body = replacementView.serializedReplacementText
         guard SnippetTagSuggester.shouldSuggest(body: body, isSecret: false) else {
             clearSuggestionChips()
             acceptance = nil

@@ -10,6 +10,7 @@ public struct MacroExpansionResult: Equatable {
     public let trailingKeys: [String]
     public let fillFields: [FillField]
     public let needsFillIn: Bool
+    public let fillInDocument: FillInDocument?
     public let failure: MacroRenderFailure?
 
     public init(
@@ -18,6 +19,7 @@ public struct MacroExpansionResult: Equatable {
         trailingKeys: [String],
         fillFields: [FillField],
         needsFillIn: Bool,
+        fillInDocument: FillInDocument? = nil,
         failure: MacroRenderFailure? = nil
     ) {
         self.text = text
@@ -25,6 +27,7 @@ public struct MacroExpansionResult: Equatable {
         self.trailingKeys = trailingKeys
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
+        self.fillInDocument = fillInDocument
         self.failure = failure
     }
 }
@@ -146,12 +149,20 @@ public enum MacroRenderer {
         let needsFillIn = MacroParser.hasFillIns(tokens)
 
         if needsFillIn && fillValues.isEmpty {
+            let segments = resolveFillInSegments(
+                tokens: tokens,
+                clipboard: clipboardSnapshot,
+                now: now,
+                templateEngine: templateEngine,
+                environment: environment
+            )
             return MacroExpansionResult(
                 text: "",
                 cursorOffset: nil,
                 trailingKeys: [],
                 fillFields: fields,
-                needsFillIn: true
+                needsFillIn: true,
+                fillInDocument: FillInDocument(segments: segments, fields: fields)
             )
         }
 
@@ -171,6 +182,101 @@ public enum MacroRenderer {
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure
         )
+    }
+
+    /// Renders a structured `FillInDocument` from `MacroRenderContext` without advancing counters.
+    public static func renderFillInDocument(
+        content: String,
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        context: MacroRenderContext? = nil
+    ) -> FillInDocument {
+        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return FillInDocument(segments: [], fields: [])
+        }
+        let context = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            now: now,
+            environment: environment
+        )
+        let tokens: [MacroToken]
+        switch context.tokens(for: content, lookup: lookup) {
+        case .success(let compiled): tokens = compiled
+        case .failure: return FillInDocument(segments: [], fields: [])
+        }
+        let fields = MacroParser.fillFields(in: tokens)
+        let segments = resolveFillInSegments(
+            tokens: tokens,
+            clipboard: context.clipboardText,
+            now: context.now,
+            templateEngine: templateEngine,
+            environment: context.environment
+        )
+        return FillInDocument(segments: segments, fields: fields)
+    }
+
+    private static func resolveFillInSegments(
+        tokens: [MacroToken],
+        clipboard: String,
+        now: Date,
+        templateEngine: DynamicTemplateEngine,
+        environment: MacroEnvironment
+    ) -> [FillInSegment] {
+        let rawSegments = MacroParser.renderFillInSegments(
+            tokens: tokens,
+            clipboard: clipboard,
+            now: now,
+            environment: environment
+        )
+        return resolveMustacheText(
+            in: rawSegments,
+            clipboard: clipboard,
+            now: now,
+            templateEngine: templateEngine,
+            environment: environment
+        )
+    }
+
+    private static func resolveMustacheText(
+        in segments: [FillInSegment],
+        clipboard: String,
+        now: Date,
+        templateEngine: DynamicTemplateEngine,
+        environment: MacroEnvironment
+    ) -> [FillInSegment] {
+        segments.map { segment in
+            switch segment {
+            case .text(let text):
+                // Resolve side-effect-free mustache tags in surrounding prose, skipping
+                // counter tags so persistent counters are never advanced during fill-in UI.
+                guard text.contains("{{"), !text.lowercased().contains("{{counter") else {
+                    return .text(text)
+                }
+                let rendered = templateEngine.render(
+                    MacroDocument(text),
+                    currentDate: now,
+                    clipboardText: clipboard,
+                    environment: environment
+                )
+                return .text(rendered.failure == nil ? rendered.text : text)
+            case .field(let field):
+                return .field(field)
+            case .optionalSection(let field, let children):
+                return .optionalSection(
+                    field: field,
+                    children: resolveMustacheText(
+                        in: children,
+                        clipboard: clipboard,
+                        now: now,
+                        templateEngine: templateEngine,
+                        environment: environment
+                    )
+                )
+            }
+        }
     }
 
     /// Resolves `{{snippet:trigger}}` mustache nested snippets (depth < 10).

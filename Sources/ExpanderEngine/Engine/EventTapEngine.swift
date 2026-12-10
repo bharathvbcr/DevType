@@ -204,8 +204,8 @@ public final class EventTapEngine {
     /// *and* confirmed the consent prompt.
     public var onRepetitionNoticed: ((TypedRepetitionDetector.Candidate) -> Void)?
 
-    /// Present fill-in UI from the app target. `(title, fields, completion)` — completion nil = cancel.
-    public var presentFillIn: ((String, [FillField], @escaping ([Int: String]?) -> Void) -> Void)?
+    /// Present fill-in UI from the app target. `(title, document, completion)` — completion nil = cancel.
+    public var presentFillIn: ((String, FillInDocument, @escaping ([Int: String]?) -> Void) -> Void)?
 
     /// Typed-path / off-pipeline AI handoff. App target presents the preview (or action)
     /// panel. Called on the main queue after the trigger erase has finished and expansion ended.

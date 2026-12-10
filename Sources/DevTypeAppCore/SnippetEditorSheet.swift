@@ -143,7 +143,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let triggerField = GlassTextField()
     let groupPopup = NSPopUpButton()
     let aiTransformPopup = NSPopUpButton()
-    let replacementView = NSTextView()
+    let replacementView = FillInEditorTextView()
+    var activePillPopover: NSPopover?
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
@@ -256,6 +257,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     required init?(coder: NSCoder) { nil }
 
     deinit {
+        activePillPopover?.close()
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
@@ -799,12 +801,34 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     @objc private func cancelTapped() {
+        activePillPopover?.close()
         switch resourceTransaction.cancel() {
         case .clean:
             onDismiss()
         case .rollbackFailed:
             showError(loc.s("editor.transaction.rollbackFailed"))
         }
+    }
+
+    func presentPillInspector(for attachment: FillInTokenAttachment, at characterIndex: Int, rect: NSRect) {
+        activePillPopover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = !DevTypeAccessibility.reduceMotion
+        popover.contentViewController = FillInPillInspectorController(
+            token: attachment.token,
+            loc: loc,
+            onApply: { [weak self, weak popover] updated in
+                self?.replacementView.replacePill(at: characterIndex, with: updated)
+                self?.refreshPreview()
+                popover?.performClose(nil)
+            },
+            onCancel: { [weak popover] in
+                popover?.performClose(nil)
+            }
+        )
+        popover.show(relativeTo: rect, of: replacementView, preferredEdge: .maxY)
+        activePillPopover = popover
     }
 
     /// Derive a visible name from the first non-blank body line; content-free secret/image

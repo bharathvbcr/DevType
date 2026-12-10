@@ -191,12 +191,18 @@ extension SnippetEditorController {
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
 
-        replacementView.isRichText = false
+        replacementView.isRichText = true
+        replacementView.importsGraphics = false
+        replacementView.allowsImageEditing = false
+        replacementView.allowsUndo = true
         replacementView.font = DevTypeTheme.mono(12.5)
         replacementView.textColor = DevTypeTheme.textPrimary
         replacementView.backgroundColor = .clear
         replacementView.insertionPointColor = DevTypeTheme.accentBright
-        replacementView.string = seed?.replacementText ?? ""
+        replacementView.setSerializedReplacementText(seed?.replacementText ?? "")
+        replacementView.onPillClicked = { [weak self] attachment, charIndex, rect in
+            self?.presentPillInspector(for: attachment, at: charIndex, rect: rect)
+        }
         replacementView.delegate = self
         replacementView.textContainerInset = NSSize(width: 6, height: 6)
         replacementView.minSize = NSSize(width: 0, height: 0)

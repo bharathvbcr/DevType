@@ -78,6 +78,18 @@ extension SnippetEditorController {
 
         let selected = replacementView.selectedRange()
         let origin = selected.location
+        if descriptor.token.contains("%fill") {
+            let previewAttr = FillInTokenCodec.attributedString(
+                from: descriptor.token,
+                baseAttributes: replacementView.defaultTypingAttributes
+            )
+            if FillInTokenCodec.containsFillInAttachments(previewAttr) {
+                replacementView.insertSerializedText(descriptor.token, replacementRange: selected)
+                view.window?.makeFirstResponder(replacementView)
+                refreshPreview()
+                return
+            }
+        }
         replacementView.insertText(descriptor.token, replacementRange: selected)
         replacementView.didChangeText()
         view.window?.makeFirstResponder(replacementView)

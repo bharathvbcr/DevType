@@ -67,6 +67,42 @@ public struct FillField: Identifiable, Equatable {
     }
 }
 
+/// A structured piece of a fill-in template used to render surrounding prose
+/// and live inline controls in document order.
+public enum FillInSegment: Equatable {
+    case text(String)
+    case field(FillField)
+    case optionalSection(field: FillField, children: [FillInSegment])
+}
+
+/// Structured inline document model for fill-in presentation.
+public struct FillInDocument: Equatable {
+    public let segments: [FillInSegment]
+    public let fields: [FillField]
+
+    public init(segments: [FillInSegment], fields: [FillField]) {
+        self.segments = segments
+        self.fields = fields
+    }
+
+    /// Fallback document when only flat `FillField` metadata is available.
+    public static func fallback(fields: [FillField]) -> FillInDocument {
+        var segments: [FillInSegment] = []
+        for (index, field) in fields.enumerated() {
+            if index > 0 {
+                segments.append(.text("\n"))
+            }
+            switch field.kind {
+            case .part:
+                segments.append(.optionalSection(field: field, children: []))
+            default:
+                segments.append(.field(field))
+            }
+        }
+        return FillInDocument(segments: segments, fields: fields)
+    }
+}
+
 public struct RenderResult: Equatable {
     public var text: String
     /// Number of characters (graphemes) after the cursor marker; 0 = cursor at end.
@@ -597,5 +633,121 @@ public enum MacroParser {
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         return (out, trailingKeys)
+    }
+
+    /// Renders parsed macro tokens into ordered inline segments for the fill-in canvas
+    /// without advancing persistent counters.
+    ///
+    /// Field IDs are assigned in the exact same order as `fillFields(in:)` and
+    /// `renderDocument(tokens:fillValues:clipboard:now:environment:)`.
+    public static func renderFillInSegments(
+        tokens: [MacroToken],
+        clipboard: String = "",
+        now: Date = Date(),
+        environment: MacroEnvironment = .default
+    ) -> [FillInSegment] {
+        guard tokens.count <= MacroDocument.maximumOperations else { return [] }
+
+        var rootSegments: [FillInSegment] = []
+        var sectionStack: [(field: FillField, segments: [FillInSegment])] = []
+        var caseStack: [TextCaseTransform] = []
+        var fieldID = 0
+        var volatileOccurrence = 0
+
+        func appendSegment(_ segment: FillInSegment) {
+            if !sectionStack.isEmpty {
+                sectionStack[sectionStack.count - 1].segments.append(segment)
+            } else {
+                rootSegments.append(segment)
+            }
+        }
+
+        func appendText(_ raw: String, applyCase: Bool = true) {
+            guard !raw.isEmpty else { return }
+            let shaped: String
+            if applyCase, !caseStack.isEmpty {
+                shaped = caseStack.reversed().reduce(raw) { partial, transform in
+                    transform.apply(to: partial, locale: environment.locale)
+                }
+            } else {
+                shaped = raw
+            }
+            guard !shaped.isEmpty else { return }
+            if !sectionStack.isEmpty {
+                let lastIdx = sectionStack.count - 1
+                if case .text(let existing) = sectionStack[lastIdx].segments.last {
+                    sectionStack[lastIdx].segments[sectionStack[lastIdx].segments.count - 1] = .text(existing + shaped)
+                } else {
+                    sectionStack[lastIdx].segments.append(.text(shaped))
+                }
+            } else {
+                if case .text(let existing) = rootSegments.last {
+                    rootSegments[rootSegments.count - 1] = .text(existing + shaped)
+                } else {
+                    rootSegments.append(.text(shaped))
+                }
+            }
+        }
+
+        for token in tokens {
+            switch token {
+            case .text(let s):
+                appendText(s)
+            case .fillText(let name, let def):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .text, defaultValue: def)))
+                fieldID += 1
+            case .fillArea(let name, let def):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .area, defaultValue: def)))
+                fieldID += 1
+            case .fillPopup(let name, let options, let def):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def)))
+                fieldID += 1
+            case .fillPartStart(let name, let defaultOn):
+                let field = FillField(id: fieldID, name: name, kind: .part, defaultValue: defaultOn ? "yes" : "no")
+                fieldID += 1
+                sectionStack.append((field: field, segments: []))
+            case .fillPartEnd:
+                if let closed = sectionStack.popLast() {
+                    appendSegment(.optionalSection(field: closed.field, children: closed.segments))
+                }
+            case .snippet(let abbrev):
+                appendText("%snippet:\(abbrev)%", applyCase: false)
+            case .clipboard:
+                appendText(clipboard)
+            case .key, .cursor:
+                break
+            case .date(let format):
+                let formatted = DateFormatLibrary.format(
+                    format,
+                    now: now,
+                    locale: environment.locale,
+                    timeZone: environment.timeZone
+                )
+                appendText(formatted)
+            case .uuid(let spec):
+                appendText(environment.uuidValue(spec: spec, syntax: "te", occurrence: volatileOccurrence))
+                volatileOccurrence += 1
+            case .random(let spec):
+                appendText(environment.randomValue(spec: spec, syntax: "te", occurrence: volatileOccurrence))
+                volatileOccurrence += 1
+            case .counter(let name, let step):
+                // Peek only — rendering the fill-in canvas must never advance persistent counters.
+                let current = environment.counters.value(for: name)
+                let (sum, overflow) = current.addingReportingOverflow(step)
+                let preview = overflow ? (step > 0 ? Int.max : Int.min) : sum
+                appendText(String(preview))
+            case .caseStart(let transform):
+                caseStack.append(transform)
+            case .caseEnd:
+                _ = caseStack.popLast()
+            }
+        }
+
+        // Close any unbalanced %fillpart sections so their fields remain accessible.
+        while let unclosed = sectionStack.popLast() {
+            appendSegment(.optionalSection(field: unclosed.field, children: unclosed.segments))
+        }
+
+        return rootSegments
     }
 }

@@ -51,7 +51,7 @@ extension SnippetEditorController {
         if titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             titleField.stringValue = loc.s(starter.titleKey)
         }
-        replacementView.string = starter.replacement
+        replacementView.setSerializedReplacementText(starter.replacement)
         lastTextLength = (replacementView.string as NSString).length
         placeholderRanges = []
         placeholderCursor = 0
@@ -68,7 +68,7 @@ extension SnippetEditorController {
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
             return
         }
-        let source = replacementView.string
+        let source = replacementView.serializedReplacementText
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
 
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)

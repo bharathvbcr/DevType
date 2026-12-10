@@ -127,7 +127,7 @@ extension EventTapEngine {
         )
 
         if firstPass.needsFillIn {
-            let fields = firstPass.fillFields
+            let document = firstPass.fillInDocument ?? FillInDocument.fallback(fields: firstPass.fillFields)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let presenter = self.presentFillIn
@@ -140,7 +140,7 @@ extension EventTapEngine {
                     )
                     return
                 }
-                presenter(snippet.displayTitle, fields) { values in
+                presenter(snippet.displayTitle, document) { values in
                     self.processingQueue.async {
                         guard let values else {
                             self.refuseAfterSwallow(
