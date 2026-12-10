@@ -7,6 +7,7 @@
 "search.hint.expand" = "実行";
 "search.hint.copy" = "コピー";
 "search.hint.jump" = "ジャンプ";
+"search.hint.actions" = "アクション";
 "search.hint.close" = "閉じる";
 "search.count" = "%d / %d";
 "search.empty.title" = "一致なし";
@@ -195,6 +196,13 @@
 /* Command Palette & Shortcuts */
 "palette.command.openManager" = "スニペットマネージャーを開く";
 "palette.command.createSnippet" = "スニペットを作成";
+"palette.command.createSnippetFromClipboard" = "クリップボードからスニペットを作成";
+"palette.command.createSnippetFromClipboard.detail" = "現在のクリップボードのテキストを新しいスニペットとして保存";
+"palette.action.run" = "スニペットを実行";
+"palette.action.copy" = "クリップボードにコピー";
+"palette.action.edit" = "スニペットを編集";
+"palette.action.duplicate" = "スニペットを複製";
+"palette.action.delete" = "スニペットを削除";
 "palette.command.openPrefs" = "設定を開く";
 "palette.command.openVoicePrefs" = "音声設定を開く";
 "palette.command.openRecovery" = "権限リカバリーを開く";

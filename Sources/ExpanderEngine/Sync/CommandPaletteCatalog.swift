@@ -25,6 +25,7 @@ public enum PaletteNavigateAction: String, Sendable, Equatable {
     case permissionRecovery
     case voicePreferences
     case createSnippet
+    case createSnippetFromClipboard
     case toggleExpansion
     case importLibrary
     case exportLibrary
@@ -280,6 +281,19 @@ public enum CommandPaletteCatalog {
                 subtitleKey: "home.quickActions.title",
                 aliases: ["new", "new snippet", "create snippet", "add snippet", "make snippet"],
                 action: .navigate(.createSnippet)
+            ),
+            PaletteCommand(
+                id: "nav.createSnippetFromClipboard",
+                section: .commands,
+                trigger: "clipnew",
+                titleKey: "palette.command.createSnippetFromClipboard",
+                subtitleKey: "palette.command.createSnippetFromClipboard.detail",
+                aliases: [
+                    "create snippet from clipboard", "new snippet from clipboard",
+                    "snippet from clipboard", "clipboard to snippet", "save clipboard",
+                    "clipnew", "clip snippet"
+                ],
+                action: .navigate(.createSnippetFromClipboard)
             ),
             PaletteCommand(
                 id: "nav.toggleExpansion",

@@ -99,7 +99,7 @@ extension AppDelegate {
     /// Copy palette narrowed to secrets, for libraries with more of them than a submenu can hold.
     @objc func openSecretSearch(_ sender: Any?) {
         InlineSearchPanel.open(mode: .copySecrets) { [weak self] pick, _, _ in
-            guard let self, case .snippet(let snippet) = pick else { return }
+            guard let self, case .snippet(let snippet, _) = pick else { return }
             self.copyToClipboard(snippet)
         }
     }
@@ -155,11 +155,16 @@ extension AppDelegate {
     /// Palette in copy mode: search, pick, and the value lands on the clipboard instead of being
     /// injected. Reachable from the menu, so it works when the palette *shortcut* cannot fire.
     @objc func openCopyPalette(_ sender: Any?) {
-        InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, _, _ in
+        InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, sourceApp, _ in
             guard let self else { return }
             switch pick {
-            case .snippet(let snippet):
-                self.copyToClipboard(snippet)
+            case .snippet(let snippet, let action):
+                switch action {
+                case .expand, .copy:
+                    self.copyToClipboard(snippet)
+                case .edit, .duplicate, .delete:
+                    self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
+                }
             case .command(let command, let insertText):
                 // Date / clipboard tools resolve to literal text; copying that is the same
                 // gesture. Anything else (AI, navigation) has no clipboard meaning — ignore it
@@ -274,15 +279,31 @@ extension AppDelegate {
         // paste a password into whatever document the outer snippet lands in, with no explicit
         // gesture naming it.
         let lookup = nestedSnippetLookup()
+        let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
 
         // Gated entry point: a secret asks for Touch ID here, before anything is read.
         SecretMenuFlow.resolve(
             snippet,
             clipboardText: clipboard,
             lookup: lookup,
+            renderContext: renderContext,
             loc: loc
         ) { [weak self] result in
             guard let self else { return }
+            if case .failure(.needsFillIn(let fields)) = result {
+                FillInPanel.present(title: snippet.displayTitle, fields: fields, loc: self.loc) { [weak self] values in
+                    guard let self, let values else { return }
+                    let filled = SecretMenuFlow.resolveForCopy(
+                        snippet,
+                        clipboardText: clipboard,
+                        lookup: lookup,
+                        fillValues: values,
+                        renderContext: renderContext
+                    )
+                    self.applyCopyResult(filled, for: snippet)
+                }
+                return
+            }
             self.applyCopyResult(result, for: snippet)
         }
     }
@@ -357,6 +378,10 @@ extension AppDelegate {
                 symbol: "exclamationmark.triangle.fill",
                 preempt: true
             )
+
+        case .failure(.needsFillIn):
+            // Handled in `copyToClipboard` by presenting `FillInPanel` before re-rendering.
+            break
 
         case .failure(.migrationRequired(let pendingCount)):
             offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in

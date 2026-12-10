@@ -118,3 +118,5 @@
 "url.refuse.unknown" = "DevType이 그 링크를 알아볼 수 없습니다.";
 "url.refuse.ambiguous" = "그 트리거를 쓰는 스니펫이 둘 이상이라 복사하지 않았습니다.";
 "ai.palette.saveSelection" = "선택 영역을 스니펫으로 저장";
+"palette.snippet.duplicated.toast" = "“%@” 복제됨";
+"palette.snippet.deleted.toast" = "“%@” 삭제됨";

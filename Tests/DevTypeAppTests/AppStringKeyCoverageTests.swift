@@ -152,4 +152,33 @@ final class AppStringKeyCoverageTests: XCTestCase {
             origin: "AppleSpeechReadinessDisplayState.buildLacksSpeechAnalyzer"
         )
     }
+
+    func testPaletteActionAndClipboardCommandKeysResolve() {
+        for key in [
+            "search.hint.actions",
+            "palette.command.createSnippetFromClipboard",
+            "palette.command.createSnippetFromClipboard.detail",
+            "palette.action.run",
+            "palette.action.copy",
+            "palette.action.edit",
+            "palette.action.duplicate",
+            "palette.action.delete",
+        ] {
+            assertResolves(key, origin: "InlineSearchPanel / CommandPaletteCatalog")
+        }
+
+        for toastKey in [
+            "palette.snippet.duplicated.toast",
+            "palette.snippet.deleted.toast",
+        ] {
+            assertResolves(toastKey, origin: "AppDelegate+Hotkeys")
+            for (language, table) in tables {
+                guard let format = table[toastKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%@"),
+                    "\(toastKey) in \(language.rawValue) must include a %@ placeholder for the snippet title"
+                )
+            }
+        }
+    }
 }

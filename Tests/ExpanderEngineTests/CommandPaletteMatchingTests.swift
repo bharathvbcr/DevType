@@ -609,4 +609,32 @@ final class CommandPaletteMatchingTests: XCTestCase {
         XCTAssertEqual(store.totalUsage(), 0)
         XCTAssertTrue(store.topCommandIDs(limit: 5).isEmpty)
     }
+
+    func testCreateSnippetFromClipboardMatchesTriggerAndShowsLivePreview() {
+        for query in ["clipnew", "create snippet from clipboard", "clipboard snippet"] {
+            let hits = CommandPaletteCatalog.matchCommands(
+                query: query,
+                loc: .shared,
+                clipboardPreview: "git status -sb\n# check changes"
+            )
+            let hit = hits.first { $0.command.id == "nav.createSnippetFromClipboard" }
+            XCTAssertNotNil(hit, "Query '\(query)' should match nav.createSnippetFromClipboard")
+            if case .navigate(.createSnippetFromClipboard) = hit?.command.action {
+                XCTAssertEqual(hit?.preview, "git status -sb # check changes")
+            } else {
+                XCTFail("Expected .navigate(.createSnippetFromClipboard) action")
+            }
+        }
+    }
+
+    func testCreateSnippetFromClipboardFallsBackWhenClipboardIsEmpty() {
+        let hits = CommandPaletteCatalog.matchCommands(
+            query: "clipnew",
+            loc: .shared,
+            clipboardPreview: ""
+        )
+        let hit = hits.first { $0.command.id == "nav.createSnippetFromClipboard" }
+        XCTAssertNotNil(hit)
+        XCTAssertEqual(hit?.preview, LocalizationManager.shared.s("palette.tool.clipboard.empty"))
+    }
 }

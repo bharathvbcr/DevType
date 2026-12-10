@@ -204,8 +204,8 @@ extension AppDelegate {
         InlineSearchPanel.toggle { [weak self] pick, sourceApp, selection in
             guard let self else { return }
             switch pick {
-            case .snippet(let snippet):
-                self.expandFromSearch(snippet, sourceApp: sourceApp)
+            case .snippet(let snippet, let action):
+                self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
             case .command(let command, let insertText):
                 self.handlePaletteCommand(
                     command,
@@ -214,6 +214,187 @@ extension AppDelegate {
                     selection: selection
                 )
             }
+        }
+    }
+
+    func handlePaletteSnippetAction(
+        _ snippet: SnippetModel,
+        action: InlineSearchPanel.SnippetAction,
+        sourceApp: NSRunningApplication?
+    ) {
+        switch action {
+        case .expand:
+            expandFromSearch(snippet, sourceApp: sourceApp)
+        case .copy:
+            copyToClipboard(snippet)
+        case .edit:
+            editSnippetFromPalette(snippet)
+        case .duplicate:
+            duplicateSnippetFromPalette(snippet)
+        case .delete:
+            confirmDeleteSnippetFromPalette(snippet)
+        }
+    }
+
+    private func editSnippetFromPalette(_ snippet: SnippetModel) {
+        guard !snippet.isSecret else {
+            openSecretManager(nil)
+            return
+        }
+        let store = SnippetStore.shared
+        let groups = store.loadGroups()
+        let currentGroupID = groups.first(where: { $0.snippets.contains(where: { $0.id == snippet.id }) })?.id
+            ?? groups.first?.id
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: snippet,
+            draft: nil,
+            groups: groups,
+            currentGroupID: currentGroupID,
+            completion: { updated, chosenGroupID in
+                .mutating(
+                    store: store,
+                    mutation: { latest in
+                        guard latest.flatMap(\.snippets).first(where: { $0.id == snippet.id }) == snippet else {
+                            return false
+                        }
+                        guard let after = SnippetLibraryEdit.applying(
+                            snippet: updated,
+                            existingID: snippet.id,
+                            chosenGroupID: chosenGroupID,
+                            fallbackGroupID: currentGroupID,
+                            to: latest
+                        ) else { return false }
+                        latest = after
+                        return true
+                    },
+                    finalize: { _, _ in }
+                )
+            }
+        )
+    }
+
+    private func duplicateSnippetFromPalette(_ snippet: SnippetModel) {
+        guard !snippet.isSecret else { return }
+        let store = SnippetStore.shared
+        var stagedImagePaths: [String] = []
+        var duplicationError: Error?
+        var duplicatedTitle = snippet.displayTitle
+
+        let result = store.mutateGroups { latest in
+            guard let target = SnippetDuplicationPlanner.validatedTargets(
+                for: [snippet],
+                in: latest
+            )?.first else { return false }
+            var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
+            do {
+                let copy = try planner.duplicate(target.snippet) { path in
+                    guard let sourceURL = ImageAttachmentStore.shared.resolvedURL(forImagePath: path) else {
+                        throw ImageAttachmentStore.StoreError.unreadableImage(path)
+                    }
+                    let copied = try ImageAttachmentStore.shared.importImage(from: sourceURL)
+                    stagedImagePaths.append(copied)
+                    return copied
+                }
+                duplicatedTitle = copy.displayTitle
+                latest[target.groupIndex].snippets.append(copy)
+                return true
+            } catch {
+                duplicationError = error
+                return false
+            }
+        }
+
+        let deleteManagedImage: (String) -> Bool = { path in
+            let outcome = store.deleteImageIfUnreferenced(path) { candidate in
+                if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) { return true }
+                return false
+            }
+            if outcome == .removed {
+                SnippetThumbnailCache.shared.invalidate(path: path)
+            }
+            return outcome == .removed || outcome == .retainedReferenced
+        }
+
+        if let duplicationError {
+            for path in stagedImagePaths { _ = deleteManagedImage(path) }
+            DevTypeAlert.warn(
+                title: loc.s("manager.duplicate"),
+                message: duplicationError.localizedDescription
+            )
+            return
+        }
+
+        let completion = SnippetManagerMutationCommitter.finish(
+            result,
+            stagedImagePaths: stagedImagePaths,
+            deleteImage: deleteManagedImage
+        )
+        switch (result, completion) {
+        case (.saved, .committed):
+            ToastPanel.show(loc.s("palette.snippet.duplicated.toast", duplicatedTitle))
+        case (.rejected, .stale):
+            ToastPanel.show(loc.s("manager.action.stale.message"), symbol: "exclamationmark.triangle.fill", preempt: true)
+        case (.refused, .refused):
+            LibraryHealthMonitor.shared.refresh()
+        case (.unchanged, .unchanged) where !stagedImagePaths.isEmpty:
+            ToastPanel.show(loc.s("manager.action.stale.message"), symbol: "exclamationmark.triangle.fill", preempt: true)
+        default:
+            break
+        }
+    }
+
+    private func confirmDeleteSnippetFromPalette(_ snippet: SnippetModel) {
+        // Secret snippets must never bypass SecretManagerViewController delete safeguards.
+        guard !snippet.isSecret else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        DevTypeAlert.confirm(
+            title: loc.s("manager.delete.confirm.title"),
+            message: loc.s("manager.delete.confirm.message", snippet.displayTitle),
+            confirmTitle: loc.s("manager.delete"),
+            destructive: true
+        ) { [weak self] in
+            self?.deleteSnippetFromPalette(snippet)
+        }
+    }
+
+    private func deleteSnippetFromPalette(_ snippet: SnippetModel) {
+        guard !snippet.isSecret else { return }
+        let store = SnippetStore.shared
+        let result = store.mutateGroups { groups in
+            for gi in groups.indices {
+                if let si = groups[gi].snippets.firstIndex(where: { $0.id == snippet.id }) {
+                    guard groups[gi].snippets[si] == snippet else { return false }
+                    groups[gi].snippets.remove(at: si)
+                    return true
+                }
+            }
+            return false
+        }
+
+        let completion = SnippetManagerMutationCommitter.finish(
+            result,
+            stagedImagePaths: [],
+            deleteImage: { path in
+                let outcome = store.deleteImageIfUnreferenced(path) { candidate in
+                    if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) { return true }
+                    return false
+                }
+                if outcome == .removed {
+                    SnippetThumbnailCache.shared.invalidate(path: path)
+                }
+                return outcome == .removed || outcome == .retainedReferenced
+            }
+        )
+        switch (result, completion) {
+        case (.saved, .committed):
+            ToastPanel.show(loc.s("palette.snippet.deleted.toast", snippet.displayTitle))
+        case (.rejected, .stale):
+            ToastPanel.show(loc.s("manager.action.stale.message"), symbol: "exclamationmark.triangle.fill", preempt: true)
+        case (.refused, .refused):
+            LibraryHealthMonitor.shared.refresh()
+        default:
+            break
         }
     }
 }
