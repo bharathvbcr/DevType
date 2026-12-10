@@ -29,7 +29,11 @@ extension AppDelegate {
                     self?.statusItemContext.offersCopySecret == true
                         || AXContextChecker.isSecureEventInputEnabledLive()
                 },
+                offersStopSpeaking: { [weak self] in
+                    self?.statusItemContext.offersStopSpeaking == true
+                },
                 openSearchSecrets: { [weak self] in self?.openSecretSearch(nil) },
+                stopSpeaking: { [weak self] in self?.stopSpeaking(nil) },
                 openMenu: { [weak self] button in self?.showStatusMenu(from: button) }
             )
         }
@@ -123,6 +127,15 @@ extension AppDelegate {
             if !key.isEmpty { menuItem.keyEquivalentModifierMask = modifiers }
             return menuItem
         }
+
+        let stopSpeakingItem = item(
+            loc.s("menu.stopSpeaking"),
+            "speaker.wave.2.fill",
+            #selector(stopSpeaking(_:))
+        )
+        stopSpeakingItem.isHidden = !isSpeaking
+        menu.addItem(stopSpeakingItem)
+        stopSpeakingMenuItem = stopSpeakingItem
 
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
@@ -356,7 +369,7 @@ extension AppDelegate {
             ActivityHistoryStore.publish(signal)
         }
         EventTapEngine.shared.isSecureInputActive = secureInputActive
-        statusItemContext.refresh(secureInputActive: secureInputActive)
+        statusItemContext.refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)
         let snapshot = PermissionProbe().snapshot()
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
@@ -398,10 +411,12 @@ extension AppDelegate {
             }
         }()
         restartEngineMenuItem?.isHidden = !offersEngineRestart
+        stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
         let presentation = StatusItemPresentation(
             display: display,
             snapshot: snapshot,
             isSecureInputActive: statusItemContext.offersCopySecret,
+            isSpeaking: statusItemContext.isSpeaking,
             urgentInject: urgentInject,
             libraryUnhealthy: LibraryHealthMonitor.shared.condition != nil,
             differentiateWithoutColor: DevTypeAccessibility.differentiateWithoutColor,
@@ -411,7 +426,6 @@ extension AppDelegate {
             loc: loc
         )
         let name = presentation.statusName
-        let color = presentation.statusColor
         let needsAttention = presentation.needsAttention
         if let button = statusItem?.button {
             presentation.apply(to: button)
@@ -422,9 +436,12 @@ extension AppDelegate {
         statusToggleMenuItem?.image = DevTypeTheme.menuIcon(
             display == .paused ? "play.circle" : "pause.circle"
         )
-        menuHeaderStatusPill?.update(text: name, tint: color)
+        menuHeaderStatusPill?.update(
+            text: presentation.headerStatusName,
+            tint: presentation.headerStatusColor
+        )
         menuHeaderAccessibilityHost?.setAccessibilityLabel(
-            loc.s("ax.menu.header", menuHeaderVersion, name)
+            loc.s("ax.menu.header", menuHeaderVersion, presentation.headerStatusName)
         )
         permissionRecoveryMenuItem?.title = loc.s("menu.recovery")
         if needsAttention {
@@ -440,6 +457,41 @@ extension AppDelegate {
         // XPC round trip; skip it on every status refresh (each expansion, each menu open).
         guard let item = openAtLoginMenuItem else { return }
         item.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    /// Updates active speech playback status in the menu bar on the main thread.
+    func setSpeakingStatus(_ speaking: Bool, onStop: (() -> Void)? = nil) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.setSpeakingStatus(speaking, onStop: onStop)
+            }
+            return
+        }
+        assertMainThread()
+        isSpeaking = speaking
+        if speaking {
+            if let onStop {
+                stopSpeakingHandler = onStop
+            }
+        } else {
+            stopSpeakingHandler = nil
+        }
+        refreshStatusItemUI()
+    }
+
+    @objc func stopSpeaking(_ sender: Any?) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.stopSpeaking(sender)
+            }
+            return
+        }
+        assertMainThread()
+        let handler = stopSpeakingHandler
+        isSpeaking = false
+        stopSpeakingHandler = nil
+        handler?()
+        refreshStatusItemUI()
     }
 
     @objc func toggleEngine(_ sender: NSMenuItem) {
@@ -578,14 +630,20 @@ extension AppDelegate {
     private func showStatusMenu(from button: NSButton) {
         guard let menu = statusMenu, !statusItemContext.menuIsOpen else { return }
         updateDynamicMenuItems()
-        statusItemContext.openMenu(secureInputActive: statusItemContext.offersCopySecret)
+        statusItemContext.openMenu(
+            secureInputActive: statusItemContext.offersCopySecret,
+            isSpeaking: isSpeaking
+        )
         button.highlight(true)
         refreshStatusItemUI()
         defer {
             // popUp has finished tracking. AppKit forbids restructuring menus inside
             // menuWillOpen/menuDidClose; deferred store updates are safe here instead.
             button.highlight(false)
-            statusItemContext.closeMenu(secureInputActive: AXContextChecker.isSecureEventInputEnabledLive())
+            statusItemContext.closeMenu(
+                secureInputActive: AXContextChecker.isSecureEventInputEnabledLive(),
+                isSpeaking: isSpeaking
+            )
             if menuRebuildPending {
                 rebuildMenu()
             } else {

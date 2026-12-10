@@ -9,10 +9,12 @@ final class StatusItemPresentationTests: XCTestCase {
     private func presentation(
         display: EngineDisplayStatus = .secure,
         secure: Bool = true,
+        speaking: Bool = false,
         highlighted: Bool = false
     ) -> StatusItemPresentation {
         StatusItemPresentation(
             display: display, snapshot: snapshot, isSecureInputActive: secure,
+            isSpeaking: speaking,
             urgentInject: false, libraryUnhealthy: false,
             differentiateWithoutColor: false, highlighted: highlighted
         )
@@ -134,5 +136,132 @@ final class StatusItemPresentationTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testSpeakingPresentationShowsStopControlAndPreservesSecureInputPrecedence() {
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        let copy = LocalizationManager.shared.s("menu.copySecret")
+        let stop = LocalizationManager.shared.s("menu.stopSpeaking")
+        let speakingStatus = LocalizationManager.shared.s("status.speaking")
+
+        for secure in [false, true] {
+            for speaking in [false, true] {
+                for display in [EngineDisplayStatus.active, .paused, .needsPermissions, .tapFailed, .secure] {
+                    let subject = StatusItemPresentation(
+                        display: display,
+                        snapshot: snapshot,
+                        isSecureInputActive: secure,
+                        isSpeaking: speaking,
+                        urgentInject: false,
+                        libraryUnhealthy: false,
+                        differentiateWithoutColor: false,
+                        highlighted: false
+                    )
+                    let enginePresentation = EngineDisplayPresentation(
+                        display: display,
+                        snapshot: snapshot,
+                        urgentInject: false
+                    )
+                    subject.apply(to: button)
+
+                    XCTAssertEqual(subject.offersCopySecret, secure)
+                    XCTAssertEqual(subject.offersStopSpeaking, !secure && speaking)
+                    XCTAssertEqual(
+                        button.accessibilityRole(),
+                        (secure || speaking) ? .button : .menuButton
+                    )
+                    XCTAssertEqual(subject.headerStatusName, speaking ? speakingStatus : subject.statusName)
+                    XCTAssertEqual(subject.headerStatusColor, speaking ? DevTypeTheme.statusBlue : subject.statusColor)
+
+                    if secure {
+                        XCTAssertEqual(button.title, " \(copy)")
+                        XCTAssertEqual(button.accessibilityValue() as? String, copy)
+                    } else if speaking {
+                        XCTAssertEqual(button.title, " \(stop)")
+                        XCTAssertEqual(button.imagePosition, .imageLeading)
+                        XCTAssertTrue(button.image?.isTemplate == true)
+                        XCTAssertEqual(button.accessibilityValue() as? String, stop)
+                        XCTAssertTrue(button.toolTip?.contains(stop) == true)
+                        XCTAssertTrue(button.accessibilityHelp()?.contains(stop) == true)
+                        if display.requiresAction {
+                            XCTAssertTrue(button.accessibilityHelp()?.contains(subject.statusName) == true)
+                            XCTAssertTrue(button.toolTip?.contains(enginePresentation.toolTip) == true)
+                        }
+                    } else {
+                        XCTAssertNotEqual(button.accessibilityValue() as? String, stop)
+                        XCTAssertEqual(button.toolTip, enginePresentation.toolTip)
+                    }
+                }
+            }
+        }
+    }
+
+    func testRapidSpeakingStartStopCyclesRestorePriorEnginePresentation() {
+        let button = NSButton()
+        let stop = LocalizationManager.shared.s("menu.stopSpeaking")
+        let active = LocalizationManager.shared.s("status.active")
+        let paused = LocalizationManager.shared.s("status.paused")
+        for _ in 0..<100 {
+            let speaking = presentation(display: .active, secure: false, speaking: true)
+            speaking.apply(to: button)
+            XCTAssertTrue(speaking.offersStopSpeaking)
+            XCTAssertEqual(button.title, " \(stop)")
+            XCTAssertEqual(button.imagePosition, .imageLeading)
+            XCTAssertEqual(button.accessibilityRole(), .button)
+            XCTAssertEqual(button.accessibilityValue() as? String, stop)
+
+            let restoredActive = presentation(display: .active, secure: false, speaking: false)
+            restoredActive.apply(to: button)
+            XCTAssertFalse(restoredActive.offersStopSpeaking)
+            XCTAssertEqual(button.title, "")
+            XCTAssertEqual(button.imagePosition, .imageOnly)
+            XCTAssertEqual(button.accessibilityRole(), .menuButton)
+            XCTAssertEqual(button.accessibilityValue() as? String, active)
+            XCTAssertEqual(button.toolTip, LocalizationManager.shared.s("status.tooltip.active"))
+
+            let restoredPaused = presentation(display: .paused, secure: false, speaking: false)
+            restoredPaused.apply(to: button)
+            XCTAssertEqual(button.accessibilityRole(), .menuButton)
+            XCTAssertEqual(button.accessibilityValue() as? String, paused)
+        }
+    }
+
+    func testStatusItemContextSpeakingTransitionsAndSecureInputPrecedence() {
+        var context = StatusItemContext()
+        for _ in 0..<1_000 {
+            context.refresh(secureInputActive: false, isSpeaking: true)
+            XCTAssertTrue(context.isSpeaking)
+            XCTAssertTrue(context.offersStopSpeaking)
+            XCTAssertFalse(context.offersCopySecret)
+
+            context.refresh(secureInputActive: true, isSpeaking: true)
+            XCTAssertTrue(context.isSpeaking)
+            XCTAssertTrue(context.offersCopySecret)
+            XCTAssertFalse(context.offersStopSpeaking)
+
+            context.refresh(secureInputActive: false, isSpeaking: true)
+            XCTAssertTrue(context.isSpeaking)
+            XCTAssertTrue(context.offersStopSpeaking)
+            XCTAssertFalse(context.offersCopySecret)
+
+            context.refresh(secureInputActive: false, isSpeaking: false)
+            XCTAssertFalse(context.isSpeaking)
+            XCTAssertFalse(context.offersStopSpeaking)
+            XCTAssertFalse(context.offersCopySecret)
+        }
+
+        context.refresh(secureInputActive: true, isSpeaking: true)
+        context.openMenu(secureInputActive: false, isSpeaking: true)
+        XCTAssertTrue(context.offersCopySecret)
+        XCTAssertFalse(context.offersStopSpeaking)
+        XCTAssertTrue(context.isSpeaking)
+        context.refresh(secureInputActive: false, isSpeaking: false)
+        XCTAssertTrue(context.offersCopySecret)
+        XCTAssertFalse(context.isSpeaking)
+        XCTAssertFalse(context.offersStopSpeaking)
+        context.closeMenu(secureInputActive: false, isSpeaking: false)
+        XCTAssertFalse(context.offersCopySecret)
+        XCTAssertFalse(context.isSpeaking)
+        XCTAssertFalse(context.offersStopSpeaking)
     }
 }
