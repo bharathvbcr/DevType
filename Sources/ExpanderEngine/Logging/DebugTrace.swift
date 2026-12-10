@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Opt-in JSONL trace for diagnosing inject / focus behaviour in the field.
@@ -151,7 +152,7 @@ public enum DebugTrace {
         private let fileURL: URL
         private let maxBytes: Int
         private let queue: DispatchQueue
-        private let permissionSetter: PermissionSetter
+        private let permissionSetter: PermissionSetter?
         private var status: WriteStatus = .notAttempted
 
         init(
@@ -162,7 +163,7 @@ public enum DebugTrace {
             self.fileURL = fileURL
             self.maxBytes = max(0, maxBytes)
             self.queue = DispatchQueue(label: "com.devtype.debugtrace", qos: .utility)
-            self.permissionSetter = permissionSetter ?? FilePermissions.setPOSIX
+            self.permissionSetter = permissionSetter
         }
 
         /// `recordData` is one complete JSON value without its line terminator.
@@ -190,39 +191,46 @@ public enum DebugTrace {
                 return
             }
 
-            let fileManager = FileManager.default
-            let existed = fileManager.fileExists(atPath: fileURL.path)
-            if !existed {
-                let created = fileManager.createFile(
-                    atPath: fileURL.path,
-                    contents: nil,
-                    attributes: [.posixPermissions: 0o600]
-                )
-                guard created else {
+            var created = false
+            var fd = open(fileURL.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            if fd >= 0 {
+                created = true
+            } else {
+                let createError = errno
+                if createError == EEXIST {
+                    fd = open(fileURL.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+                    if fd < 0 {
+                        let openError = errno
+                        if openError == ELOOP || openError == EISDIR {
+                            setFailure(.notRegularFile)
+                        } else {
+                            setFailure(.open)
+                        }
+                        return
+                    }
+                } else if createError == ELOOP || createError == EISDIR {
+                    setFailure(.notRegularFile)
+                    return
+                } else {
                     setFailure(.fileCreation)
                     return
                 }
             }
 
-            guard isRegularFile() else {
-                if !existed { try? fileManager.removeItem(at: fileURL) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            guard isRegularFile(fd: fd) else {
+                try? handle.close()
+                if created { try? FileManager.default.removeItem(at: fileURL) }
                 setFailure(.notRegularFile)
                 return
             }
 
             // Tighten a permissive pre-existing file before appending any trace content. Creation
             // also gets an explicit read-back verification rather than trusting requested attrs.
-            guard enforcePermissions(mode: 0o600) else {
-                if !existed { try? fileManager.removeItem(at: fileURL) }
+            guard enforcePermissions(fd: fd, mode: 0o600) else {
+                try? handle.close()
+                if created { try? FileManager.default.removeItem(at: fileURL) }
                 setFailure(.filePermissions)
-                return
-            }
-
-            let handle: FileHandle
-            do {
-                handle = try FileHandle(forWritingTo: fileURL)
-            } catch {
-                setFailure(.open)
                 return
             }
 
@@ -257,14 +265,16 @@ public enum DebugTrace {
                     return
                 }
 
-                operation = .close
-                try handle.close()
-                guard enforcePermissions(mode: 0o600) else {
+                guard enforcePermissions(fd: fd, mode: 0o600) else {
                     // Do not retain content at a path whose owner-only mode could not be verified.
-                    try? fileManager.removeItem(at: fileURL)
+                    try? handle.close()
+                    try? FileManager.default.removeItem(at: fileURL)
                     setFailure(.filePermissions)
                     return
                 }
+
+                operation = .close
+                try handle.close()
                 status = .succeeded
             } catch {
                 try? handle.close()
@@ -281,26 +291,25 @@ public enum DebugTrace {
             return projected.overflow || projected.partialValue > maximumBytes
         }
 
-        private func enforcePermissions(mode: Int) -> Bool {
+        private func enforcePermissions(fd: Int32, mode: Int) -> Bool {
             do {
-                try permissionSetter(fileURL, mode)
-                guard let permissions = try FileManager.default
-                    .attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? NSNumber else {
-                    return false
+                if let permissionSetter {
+                    try permissionSetter(fileURL, mode)
+                } else {
+                    try FilePermissions.setPOSIX(fd: fd, mode)
                 }
-                return (permissions.intValue & 0o777) == mode
+                var info = stat()
+                guard fstat(fd, &info) == 0 else { return false }
+                return (Int(info.st_mode) & 0o777) == mode
             } catch {
                 return false
             }
         }
 
-        private func isRegularFile() -> Bool {
-            do {
-                return try FileManager.default.attributesOfItem(atPath: fileURL.path)[.type]
-                    as? FileAttributeType == .typeRegular
-            } catch {
-                return false
-            }
+        private func isRegularFile(fd: Int32) -> Bool {
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return false }
+            return (info.st_mode & S_IFMT) == S_IFREG
         }
 
         private func setFailure(_ failure: WriteFailure) {

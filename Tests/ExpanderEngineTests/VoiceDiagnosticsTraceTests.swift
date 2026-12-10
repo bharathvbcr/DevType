@@ -208,6 +208,22 @@ final class VoiceDiagnosticsTraceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testTraceWriteRejectsSymlinkWithoutModifyingTarget() throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let linkURL = try makeTraceURL()
+        let targetURL = linkURL.deletingLastPathComponent().appendingPathComponent("target.txt")
+        let original = Data("sensitive\n".utf8)
+        try original.write(to: targetURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: targetURL.path)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+        let recorder = VoiceDiagnosticsRecorder(traceURL: linkURL)
+
+        XCTAssertEqual(recorder.record("symlink-write", note: "dictated secret"), .accepted)
+        XCTAssertEqual(recorder.ioHealth.write, .failed(.open))
+        XCTAssertEqual(try Data(contentsOf: targetURL), original)
+        XCTAssertEqual(try VoiceDiagnosticsFixture.posixPermissions(at: targetURL), 0o644)
+    }
+
     func testTraceReadTightensPreexistingDirectoryAndFilePermissions() throws {
         let url = try makeTraceURL()
         let directory = url.deletingLastPathComponent()

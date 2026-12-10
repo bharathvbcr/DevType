@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Opt-in trace of the live dictation path, written to a local file.
@@ -31,8 +32,8 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     private let afterAppendForTesting: (() -> Void)?
     private let afterTerminalManifestSizeCheckForTesting: (() -> Void)?
     /// Injectable only so tests can prove a chmod failure is not reported as a successful write.
-    /// Production uses `FileManager.setAttributes`, after which the resulting mode is read back.
-    private let permissionSetter: (_ url: URL, _ mode: Int) throws -> Void
+    /// Production uses `FilePermissions.setPOSIX`, after which the resulting mode is read back.
+    private let permissionSetter: ((_ url: URL, _ mode: Int) throws -> Void)?
     private lazy var encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -60,7 +61,7 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
         beforeAppendForTesting = nil
         afterAppendForTesting = nil
         afterTerminalManifestSizeCheckForTesting = nil
-        permissionSetter = FilePermissions.setPOSIX
+        permissionSetter = nil
     }
 
     /// Isolated file seam for deterministic queue, retention, and I/O-failure tests.
@@ -78,7 +79,7 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
         self.beforeAppendForTesting = beforeAppendForTesting
         self.afterAppendForTesting = afterAppendForTesting
         self.afterTerminalManifestSizeCheckForTesting = afterTerminalManifestSizeCheckForTesting
-        self.permissionSetter = permissionSetter ?? FilePermissions.setPOSIX
+        self.permissionSetter = permissionSetter
     }
 
     // MARK: - Location
@@ -368,34 +369,34 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
             return
         }
 
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            do {
-                try data.write(to: fileURL, options: .atomic)
-                guard enforcePermissions(at: fileURL, mode: 0o600) else {
-                    // The containing directory is already 0700, but do not retain a raw transcript
-                    // whose own mode violates the privacy contract.
-                    try? FileManager.default.removeItem(at: fileURL)
-                    recordWriteFailure(.filePermissions)
-                    return
-                }
-                writeStatus = .succeeded
-            } catch {
-                recordWriteFailure(.write)
+        var created = false
+        var fd = open(fileURL.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if fd >= 0 {
+            created = true
+        } else if errno == EEXIST {
+            fd = open(fileURL.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+            if fd < 0 {
+                recordWriteFailure(.open)
+                return
             }
+        } else {
+            recordWriteFailure(.open)
             return
         }
 
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forWritingTo: fileURL)
-        } catch {
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            try? handle.close()
+            if created { try? FileManager.default.removeItem(at: fileURL) }
             recordWriteFailure(.open)
             return
         }
 
         // Tighten a permissive pre-existing trace before appending any new dictated content.
-        guard enforcePermissions(at: fileURL, mode: 0o600) else {
+        guard enforcePermissions(fd: fd, mode: 0o600) else {
             try? handle.close()
+            if created { try? FileManager.default.removeItem(at: fileURL) }
             recordWriteFailure(.filePermissions)
             return
         }
@@ -452,12 +453,17 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
                 return
             }
 
-            operation = .close
-            try handle.close()
-            guard enforcePermissions(at: fileURL, mode: 0o600) else {
+            guard enforcePermissions(fd: fd, mode: 0o600) else {
+                // The containing directory is already 0700, but do not retain a newly created
+                // transcript whose own mode violates the privacy contract.
+                try? handle.close()
+                if created { try? FileManager.default.removeItem(at: fileURL) }
                 recordWriteFailure(.filePermissions)
                 return
             }
+
+            operation = .close
+            try handle.close()
             writeStatus = .succeeded
         } catch {
             // Best-effort cleanup after the primary, typed failure has already been identified.
@@ -515,12 +521,29 @@ public final class VoiceDiagnosticsRecorder: @unchecked Sendable {
     /// the inode is still a failure; diagnostics must never call an unchecked chmod a success.
     private func enforcePermissions(at url: URL, mode: Int) -> Bool {
         do {
-            try permissionSetter(url, mode)
-            guard let permissions = try FileManager.default
-                .attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber else {
-                return false
+            if let permissionSetter {
+                try permissionSetter(url, mode)
+            } else {
+                try FilePermissions.setPOSIX(url, mode)
             }
-            return (permissions.intValue & 0o777) == mode
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return false }
+            return (Int(info.st_mode) & 0o777) == mode
+        } catch {
+            return false
+        }
+    }
+
+    private func enforcePermissions(fd: Int32, mode: Int) -> Bool {
+        do {
+            if let permissionSetter {
+                try permissionSetter(fileURL, mode)
+            } else {
+                try FilePermissions.setPOSIX(fd: fd, mode)
+            }
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return false }
+            return (Int(info.st_mode) & 0o777) == mode
         } catch {
             return false
         }

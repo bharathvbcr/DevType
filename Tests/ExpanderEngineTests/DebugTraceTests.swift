@@ -129,6 +129,59 @@ final class DebugTraceTests: XCTestCase {
         XCTAssertEqual(try permissions(at: url), 0o755)
     }
 
+    func testPreexistingSymlinkAtConfiguredPathIsRejectedWithoutModifyingTarget() throws {
+        let linkURL = try makeTraceURL()
+        let targetURL = linkURL.deletingLastPathComponent().appendingPathComponent("target.txt")
+        let original = Data("sensitive\n".utf8)
+        try original.write(to: targetURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: targetURL.path)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+        let writer = DebugTrace.Writer(fileURL: linkURL, maxBytes: 512)
+
+        writer.enqueue(recordData: Data(#"{"kind":"test"}"#.utf8))
+
+        XCTAssertEqual(writer.writeStatus, .failed(.notRegularFile))
+        XCTAssertEqual(try Data(contentsOf: targetURL), original)
+        XCTAssertEqual(try permissions(at: targetURL), 0o644)
+    }
+
+    func testDanglingSymlinkAtConfiguredPathIsRejectedWithoutCreatingTarget() throws {
+        let linkURL = try makeTraceURL()
+        let missingTargetURL = linkURL.deletingLastPathComponent().appendingPathComponent("missing-target.txt")
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: missingTargetURL)
+        let writer = DebugTrace.Writer(fileURL: linkURL, maxBytes: 512)
+
+        writer.enqueue(recordData: Data(#"{"kind":"test"}"#.utf8))
+
+        XCTAssertEqual(writer.writeStatus, .failed(.notRegularFile))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTargetURL.path))
+    }
+
+    func testFilePermissionsSetPOSIXRejectsSymlinkWithELOOP() throws {
+        let linkURL = try makeTraceURL()
+        let targetURL = linkURL.deletingLastPathComponent().appendingPathComponent("target.txt")
+        try Data("target".utf8).write(to: targetURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: targetURL.path)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+
+        XCTAssertThrowsError(try FilePermissions.setPOSIX(linkURL, 0o600)) { error in
+            let posixError = error as? POSIXError
+            XCTAssertEqual(posixError?.code, .ELOOP)
+        }
+        XCTAssertEqual(try permissions(at: targetURL), 0o644)
+    }
+
+    func testFilePermissionsSetPOSIXRestoresModeOnZeroPermissionFile() throws {
+        let url = try makeTraceURL()
+        try Data("locked".utf8).write(to: url)
+        try FilePermissions.setPOSIX(url, 0)
+        defer { try? FilePermissions.setPOSIX(url, 0o600) }
+        XCTAssertEqual(try permissions(at: url), 0)
+
+        try FilePermissions.setPOSIX(url, 0o600)
+        XCTAssertEqual(try permissions(at: url), 0o600)
+    }
+
     func testHealthLineUsesOnlyFiniteContentFreeState() {
         let health = DebugTrace.Health(enabled: true, write: .failed(.filePermissions))
 

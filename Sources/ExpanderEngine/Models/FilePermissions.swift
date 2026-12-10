@@ -9,10 +9,18 @@ import Darwin
 /// path whose owner-only mode it could not verify.
 public enum FilePermissions {
     public static func setPOSIX(_ url: URL, _ mode: Int) throws {
-        try FileManager.default.setAttributes(
-            [.posixPermissions: mode],
-            ofItemAtPath: url.path
-        )
+        let fd = open(url.path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(fd) }
+        try setPOSIX(fd: fd, mode)
+    }
+
+    public static func setPOSIX(fd: Int32, _ mode: Int) throws {
+        guard fchmod(fd, mode_t(mode)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     /// Publish a complete owner-only file with one rename. Unique staging names permit
