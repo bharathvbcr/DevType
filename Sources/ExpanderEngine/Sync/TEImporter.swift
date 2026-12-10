@@ -30,9 +30,9 @@ public enum TEImporter {
     /// `snippetPlists[].abbreviationMode`.
     ///
     /// Replaces the bare `mode == 0` magic number that used to sit in this file with no comment.
-    /// Mode 0 is TextExpander's "case sensitive" abbreviation matching; the other modes both
-    /// match case-insensitively (they differ only in how the *output* case is adapted, which
-    /// DevType has no equivalent for).
+    /// Mode 0 is TextExpander's "case sensitive" abbreviation matching; mode 1 (`adaptToCase`)
+    /// matches case-insensitively and maps onto `SnippetModel.propagateCase`; mode 2 (`ignoreCase`)
+    /// matches case-insensitively without adapting output case.
     public enum TEAbbreviationMode: Int, Equatable {
         case caseSensitive = 0
         case adaptToCase = 1
@@ -87,6 +87,8 @@ public enum TEImporter {
         /// Items refused at the size boundary (`SnippetImportLimits`): whole group
         /// files over the byte cap and individual snippets with oversized bodies.
         public var skippedOversized: Int = 0
+        /// Structured per-item diagnostics for the preview workbench and migration report.
+        public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
     }
 
     public enum ImportError: LocalizedError {
@@ -187,11 +189,19 @@ public enum TEImporter {
 
         var bestByUUID: [String: Candidate] = [:]
         var skippedOversized = 0
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         for url in groupFiles.sorted(by: { $0.path < $1.path }) {
             // Import files are untrusted input: refuse to read absurdly large
             // sources rather than ballooning memory in the plist parser.
             guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: url) else {
                 skippedOversized += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: url.deletingPathExtension().lastPathComponent,
+                    groupName: url.deletingPathExtension().lastPathComponent,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
             try budget.consumeBytes(data.count, from: url)
@@ -241,8 +251,16 @@ public enum TEImporter {
 
             for case let raw as [String: Any] in rawSnippetEntries {
                 let abbreviation = raw["abbreviation"] as? String ?? ""
+                let label = raw["label"] as? String ?? ""
                 guard !abbreviation.isEmpty else {
                     skippedEmpty += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: label,
+                        groupName: name,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
                     continue
                 }
                 // Rich text and scripts have no DevType equivalent; TextExpander keeps a plain
@@ -250,33 +268,68 @@ public enum TEImporter {
                 let plainText = (raw["plainText"] as? String)
                     ?? (raw["stringValue"] as? String)
                     ?? ""
-                let label = raw["label"] as? String ?? ""
                 let snippetType = TESnippetType(rawPlistValue: raw["snippetType"] as? Int ?? 0)
                 let mode = TEAbbreviationMode(rawPlistValue: raw["abbreviationMode"] as? Int ?? 0)
                 let created = raw["creationDate"] as? Date ?? Date()
                 let modified = raw["modificationDate"] as? Date ?? created
                 _ = (raw["uuidString"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
 
-                switch snippetType {
-                case .plainText: break
-                case .script, .appleScript: scriptCount += 1
-                case .richText, .picture: richTextCount += 1
-                }
+                let title = label.isEmpty ? abbreviation : label
 
                 // Per-snippet override, when TextExpander wrote one; otherwise the group setting.
                 let snippetExpandAfter = intValue(in: raw, keys: expandAfterKeys)
                     .map { TEExpandAfterMode(rawPlistValue: $0).requiresWordBoundary }
                     ?? requireWordBoundary
-                if snippetExpandAfter { wordBoundaryCount += 1 }
 
                 if SnippetImporter.SnippetImportLimits.isOversized(
                     trigger: abbreviation, replacement: plainText
                 ) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
 
-                let title = label.isEmpty ? abbreviation : label
+                if snippetExpandAfter { wordBoundaryCount += 1 }
+
+                switch snippetType {
+                case .plainText:
+                    break
+                case .script, .appleScript:
+                    scriptCount += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .downgraded,
+                        reason: .scriptImportedLiterally
+                    ))
+                case .richText, .picture:
+                    richTextCount += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .downgraded,
+                        reason: .richTextDowngraded
+                    ))
+                }
+
+                if mode == .adaptToCase {
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .translated,
+                        reason: .caseAdaptationPreserved
+                    ))
+                }
+
                 snippets.append(SnippetModel(
                     title: title,
                     label: label,
@@ -284,6 +337,7 @@ public enum TEImporter {
                     replacementText: plainText,
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
                     isCaseSensitive: mode.isCaseSensitive,
+                    propagateCase: mode == .adaptToCase,
                     requireWordBoundary: snippetExpandAfter,
                     isPlainText: snippetType.isPlainText,
                     enabled: true,
@@ -305,7 +359,8 @@ public enum TEImporter {
             disabledGroupCount: disabledGroupCount,
             wordBoundaryCount: wordBoundaryCount,
             scriptCount: scriptCount,
-            skippedOversized: skippedOversized
+            skippedOversized: skippedOversized,
+            diagnostics: diagnostics
         )
     }
 

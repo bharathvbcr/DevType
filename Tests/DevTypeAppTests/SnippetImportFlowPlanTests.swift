@@ -129,10 +129,62 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         XCTAssertTrue(source.contains("preview: SnippetStore.ImportPreview"))
         XCTAssertTrue(source.contains("preview.plan.snippetCount"))
         XCTAssertTrue(source.contains("preview.items"))
+        XCTAssertTrue(source.contains("preview.diagnostics"))
+        XCTAssertTrue(source.contains("NSSegmentedControl"))
+        XCTAssertTrue(source.contains("NSSavePanel"))
+        XCTAssertTrue(source.contains("SnippetImporter.formatMigrationReport"))
         XCTAssertFalse(
             source.contains("private func buildPreviewItems()"),
             "The UI must not maintain a second trigger-collision implementation."
         )
+    }
+
+    func testDiagnosticReasonsAreLocalizedAcrossAllConcreteLanguages() {
+        let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
+        defer {
+            if let savedLanguage {
+                UserDefaults.standard.set(savedLanguage, forKey: LocalizationManager.deviceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: LocalizationManager.deviceKey)
+            }
+        }
+
+        let reasons: [SnippetImporter.ImportDiagnosticReason] = [
+            .shellVariable,
+            .scriptVariable,
+            .unsupportedVariable,
+            .circularVariableReference,
+            .regexTrigger,
+            .htmlMatch,
+            .missingTrigger,
+            .imageMissingOrUnsupported,
+            .oversizedItem,
+            .unsafeImportPath,
+            .malformedImportFile,
+            .unsupportedMatch,
+            .richTextDowngraded,
+            .scriptImportedLiterally,
+            .markdownImportedLiterally,
+            .uppercaseStyleNotAdapted,
+            .formTranslated,
+            .variableTranslated,
+            .matchReferenceTranslated,
+            .caseAdaptationPreserved
+        ]
+        var renderedByLanguage: [AppLanguage: [String]] = [:]
+
+        for language in AppLanguage.concreteCases {
+            let loc = LocalizationManager()
+            loc.language = language
+            let rendered = reasons.map { $0.localizedDescription(using: loc) }
+            renderedByLanguage[language] = rendered
+            XCTAssertEqual(rendered.count, reasons.count)
+            XCTAssertFalse(rendered.joined().contains("import.diagnostic.reason."))
+        }
+
+        XCTAssertNotEqual(renderedByLanguage[.en], renderedByLanguage[.ko])
+        XCTAssertNotEqual(renderedByLanguage[.en], renderedByLanguage[.ja])
+        XCTAssertNotEqual(renderedByLanguage[.ko], renderedByLanguage[.ja])
     }
 
     func testTagSuggestionsMergeOntoLatestLibraryWithoutRevertingConcurrentEdits() {

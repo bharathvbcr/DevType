@@ -43,11 +43,15 @@ final class EspansoImporterTests: XCTestCase {
     func testSkipsVarsAndUntranslatedMustache() throws {
         let result = try EspansoImporter.importFrom(matchDir)
         let base = try XCTUnwrap(result.groups.first { $0.name == "base" })
-        let triggers = Set(base.snippets.map(\.triggerKeyword))
+        let byTrigger = Dictionary(uniqueKeysWithValues: base.snippets.map { ($0.triggerKeyword, $0) })
 
-        XCTAssertFalse(triggers.contains(":now"))
-        XCTAssertFalse(triggers.contains(":barevar"))
-        XCTAssertGreaterThanOrEqual(result.skippedVars, 2)
+        let now = try XCTUnwrap(byTrigger[":now"])
+        XCTAssertEqual(now.replacementText, "It's {{date:HH:mm}}")
+        XCTAssertNil(byTrigger[":barevar"])
+        XCTAssertGreaterThanOrEqual(result.skippedVars, 1)
+        XCTAssertTrue(result.diagnostics.contains {
+            $0.trigger == ":barevar" && $0.severity == .skipped && $0.reason == .unsupportedVariable
+        })
     }
 
     func testUnderscoreFileSkippedUnlessImported() throws {
@@ -71,7 +75,10 @@ final class EspansoImporterTests: XCTestCase {
         XCTAssertEqual(result.groups.count, 1)
         XCTAssertEqual(result.groups[0].name, "base")
         XCTAssertGreaterThan(result.snippetCount, 0)
-        XCTAssertFalse(result.groups[0].snippets.contains { $0.triggerKeyword == ":now" })
+        XCTAssertTrue(result.groups[0].snippets.contains {
+            $0.triggerKeyword == ":now" && $0.replacementText == "It's {{date:HH:mm}}"
+        })
+        XCTAssertFalse(result.groups[0].snippets.contains { $0.triggerKeyword == ":barevar" })
     }
 
     func testImportPackageUsesManifestTitle() throws {
