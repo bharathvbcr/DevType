@@ -19,6 +19,11 @@ public enum VoicePreferences {
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
+    public static let ttsEnabledKey = "devtype.voice.tts.enabled"
+    public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
+    public static let ttsRateKey = "devtype.voice.tts.rate"
+    public static let ttsPitchKey = "devtype.voice.tts.pitch"
+    public static let ttsVolumeKey = "devtype.voice.tts.volume"
 
     // MARK: - Tone
 
@@ -444,6 +449,87 @@ public enum VoicePreferences {
         customVoiceTriggers = triggers
     }
 
+    // MARK: - Speech Synthesis (TTS)
+
+    public static let defaultSpeechSynthesisRate: Float = 0.5
+    public static let defaultSpeechSynthesisPitch: Float = 1.0
+    public static let defaultSpeechSynthesisVolume: Float = 1.0
+
+    public static var isSpeechSynthesisEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: ttsEnabledKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: ttsEnabledKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: ttsEnabledKey)
+        }
+    }
+
+    public static var speechSynthesisVoiceIdentifier: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: ttsVoiceIdentifierKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            if let newValue {
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+                } else {
+                    UserDefaults.standard.set(trimmed, forKey: ttsVoiceIdentifierKey)
+                }
+            } else {
+                UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+            }
+        }
+    }
+
+    public static var speechSynthesisRate: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: ttsRateKey) != nil else {
+                return defaultSpeechSynthesisRate
+            }
+            return clamp(UserDefaults.standard.float(forKey: ttsRateKey), min: 0.0, max: 1.0, fallback: defaultSpeechSynthesisRate)
+        }
+        set {
+            UserDefaults.standard.set(clamp(newValue, min: 0.0, max: 1.0, fallback: defaultSpeechSynthesisRate), forKey: ttsRateKey)
+        }
+    }
+
+    public static var speechSynthesisPitch: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: ttsPitchKey) != nil else {
+                return defaultSpeechSynthesisPitch
+            }
+            return clamp(UserDefaults.standard.float(forKey: ttsPitchKey), min: 0.5, max: 2.0, fallback: defaultSpeechSynthesisPitch)
+        }
+        set {
+            UserDefaults.standard.set(clamp(newValue, min: 0.5, max: 2.0, fallback: defaultSpeechSynthesisPitch), forKey: ttsPitchKey)
+        }
+    }
+
+    public static var speechSynthesisVolume: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: ttsVolumeKey) != nil else {
+                return defaultSpeechSynthesisVolume
+            }
+            return clamp(UserDefaults.standard.float(forKey: ttsVolumeKey), min: 0.0, max: 1.0, fallback: defaultSpeechSynthesisVolume)
+        }
+        set {
+            UserDefaults.standard.set(clamp(newValue, min: 0.0, max: 1.0, fallback: defaultSpeechSynthesisVolume), forKey: ttsVolumeKey)
+        }
+    }
+
+    private static func clamp(_ value: Float, min lower: Float, max upper: Float, fallback: Float) -> Float {
+        guard value.isFinite else { return fallback }
+        return Swift.min(Swift.max(value, lower), upper)
+    }
+
     public static func resetAllForTesting() {
         UserDefaults.standard.removeObject(forKey: toneKey)
         UserDefaults.standard.removeObject(forKey: autoPunctuateKey)
@@ -464,5 +550,10 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
+        UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
+        UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: ttsRateKey)
+        UserDefaults.standard.removeObject(forKey: ttsPitchKey)
+        UserDefaults.standard.removeObject(forKey: ttsVolumeKey)
     }
 }

@@ -8,6 +8,12 @@ public enum VoiceHUDState: Equatable, Sendable {
     case listening(modelName: String)
     case streaming(transcript: String, modelName: String)
     case transcribing(modelName: String)
+    case speaking(
+        text: String,
+        progress: SpeechSynthesisProgress,
+        isPaused: Bool = false,
+        voiceName: String
+    )
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
     case error(message: String)
 }
@@ -46,8 +52,12 @@ public final class VoiceHUDPanel: NSPanel {
 
     private var isPinned = false
     private var isCompactMode = false
+    private var isSpeakingMode = false
     private var recordingTimer: DispatchSourceTimer?
     private var elapsedSeconds = 0
+
+    /// Injectable stop hook for speech playback; defaults to `VoiceSpeechController.shared.stop()`.
+    var onStopSpeaking: (() -> Void)?
 
     private var pinBtn: NSButton!
     private var compactBtn: NSButton!
@@ -255,7 +265,16 @@ public final class VoiceHUDPanel: NSPanel {
 
     @objc private func cancelRecording() {
         stopTimer()
-        VoiceDictationController.shared.cancelDictation()
+        if isSpeakingMode {
+            isSpeakingMode = false
+            if let onStopSpeaking {
+                onStopSpeaking()
+            } else {
+                VoiceSpeechController.shared.stop()
+            }
+        } else {
+            VoiceDictationController.shared.cancelDictation()
+        }
         hide()
     }
 
@@ -291,9 +310,11 @@ public final class VoiceHUDPanel: NSPanel {
 
         switch state {
         case .listening(let modelName):
+            isSpeakingMode = false
             canonicalTranscript = ""
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
+            updateCancelButton(isSpeaking: false, loc: loc)
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
             fluidWaveView.isTranscribing = false
@@ -304,9 +325,11 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .streaming(let transcript, let modelName):
+            isSpeakingMode = false
             canonicalTranscript = transcript
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
+            updateCancelButton(isSpeaking: false, loc: loc)
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
             transcriptLabel.textColor = DevTypeTheme.textPrimary
@@ -317,8 +340,10 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .transcribing(let modelName):
+            isSpeakingMode = false
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
+            updateCancelButton(isSpeaking: false, loc: loc)
             fluidWaveView.isTranscribing = true
             stopTimer()
             updateAudioLevel(0)
@@ -326,11 +351,31 @@ public final class VoiceHUDPanel: NSPanel {
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
             showOnScreen()
 
+        case .speaking(let text, let progress, let isPaused, let voiceName):
+            isSpeakingMode = true
+            canonicalTranscript = text
+            currentModelName = voiceName
+            stopTimer()
+            let statusText = loc.s(isPaused ? "voice.hud.status.paused" : "voice.hud.status.speaking")
+            let statusColor = isPaused ? DevTypeTheme.textSecondary : DevTypeTheme.accent
+            let symbolName = isPaused ? "pause.fill" : "speaker.wave.2.fill"
+            updateStatus(statusText, color: statusColor, symbol: symbolName)
+            updateCancelButton(isSpeaking: true, loc: loc)
+            transcriptLabel.attributedStringValue = Self.highlightedSpokenText(text, progress: progress)
+            fluidWaveView.isTranscribing = false
+            updateAudioLevel(isPaused ? 0 : 0.35)
+            blobContainer.setActive(!isPaused)
+            scheduleSize(forText: isCompactMode ? "" : text)
+            updateAccessibility(status: stateLabel.stringValue, transcript: text)
+            showOnScreen()
+
         case .success(let text, let diffSegments):
+            isSpeakingMode = false
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
             stopTimer()
             updateStatus(loc.s("voice.hud.status.inserted"), color: DevTypeTheme.statusGreen)
+            updateCancelButton(isSpeaking: false, loc: loc)
             if let diffSegments, diffSegments.contains(where: { $0.isCut }) {
                 let attrStr = NSMutableAttributedString()
                 for seg in diffSegments {
@@ -364,9 +409,11 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .error(let message):
+            isSpeakingMode = false
             terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
+            updateCancelButton(isSpeaking: false, loc: loc)
             transcriptLabel.stringValue = message
             transcriptLabel.textColor = DevTypeTheme.textPrimary
             fluidWaveView.isTranscribing = false
@@ -383,11 +430,40 @@ public final class VoiceHUDPanel: NSPanel {
         }
     }
 
-    private func updateStatus(_ text: String, color: NSColor) {
+    private func updateStatus(_ text: String, color: NSColor, symbol: String = "mic.fill") {
         stateLabel.stringValue = text
         stateLabel.textColor = color
+        if let icon = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .medium, color: color) {
+            micImageView.image = icon
+        }
         micImageView.contentTintColor = color
         fluidWaveView.tintColor = color
+    }
+
+    private func updateCancelButton(isSpeaking: Bool, loc: LocalizationManager) {
+        let title = loc.s(isSpeaking ? "voice.hud.stopSpeaking" : "voice.hud.cancel")
+        cancelBtn.toolTip = title
+        cancelBtn.setAccessibilityLabel(title)
+    }
+
+    private static func highlightedSpokenText(
+        _ text: String,
+        progress: SpeechSynthesisProgress
+    ) -> NSAttributedString {
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: DevTypeTheme.font(14.5, .regular),
+            .foregroundColor: DevTypeTheme.textPrimary
+        ]
+        let attributed = NSMutableAttributedString(string: text, attributes: baseAttrs)
+        let nsLength = (text as NSString).length
+        let range = progress.nsRange
+        if range.length > 0, range.location >= 0, range.location + range.length <= nsLength {
+            attributed.addAttributes([
+                .font: DevTypeTheme.font(14.5, .semibold),
+                .foregroundColor: DevTypeTheme.accent
+            ], range: range)
+        }
+        return attributed
     }
 
     private func updateAccessibility(status: String, transcript: String) {
@@ -593,6 +669,7 @@ public final class VoiceHUDPanel: NSPanel {
     public func hide() {
         cancelAutoDismiss()
         terminalDismissDelay = nil
+        isSpeakingMode = false
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         stopTimer()

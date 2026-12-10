@@ -228,8 +228,22 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// user is waiting on a model — and its output has to go back to the app they were dictating
     /// into, not to whatever happens to be in front when the model answers.
     private var sessionSourceApp: NSRunningApplication?
+    private let speechHandoff: @Sendable () async -> Void
 
-    private init() {}
+    private convenience init() {
+        self.init(speechHandoff: {
+            await VoiceSpeechController.shared.stopForDictationHandoff()
+        })
+    }
+
+    init(speechHandoff: @escaping @Sendable () async -> Void) {
+        self.speechHandoff = speechHandoff
+    }
+
+    /// Stops any active speech synthesis before dictation captures the microphone.
+    func performSpeechHandoff() async {
+        await speechHandoff()
+    }
 
     // MARK: - Launch
 
@@ -298,6 +312,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         switch decision {
         case .begin(let attempt):
             discardActiveAITransform()
+            let handoff = speechHandoff
+            Task { await handoff() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
             startDictation(
                 attempt: attempt,
@@ -584,6 +600,14 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
 
         do {
+            // Single active audio owner: stop any speech synthesis before opening the microphone
+            // so spoken output cannot leak into the dictation transcript.
+            await speechHandoff()
+            guard lock.withLock({ lifecycle.mayEnterCoordinator(attempt: attempt) }) else {
+                clearCoordinatorStartTask(attempt: attempt)
+                return
+            }
+
             // Every entry point (hotkey, menu, palette) is a toggle: press to start,
             // press again to stop. `HotkeyManager` has no key-up path, so there is no
             // hold-to-talk gesture to record.
@@ -1166,6 +1190,11 @@ public final class VoiceDictationController: @unchecked Sendable {
         case .secureInputActive: return localization.s("voice.error.secureInput")
         case .manifestWriteFailed: return localization.s("voice.error.sessionSave")
         case .staleGeneration: return localization.s("voice.error.superseded")
+        case .synthesisDisabled: return localization.s("voice.error.synthesisDisabled")
+        case .synthesisSecretRefused: return localization.s("voice.error.synthesisSecretRefused")
+        case .synthesisInputTooLarge: return localization.s("voice.error.synthesisInputTooLarge")
+        case .synthesisVoiceNotPermitted: return localization.s("voice.error.synthesisVoiceNotPermitted")
+        case .synthesisFailed: return localization.s("voice.error.synthesisFailed")
         }
     }
 }

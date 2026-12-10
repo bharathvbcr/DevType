@@ -73,5 +73,14 @@
 "voice.hud.copy" = "Copy Transcript";
 "voice.hud.copied" = "Copied!";
 "voice.hud.cancel" = "Cancel Dictation";
+"voice.hud.stopSpeaking" = "Stop Speaking";
+"voice.hud.status.speaking" = "Speaking";
+"voice.hud.status.paused" = "Paused";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";
+"voice.error.synthesisDisabled" = "Read Aloud is disabled in Voice preferences";
+"voice.error.synthesisSecretRefused" = "Secrets cannot be spoken aloud";
+"voice.error.synthesisSecureInput" = "Secure input is active — Read Aloud is suppressed";
+"voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
+"voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
+"voice.error.synthesisFailed" = "Could not start Read Aloud";
