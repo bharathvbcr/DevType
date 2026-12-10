@@ -79,6 +79,14 @@ public actor VoiceSessionCoordinator {
     /// report cannot drift into two different explanations of the same terminal edge.
     public var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
 
+    /// Runs right before `capture.startCapture` opens the microphone, so start sound cues can
+    /// finish and settle before live capture begins.
+    public var onBeforeCaptureStart: (@Sendable () async -> Void)?
+
+    /// Runs after `capture.stopCapture` closes the microphone, so finish sound cues never
+    /// overlap live capture.
+    public var onAfterCaptureStop: (@Sendable () async -> Void)?
+
     private var liveStream: LiveSpeechStream?
     /// The reducer starts capture in a child task. Stop must join that setup task before it asks
     /// the capture actor to finalize; otherwise the actor may process stop first and a delayed
@@ -177,6 +185,14 @@ public actor VoiceSessionCoordinator {
         _ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
     ) {
         onTerminalDiagnostic = handler
+    }
+
+    public func setOnBeforeCaptureStart(_ handler: (@Sendable () async -> Void)?) {
+        onBeforeCaptureStart = handler
+    }
+
+    public func setOnAfterCaptureStop(_ handler: (@Sendable () async -> Void)?) {
+        onAfterCaptureStop = handler
     }
 
     /// The raw and corrected transcripts of the requested generation, once recognition has run.
@@ -799,6 +815,9 @@ public actor VoiceSessionCoordinator {
             }
             try Task.checkCancellation()
             guard taskBag?.isCurrentGeneration(generation) == true else { return }
+            await onBeforeCaptureStart?()
+            try Task.checkCancellation()
+            guard taskBag?.isCurrentGeneration(generation) == true else { return }
             try await capture.startCapture(sessionDirectory: sessionDir)
             // Setup finished, but this task may have lost the race while it ran.
             guard taskBag?.isCurrentGeneration(generation) == true else {
@@ -831,6 +850,9 @@ public actor VoiceSessionCoordinator {
             try Task.checkCancellation()
             guard taskBag?.isCurrentGeneration(generation) == true else { return }
             let artifact = try await capture.stopCapture()
+            if !Task.isCancelled, taskBag?.isCurrentGeneration(generation) == true {
+                await onAfterCaptureStop?()
+            }
             _ = processEvent(.audioFinalized(artifact), generation: generation)
         } catch is CancellationError {
             // Reporting `.zeroFramesCaptured` here turned an ordinary stop into a failure

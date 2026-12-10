@@ -592,11 +592,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                 mode: .handsFree,
                 enableLiveRecognition: enableLiveRecognition
             )
-            let becameActive = lock.withLock {
+            _ = lock.withLock {
                 lifecycle.coordinatorDidStart(attempt: attempt)
-            }
-            if becameActive && VoicePreferences.isSoundFeedbackEnabled {
-                await MainActor.run { NSSound.beep() }
             }
         } catch is CancellationError {
             clearCoordinatorStartTask(attempt: attempt)
@@ -708,6 +705,48 @@ public final class VoiceDictationController: @unchecked Sendable {
                 _ = segment
             }
         }
+        await VoiceSessionCoordinator.shared.setOnBeforeCaptureStart {
+            await VoiceDictationController.performStartCue()
+        }
+        await VoiceSessionCoordinator.shared.setOnAfterCaptureStop {
+            await VoiceDictationController.performFinishCue()
+        }
+    }
+
+    /// Bounded settling delay after `NSSound.beep()` so the start chime decays before the
+    /// microphone tap opens. Kept at or below 150 ms to keep dictation start latency low.
+    static let startCueSettlingNanoseconds: UInt64 = 150_000_000
+
+    /// Plays the start cue on `MainActor` and waits briefly for it to settle before capture opens.
+    /// Skipped when sound feedback is off or when both default input and output use wireless
+    /// transports (avoiding extra Bluetooth profile switches and zeroing start delay).
+    static func performStartCue(
+        isSoundFeedbackEnabled: @Sendable () -> Bool = { VoicePreferences.isSoundFeedbackEnabled },
+        hasSharedWirelessRoute: @Sendable () -> Bool = { InputDeviceInspector.hasSharedWirelessRoute() },
+        beep: @escaping @MainActor @Sendable () -> Void = { NSSound.beep() },
+        sleep: @escaping @Sendable (UInt64) async -> Void = { nanoseconds in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+        }
+    ) async {
+        guard !Task.isCancelled else { return }
+        guard isSoundFeedbackEnabled() else { return }
+        guard !hasSharedWirelessRoute() else { return }
+        await MainActor.run { beep() }
+        guard !Task.isCancelled else { return }
+        await sleep(startCueSettlingNanoseconds)
+    }
+
+    /// Plays the finish cue on `MainActor` after capture has stopped so it never overlaps live
+    /// recording. Skipped when sound feedback is off or on a shared wireless input/output route.
+    static func performFinishCue(
+        isSoundFeedbackEnabled: @Sendable () -> Bool = { VoicePreferences.isSoundFeedbackEnabled },
+        hasSharedWirelessRoute: @Sendable () -> Bool = { InputDeviceInspector.hasSharedWirelessRoute() },
+        beep: @escaping @MainActor @Sendable () -> Void = { NSSound.beep() }
+    ) async {
+        guard !Task.isCancelled else { return }
+        guard isSoundFeedbackEnabled() else { return }
+        guard !hasSharedWirelessRoute() else { return }
+        await MainActor.run { beep() }
     }
 
     private func handlePhase(_ phase: SessionPhase, attempt: UInt64) {

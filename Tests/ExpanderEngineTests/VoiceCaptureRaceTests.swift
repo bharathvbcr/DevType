@@ -129,6 +129,23 @@ final class VoiceCaptureRaceTests: XCTestCase {
         }
     }
 
+    private final class LockedEventLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var events: [String] = []
+
+        func append(_ event: String) {
+            lock.lock()
+            events.append(event)
+            lock.unlock()
+        }
+
+        func snapshot() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return events
+        }
+    }
+
     private actor SuspensionGate {
         private var continuation: CheckedContinuation<Void, Never>?
         private var isOpen = false
@@ -823,6 +840,166 @@ final class VoiceCaptureRaceTests: XCTestCase {
         XCTAssertFalse(
             reportedPhases.containsFailure(),
             "a cancelled finalize must not surface a failure"
+        )
+    }
+
+    // MARK: - Cue hook sequencing
+
+    func testBeforeCaptureStartCompletesBeforeCaptureOpens() async {
+        let spy = CaptureSpy()
+        let coordinator = makeCoordinator(spy)
+        let snapshot = makeSnapshot()
+        let bag = SessionTaskBag(sessionID: snapshot.sessionID, generation: snapshot.generation)
+        await coordinator.installTaskBagForTesting(bag)
+
+        let events = LockedEventLog()
+        await coordinator.setOnBeforeCaptureStart {
+            events.append("beforeStart.begin")
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            events.append("beforeStart.end")
+        }
+        await spy.setDuringStart {
+            events.append("capture.start")
+        }
+
+        await coordinator.performStartAudioCapture(
+            sessionDir: scratchDirectory,
+            snapshot: snapshot,
+            generation: snapshot.generation,
+            enableLiveRecognition: false
+        )
+
+        let starts = await spy.startCount
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(
+            events.snapshot(),
+            ["beforeStart.begin", "beforeStart.end", "capture.start"],
+            "onBeforeCaptureStart must finish before VoiceCaptureEngine.startCapture is invoked"
+        )
+    }
+
+    func testCancellationDuringBeforeCaptureStartPreventsCaptureFromStarting() async {
+        let spy = CaptureSpy()
+        let coordinator = makeCoordinator(spy)
+        let snapshot = makeSnapshot()
+        let bag = SessionTaskBag(sessionID: snapshot.sessionID, generation: snapshot.generation)
+        await coordinator.installTaskBagForTesting(bag)
+
+        let gate = SuspensionGate()
+        let entered = expectation(description: "onBeforeCaptureStart entered")
+        await coordinator.setOnBeforeCaptureStart {
+            entered.fulfill()
+            await gate.wait()
+        }
+
+        let startTask = Task {
+            await coordinator.performStartAudioCapture(
+                sessionDir: scratchDirectory,
+                snapshot: snapshot,
+                generation: snapshot.generation,
+                enableLiveRecognition: false
+            )
+        }
+        await fulfillment(of: [entered], timeout: 1)
+
+        startTask.cancel()
+        await gate.open()
+        await startTask.value
+
+        let starts = await spy.startCount
+        XCTAssertEqual(
+            starts,
+            0,
+            "Cancellation during onBeforeCaptureStart must prevent the microphone from opening"
+        )
+    }
+
+    func testGenerationRetiredDuringBeforeCaptureStartPreventsCaptureFromStarting() async {
+        let spy = CaptureSpy()
+        let coordinator = makeCoordinator(spy)
+        let snapshot = makeSnapshot()
+        let bag = SessionTaskBag(sessionID: snapshot.sessionID, generation: snapshot.generation)
+        await coordinator.installTaskBagForTesting(bag)
+
+        await coordinator.setOnBeforeCaptureStart {
+            _ = bag.advanceGenerationAndCancelAll()
+        }
+
+        await coordinator.performStartAudioCapture(
+            sessionDir: scratchDirectory,
+            snapshot: snapshot,
+            generation: snapshot.generation,
+            enableLiveRecognition: false
+        )
+
+        let starts = await spy.startCount
+        XCTAssertEqual(
+            starts,
+            0,
+            "A superseded generation must never open the microphone after onBeforeCaptureStart"
+        )
+    }
+
+    func testAfterCaptureStopRunsOnlyAfterStopCaptureFinishes() async {
+        let spy = CaptureSpy()
+        let coordinator = makeCoordinator(spy)
+        let snapshot = makeSnapshot()
+        let bag = SessionTaskBag(sessionID: snapshot.sessionID, generation: snapshot.generation)
+        await coordinator.installTaskBagForTesting(bag)
+
+        let events = LockedEventLog()
+        let capturingDuringAfterStop = LockedFlag()
+        await coordinator.performStartAudioCapture(
+            sessionDir: scratchDirectory,
+            snapshot: snapshot,
+            generation: snapshot.generation,
+            enableLiveRecognition: false
+        )
+        await spy.setDuringStop {
+            events.append("capture.stop.begin")
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            events.append("capture.stop.end")
+        }
+        await coordinator.setOnAfterCaptureStop {
+            if await spy.isCapturing {
+                capturingDuringAfterStop.set()
+            }
+            events.append("afterCaptureStop")
+        }
+
+        await coordinator.performFinalizeAudioCapture(generation: snapshot.generation)
+
+        let stops = await spy.stopCount
+        XCTAssertEqual(stops, 1)
+        XCTAssertFalse(
+            capturingDuringAfterStop.read(),
+            "capture must already be stopped when onAfterCaptureStop runs"
+        )
+        XCTAssertEqual(
+            events.snapshot(),
+            ["capture.stop.begin", "capture.stop.end", "afterCaptureStop"],
+            "onAfterCaptureStop must run only after VoiceCaptureEngine.stopCapture finishes"
+        )
+    }
+
+    func testAfterCaptureStopDoesNotRunWhenStopCaptureCancels() async {
+        let spy = CaptureSpy()
+        await spy.setStopError(CancellationError())
+        let coordinator = makeCoordinator(spy)
+        let snapshot = makeSnapshot()
+        let bag = SessionTaskBag(sessionID: snapshot.sessionID, generation: snapshot.generation)
+        await coordinator.installTaskBagForTesting(bag)
+
+        let afterStopCalled = LockedFlag()
+        await coordinator.setOnAfterCaptureStop {
+            afterStopCalled.set()
+        }
+
+        await coordinator.performFinalizeAudioCapture(generation: snapshot.generation)
+
+        XCTAssertFalse(
+            afterStopCalled.read(),
+            "onAfterCaptureStop must not run when stopCapture fails or cancels"
         )
     }
 }

@@ -186,6 +186,62 @@ final class CaptureInterruptionTests: XCTestCase {
         )
     }
 
+    func testSharedWirelessRouteRequiresBothInputAndOutputToBeSlowStartTransports() {
+        for wireless in InputDeviceInspector.slowStartTransports {
+            XCTAssertTrue(InputDeviceInspector.isSlowStartTransport(wireless))
+            XCTAssertTrue(
+                InputDeviceInspector.hasSharedWirelessRoute(
+                    inputTransport: wireless,
+                    outputTransport: wireless
+                ),
+                "wireless input and wireless output must be classified as a shared wireless route"
+            )
+            XCTAssertFalse(
+                InputDeviceInspector.hasSharedWirelessRoute(
+                    inputTransport: wireless,
+                    outputTransport: kAudioDeviceTransportTypeBuiltIn
+                ),
+                "wireless input with wired output is not a shared wireless route"
+            )
+            XCTAssertFalse(
+                InputDeviceInspector.hasSharedWirelessRoute(
+                    inputTransport: kAudioDeviceTransportTypeBuiltIn,
+                    outputTransport: wireless
+                ),
+                "wired input with wireless output is not a shared wireless route"
+            )
+        }
+
+        XCTAssertTrue(
+            InputDeviceInspector.hasSharedWirelessRoute(
+                inputTransport: kAudioDeviceTransportTypeBluetooth,
+                outputTransport: kAudioDeviceTransportTypeBluetoothLE
+            )
+        )
+        XCTAssertFalse(
+            InputDeviceInspector.hasSharedWirelessRoute(
+                inputTransport: kAudioDeviceTransportTypeBuiltIn,
+                outputTransport: kAudioDeviceTransportTypeBuiltIn
+            )
+        )
+        XCTAssertFalse(
+            InputDeviceInspector.hasSharedWirelessRoute(
+                inputTransport: nil,
+                outputTransport: kAudioDeviceTransportTypeBluetooth
+            )
+        )
+        XCTAssertFalse(
+            InputDeviceInspector.hasSharedWirelessRoute(
+                inputTransport: kAudioDeviceTransportTypeBluetooth,
+                outputTransport: nil
+            )
+        )
+        XCTAssertFalse(InputDeviceInspector.isSlowStartTransport(nil))
+
+        // Verify the HAL default output query compiles and runs safely even on headless hosts.
+        _ = InputDeviceInspector.defaultOutputDevice()
+    }
+
     // MARK: - Capture lifecycle through the input seam
 
     func testStoppingACaptureThatNeverStartedIsAProtocolViolation() async {
