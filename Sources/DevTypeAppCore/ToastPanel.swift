@@ -225,8 +225,14 @@ enum ToastPanel {
     // MARK: - Content
 
     private static func makeContent(message: String, detail: String?, symbol: String) -> NSView {
-        let root = NSView()
-        root.wantsLayer = true
+        let glass = GlassContainerView(
+            cornerRadius: DevTypeTheme.Radius.card,
+            tint: DevTypeTheme.accent.withAlphaComponent(0.10),
+            material: .popover,
+            showsBorder: true
+        )
+        glass.frame = NSRect(x: 0, y: 0, width: 380, height: 64)
+        let root = glass.contentView
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -275,7 +281,7 @@ enum ToastPanel {
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
         ])
-        return root
+        return glass
     }
 
     /// Character-counted, so a title ending in an emoji cannot be cut through its cluster.

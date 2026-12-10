@@ -35,7 +35,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         try XCTUnwrap(
             NSApp.windows
                 .compactMap { $0 as? NSPanel }
-                .first { $0.isVisible && $0.contentView is GlassContainerView }
+                .first { $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView }
         )
     }
 
@@ -403,7 +403,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
         let panels = NSApp.windows
             .compactMap { $0 as? NSPanel }
-            .filter { $0.isVisible && $0.contentView is GlassContainerView }
+            .filter { $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView }
         XCTAssertEqual(panels.count, 1)
 
         let textView = try XCTUnwrap(
