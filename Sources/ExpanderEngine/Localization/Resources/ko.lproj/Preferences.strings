@@ -24,7 +24,7 @@
 "prefs.tab.general.subtitle" = "시작, 언어 및 앱별 동작을 설정합니다.";
 "prefs.tab.snippets.subtitle" = "비공개 데이터, 라이브러리 상태 및 사용량을 관리합니다.";
 "prefs.tab.hotkeys.subtitle" = "전역 단축키와 자동화를 사용자화합니다.";
-"prefs.tab.voice.subtitle" = "온디바이스 받아쓰기, 모델 및 사용자 사전을 설정합니다.";
+"prefs.tab.voice.subtitle" = "온디바이스 받아쓰기, 음성 출력, 모델 및 사용자 사전을 설정합니다.";
 "prefs.tab.ai.subtitle" = "온디바이스 변환, 출력 방식 및 앱 접근을 제어합니다.";
 "prefs.tab.advanced.subtitle" = "엔진 상태를 확인하고 유지 관리 도구를 실행합니다.";
 "prefs.general.startup" = "시작";
@@ -297,6 +297,17 @@
 "prefs.voice.triggers.column.phrase" = "트리거 문구";
 "prefs.voice.triggers.column.action" = "AI 동작";
 "prefs.voice.triggers.empty" = "등록된 사용자 지정 음성 트리거가 없습니다.";
+"prefs.voice.speech.card" = "음성 출력";
+"prefs.voice.speech.hint" = "온디바이스 음성 출력에 사용할 로컬 macOS 음성과 말하기 속도를 설정합니다. 네트워크로 전송되는 데이터는 없습니다.";
+"prefs.voice.speech.voice" = "음성";
+"prefs.voice.speech.voice.systemDefault" = "시스템 기본값";
+"prefs.voice.speech.rate" = "말하기 속도";
+"prefs.voice.speech.pitch" = "음높이";
+"prefs.voice.speech.volume" = "음량";
+"prefs.voice.speech.preview" = "음성 미리 듣기";
+"prefs.voice.speech.stopPreview" = "미리 듣기 중지";
+"prefs.voice.speech.reset" = "기본값으로 재설정";
+"prefs.voice.speech.samplePhrase" = "DevType은 선택한 음성과 속도로 이 Mac에서 로컬로 읽어 줍니다.";
 "prefs.ai.disclaimer.macos27" = "알림: 온디바이스 AI 도구 및 Apple Foundation Models는 macOS 27 이상에서만 정상 작동합니다 (macOS 26 테스트 결과 AI 기능 미지원).";
 "prefs.voice.status.notDownloaded" = "다운로드되지 않음";
 "prefs.voice.status.downloading" = "다운로드 중 (%@)…";

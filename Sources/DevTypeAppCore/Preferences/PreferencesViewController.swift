@@ -52,11 +52,13 @@ final class PreferencesViewController: NSViewController {
     init(
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
-        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil
+        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
+        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
     ) {
         self.restorationState = restorationState
         voice = VoicePreferencesViewController(
-            onLocalizationBlockingOperationDidEnd: onLocalizationBlockingOperationDidEnd
+            onLocalizationBlockingOperationDidEnd: onLocalizationBlockingOperationDidEnd,
+            speechSynthesizer: speechSynthesizer
         )
         super.init(nibName: nil, bundle: nil)
         refreshHotkeyManager(hotkeyManager)
@@ -97,6 +99,7 @@ final class PreferencesViewController: NSViewController {
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
         )
+        voice.stopSpeechPreview()
     }
 
     // MARK: Layout
@@ -328,6 +331,10 @@ final class PreferencesViewController: NSViewController {
     }
 
     private func applyTabSelection(_ tab: PreferencesTab, animated: Bool) {
+        let previousTab = selectedTab
+        if previousTab == .voice, tab != .voice {
+            voice.stopSpeechPreview()
+        }
         let isFirstPresentation = tabsShownAtLeastOnce.insert(tab).inserted
         let wasBuilt = panes[tab] != nil
         selectedTab = tab

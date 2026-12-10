@@ -89,8 +89,37 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     var localModelScanTask: Task<Void, Never>?
 
-    init(onLocalizationBlockingOperationDidEnd: (() -> Void)?) {
+    // Speech Output controls
+    let speechSynthesizer: SpeechSynthesizing
+    let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
+    let voiceSpeechRateSlider = NSSlider()
+    let voiceSpeechPitchSlider = NSSlider()
+    let voiceSpeechVolumeSlider = NSSlider()
+    let voiceSpeechRateValueLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.mono(11),
+        color: DevTypeTheme.textSecondary
+    )
+    let voiceSpeechPitchValueLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.mono(11),
+        color: DevTypeTheme.textSecondary
+    )
+    let voiceSpeechVolumeValueLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.mono(11),
+        color: DevTypeTheme.textSecondary
+    )
+    var voiceSpeechPreviewButton: CapsuleButton?
+    var voiceSpeechResetButton: CapsuleButton?
+
+    init(
+        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
+        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+    ) {
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
+        self.speechSynthesizer = speechSynthesizer
         super.init()
     }
 
@@ -98,6 +127,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        speechSynthesizer.onSpeakingStateChanged = nil
+        speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()
         appleSpeechAssetInstallTask?.cancel()
         whisperReadinessTask?.cancel()
@@ -110,6 +141,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     /// Cancels every provider operation this pane owns. The host calls it as the window goes
     /// away; every step is idempotent, and only an operation that was live reports its end.
     func retireLiveOperations() {
+        stopSpeechPreview()
         appleSpeechReadinessTask?.cancel()
         appleSpeechReadinessTask = nil
         appleSpeechReadinessRefresh.invalidate()
@@ -136,11 +168,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let hotkeyCard = makeVoiceHotkeyCard()
         let dictCard = makeVoiceDictionaryCard()
         let triggersCard = makeVoiceTriggersCard()
+        let speechOutputCard = makeVoiceSpeechOutputCard()
 
-        for card in [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard] {
+        let cards = [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard, speechOutputCard]
+        for card in cards {
             stack.addArrangedSubview(card)
         }
-        pinWidth(of: [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard], to: stack)
+        pinWidth(of: cards, to: stack)
     }
 
     override func reload() {
@@ -247,6 +281,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         voiceTriggersEmptyLabel.stringValue = voiceTriggerEntries.isEmpty ? loc.s("prefs.voice.triggers.empty") : ""
         voiceTriggersEmptyLabel.isHidden = !voiceTriggerEntries.isEmpty
         refreshRemovalButton(for: voiceTriggersTable)
+
+        reloadSpeechOutputControls()
     }
 
     func controlTextDidChange(_ notification: Notification) {

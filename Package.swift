@@ -43,6 +43,7 @@ let package = Package(
                 .process("Localization/Resources")
             ],
             linkerSettings: [
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
