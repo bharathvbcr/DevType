@@ -244,3 +244,9 @@
 "lab.secure.inactive" = "비활성";
 "lab.status.editable" = "편집 가능";
 "lab.status.selected" = "선택됨";
+"menu.openWorkspace" = "DevType 열기…";
+"menu.troubleshooting" = "문제 해결";
+"home.quickActions.openSnippets" = "스니펫 열기";
+"home.conflicts.review" = "스니펫에서 확인 →";
+"home.top.empty" = "아직 확장 기록이 없습니다 — 아무 앱에서나 트리거를 입력하면 자주 쓰는 스니펫이 여기에 표시됩니다.";
+"home.recent.empty" = "최근 스니펫이 아직 없습니다 — 스니펫을 만들거나 확장하면 여기에 표시됩니다.";

@@ -15,21 +15,19 @@ final class PreferencesViewController: NSViewController {
     private weak var hotkeyManager: HotkeyManager?
 
     private var navRows: [SidebarNavRow] = []
-    private var selectedTab: PreferencesTab = .home
+    private var selectedTab: PreferencesTab = .general
     private var panes: [PreferencesTab: NSView] = [:]
     /// Host every pane is pinned into. Retained so panes can be built on first selection
     /// rather than all at once: General, Snippets, Hotkeys, Voice (a 639-line builder), AI,
-    /// Advanced and the whole `HomeViewController` used to be constructed, constrained and
-    /// left resident before the window appeared, with six of seven merely `isHidden`. Most
-    /// users open one pane.
+    /// and Advanced used to be constructed, constrained and left resident before the window
+    /// appeared, with most merely `isHidden`. Most users open one pane.
     private weak var paneHostView: NSView?
     private var paneTitleLabel: NSTextField?
     private var paneSubtitleLabel: NSTextField?
     private var paneIconBadge: IconBadgeView?
-    private var tabsShownAtLeastOnce: Set<PreferencesTab> = [.home]
+    private var tabsShownAtLeastOnce: Set<PreferencesTab> = [.general]
     /// Glanceable engine state pinned to the bottom of the sidebar.
     private var engineStatusPill: PillBadgeView?
-    private var homeViewController: HomeViewController?
     /// Panes `ensurePane` populated since the last `reloadAll()`. The pass that follows skips
     /// them: they were read moments ago, and a second read per open repeated every probe.
     private var reloadedSinceLastPass: Set<PreferencesTab> = []
@@ -74,7 +72,6 @@ final class PreferencesViewController: NSViewController {
         hotkeys.hotkeyManager = manager
         voice.hotkeyManager = manager
         ai.hotkeyManager = manager
-        homeViewController?.refreshHotkeyManager(manager)
     }
 
     var blocksLocalizationReplacement: Bool {
@@ -306,18 +303,12 @@ final class PreferencesViewController: NSViewController {
     /// Repopulates one pane's controls from current preferences.
     private func reload(_ tab: PreferencesTab) {
         paneReloadCounts[tab, default: 0] += 1
-        if tab == .home {
-            homeViewController?.refresh()
-        } else {
-            paneController(for: tab)?.reload()
-        }
+        paneController(for: tab).reload()
     }
 
-    /// The controller that owns `tab`'s pane. Home is the one tab without one: it embeds the
-    /// standalone `HomeViewController`.
-    private func paneController(for tab: PreferencesTab) -> PreferencesPaneViewController? {
+    /// The controller that owns `tab`'s pane.
+    private func paneController(for tab: PreferencesTab) -> PreferencesPaneViewController {
         switch tab {
-        case .home: return nil
         case .general: return general
         case .snippets: return snippets
         case .hotkeys: return hotkeys
@@ -355,10 +346,10 @@ final class PreferencesViewController: NSViewController {
         } else {
             panes[tab]?.alphaValue = 1
         }
-        if wasBuilt, paneController(for: tab)?.refreshesOnSelect == true {
+        if wasBuilt, paneController(for: tab).refreshesOnSelect {
             reload(tab)
         }
-        paneController(for: tab)?.didSelect()
+        paneController(for: tab).didSelect()
         // Reloading controls (especially popups) can make AppKit reveal their
         // row. Reset after all pane work so first presentation still starts at
         // the page header rather than at the last selected action.
@@ -502,15 +493,7 @@ final class PreferencesViewController: NSViewController {
     // MARK: Pane construction
 
     private func makeScrollingPane(for tab: PreferencesTab) -> NSView {
-        guard let controller = paneController(for: tab) else {
-            let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
-            homeViewController = homeVC
-            let homeView = homeVC.view
-            // The Home controller owns an NSScrollView, but its view is embedded in this
-            // constraint-managed host just like every other Preferences pane.
-            homeView.translatesAutoresizingMaskIntoConstraints = false
-            return homeView
-        }
+        let controller = paneController(for: tab)
         // Each tab controller's view is its own scrolling document.
         addChild(controller)
         return controller.view

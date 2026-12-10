@@ -6,9 +6,10 @@ import ServiceManagement
 extension AppDelegate {
     /// Opens the snippet editor on `draft` and saves nothing. `nil` is a blank snippet.
     func presentNewSnippet(draft: SnippetModel?) {
-        openSnippetManager(nil)
-        (snippetWindowController?.contentViewController as? SnippetManagerViewController)?
-            .presentNewSnippetDraft(draft)
+        MainWorkspaceWindowController.shared.presentNewSnippet(
+            draft: draft,
+            hotkeyManager: hotkeyManager
+        )
     }
 
     /// Services menu: "New DevType Snippet from Selection". The pasteboard is the
@@ -93,7 +94,11 @@ extension AppDelegate {
                 DevTypeLog.app.info(
                     "\(DevTypeURLAudit.line(action: "preferences", result: "opened", originBundleIdentifier: origin), privacy: .public)"
                 )
-                openPreferences(nil, tab: preferencesTab(for: tab))
+                if tab == .home {
+                    openMainWorkspace(section: .home)
+                } else {
+                    openPreferences(nil, tab: preferencesTab(for: tab))
+                }
             case .toggleDictation:
                 DevTypeLog.app.info(
                     "\(DevTypeURLAudit.line(action: "dictation", result: "needs-confirm", originBundleIdentifier: origin), privacy: .public)"
@@ -114,14 +119,13 @@ extension AppDelegate {
 
     private func preferencesTab(for tab: DevTypePreferencesTab?) -> PreferencesTab? {
         switch tab {
-        case .home: return .home
         case .general: return .general
         case .snippets: return .snippets
         case .hotkeys: return .hotkeys
         case .voice: return .voice
         case .ai: return .ai
         case .advanced: return .advanced
-        case nil: return nil
+        case .home, nil: return nil
         }
     }
 

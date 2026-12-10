@@ -1427,20 +1427,20 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The Home dashboard is itself an `NSScrollView`, but Preferences embeds its view in a
+    /// The Home dashboard is itself an `NSScrollView`, and the main workspace embeds its view in a
     /// constraint-managed pane host. Leaving the outer scroll view's autoresizing mask enabled
-    /// adds a second set of constraints at that seam and can collapse every preferences pane.
+    /// adds a second set of constraints at that seam and can collapse workspace panes.
     func testEmbeddedHomePreferencesPaneDisablesAutoresizingMaskConstraints() throws {
         let home = try source("Sources/DevTypeAppCore/HomeViewController.swift")
-        let preferences = try PreferencesSource.read()
+        let workspace = try source("Sources/DevTypeAppCore/MainWorkspaceWindowController.swift")
 
         XCTAssertTrue(
             home.contains("scroll.translatesAutoresizingMaskIntoConstraints = false"),
-            "The Home scroll view must be constraint-managed before Preferences embeds it."
+            "The Home scroll view must be constraint-managed before the workspace embeds it."
         )
         XCTAssertTrue(
-            preferences.contains("homeView.translatesAutoresizingMaskIntoConstraints = false"),
-            "The Preferences pane host must explicitly own the embedded Home view's constraints."
+            workspace.contains("homeView.translatesAutoresizingMaskIntoConstraints = false"),
+            "The Main Workspace pane host must explicitly own the embedded Home view's constraints."
         )
     }
 

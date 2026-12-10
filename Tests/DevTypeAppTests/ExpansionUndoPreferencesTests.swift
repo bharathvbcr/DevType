@@ -42,7 +42,7 @@ final class ExpansionUndoPreferencesTests: XCTestCase {
         toggle.state = .off
         XCTAssertTrue(NSApp.sendAction(action, to: toggle.target, from: toggle))
         XCTAssertFalse(pipeline.expansionUndoEnabled)
-        controller.select(.home)
+        controller.select(.snippets)
         controller.select(.general)
         XCTAssertEqual(toggle.state, .off)
         toggle.state = .on

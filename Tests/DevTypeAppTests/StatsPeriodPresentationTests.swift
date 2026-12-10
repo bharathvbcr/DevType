@@ -37,7 +37,10 @@ final class StatsPeriodPresentationTests: XCTestCase {
         NSApp.delegate = appDelegate
         defer {
             NSApp.windows
-                .filter { $0.contentViewController is SnippetManagerViewController }
+                .filter {
+                    $0.contentViewController is SnippetManagerViewController
+                        || $0.contentViewController is MainWorkspaceViewController
+                }
                 .forEach { $0.close() }
             NSApp.delegate = previousDelegate
             restoreStoredLanguage(storedLanguage)
@@ -85,8 +88,12 @@ final class StatsPeriodPresentationTests: XCTestCase {
         button.performClick(nil)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 
-        let manager = try XCTUnwrap(NSApp.windows.compactMap {
-            $0.contentViewController as? SnippetManagerViewController
+        let manager = try XCTUnwrap(NSApp.windows.compactMap { window -> SnippetManagerViewController? in
+            if let direct = window.contentViewController as? SnippetManagerViewController {
+                return direct
+            }
+            return (window.contentViewController as? MainWorkspaceViewController)?
+                .snippetManagerViewController
         }.last)
         let state = manager.localizationState()
         XCTAssertEqual(state.filter, .unused)

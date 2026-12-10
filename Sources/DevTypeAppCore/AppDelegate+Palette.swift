@@ -101,16 +101,16 @@ extension AppDelegate {
                 toggleEngine(NSMenuItem())
             case .importLibrary:
                 openSnippetManager(nil)
-                SnippetImportFlow.present(from: snippetWindowController?.window)
+                SnippetImportFlow.present(from: MainWorkspaceWindowController.shared.window)
             case .exportLibrary:
                 openSnippetManager(nil)
-                LibraryExporter.present(from: snippetWindowController?.window)
+                LibraryExporter.present(from: MainWorkspaceWindowController.shared.window)
             case .testExpansionLab:
-                TestExpansionLab.run(from: snippetWindowController?.window)
+                TestExpansionLab.run(from: MainWorkspaceWindowController.shared.window)
             case .keyboardShortcuts:
                 ShortcutReferenceWindowController.show()
             case .recentActivity:
-                ActivityCenterViewController.show()
+                openRecentActivity(nil)
             }
         }
     }

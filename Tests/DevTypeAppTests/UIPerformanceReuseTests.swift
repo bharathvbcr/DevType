@@ -284,11 +284,14 @@ final class UIPerformanceReuseTests: XCTestCase {
     }
 
     func testSecretsWindowRestoresItsFrame() throws {
-        let text = try source("Sources/DevTypeAppCore/AppDelegate.swift")
-        let range = try XCTUnwrap(text.range(of: "@objc func openSecretManager"))
-        let body = String(text[range.lowerBound...].prefix(1_200))
-        XCTAssertTrue(body.contains("dtRestoreFrame(named: \"DevTypeSecretsWindow\")"))
-        XCTAssertFalse(body.contains("window.center()"))
+        let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
+        let range = try XCTUnwrap(appDelegate.range(of: "@objc func openSecretManager"))
+        let body = String(appDelegate[range.lowerBound...].prefix(300))
+        XCTAssertTrue(body.contains("openMainWorkspace(section: .secrets)"))
+
+        let workspace = try source("Sources/DevTypeAppCore/MainWorkspaceWindowController.swift")
+        XCTAssertTrue(workspace.contains("dtRestoreFrame(named: \"DevTypeMainWorkspaceWindow\")"))
+        XCTAssertFalse(workspace.contains("newWindow.center()"))
     }
 
     func testSidebarOutlineRowsAreDequeued() throws {

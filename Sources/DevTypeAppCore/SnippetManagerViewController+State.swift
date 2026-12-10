@@ -24,13 +24,8 @@ extension SnippetManagerViewController {
     /// manager session. Insight actions describe the whole library, so a selected group or search
     /// query must not silently narrow their result set.
     func showAllSnippets(filteredBy filterChip: SnippetFilterChip) {
-        // A navigation chip has no list state to apply: route before touching anything, so a
-        // detour to the Secrets manager cannot leave this list half-reconfigured behind it.
-        guard let filter = filterChip.listFilter else {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-            return
-        }
         _ = view
+        let filter = filterChip.listFilter
         selectedGroupID = nil
         hasResolvedInitialGroupSelection = true
         pendingRestoredSnippetIDs.removeAll()
@@ -44,6 +39,30 @@ extension SnippetManagerViewController {
         applyFilterAndReloadTable()
         if let button = filterChipButtons[filterChip] {
             button.scrollToVisible(button.bounds)
+        }
+    }
+
+    /// Selects and reveals a specific snippet by ID, clearing any stale group, search query,
+    /// or filter chip that would otherwise hide it.
+    func selectSnippet(id: UUID) {
+        _ = view
+        reloadGroups()
+        selectedGroupID = nil
+        hasResolvedInitialGroupSelection = true
+        pendingRestoredSnippetIDs.removeAll()
+        filterField.stringValue = ""
+        filterDebounce?.cancel()
+        filterDebounce = nil
+        activeFilter = .all
+        groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        for (chip, button) in filterChipButtons {
+            button.style = chip == .all ? .primary : .secondary
+        }
+        applyFilterAndReloadTable()
+        if let row = snippets.firstIndex(where: { $0.id == id }) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            tableView.scrollRowToVisible(row)
+            updateBulkBar()
         }
     }
 
@@ -85,11 +104,7 @@ extension SnippetManagerViewController {
 
     @objc func filterChipTapped(_ sender: NSButton) {
         guard let chip = SnippetFilterChip(rawValue: sender.tag) else { return }
-        guard let filter = chip.listFilter else {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-            return
-        }
-        activeFilter = filter
+        activeFilter = chip.listFilter
         for (c, btn) in filterChipButtons {
             btn.style = (c == chip ? .primary : .secondary)
         }

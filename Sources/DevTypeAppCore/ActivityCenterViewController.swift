@@ -172,40 +172,15 @@ final class ActivityTableView: NSTableView {
 /// Surfaces non-transient event history (failed expansions, secure input changes,
 /// sync issues, AI/dictation errors, hotkey conflicts) with actionable resolution paths.
 final class ActivityCenterViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-    private static var windowController: NSWindowController?
     private var diagnosticCopyGate = ActivityDiagnosticCopyGate()
 
     /// Active window reference, accessible for tests and window coordination.
     static var activeWindow: NSWindow? {
-        windowController?.window
+        MainWorkspaceWindowController.shared.window
     }
 
     public static func show() {
-        if let existing = windowController?.window,
-           let vc = existing.contentViewController as? ActivityCenterViewController {
-            vc.attachObserversIfNeeded()
-            vc.refreshLocalization()
-            vc.reload()
-            WindowOrdering.makeKeyAndOrderFront(existing, context: "Activity")
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-
-        let vc = ActivityCenterViewController()
-        let window = NSWindow(contentViewController: vc)
-        window.title = LocalizationManager.shared.s("activity.title")
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 540, height: 420))
-        window.minSize = NSSize(width: 440, height: 320)
-        DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("activity.title"))
-        window.dtRestoreFrame(named: "DevTypeActivityCenterWindow")
-        window.isReleasedWhenClosed = false
-        window.delegate = vc
-
-        let wc = NSWindowController(window: window)
-        windowController = wc
-        WindowOrdering.makeKeyAndOrderFront(window, context: "Activity")
-        NSApp.activate(ignoringOtherApps: true)
+        MainWorkspaceWindowController.shared.show(section: .activity)
     }
 
     private let loc = LocalizationManager.shared
@@ -375,7 +350,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         headerLabel.stringValue = loc.s("activity.title")
         clearButton?.title = loc.s("activity.clear")
         tableView.setAccessibilityLabel(loc.s("activity.title"))
-        if let window = view.window {
+        if let window = view.window, window.contentViewController === self {
             DevTypeTheme.styleWindow(window, title: loc.s("activity.title"))
         }
     }

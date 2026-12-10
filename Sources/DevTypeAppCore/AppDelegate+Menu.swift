@@ -124,16 +124,15 @@ extension AppDelegate {
             return menuItem
         }
 
-        // §4.1: ⌘, is the platform convention for settings. It used to open the
-        // snippet manager; the manager moves to ⌘⇧M.
-        menu.addItem(item(loc.s("menu.preferences"), "slider.horizontal.3", #selector(openPreferences(_:)), key: ","))
+        // Section 1: Workspace & quick daily actions.
         menu.addItem(item(
-            loc.s("menu.manage"),
-            "square.stack.3d.up",
-            #selector(openSnippetManager(_:)),
+            loc.s("menu.openWorkspace"),
+            "macwindow",
+            #selector(openWorkspace(_:)),
             key: "M",
             modifiers: [.command, .shift]
         ))
+
         let inlineItem = item(
             loc.s("menu.inlineSearch"),
             "magnifyingglass",
@@ -153,6 +152,7 @@ extension AppDelegate {
         )
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
+
         // The two secure-field routes. Neither needs a keystroke DevType has to observe: the menu
         // is driven by the mouse, the clipboard write is an API call, and the ⌘V is the user's own
         // key going to their own app. That is the whole reason these exist — inside a password
@@ -172,10 +172,6 @@ extension AppDelegate {
         rebuildSecretsMenu()
         menu.addItem(secretsItem)
 
-        menu.addItem(item(loc.s("menu.import"), "square.and.arrow.down", #selector(importSnippets(_:))))
-        // §0.4: export — JSON, Espanso YAML, CSV — next to the existing import.
-        menu.addItem(item(loc.s("menu.export"), "square.and.arrow.up", #selector(exportSnippets(_:))))
-
         // Recent expansions submenu.
         let recentItem = NSMenuItem(title: loc.s("menu.recent"), action: nil, keyEquivalent: "")
         recentItem.image = DevTypeTheme.menuIcon("clock.arrow.circlepath")
@@ -184,14 +180,10 @@ extension AppDelegate {
         recentSubmenu = recentMenu
         rebuildRecentMenu()
         menu.addItem(recentItem)
-        menu.addItem(item(
-            loc.s("menu.recentActivity"),
-            "list.bullet.rectangle",
-            #selector(openRecentActivity(_:))
-        ))
 
         menu.addItem(NSMenuItem.separator())
 
+        // Section 2: Engine control, contextual mute, and Troubleshooting submenu.
         let toggleItem = item(loc.s("status.menu", loc.s("status.active")), "pause.circle", #selector(toggleEngine(_:)))
         menu.addItem(toggleItem)
         statusToggleMenuItem = toggleItem
@@ -208,15 +200,30 @@ extension AppDelegate {
         menu.addItem(restartItem)
         restartEngineMenuItem = restartItem
 
-        // §4.1: Open at Login, Language, and Muted Apps moved into Preferences.
+        // §4.1: Open at Login, Language, and Muted Apps live in Preferences.
         // `openAtLoginMenuItem` stays declared so `refreshOpenAtLoginMenuItem()`
         // keeps working for any caller that still holds it; it is simply nil now.
         openAtLoginMenuItem = nil
 
-        menu.addItem(NSMenuItem.separator())
+        // Muting the frontmost app is contextual, so it stays in the menu bar.
+        menu.addItem(item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:))))
 
-        let recoveryItem = item(loc.s("menu.recovery"), "checkmark.shield", #selector(openPermissionRecovery(_:)), key: "P", modifiers: [.command, .shift])
-        menu.addItem(recoveryItem)
+        let troubleshootingItem = NSMenuItem(
+            title: loc.s("menu.troubleshooting"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        troubleshootingItem.image = DevTypeTheme.menuIcon("wrench.and.screwdriver")
+        let troubleshootingMenu = NSMenu()
+
+        let recoveryItem = item(
+            loc.s("menu.recovery"),
+            "checkmark.shield",
+            #selector(openPermissionRecovery(_:)),
+            key: "P",
+            modifiers: [.command, .shift]
+        )
+        troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
@@ -228,12 +235,18 @@ extension AppDelegate {
             key: "D",
             modifiers: [.command, .shift]
         )
-        menu.addItem(diagnosticsItem)
+        troubleshootingMenu.addItem(diagnosticsItem)
         diagnosticsMenuItem = diagnosticsItem
 
-        menu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:)), key: "s", modifiers: []))
+        troubleshootingMenu.addItem(item(
+            loc.s("menu.diagnoseSecure"),
+            "lock.shield",
+            #selector(diagnoseSecureInput(_:)),
+            key: "S",
+            modifiers: [.command, .shift]
+        ))
 
-        menu.addItem(NSMenuItem.separator())
+        troubleshootingMenu.addItem(NSMenuItem.separator())
 
         // Checked = feature on. Unchecking "Keyboard Shortcuts" unregisters every Carbon
         // hotkey (inline search, AI palette, macros) without touching text expansion;
@@ -245,7 +258,7 @@ extension AppDelegate {
             #selector(toggleKeyboardShortcuts(_:))
         )
         shortcutsItem.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
-        menu.addItem(shortcutsItem)
+        troubleshootingMenu.addItem(shortcutsItem)
         shortcutsToggleMenuItem = shortcutsItem
 
         let conflictsItem = item(
@@ -254,17 +267,17 @@ extension AppDelegate {
             #selector(toggleConflictDetection(_:))
         )
         conflictsItem.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
-        menu.addItem(conflictsItem)
+        troubleshootingMenu.addItem(conflictsItem)
         conflictsToggleMenuItem = conflictsItem
 
-        menu.addItem(NSMenuItem.separator())
-
-        // Muting the frontmost app is contextual, so it stays in the menu bar.
-        // The *list* of muted apps is a list, so it lives in Preferences (§4.8).
-        menu.addItem(item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:))))
-        menu.addItem(item(loc.s("menu.mute.apps"), "speaker.slash.fill", #selector(showMutedApps(_:))))
+        troubleshootingItem.submenu = troubleshootingMenu
+        menu.addItem(troubleshootingItem)
 
         menu.addItem(NSMenuItem.separator())
+
+        // Section 3: Preferences & updates.
+        // §4.1: ⌘, is the platform convention for settings.
+        menu.addItem(item(loc.s("menu.preferences"), "slider.horizontal.3", #selector(openPreferences(_:)), key: ","))
 
         // Always present, regardless of the automatic-check preference: the preference governs
         // whether DevType checks *on its own*, never whether the user may ask.
@@ -276,6 +289,7 @@ extension AppDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
+        // Section 4: Quit.
         menu.addItem(item(loc.s("menu.quit"), "power", #selector(quitApp(_:)), key: "q"))
         return menu
     }

@@ -19,7 +19,6 @@ import ExpanderEngine
 
 /// Sections, in sidebar order.
 enum PreferencesTab: Int, CaseIterable {
-    case home
     case general
     case snippets
     case hotkeys
@@ -29,7 +28,6 @@ enum PreferencesTab: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .home: return LocalizationManager.shared.s("prefs.tab.home")
         case .general: return LocalizationManager.shared.s("prefs.tab.general")
         case .snippets: return LocalizationManager.shared.s("prefs.tab.snippets")
         case .hotkeys: return LocalizationManager.shared.s("prefs.tab.hotkeys")
@@ -41,7 +39,6 @@ enum PreferencesTab: Int, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .home: return "house"
         case .general: return "gearshape"
         case .snippets: return "square.stack.3d.up"
         case .hotkeys: return "keyboard"
@@ -53,7 +50,6 @@ enum PreferencesTab: Int, CaseIterable {
 
     var subtitle: String {
         switch self {
-        case .home: return LocalizationManager.shared.s("prefs.tab.home.subtitle")
         case .general: return LocalizationManager.shared.s("prefs.tab.general.subtitle")
         case .snippets: return LocalizationManager.shared.s("prefs.tab.snippets.subtitle")
         case .hotkeys: return LocalizationManager.shared.s("prefs.tab.hotkeys.subtitle")

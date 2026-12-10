@@ -71,8 +71,9 @@ final class ActivityCenterViewControllerTests: XCTestCase {
     func testReopeningWindowReattachesObserversAndRefreshes() {
         ActivityCenterViewController.show()
         guard let window = ActivityCenterViewController.activeWindow,
-              let vc = window.contentViewController as? ActivityCenterViewController else {
-            XCTFail("Active window not present")
+              let workspace = window.contentViewController as? MainWorkspaceViewController,
+              let vc = workspace.activityViewController else {
+            XCTFail("Active workspace window or Activity Center not present")
             return
         }
 
@@ -189,7 +190,8 @@ final class ActivityCenterViewControllerTests: XCTestCase {
     func testEscapeKeyClosesWindow() throws {
         ActivityCenterViewController.show()
         let window = try XCTUnwrap(ActivityCenterViewController.activeWindow)
-        let vc = try XCTUnwrap(window.contentViewController as? ActivityCenterViewController)
+        let workspace = try XCTUnwrap(window.contentViewController as? MainWorkspaceViewController)
+        let vc = try XCTUnwrap(workspace.activityViewController)
         let tableView = try XCTUnwrap(findTableView(in: vc.view))
 
         XCTAssertTrue(window.isVisible)

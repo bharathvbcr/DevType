@@ -253,3 +253,9 @@
 "lab.secure.inactive" = "Inactive";
 "lab.status.editable" = "Editable";
 "lab.status.selected" = "Selected";
+"menu.openWorkspace" = "Open DevType…";
+"menu.troubleshooting" = "Troubleshooting";
+"home.quickActions.openSnippets" = "Open Snippets";
+"home.conflicts.review" = "Review in Snippets →";
+"home.top.empty" = "No expansions yet — type a trigger in any app to see your most used snippets here.";
+"home.recent.empty" = "No recent snippets yet — create or expand a snippet to see it here.";

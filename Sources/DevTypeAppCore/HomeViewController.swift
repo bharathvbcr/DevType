@@ -13,6 +13,9 @@ final class HomeViewController: NSViewController {
     private let engine: EventTapEngine
     private let resumeTap: () -> Void
     private weak var hotkeyManager: HotkeyManager?
+    private let onOpenSnippets: (() -> Void)?
+    private let onReviewConflicts: (() -> Void)?
+    private let onSelectSnippet: ((UUID) -> Void)?
 
     // UI Elements
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
@@ -20,8 +23,9 @@ final class HomeViewController: NSViewController {
     private let scratchField = NSTextField()
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
-    private let warningBanner = NSView()
-    private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
+    private let warningBanner = HomeConflictBannerButton()
+    private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5, .medium), color: DevTypeTheme.statusOrange, wrapping: true)
+    private let warningActionLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5, .semibold), color: DevTypeTheme.statusOrange)
     private let searchShortcutPill = PillBadgeView(
         text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
         tint: DevTypeTheme.accent
@@ -43,12 +47,18 @@ final class HomeViewController: NSViewController {
         engine: EventTapEngine = .shared,
         resumeTap: @escaping () -> Void = {
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
-        }
+        },
+        onOpenSnippets: (() -> Void)? = nil,
+        onReviewConflicts: (() -> Void)? = nil,
+        onSelectSnippet: ((UUID) -> Void)? = nil
     ) {
         self.store = store
         self.hotkeyManager = hotkeyManager
         self.engine = engine
         self.resumeTap = resumeTap
+        self.onOpenSnippets = onOpenSnippets
+        self.onReviewConflicts = onReviewConflicts
+        self.onSelectSnippet = onSelectSnippet
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -189,21 +199,26 @@ final class HomeViewController: NSViewController {
     }
 
     private func setupWarningBanner() {
-        warningBanner.wantsLayer = true
-        warningBanner.layer?.cornerRadius = 8
-        warningBanner.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.12).cgColor
-        warningBanner.layer?.borderWidth = 1
-        warningBanner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.3).cgColor
         warningBanner.translatesAutoresizingMaskIntoConstraints = false
         warningBanner.isHidden = true
+        warningBanner.target = self
+        warningBanner.action = #selector(conflictBannerTapped)
+        warningBanner.setAccessibilityRole(.button)
 
         let icon = NSImageView(image: DevTypeTheme.tintedSymbol("exclamationmark.triangle.fill", size: 14, color: DevTypeTheme.statusOrange) ?? NSImage())
         icon.translatesAutoresizingMaskIntoConstraints = false
 
         warningLabel.translatesAutoresizingMaskIntoConstraints = false
+        warningLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        warningActionLabel.stringValue = loc.s("home.conflicts.review")
+        warningActionLabel.translatesAutoresizingMaskIntoConstraints = false
+        warningActionLabel.setContentHuggingPriority(.required, for: .horizontal)
+        warningActionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         warningBanner.addSubview(icon)
         warningBanner.addSubview(warningLabel)
+        warningBanner.addSubview(warningActionLabel)
 
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: warningBanner.leadingAnchor, constant: 12),
@@ -212,9 +227,12 @@ final class HomeViewController: NSViewController {
             icon.heightAnchor.constraint(equalToConstant: 16),
 
             warningLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            warningLabel.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
-            warningLabel.topAnchor.constraint(equalTo: warningBanner.topAnchor, constant: 8),
-            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8)
+            warningLabel.trailingAnchor.constraint(lessThanOrEqualTo: warningActionLabel.leadingAnchor, constant: -12),
+            warningLabel.topAnchor.constraint(equalTo: warningBanner.topAnchor, constant: 9),
+            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -9),
+
+            warningActionLabel.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
+            warningActionLabel.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor)
         ])
     }
 
@@ -238,6 +256,14 @@ final class HomeViewController: NSViewController {
             action: #selector(newSnippetTapped)
         )
 
+        let openSnippetsBtn = CapsuleButton(
+            title: loc.s("home.quickActions.openSnippets"),
+            symbol: "chevron.left.forwardslash.chevron.right",
+            style: .secondary,
+            target: self,
+            action: #selector(openSnippetsTapped)
+        )
+
         let tplBtn = CapsuleButton(
             title: loc.s("home.quickActions.templates"),
             symbol: "sparkles",
@@ -254,7 +280,7 @@ final class HomeViewController: NSViewController {
             action: #selector(importTapped)
         )
 
-        let actStack = NSStackView(views: [newBtn, tplBtn, impBtn])
+        let actStack = NSStackView(views: [newBtn, openSnippetsBtn, tplBtn, impBtn])
         actStack.orientation = .horizontal
         actStack.spacing = 8
         actStack.translatesAutoresizingMaskIntoConstraints = false
@@ -492,6 +518,36 @@ final class HomeViewController: NSViewController {
         scratchField.stringValue = ""
     }
 
+    @objc private func openSnippetsTapped() {
+        if let onOpenSnippets {
+            onOpenSnippets()
+        } else if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.openSnippetManager(nil)
+        } else {
+            MainWorkspaceWindowController.shared.show(section: .snippets)
+        }
+    }
+
+    @objc private func conflictBannerTapped() {
+        if let onReviewConflicts {
+            onReviewConflicts()
+        } else if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.openSnippetManager(filteringBy: .conflicts)
+        } else {
+            MainWorkspaceWindowController.shared.showSnippets(filteredBy: .conflicts)
+        }
+    }
+
+    private func snippetRowTapped(_ snippetID: UUID) {
+        if let onSelectSnippet {
+            onSelectSnippet(snippetID)
+        } else if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.openSnippetManager(selecting: snippetID)
+        } else {
+            MainWorkspaceWindowController.shared.showSnippets(selecting: snippetID)
+        }
+    }
+
     @objc private func newSnippetTapped() {
         let groups = store.loadGroups()
         SnippetEditorSheet.present(
@@ -594,15 +650,26 @@ final class HomeViewController: NSViewController {
         // Conflicts and health
         let conflicts = TriggerConflictsCache.shared.conflicts(in: store)
         if !conflicts.isEmpty {
+            let message = loc.s("stats.insight.conflicts.desc", conflicts.count)
             warningBanner.isHidden = false
-            warningLabel.stringValue = loc.s("stats.insight.conflicts.desc", conflicts.count)
+            warningLabel.stringValue = message
+            warningActionLabel.stringValue = loc.s("home.conflicts.review")
+            warningBanner.setAccessibilityLabel("\(message). \(loc.s("home.conflicts.review"))")
         } else {
             warningBanner.isHidden = true
         }
 
         // Snippets lists
-        populateSnippetsList(topStack, snippets: store.topUsedSnippets(limit: 4))
-        populateSnippetsList(recentStack, snippets: store.recentlyUsedSnippets(limit: 4))
+        populateSnippetsList(
+            topStack,
+            snippets: store.topUsedSnippets(limit: 4),
+            emptyMessage: loc.s("home.top.empty")
+        )
+        populateSnippetsList(
+            recentStack,
+            snippets: store.recentlyUsedSnippets(limit: 4),
+            emptyMessage: loc.s("home.recent.empty")
+        )
     }
 
     private func refreshShortcutPresentation() {
@@ -623,28 +690,154 @@ final class HomeViewController: NSViewController {
         )
     }
 
-    private func populateSnippetsList(_ stack: NSStackView, snippets: [SnippetModel]) {
+    private func populateSnippetsList(_ stack: NSStackView, snippets: [SnippetModel], emptyMessage: String) {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if snippets.isEmpty {
             let empty = DevTypeTheme.makeLabel(
-                "—",
+                emptyMessage,
                 font: DevTypeTheme.font(11.5),
-                color: DevTypeTheme.textTertiary
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
             )
+            empty.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(empty)
+            empty.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             return
         }
 
         for snippet in snippets {
-            let pill = PillBadgeView(text: snippet.triggerKeyword, tint: DevTypeTheme.accent, font: DevTypeTheme.mono(10.5, .bold))
-            let title = DevTypeTheme.makeLabel(snippet.displayTitle, font: DevTypeTheme.font(11.5, .medium), color: DevTypeTheme.textPrimary)
-            title.lineBreakMode = .byTruncatingTail
-
-            let row = NSStackView(views: [pill, title])
-            row.orientation = .horizontal
-            row.spacing = 6
-            row.alignment = .centerY
+            let row = HomeSnippetRowButton(snippet: snippet) { [weak self] snippetID in
+                self?.snippetRowTapped(snippetID)
+            }
             stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+    }
+}
+
+/// Interactive conflict warning banner on Home that routes directly to Snippets ▸ Conflicts.
+private final class HomeConflictBannerButton: NSButton {
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        title = ""
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        DevTypeTheme.statusOrange.withAlphaComponent(hovering ? 0.18 : 0.12).setFill()
+        path.fill()
+        DevTypeTheme.statusOrange.withAlphaComponent(hovering ? 0.45 : 0.30).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+}
+
+/// Clickable Top/Recent snippet row on Home with trigger badge, title, and disclosure chevron.
+final class HomeSnippetRowButton: NSButton {
+    let snippetID: UUID
+    private let onSelect: (UUID) -> Void
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    init(snippet: SnippetModel, onSelect: @escaping (UUID) -> Void) {
+        self.snippetID = snippet.id
+        self.onSelect = onSelect
+        super.init(frame: .zero)
+        title = ""
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        target = self
+        action = #selector(rowClicked)
+
+        let pill = PillBadgeView(
+            text: snippet.triggerKeyword,
+            tint: DevTypeTheme.accent,
+            font: DevTypeTheme.mono(10.5, .bold)
+        )
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.setContentHuggingPriority(.required, for: .horizontal)
+        pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            snippet.displayTitle,
+            font: DevTypeTheme.font(11.5, .medium),
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let chevron = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "chevron.right",
+                size: 10,
+                weight: .semibold,
+                color: DevTypeTheme.textTertiary
+            ) ?? NSImage()
+        )
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+
+        addSubview(pill)
+        addSubview(titleLabel)
+        addSubview(chevron)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+
+            pill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            pill.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            titleLabel.leadingAnchor.constraint(equalTo: pill.trailingAnchor, constant: 8),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -8),
+
+            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            chevron.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(snippet.displayTitle), \(snippet.triggerKeyword)")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovering {
+            let path = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+            DevTypeTheme.contrastOverlay(0.06).setFill()
+            path.fill()
+        }
+    }
+
+    @objc private func rowClicked() {
+        onSelect(snippetID)
     }
 }

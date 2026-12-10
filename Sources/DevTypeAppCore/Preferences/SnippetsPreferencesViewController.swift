@@ -3,11 +3,10 @@ import ExpanderEngine
 
 // MARK: - Snippets (§4.5 / §0.4 / §1.9)
 
-/// The secrets gate, library statistics, where the library lives, and trigger conflicts.
+/// The secrets gate, where the library lives, and trigger conflicts.
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
-    private lazy var stats = StatsViewController(store: store)
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private let libraryPathLabel = DevTypeTheme.makeLabel(
@@ -25,10 +24,6 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func build(into stack: NSStackView) {
         buildSecretsCard(into: stack)
-
-        addChild(stats)
-        let statsView = stats.view
-        statsView.translatesAutoresizingMaskIntoConstraints = false
 
         let libraryCard = makeCard(title: loc.s("manager.title"), symbol: "square.stack.3d.up")
         libraryPathLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -115,19 +110,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         stackInCard(conflictCard, views: [conflictsLabel, rescan])
 
-        stack.addArrangedSubview(statsView)
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [statsView, libraryCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, conflictCard], to: stack)
     }
 
     override func reload() {
         refreshLibraryLocation()
         rescanConflicts()
-    }
-
-    override func didSelect() {
-        stats.refresh()
     }
 
     /// Touch ID gate for secrets, on the tab that owns snippets.

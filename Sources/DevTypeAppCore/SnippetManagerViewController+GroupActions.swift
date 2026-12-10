@@ -213,12 +213,12 @@ extension SnippetManagerViewController {
         }
     }
 
-    /// §4.5: opens the statistics pane (Preferences ▸ Snippets).
+    /// Opens the dedicated Statistics section in the main workspace window.
     @objc func openStatistics() {
         if let delegate = NSApp.delegate as? AppDelegate {
-            delegate.openPreferences(nil, tab: .snippets)
+            delegate.openStatistics(nil)
         } else {
-            PreferencesWindowController.shared.show(tab: .snippets, hotkeyManager: nil)
+            MainWorkspaceWindowController.shared.show(section: .stats)
         }
     }
 

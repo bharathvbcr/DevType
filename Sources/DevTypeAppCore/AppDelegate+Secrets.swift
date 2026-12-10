@@ -78,22 +78,7 @@ extension AppDelegate {
     }
 
     @objc func openSecretManager(_ sender: Any?) {
-        if secretWindowController == nil {
-            let controller = SecretManagerViewController(onCopy: { [weak self] secret in
-                self?.copyToClipboard(secret.snippetAdapter)
-            }, onRepair: { [weak self] in
-                self?.openPreferences(nil, tab: .advanced)
-            })
-            let window = NSWindow(contentViewController: controller)
-            window.title = loc.s("secrets.title")
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.setContentSize(NSSize(width: 620, height: 470))
-            window.minSize = NSSize(width: 620, height: 470)
-            window.dtRestoreFrame(named: "DevTypeSecretsWindow")
-            secretWindowController = NSWindowController(window: window)
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(secretWindowController?.window, context: "Secrets")
+        openMainWorkspace(section: .secrets)
     }
 
     /// Copy palette narrowed to secrets, for libraries with more of them than a submenu can hold.

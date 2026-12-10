@@ -244,3 +244,9 @@
 "lab.secure.inactive" = "非アクティブ";
 "lab.status.editable" = "編集可能";
 "lab.status.selected" = "選択済み";
+"menu.openWorkspace" = "DevType を開く…";
+"menu.troubleshooting" = "トラブルシューティング";
+"home.quickActions.openSnippets" = "スニペットを開く";
+"home.conflicts.review" = "スニペットで確認 →";
+"home.top.empty" = "まだ展開履歴がありません — いずれかのアプリでトリガーを入力すると、よく使うスニペットが表示されます。";
+"home.recent.empty" = "最近のスニペットはまだありません — スニペットを作成または展開するとここに表示されます。";

@@ -4,68 +4,44 @@ import ExpanderEngine
 import ServiceManagement
 
 extension AppDelegate {
-    @objc func openSnippetManager(_ sender: Any?) {
-        if snippetWindowController == nil || snippetWindowController?.window == nil {
-            let viewController = SnippetManagerViewController()
-            let window = NSWindow(contentViewController: viewController)
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.setContentSize(NSSize(width: 920, height: 600))
-            window.minSize = NSSize(width: 700, height: 460)
-            // §6.1: window titles were hardcoded English.
-            DevTypeTheme.styleWindow(window, title: loc.s("window.snippets"))
-            window.dtRestoreFrame(named: "DevTypeSnippetManagerWindow")
-            window.isReleasedWhenClosed = false
-            snippetWindowController = NSWindowController(window: window)
-            snippetManagerRenderedLanguage = loc.language
-        } else if snippetManagerRenderedLanguage != loc.language {
-            refreshSnippetManagerLocalization()
-        }
+    func openMainWorkspace(section: MainWorkspaceSection? = nil) {
+        MainWorkspaceWindowController.shared.show(section: section, hotkeyManager: hotkeyManager)
+    }
 
-        guard let window = snippetWindowController?.window else { return }
-        WindowOrdering.makeKeyAndOrderFront(window, context: "Snippets")
-        NSApp.activate(ignoringOtherApps: true)
-        DispatchQueue.main.async {
-            WindowOrdering.makeKeyAndOrderFront(window, context: "Snippets")
-            NSApp.activate(ignoringOtherApps: true)
-        }
+    @objc func openWorkspace(_ sender: Any?) {
+        openMainWorkspace(section: nil)
+    }
+
+    @objc func openSnippetManager(_ sender: Any?) {
+        openMainWorkspace(section: .snippets)
     }
 
     func openSnippetManager(filteringBy filterChip: SnippetFilterChip) {
-        // A navigation chip names a different window. Route before opening the snippet manager,
-        // or asking for secrets would raise the snippet manager *and* the Secrets manager and
-        // leave the wrong one in front.
-        guard filterChip.listFilter != nil else {
-            openSecretManager(nil)
-            return
-        }
-        openSnippetManager(nil)
-        (snippetWindowController?.contentViewController as? SnippetManagerViewController)?
-            .showAllSnippets(filteredBy: filterChip)
+        MainWorkspaceWindowController.shared.showSnippets(
+            filteredBy: filterChip,
+            hotkeyManager: hotkeyManager
+        )
     }
 
-    /// Rebuilds AppKit labels that were materialized in the previous language while carrying
-    /// transient manager navigation and its undo stack forward. A visible editor sheet owns
-    /// unsaved input, so replacement is deferred until the next show rather than dropping it.
-    func refreshSnippetManagerLocalization() {
-        guard let window = snippetWindowController?.window else { return }
-        DevTypeTheme.styleWindow(window, title: loc.s("window.snippets"))
-        guard snippetManagerRenderedLanguage != loc.language else { return }
-        guard window.attachedSheet == nil,
-              let current = window.contentViewController as? SnippetManagerViewController else {
-            return
-        }
-
-        let replacement = SnippetManagerViewController(
-            restorationState: current.localizationState(),
-            snippetUndoManager: current.snippetUndoManager,
-            snippetUndoTarget: current.snippetUndoTarget
+    func openSnippetManager(selecting snippetID: UUID) {
+        MainWorkspaceWindowController.shared.showSnippets(
+            selecting: snippetID,
+            hotkeyManager: hotkeyManager
         )
-        window.contentViewController = replacement
-        snippetManagerRenderedLanguage = loc.language
+    }
+
+    @objc func openStatistics(_ sender: Any?) {
+        openMainWorkspace(section: .stats)
+    }
+
+    /// Rebuilds AppKit labels in the main workspace window when the language changes while
+    /// preserving the active section, snippet filters/search, and undo stack.
+    func refreshSnippetManagerLocalization() {
+        MainWorkspaceWindowController.shared.refreshLocalization()
     }
 
     @objc func openRecentActivity(_ sender: Any?) {
-        ActivityCenterViewController.show()
+        openMainWorkspace(section: .activity)
     }
 
     /// Menu-bar "Diagnostics…": same window as Recovery, pre-selected on the

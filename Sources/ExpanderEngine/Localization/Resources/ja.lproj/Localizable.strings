@@ -116,3 +116,10 @@
 "url.refuse.unknown" = "DevType はそのリンクを認識できません。";
 "url.refuse.ambiguous" = "そのトリガーのスニペットが複数あるため、コピーしませんでした。";
 "ai.palette.saveSelection" = "選択範囲をスニペットとして保存";
+"window.workspace" = "DevType";
+"workspace.subtitle" = "テキスト展開";
+"workspace.section.home" = "ホーム";
+"workspace.section.snippets" = "スニペット";
+"workspace.section.secrets" = "シークレット";
+"workspace.section.activity" = "アクティビティ";
+"workspace.section.stats" = "統計";
