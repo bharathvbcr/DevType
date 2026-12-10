@@ -26,7 +26,12 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
+        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
+        // Command plugins only (never linked into product targets or attached as build-tool
+        // plugins) so `swift build`, `swift test`, and `Scripts/package-app.sh` incur zero
+        // compile or runtime overhead.
+        .package(url: "https://github.com/SimplyDanny/SwiftLintPlugins.git", exact: "0.65.1"),
+        .package(url: "https://github.com/swiftlang/swift-format.git", exact: "600.0.0")
     ],
     targets: [
         .target(

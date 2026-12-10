@@ -108,6 +108,21 @@ When writing code for DevType, please keep the following core principles in mind
 - Use `DevTypeSafety`'s `@try/@catch` trampolines for risky AX and pasteboard calls.
 - Always provide graceful fallbacks (e.g. falling back from AX text replacement to HID keystroke paste).
 
+### 4. Swift Linting & Formatting (SwiftPM Command Plugins)
+DevType pins `SwiftLintPlugins` and `swift-format` directly in `Package.swift` and `Package.resolved` as **command plugins** (never build-tool plugins and never linked into shipped products). No Homebrew or standalone binary installation is required beyond full Xcode.
+
+- Configuration lives in `.swiftlint.yml` and `.swift-format` at the repository root (4-space indentation, excluding the 3 Objective-C targets: `DevTypeSafety`, `TestWindowShield`, and `DevTypeSafetyOrderFrontTests`).
+- **Build cache expectations**: The first plugin run after a fresh clone or `Package.resolved` change builds `swift-format` into `.build/`. Subsequent local runs and hosted CI runs reuse `.build` (cached in CI via `.github/actions/swift-build-cache` keyed by runner label, Xcode version, and `Package.resolved` hash).
+- **Phased rollout**: When `.swiftlint-baseline.json` is present at the repository root, `./Scripts/ci-swift-lint.sh` automatically enforces strict mode against the baseline so new violations fail immediately while legacy violations are cleaned up in dedicated formatting commits.
+
+```bash
+# Strict read-only lint & format check (same command CI runs; exits non-zero on any warning or diff)
+./Scripts/ci-swift-lint.sh
+
+# Auto-fix SwiftLint violations and format all 12 Swift targets in place
+./Scripts/ci-swift-lint.sh --fix
+```
+
 ---
 
 ## 🧪 Testing & Verification
@@ -117,6 +132,9 @@ Every fix and feature must be accompanied by comprehensive unit tests.
 ### Running Tests Locally
 
 ```bash
+# Run Swift lint and format checks (SwiftPM command plugins, no extra install)
+./Scripts/ci-swift-lint.sh
+
 # Run all unit tests
 ./Scripts/test.sh
 
@@ -129,7 +147,7 @@ Every fix and feature must be accompanied by comprehensive unit tests.
 # Command-line library and expansion tests
 ./Scripts/test.sh --filter DevTypeCLITests
 
-# Run full local validation suite
+# Run full local validation suite (hygiene + Swift lint/format + tests + builds + packaging)
 ./Scripts/ci-local.sh
 ```
 

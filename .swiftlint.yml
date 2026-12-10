@@ -1,0 +1,62 @@
+# SwiftLint configuration for DevType (invoked via SwiftLintCommandPlugin).
+# Run `./Scripts/ci-swift-lint.sh` for strict read-only verification or
+# `./Scripts/ci-swift-lint.sh --fix` to apply safe autocorrections.
+#
+# Phased rollout across the 805 existing Swift files:
+# If `.swiftlint-baseline.json` exists at the repository root, `Scripts/ci-swift-lint.sh`
+# passes `--baseline .swiftlint-baseline.json` automatically so CI blocks any new
+# violation immediately while legacy violations are burned down in dedicated cleanup commits.
+
+included:
+  - Sources/ExpanderEngine
+  - Sources/DevTypeAppCore
+  - Sources/DevTypeApp
+  - Sources/SafariHarnessCore
+  - Sources/SafariHarness
+  - Sources/DevTypeCLI
+  - Sources/DevTypeCLIApp
+  - Tests/SourceTreeTestSupport
+  - Tests/ExpanderEngineTests
+  - Tests/DevTypeAppTests
+  - Tests/SafariHarnessCoreTests
+  - Tests/DevTypeCLITests
+
+excluded:
+  # Objective-C targets declared in Package.swift
+  - Sources/DevTypeSafety
+  - Tests/TestWindowShield
+  - Tests/DevTypeSafetyOrderFrontTests
+  # Build outputs, VCS metadata, and non-code fixtures
+  - .build
+  - .git
+  - Tests/Fixtures
+
+# Match DevType's existing 4-space indentation across Sources/ and Tests/.
+indentation: 4
+
+opt_in_rules:
+  - indentation_width
+
+indentation_width:
+  indentation_width: 4
+  include_comments: false
+  include_compiler_directives: false
+
+line_length:
+  warning: 160
+  error: 220
+  ignores_comments: true
+  ignores_urls: true
+  ignores_interpolated_strings: true
+
+disabled_rules:
+  - cyclomatic_complexity
+  - file_length
+  - function_body_length
+  - function_parameter_count
+  - identifier_name
+  - large_tuple
+  - nesting
+  - type_body_length
+  - type_name
+  - todo
