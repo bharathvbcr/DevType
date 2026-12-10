@@ -89,6 +89,16 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     var localModelScanTask: Task<Void, Never>?
 
+    // Local Neural TTS (loopback speech synthesis)
+    let localTTSEndpointField = NSTextField()
+    let localTTSModelField = NSTextField()
+    let localTTSVoiceField = NSTextField()
+    var localTTSProbeButton: CapsuleButton?
+    var localTTSStatusPill: PillBadgeView?
+    var localTTSReadinessDisplayState: LocalTTSReadinessDisplayState = .idle
+    var localTTSReadinessRefresh = EndpointBoundRefreshLifecycle()
+    var localTTSReadinessTask: Task<Void, Never>?
+
     init(onLocalizationBlockingOperationDidEnd: (() -> Void)?) {
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
         super.init()
@@ -104,6 +114,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         whisperModelDownloadTask?.cancel()
         whisperServerStartTask?.cancel()
         localModelScanTask?.cancel()
+        localTTSReadinessTask?.cancel()
         geminiKeyValidationTask?.cancel()
     }
 
@@ -116,6 +127,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         invalidateAppleSpeechAssetInstall()
         invalidateGeminiKeyValidation(resetPresentation: false)
         invalidateLocalModelScan(resetPresentation: true)
+        invalidateLocalTTSReadiness(resetPresentation: true)
         whisperReadinessTask?.cancel()
         whisperReadinessTask = nil
         whisperReadinessRefresh.invalidate()
@@ -132,15 +144,16 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     override func build(into stack: NSStackView) {
         let permCard = makeVoicePermissionCard()
         let modelsCard = makeVoiceModelsCard()
+        let localTTSCard = makeLocalTTSCard()
         let optionsCard = makeVoiceOptionsCard()
         let hotkeyCard = makeVoiceHotkeyCard()
         let dictCard = makeVoiceDictionaryCard()
         let triggersCard = makeVoiceTriggersCard()
 
-        for card in [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard] {
+        for card in [permCard, modelsCard, localTTSCard, optionsCard, hotkeyCard, dictCard, triggersCard] {
             stack.addArrangedSubview(card)
         }
-        pinWidth(of: [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard], to: stack)
+        pinWidth(of: [permCard, modelsCard, localTTSCard, optionsCard, hotkeyCard, dictCard, triggersCard], to: stack)
     }
 
     override func reload() {
@@ -197,6 +210,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
         }
         refreshLocalLLMModelsPopup()
+
+        if localTTSEndpointField.stringValue.isEmpty {
+            localTTSEndpointField.stringValue = VoicePreferences.localTTSEndpoint.absoluteString
+        }
+        if localTTSModelField.stringValue.isEmpty {
+            localTTSModelField.stringValue = VoicePreferences.localTTSModel
+        }
+        if localTTSVoiceField.stringValue.isEmpty {
+            localTTSVoiceField.stringValue = VoicePreferences.localTTSVoice
+        }
+        applyLocalTTSReadinessPresentation()
 
         let currentTone = VoicePreferences.tone
         if let index = DictationTone.allCases.firstIndex(of: currentTone) {
@@ -257,6 +281,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             invalidateGeminiKeyValidation(resetPresentation: true)
         } else if field === localLLMEndpointField {
             invalidateLocalModelScan(resetPresentation: true)
+        } else if field === localTTSEndpointField {
+            invalidateLocalTTSReadiness(resetPresentation: true)
         }
     }
 

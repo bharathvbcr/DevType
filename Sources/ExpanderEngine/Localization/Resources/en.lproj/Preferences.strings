@@ -311,3 +311,19 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "Home";
 "prefs.tab.home.subtitle" = "Overview, status, and quick actions";
+
+/* Local Neural TTS */
+"prefs.voice.localTTS.card" = "Local Neural Speech (TTS)";
+"prefs.voice.localTTS.hint" = "Connect a local loopback neural TTS server (such as Kokoro or Piper on 127.0.0.1) for offline Read Aloud without cloud calls.";
+"prefs.voice.localTTS.endpointLabel" = "Loopback Endpoint URL";
+"prefs.voice.localTTS.modelLabel" = "Model";
+"prefs.voice.localTTS.voiceLabel" = "Voice";
+"prefs.voice.localTTS.checkReadiness" = "Check Readiness";
+"prefs.voice.localTTS.status.idle" = "Not Checked";
+"prefs.voice.localTTS.status.ready" = "Ready";
+"prefs.voice.localTTS.status.unreachable" = "Unreachable";
+"prefs.voice.localTTS.status.invalidEndpoint" = "Invalid Endpoint";
+"prefs.voice.localTTS.endpointInvalid.title" = "Loopback Endpoint Required";
+"prefs.voice.localTTS.endpointInvalid.message" = "Local Neural TTS only accepts http:// or https:// loopback URLs (127.0.0.1, localhost, or [::1]) without embedded credentials.";
+"prefs.voice.localTTS.privacyNote" = "Plaintext snippet text is sent over 127.0.0.1 to whatever local process listens on this port. Secrets and password fields are always refused.";
+

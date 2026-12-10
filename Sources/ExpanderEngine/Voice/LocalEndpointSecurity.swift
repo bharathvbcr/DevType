@@ -26,6 +26,7 @@ public enum LocalEndpointSecurity {
     public static let maximumModelCatalogResponseBytes = 2 * 1024 * 1024
     public static let maximumCorrectionResponseBytes = 1 * 1024 * 1024
     public static let maximumTranscriptionResponseBytes = 4 * 1024 * 1024
+    public static let maximumSynthesisResponseBytes = 16 * 1024 * 1024
 
     /// Accepts only an absolute HTTP(S) URL whose authority is exactly one of the three supported
     /// loopback spellings. Paths, queries, and valid ports are preserved unchanged.

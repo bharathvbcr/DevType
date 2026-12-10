@@ -44,6 +44,8 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
         case appleIntelligence
         case ollama
         case openAICompatible
+        case localNeuralTTS
+        case appleSpeechSynthesis
         case textDelivery
         case sessionStore
         case sessionCoordinator
@@ -226,6 +228,12 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
             return (.sessionStore, .onDevice)
         case .delivery:
             return (.textDelivery, .onDevice)
+        case .synthesis:
+            let providerID = failure.providerID ?? ""
+            return descriptorContext(
+                id: providerID,
+                fallbackRoute: snapshot.privacyRoute
+            )
         case .protocolViolation:
             return (.sessionCoordinator, .onDevice)
         }
@@ -276,6 +284,10 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
             return (.ollama, .localNetwork)
         case VoiceSessionSnapshotFactory.ProviderID.openAICompatibleCorrector:
             return (.openAICompatible, .localNetwork)
+        case "local.neural.tts":
+            return (.localNeuralTTS, .localNetwork)
+        case "apple.speech.synthesis":
+            return (.appleSpeechSynthesis, .onDevice)
         default:
             return (.unknown, locality(for: fallbackRoute))
         }

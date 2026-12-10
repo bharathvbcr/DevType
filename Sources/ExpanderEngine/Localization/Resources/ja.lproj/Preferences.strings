@@ -307,3 +307,19 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "ホーム";
 "prefs.tab.home.subtitle" = "概要、ステータス、クイックアクション";
+
+/* Local Neural TTS */
+"prefs.voice.localTTS.card" = "ローカルニューラル音声合成 (TTS)";
+"prefs.voice.localTTS.hint" = "127.0.0.1 上のローカルループバック TTS サーバー（Kokoro や Piper など）に接続し、クラウド送信なしでオフライン読み上げを行います。";
+"prefs.voice.localTTS.endpointLabel" = "ループバックエンドポイント URL";
+"prefs.voice.localTTS.modelLabel" = "モデル";
+"prefs.voice.localTTS.voiceLabel" = "音声";
+"prefs.voice.localTTS.checkReadiness" = "接続を確認";
+"prefs.voice.localTTS.status.idle" = "未確認";
+"prefs.voice.localTTS.status.ready" = "準備完了";
+"prefs.voice.localTTS.status.unreachable" = "接続できません";
+"prefs.voice.localTTS.status.invalidEndpoint" = "無効なエンドポイント";
+"prefs.voice.localTTS.endpointInvalid.title" = "ループバックエンドポイントが必要です";
+"prefs.voice.localTTS.endpointInvalid.message" = "ローカルニューラル TTS は認証情報を含まない http:// または https:// のループバック URL（127.0.0.1、localhost、[::1]）のみ許可します。";
+"prefs.voice.localTTS.privacyNote" = "スニペットの平文テキストは 127.0.0.1 経由でこのポートで待機中のローカルプロセスに送信されます。シークレットとパスワード欄は常に拒否されます。";
+

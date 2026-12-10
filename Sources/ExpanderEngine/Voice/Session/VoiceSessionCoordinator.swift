@@ -92,6 +92,7 @@ public actor VoiceSessionCoordinator {
     /// the identity makes the barrier loop until the latest cleanup has completed.
     private var captureCleanupID: UUID?
     private let captureCleanupPreparation: (@Sendable () async -> Void)?
+    private let cancelActiveSynthesisHandler: @Sendable () async -> Void
 
     /// Bounds every phase after capture ends. See `SessionWatchdog`.
     private let watchdog = SessionWatchdog()
@@ -116,6 +117,9 @@ public actor VoiceSessionCoordinator {
         captureWatchdogArmPreparation = nil
         startStatePreparation = nil
         captureCleanupPreparation = nil
+        cancelActiveSynthesisHandler = {
+            await VoiceSynthesisCoordinator.shared.cancelActiveSynthesis()
+        }
     }
 
     /// Test seam. Production always goes through `shared`; this exists so the capture-start and
@@ -130,7 +134,10 @@ public actor VoiceSessionCoordinator {
         postCaptureWatchdogArmPreparation: (@Sendable () async -> Void)? = nil,
         captureWatchdogArmPreparation: (@Sendable () async -> Void)? = nil,
         startStatePreparation: (@Sendable (SessionGeneration) async -> Void)? = nil,
-        captureCleanupPreparation: (@Sendable () async -> Void)? = nil
+        captureCleanupPreparation: (@Sendable () async -> Void)? = nil,
+        cancelActiveSynthesisHandler: @escaping @Sendable () async -> Void = {
+            await VoiceSynthesisCoordinator.shared.cancelActiveSynthesis()
+        }
     ) {
         self.capture = capture
         self.store = store
@@ -142,6 +149,7 @@ public actor VoiceSessionCoordinator {
         self.captureWatchdogArmPreparation = captureWatchdogArmPreparation
         self.startStatePreparation = startStatePreparation
         self.captureCleanupPreparation = captureCleanupPreparation
+        self.cancelActiveSynthesisHandler = cancelActiveSynthesisHandler
     }
 
     /// Test seam: install a bag so `performStartAudioCapture` has a generation to compare against.
@@ -220,6 +228,11 @@ public actor VoiceSessionCoordinator {
 
         let admissionID = UUID()
         startAdmissionID = admissionID
+
+        // Exclusive audio lifecycle: starting dictation immediately cancels any in-flight
+        // speech synthesis HTTP request and stops local playback before opening the mic.
+        await cancelActiveSynthesisHandler()
+        try requireStartAdmission(admissionID)
 
         // A terminal command from the prior generation may have scheduled capture teardown just
         // before retiring its task bag. Join it before any new setup can reach the capture actor.

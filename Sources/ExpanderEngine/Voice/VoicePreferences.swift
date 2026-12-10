@@ -17,6 +17,9 @@ public enum VoicePreferences {
     public static let localLLMModelKey = "devtype.voice.localLLMModel"
     public static let localLLMTimeoutKey = "devtype.voice.localLLMTimeout"
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
+    public static let localTTSEndpointKey = "devtype.voice.localTTSEndpoint"
+    public static let localTTSModelKey = "devtype.voice.localTTSModel"
+    public static let localTTSVoiceKey = "devtype.voice.localTTSVoice"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
 
@@ -286,6 +289,9 @@ public enum VoicePreferences {
 
     public static let defaultWhisperEndpoint = URL(string: "http://127.0.0.1:8080/inference")!
     public static let defaultLocalLLMEndpoint = URL(string: "http://localhost:11434/v1/chat/completions")!
+    public static let defaultLocalTTSEndpoint = URL(string: "http://127.0.0.1:8880/v1/audio/speech")!
+    public static let defaultLocalTTSModel = "kokoro"
+    public static let defaultLocalTTSVoice = "af_heart"
 
     /// Endpoint of a local `whisper.cpp` server. Both persisted values and writes are constrained
     /// here, then checked again by the transport. A stale or externally-written remote default is
@@ -316,6 +322,57 @@ public enum VoicePreferences {
     @discardableResult
     public static func setLocalLLMEndpoint(_ endpoint: URL) -> Bool {
         setLocalEndpoint(endpoint, forKey: localLLMEndpointKey)
+    }
+
+    /// Loopback endpoint of a local neural TTS server (such as Piper or Kokoro).
+    /// Validated with `LocalEndpointSecurity` on both write and read; a stale or non-loopback
+    /// persisted value is cleared and heals to the loopback default.
+    public static var localTTSEndpoint: URL {
+        get {
+            validatedStoredEndpoint(forKey: localTTSEndpointKey, fallback: defaultLocalTTSEndpoint)
+        }
+        set {
+            _ = setLocalTTSEndpoint(newValue)
+        }
+    }
+
+    @discardableResult
+    public static func setLocalTTSEndpoint(_ endpoint: URL) -> Bool {
+        setLocalEndpoint(endpoint, forKey: localTTSEndpointKey)
+    }
+
+    /// Model identifier sent to the local neural TTS server (e.g. `kokoro`, `piper`).
+    public static var localTTSModel: String {
+        get {
+            let stored = UserDefaults.standard.string(forKey: localTTSModelKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return stored.isEmpty ? defaultLocalTTSModel : stored
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: localTTSModelKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: localTTSModelKey)
+            }
+        }
+    }
+
+    /// Voice identifier sent to the local neural TTS server (e.g. `af_heart`, `en_US-lessac-medium`).
+    public static var localTTSVoice: String {
+        get {
+            let stored = UserDefaults.standard.string(forKey: localTTSVoiceKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return stored.isEmpty ? defaultLocalTTSVoice : stored
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: localTTSVoiceKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: localTTSVoiceKey)
+            }
+        }
     }
 
     private static func setLocalEndpoint(_ endpoint: URL, forKey key: String) -> Bool {
@@ -462,6 +519,9 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: localLLMModelKey)
         UserDefaults.standard.removeObject(forKey: localLLMTimeoutKey)
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
+        UserDefaults.standard.removeObject(forKey: localTTSEndpointKey)
+        UserDefaults.standard.removeObject(forKey: localTTSModelKey)
+        UserDefaults.standard.removeObject(forKey: localTTSVoiceKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
     }

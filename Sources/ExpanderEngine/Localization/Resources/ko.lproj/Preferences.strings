@@ -307,3 +307,19 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "홈";
 "prefs.tab.home.subtitle" = "개요, 상태 및 빠른 작업";
+
+/* Local Neural TTS */
+"prefs.voice.localTTS.card" = "로컬 뉴럴 음성 합성 (TTS)";
+"prefs.voice.localTTS.hint" = "127.0.0.1의 로컬 루프백 TTS 서버(예: Kokoro 또는 Piper)에 연결하여 클라우드 호출 없이 오프라인으로 읽어줍니다.";
+"prefs.voice.localTTS.endpointLabel" = "루프백 엔드포인트 URL";
+"prefs.voice.localTTS.modelLabel" = "모델";
+"prefs.voice.localTTS.voiceLabel" = "음성";
+"prefs.voice.localTTS.checkReadiness" = "준비 상태 확인";
+"prefs.voice.localTTS.status.idle" = "확인되지 않음";
+"prefs.voice.localTTS.status.ready" = "준비됨";
+"prefs.voice.localTTS.status.unreachable" = "연결할 수 없음";
+"prefs.voice.localTTS.status.invalidEndpoint" = "잘못된 엔드포인트";
+"prefs.voice.localTTS.endpointInvalid.title" = "루프백 엔드포인트 필요";
+"prefs.voice.localTTS.endpointInvalid.message" = "로컬 뉴럴 TTS는 자격 증명이 없는 http:// 또는 https:// 루프백 URL(127.0.0.1, localhost 또는 [::1])만 허용합니다.";
+"prefs.voice.localTTS.privacyNote" = "일반 텍스트 스니펫은 127.0.0.1을 통해 이 포트에서 수신 중인 로컬 프로세스로 전송됩니다. 비밀 항목과 암호 입력 필드는 항상 거부됩니다.";
+
