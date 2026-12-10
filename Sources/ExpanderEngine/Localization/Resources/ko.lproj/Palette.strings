@@ -111,6 +111,12 @@
 "palette.nav.snippets.detail" = "스니펫 관리자 열기";
 "palette.nav.recovery" = "권한 복구";
 "palette.nav.recovery.detail" = "손쉬운 사용 및 입력 모니터링 수정";
+"palette.nav.secrets" = "비밀 관리";
+"palette.nav.secrets.detail" = "라이브러리의 비밀 탭 열기";
+"palette.nav.stats" = "통계 열기";
+"palette.nav.stats.detail" = "사용 통계 및 인사이트 보기";
+"palette.nav.diagnostics" = "진단";
+"palette.nav.diagnostics.detail" = "진단 로그 및 상태 점검 보기";
 
 /* §2 */
 "macro.palette.title" = "매크로 삽입";

@@ -5,8 +5,16 @@ import ServiceManagement
 
 extension AppDelegate {
     @objc func openSnippetManager(_ sender: Any?) {
+        openLibrary(tab: .snippets)
+    }
+
+    @objc func openStatistics(_ sender: Any?) {
+        openLibrary(tab: .stats)
+    }
+
+    func openLibrary(tab: LibraryTab) {
         if snippetWindowController == nil || snippetWindowController?.window == nil {
-            let viewController = SnippetManagerViewController()
+            let viewController = makeLibraryViewController(initialTab: tab)
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.setContentSize(NSSize(width: 920, height: 600))
@@ -21,47 +29,70 @@ extension AppDelegate {
             refreshSnippetManagerLocalization()
         }
 
+        if let library = snippetWindowController?.contentViewController as? LibraryWindowViewController {
+            library.select(tab)
+            library.refreshStatusStrip()
+        }
+
         guard let window = snippetWindowController?.window else { return }
-        WindowOrdering.makeKeyAndOrderFront(window, context: "Snippets")
+        WindowOrdering.makeKeyAndOrderFront(window, context: "Library")
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.async {
-            WindowOrdering.makeKeyAndOrderFront(window, context: "Snippets")
+            WindowOrdering.makeKeyAndOrderFront(window, context: "Library")
             NSApp.activate(ignoringOtherApps: true)
         }
     }
 
     func openSnippetManager(filteringBy filterChip: SnippetFilterChip) {
-        // A navigation chip names a different window. Route before opening the snippet manager,
-        // or asking for secrets would raise the snippet manager *and* the Secrets manager and
-        // leave the wrong one in front.
-        guard filterChip.listFilter != nil else {
-            openSecretManager(nil)
-            return
-        }
-        openSnippetManager(nil)
-        (snippetWindowController?.contentViewController as? SnippetManagerViewController)?
+        openLibrary(tab: .snippets)
+        (snippetWindowController?.contentViewController as? LibraryWindowViewController)?
             .showAllSnippets(filteredBy: filterChip)
     }
 
     /// Rebuilds AppKit labels that were materialized in the previous language while carrying
-    /// transient manager navigation and its undo stack forward. A visible editor sheet owns
-    /// unsaved input, so replacement is deferred until the next show rather than dropping it.
+    /// transient Library navigation across all three tabs and the snippet undo stack forward.
+    /// A visible editor sheet owns unsaved input, so replacement is deferred until the next show
+    /// rather than dropping it.
     func refreshSnippetManagerLocalization() {
         guard let window = snippetWindowController?.window else { return }
         DevTypeTheme.styleWindow(window, title: loc.s("window.snippets"))
         guard snippetManagerRenderedLanguage != loc.language else { return }
         guard window.attachedSheet == nil,
-              let current = window.contentViewController as? SnippetManagerViewController else {
+              let current = window.contentViewController as? LibraryWindowViewController else {
             return
         }
 
-        let replacement = SnippetManagerViewController(
+        let replacement = makeLibraryViewController(
+            initialTab: current.selectedTab,
             restorationState: current.localizationState(),
             snippetUndoManager: current.snippetUndoManager,
             snippetUndoTarget: current.snippetUndoTarget
         )
         window.contentViewController = replacement
         snippetManagerRenderedLanguage = loc.language
+    }
+
+    private func makeLibraryViewController(
+        initialTab: LibraryTab,
+        restorationState: LibraryLocalizationState? = nil,
+        snippetUndoManager: UndoManager = UndoManager(),
+        snippetUndoTarget: SnippetManagerUndoTarget = SnippetManagerUndoTarget()
+    ) -> LibraryWindowViewController {
+        LibraryWindowViewController(
+            initialTab: initialTab,
+            restorationState: restorationState,
+            snippetUndoManager: snippetUndoManager,
+            snippetUndoTarget: snippetUndoTarget,
+            onCopySecret: { [weak self] secret in
+                self?.copyToClipboard(secret.snippetAdapter)
+            },
+            onRepairSecrets: { [weak self] in
+                self?.openPreferences(nil, tab: .advanced)
+            },
+            onOpenPreferences: { [weak self] in
+                self?.openPreferences(nil, tab: .general)
+            }
+        )
     }
 
     @objc func openRecentActivity(_ sender: Any?) {

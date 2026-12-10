@@ -17,6 +17,7 @@
 "menu.recent.unavailable" = "その最近のスニペットは利用できなくなりました。";
 "menu.openAtLogin" = "ログイン時に開く";
 "menu.language" = "言語";
+"menu.troubleshooting" = "トラブルシューティング";
 "menu.recovery" = "権限の復旧…";
 "menu.diagnostics" = "診断…";
 "menu.diagnoseSecure" = "セキュア入力を診断";

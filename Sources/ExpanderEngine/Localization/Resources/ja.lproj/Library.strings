@@ -65,6 +65,11 @@
 "manager.import" = "インポート";
 "manager.export" = "書き出す";
 "manager.stats.button" = "統計";
+"library.tab.snippets" = "スニペット";
+"library.tab.secrets" = "シークレット";
+"library.tab.stats" = "統計";
+"library.tabs.accessibility" = "ライブラリセクション";
+"library.conflicts.banner.other" = "%d 件のトリガー競合";
 "manager.group.all" = "すべてのスニペット";
 "manager.add" = "新規スニペット";
 "manager.add.template.tooltip" = "テンプレートから追加";

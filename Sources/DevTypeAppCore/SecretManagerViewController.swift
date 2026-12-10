@@ -96,10 +96,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var copyButton: NSButton?
     private let emptyState = EmptyStateView(symbol: "key.fill", ctaIdentifier: "secrets.empty.cta")
 
+    private let initialSearchText: String
+
+    var searchText: String {
+        search.stringValue
+    }
+
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
+         initialSearchText: String = "",
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void) {
         self.store = store
         self.loc = loc
+        self.initialSearchText = initialSearchText
         self.onCopy = onCopy
         self.onRepair = onRepair
         super.init(nibName: nil, bundle: nil)
@@ -127,6 +135,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         header.spacing = 10
 
         search.placeholderString = loc.s("menu.searchSecrets.placeholder")
+        search.stringValue = initialSearchText
         search.target = self
         search.action = #selector(reload)
         search.sendsSearchStringImmediately = true

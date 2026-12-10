@@ -111,6 +111,12 @@
 "palette.nav.snippets.detail" = "Open the snippet manager";
 "palette.nav.recovery" = "Permission Recovery";
 "palette.nav.recovery.detail" = "Fix Accessibility and Input Monitoring";
+"palette.nav.secrets" = "Manage Secrets";
+"palette.nav.secrets.detail" = "Open the Secrets tab in Library";
+"palette.nav.stats" = "Open Stats";
+"palette.nav.stats.detail" = "View usage statistics and insights";
+"palette.nav.diagnostics" = "Diagnostics";
+"palette.nav.diagnostics.detail" = "View diagnostic logs and health checks";
 
 /* §2: searchable macro palette (MacroPalettePanel / MacroCatalog). */
 "macro.palette.title" = "Insert Macro";

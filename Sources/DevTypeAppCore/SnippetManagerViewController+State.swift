@@ -24,12 +24,7 @@ extension SnippetManagerViewController {
     /// manager session. Insight actions describe the whole library, so a selected group or search
     /// query must not silently narrow their result set.
     func showAllSnippets(filteredBy filterChip: SnippetFilterChip) {
-        // A navigation chip has no list state to apply: route before touching anything, so a
-        // detour to the Secrets manager cannot leave this list half-reconfigured behind it.
-        guard let filter = filterChip.listFilter else {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-            return
-        }
+        let filter = filterChip.listFilter
         _ = view
         selectedGroupID = nil
         hasResolvedInitialGroupSelection = true
@@ -85,11 +80,7 @@ extension SnippetManagerViewController {
 
     @objc func filterChipTapped(_ sender: NSButton) {
         guard let chip = SnippetFilterChip(rawValue: sender.tag) else { return }
-        guard let filter = chip.listFilter else {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-            return
-        }
-        activeFilter = filter
+        activeFilter = chip.listFilter
         for (c, btn) in filterChipButtons {
             btn.style = (c == chip ? .primary : .secondary)
         }

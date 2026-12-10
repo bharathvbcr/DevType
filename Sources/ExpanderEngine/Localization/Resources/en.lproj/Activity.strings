@@ -17,6 +17,7 @@
 "menu.recent.unavailable" = "That recent snippet is no longer available.";
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
+"menu.troubleshooting" = "Troubleshooting";
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";

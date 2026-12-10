@@ -6,8 +6,8 @@ import ServiceManagement
 extension AppDelegate {
     /// Opens the snippet editor on `draft` and saves nothing. `nil` is a blank snippet.
     func presentNewSnippet(draft: SnippetModel?) {
-        openSnippetManager(nil)
-        (snippetWindowController?.contentViewController as? SnippetManagerViewController)?
+        openLibrary(tab: .snippets)
+        (snippetWindowController?.contentViewController as? LibraryWindowViewController)?
             .presentNewSnippetDraft(draft)
     }
 
@@ -114,7 +114,7 @@ extension AppDelegate {
 
     private func preferencesTab(for tab: DevTypePreferencesTab?) -> PreferencesTab? {
         switch tab {
-        case .home: return .home
+        case .home: return .general
         case .general: return .general
         case .snippets: return .snippets
         case .hotkeys: return .hotkeys

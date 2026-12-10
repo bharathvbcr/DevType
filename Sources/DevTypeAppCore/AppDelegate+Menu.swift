@@ -172,10 +172,6 @@ extension AppDelegate {
         rebuildSecretsMenu()
         menu.addItem(secretsItem)
 
-        menu.addItem(item(loc.s("menu.import"), "square.and.arrow.down", #selector(importSnippets(_:))))
-        // §0.4: export — JSON, Espanso YAML, CSV — next to the existing import.
-        menu.addItem(item(loc.s("menu.export"), "square.and.arrow.up", #selector(exportSnippets(_:))))
-
         // Recent expansions submenu.
         let recentItem = NSMenuItem(title: loc.s("menu.recent"), action: nil, keyEquivalent: "")
         recentItem.image = DevTypeTheme.menuIcon("clock.arrow.circlepath")
@@ -213,10 +209,25 @@ extension AppDelegate {
         // keeps working for any caller that still holds it; it is simply nil now.
         openAtLoginMenuItem = nil
 
+        // Muting the frontmost app is contextual, so it stays in the menu bar.
+        // The *list* of muted apps is a list, so it lives in Preferences (§4.8).
+        menu.addItem(item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:))))
+        menu.addItem(item(loc.s("menu.mute.apps"), "speaker.slash.fill", #selector(showMutedApps(_:))))
+
         menu.addItem(NSMenuItem.separator())
 
+        // Troubleshooting submenu: Recovery, Diagnostics, Secure Input check, and diagnostic toggles.
+        let troubleshootingItem = NSMenuItem(
+            title: loc.s("menu.troubleshooting"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        troubleshootingItem.image = DevTypeTheme.menuIcon("wrench.and.screwdriver")
+        let troubleshootingMenu = NSMenu()
+        troubleshootingItem.submenu = troubleshootingMenu
+
         let recoveryItem = item(loc.s("menu.recovery"), "checkmark.shield", #selector(openPermissionRecovery(_:)), key: "P", modifiers: [.command, .shift])
-        menu.addItem(recoveryItem)
+        troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
@@ -228,12 +239,12 @@ extension AppDelegate {
             key: "D",
             modifiers: [.command, .shift]
         )
-        menu.addItem(diagnosticsItem)
+        troubleshootingMenu.addItem(diagnosticsItem)
         diagnosticsMenuItem = diagnosticsItem
 
-        menu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:)), key: "s", modifiers: []))
+        troubleshootingMenu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:))))
 
-        menu.addItem(NSMenuItem.separator())
+        troubleshootingMenu.addItem(NSMenuItem.separator())
 
         // Checked = feature on. Unchecking "Keyboard Shortcuts" unregisters every Carbon
         // hotkey (inline search, AI palette, macros) without touching text expansion;
@@ -245,7 +256,7 @@ extension AppDelegate {
             #selector(toggleKeyboardShortcuts(_:))
         )
         shortcutsItem.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
-        menu.addItem(shortcutsItem)
+        troubleshootingMenu.addItem(shortcutsItem)
         shortcutsToggleMenuItem = shortcutsItem
 
         let conflictsItem = item(
@@ -254,15 +265,10 @@ extension AppDelegate {
             #selector(toggleConflictDetection(_:))
         )
         conflictsItem.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
-        menu.addItem(conflictsItem)
+        troubleshootingMenu.addItem(conflictsItem)
         conflictsToggleMenuItem = conflictsItem
 
-        menu.addItem(NSMenuItem.separator())
-
-        // Muting the frontmost app is contextual, so it stays in the menu bar.
-        // The *list* of muted apps is a list, so it lives in Preferences (§4.8).
-        menu.addItem(item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:))))
-        menu.addItem(item(loc.s("menu.mute.apps"), "speaker.slash.fill", #selector(showMutedApps(_:))))
+        menu.addItem(troubleshootingItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -433,6 +439,10 @@ extension AppDelegate {
             diagnosticsMenuItem?.title = loc.s("menu.diagnostics")
         }
         refreshOpenAtLoginMenuItem()
+        if snippetWindowController?.window?.isVisible == true,
+           let library = snippetWindowController?.contentViewController as? LibraryWindowViewController {
+            library.refreshStatusStrip()
+        }
     }
 
     private func refreshOpenAtLoginMenuItem() {

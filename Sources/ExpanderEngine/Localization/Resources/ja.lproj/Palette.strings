@@ -111,6 +111,12 @@
 "palette.nav.snippets.detail" = "スニペットマネージャーを開く";
 "palette.nav.recovery" = "権限の修復";
 "palette.nav.recovery.detail" = "アクセシビリティと入力モニタリングを修復";
+"palette.nav.secrets" = "シークレットを管理";
+"palette.nav.secrets.detail" = "ライブラリのシークレットタブを開く";
+"palette.nav.stats" = "統計を開く";
+"palette.nav.stats.detail" = "使用統計とインサイトを表示";
+"palette.nav.diagnostics" = "診断";
+"palette.nav.diagnostics.detail" = "診断ログとヘルスチェックを表示";
 
 /* §2 */
 "macro.palette.title" = "マクロを挿入";

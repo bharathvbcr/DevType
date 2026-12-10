@@ -65,6 +65,12 @@
 "manager.import" = "Import";
 "manager.export" = "Export";
 "manager.stats.button" = "Stats";
+"library.tab.snippets" = "Snippets";
+"library.tab.secrets" = "Secrets";
+"library.tab.stats" = "Stats";
+"library.tabs.accessibility" = "Library sections";
+"library.conflicts.banner.one" = "%d Trigger Conflict";
+"library.conflicts.banner.other" = "%d Trigger Conflicts";
 "manager.group.all" = "All Snippets";
 "manager.add" = "New Snippet";
 "manager.add.template.tooltip" = "Add from Template";

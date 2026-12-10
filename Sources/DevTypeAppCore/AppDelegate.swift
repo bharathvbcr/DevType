@@ -11,7 +11,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItemInteraction: StatusItemInteraction?
     var menuRebuildPending = false
     var secretsSubmenu: NSMenu?
-    var secretWindowController: NSWindowController?
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -201,6 +200,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if PreferencesWindowController.shared.window?.isVisible == true {
             PreferencesWindowController.shared.refreshPermissionState()
+        }
+        if snippetWindowController?.window?.isVisible == true,
+           let library = snippetWindowController?.contentViewController as? LibraryWindowViewController {
+            library.refreshStatusStrip()
         }
         refreshStatusItemUI()
     }

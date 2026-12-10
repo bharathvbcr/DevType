@@ -18,8 +18,6 @@ final class HomeViewController: NSViewController {
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
     private let scratchField = NSTextField()
-    private let topStack = NSStackView()
-    private let recentStack = NSStackView()
     private let warningBanner = NSView()
     private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
     private let searchShortcutPill = PillBadgeView(
@@ -105,10 +103,6 @@ final class HomeViewController: NSViewController {
         let shortcutsCard = makeShortcutsCard()
         mainStack.addArrangedSubview(shortcutsCard)
 
-        // 5. Recent & Top Snippets Dual Columns
-        let snippetsDualCard = makeSnippetsDualCard()
-        mainStack.addArrangedSubview(snippetsDualCard)
-
         scroll.documentView = root
 
         // Constraints
@@ -123,8 +117,7 @@ final class HomeViewController: NSViewController {
             warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             quickActionsCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             scratchCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            shortcutsCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            snippetsDualCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
+            shortcutsCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
 
         view = scroll
@@ -204,6 +197,8 @@ final class HomeViewController: NSViewController {
 
         warningBanner.addSubview(icon)
         warningBanner.addSubview(warningLabel)
+        let click = NSClickGestureRecognizer(target: self, action: #selector(warningBannerTapped))
+        warningBanner.addGestureRecognizer(click)
 
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: warningBanner.leadingAnchor, constant: 12),
@@ -383,80 +378,11 @@ final class HomeViewController: NSViewController {
         return card
     }
 
-    private func makeSnippetsDualCard() -> NSView {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
-
-        let topCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.04))
-        topCard.translatesAutoresizingMaskIntoConstraints = false
-        let topContent = topCard.contentView
-
-        let topTitle = DevTypeTheme.makeLabel(
-            loc.s("home.top.title"),
-            font: DevTypeTheme.font(13, .semibold),
-            color: DevTypeTheme.textPrimary
-        )
-        topTitle.translatesAutoresizingMaskIntoConstraints = false
-        topStack.orientation = .vertical
-        topStack.alignment = .leading
-        topStack.spacing = 4
-        topStack.translatesAutoresizingMaskIntoConstraints = false
-
-        topContent.addSubview(topTitle)
-        topContent.addSubview(topStack)
-        NSLayoutConstraint.activate([
-            topTitle.topAnchor.constraint(equalTo: topContent.topAnchor, constant: 12),
-            topTitle.leadingAnchor.constraint(equalTo: topContent.leadingAnchor, constant: 14),
-            topStack.topAnchor.constraint(equalTo: topTitle.bottomAnchor, constant: 8),
-            topStack.leadingAnchor.constraint(equalTo: topContent.leadingAnchor, constant: 14),
-            topStack.trailingAnchor.constraint(equalTo: topContent.trailingAnchor, constant: -14),
-            topStack.bottomAnchor.constraint(equalTo: topContent.bottomAnchor, constant: -12)
-        ])
-
-        let recentCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.04))
-        recentCard.translatesAutoresizingMaskIntoConstraints = false
-        let recentContent = recentCard.contentView
-
-        let recentTitle = DevTypeTheme.makeLabel(
-            loc.s("home.recent.title"),
-            font: DevTypeTheme.font(13, .semibold),
-            color: DevTypeTheme.textPrimary
-        )
-        recentTitle.translatesAutoresizingMaskIntoConstraints = false
-        recentStack.orientation = .vertical
-        recentStack.alignment = .leading
-        recentStack.spacing = 4
-        recentStack.translatesAutoresizingMaskIntoConstraints = false
-
-        recentContent.addSubview(recentTitle)
-        recentContent.addSubview(recentStack)
-        NSLayoutConstraint.activate([
-            recentTitle.topAnchor.constraint(equalTo: recentContent.topAnchor, constant: 12),
-            recentTitle.leadingAnchor.constraint(equalTo: recentContent.leadingAnchor, constant: 14),
-            recentStack.topAnchor.constraint(equalTo: recentTitle.bottomAnchor, constant: 8),
-            recentStack.leadingAnchor.constraint(equalTo: recentContent.leadingAnchor, constant: 14),
-            recentStack.trailingAnchor.constraint(equalTo: recentContent.trailingAnchor, constant: -14),
-            recentStack.bottomAnchor.constraint(equalTo: recentContent.bottomAnchor, constant: -12)
-        ])
-
-        let hStack = NSStackView(views: [topCard, recentCard])
-        hStack.orientation = .horizontal
-        hStack.distribution = .fillEqually
-        hStack.spacing = 12
-        hStack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(hStack)
-
-        NSLayoutConstraint.activate([
-            hStack.topAnchor.constraint(equalTo: root.topAnchor),
-            hStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            hStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            hStack.bottomAnchor.constraint(equalTo: root.bottomAnchor)
-        ])
-
-        return root
-    }
-
     // MARK: - Actions
+
+    @objc private func warningBannerTapped() {
+        (NSApp.delegate as? AppDelegate)?.openSnippetManager(filteringBy: .conflicts)
+    }
 
     @objc private func statusActionTapped() {
         let snapshot = PermissionProbe().snapshot()
@@ -599,10 +525,6 @@ final class HomeViewController: NSViewController {
         } else {
             warningBanner.isHidden = true
         }
-
-        // Snippets lists
-        populateSnippetsList(topStack, snippets: store.topUsedSnippets(limit: 4))
-        populateSnippetsList(recentStack, snippets: store.recentlyUsedSnippets(limit: 4))
     }
 
     private func refreshShortcutPresentation() {
@@ -621,30 +543,5 @@ final class HomeViewController: NSViewController {
             text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
             tint: tint
         )
-    }
-
-    private func populateSnippetsList(_ stack: NSStackView, snippets: [SnippetModel]) {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if snippets.isEmpty {
-            let empty = DevTypeTheme.makeLabel(
-                "—",
-                font: DevTypeTheme.font(11.5),
-                color: DevTypeTheme.textTertiary
-            )
-            stack.addArrangedSubview(empty)
-            return
-        }
-
-        for snippet in snippets {
-            let pill = PillBadgeView(text: snippet.triggerKeyword, tint: DevTypeTheme.accent, font: DevTypeTheme.mono(10.5, .bold))
-            let title = DevTypeTheme.makeLabel(snippet.displayTitle, font: DevTypeTheme.font(11.5, .medium), color: DevTypeTheme.textPrimary)
-            title.lineBreakMode = .byTruncatingTail
-
-            let row = NSStackView(views: [pill, title])
-            row.orientation = .horizontal
-            row.spacing = 6
-            row.alignment = .centerY
-            stack.addArrangedSubview(row)
-        }
     }
 }

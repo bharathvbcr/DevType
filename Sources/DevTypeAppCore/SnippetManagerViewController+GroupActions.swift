@@ -213,12 +213,12 @@ extension SnippetManagerViewController {
         }
     }
 
-    /// §4.5: opens the statistics pane (Preferences ▸ Snippets).
+    /// Opens the Usage Statistics tab inside the unified Library window.
     @objc func openStatistics() {
-        if let delegate = NSApp.delegate as? AppDelegate {
-            delegate.openPreferences(nil, tab: .snippets)
-        } else {
-            PreferencesWindowController.shared.show(tab: .snippets, hotkeyManager: nil)
+        if let libraryHost = parent as? LibraryWindowViewController {
+            libraryHost.select(.stats)
+        } else if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.openStatistics(nil)
         }
     }
 

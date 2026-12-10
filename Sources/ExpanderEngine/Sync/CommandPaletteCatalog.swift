@@ -22,7 +22,10 @@ public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
 public enum PaletteNavigateAction: String, Sendable, Equatable {
     case preferences
     case manageSnippets
+    case secrets
+    case statistics
     case permissionRecovery
+    case diagnostics
     case voicePreferences
     case createSnippet
     case toggleExpansion
@@ -239,8 +242,26 @@ public enum CommandPaletteCatalog {
                 trigger: "snippets",
                 titleKey: "palette.nav.snippets",
                 subtitleKey: "palette.nav.snippets.detail",
-                aliases: ["manage snippets", "snippets", "snippet manager", "library", "open snippets"],
+                aliases: ["manage snippets", "snippets", "snippet manager", "library", "open library", "open snippets"],
                 action: .navigate(.manageSnippets)
+            ),
+            PaletteCommand(
+                id: "nav.secrets",
+                section: .commands,
+                trigger: "secrets",
+                titleKey: "palette.nav.secrets",
+                subtitleKey: "palette.nav.secrets.detail",
+                aliases: ["secrets", "manage secrets", "secret vault", "passwords", "api keys", "open secrets"],
+                action: .navigate(.secrets)
+            ),
+            PaletteCommand(
+                id: "nav.stats",
+                section: .commands,
+                trigger: "stats",
+                titleKey: "palette.nav.stats",
+                subtitleKey: "palette.nav.stats.detail",
+                aliases: ["stats", "statistics", "usage", "analytics", "insights", "time saved", "open stats"],
+                action: .navigate(.statistics)
             ),
             PaletteCommand(
                 id: "nav.recovery",
@@ -249,10 +270,19 @@ public enum CommandPaletteCatalog {
                 titleKey: "palette.nav.recovery",
                 subtitleKey: "palette.nav.recovery.detail",
                 aliases: [
-                    "permissions", "permission recovery", "accessibility", "input monitoring",
+                    "permissions", "permission recovery", "recovery", "accessibility", "input monitoring",
                     "fix recovery", "tcc"
                 ],
                 action: .navigate(.permissionRecovery)
+            ),
+            PaletteCommand(
+                id: "nav.diagnostics",
+                section: .commands,
+                trigger: "diagnostics",
+                titleKey: "palette.nav.diagnostics",
+                subtitleKey: "palette.nav.diagnostics.detail",
+                aliases: ["diagnostics", "diagnostic logs", "logs", "troubleshooting", "copy logs", "health"],
+                action: .navigate(.diagnostics)
             ),
             PaletteCommand(
                 id: "voice.dictation",
@@ -332,7 +362,7 @@ public enum CommandPaletteCatalog {
                 trigger: "activity",
                 titleKey: "activity.title",
                 subtitleKey: "activity.title",
-                aliases: ["activity", "recent activity", "history", "notifications", "event log"],
+                aliases: ["activity", "activity center", "recent activity", "history", "notifications", "event log"],
                 action: .navigate(.recentActivity)
             )
         ])

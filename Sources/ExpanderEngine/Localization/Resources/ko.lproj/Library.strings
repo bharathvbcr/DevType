@@ -65,6 +65,11 @@
 "manager.import" = "가져오기";
 "manager.export" = "내보내기";
 "manager.stats.button" = "통계";
+"library.tab.snippets" = "스니펫";
+"library.tab.secrets" = "비밀";
+"library.tab.stats" = "통계";
+"library.tabs.accessibility" = "라이브러리 섹션";
+"library.conflicts.banner.other" = "트리거 충돌 %d건";
 "manager.group.all" = "모든 스니펫";
 "manager.add" = "새 스니펫";
 "manager.add.template.tooltip" = "템플릿에서 추가";

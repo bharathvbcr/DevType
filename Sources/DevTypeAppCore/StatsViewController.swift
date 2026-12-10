@@ -228,6 +228,7 @@ final class StatsViewController: NSViewController {
     private let formatter: StatsLocalizedFormatter
 
     private var selectedPeriod: StatsTimePeriod = .all
+    var currentPeriod: StatsTimePeriod { selectedPeriod }
     private var refreshTimer: Timer?
     /// `UsageStatsStore.revision` as of the last `refresh()`. The poll skips recomputing when
     /// it has not moved.
@@ -257,10 +258,12 @@ final class StatsViewController: NSViewController {
 
     init(
         store: SnippetStore = .shared,
-        localization: LocalizationManager = .shared
+        localization: LocalizationManager = .shared,
+        initialPeriod: StatsTimePeriod = .all
     ) {
         self.store = store
         self.loc = localization
+        self.selectedPeriod = initialPeriod
         self.formatter = StatsLocalizedFormatter(localization: localization)
         self.sparklineView = StatsSparklineView(localization: localization)
         super.init(nibName: nil, bundle: nil)
@@ -294,7 +297,7 @@ final class StatsViewController: NSViewController {
         // Time Period Selector
         periodControl.segmentCount = 4
         periodControl.trackingMode = .selectOne
-        periodControl.selectedSegment = 0
+        periodControl.selectedSegment = selectedPeriod.rawValue
         updatePeriodControlLocalization()
         periodControl.target = self
         periodControl.action = #selector(periodChanged)

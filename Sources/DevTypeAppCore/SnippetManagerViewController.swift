@@ -104,6 +104,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         return SnippetSortMode(rawValue: raw) ?? .manual
     }()
     let restorationState: SnippetManagerLocalizationState?
+    let isEmbeddedInLibrary: Bool
     var pendingRestoredSnippetIDs: Set<UUID> = []
     var hasResolvedInitialGroupSelection: Bool
 
@@ -130,11 +131,13 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     init(
         restorationState: SnippetManagerLocalizationState? = nil,
         snippetUndoManager: UndoManager = UndoManager(),
-        snippetUndoTarget: SnippetManagerUndoTarget = SnippetManagerUndoTarget()
+        snippetUndoTarget: SnippetManagerUndoTarget = SnippetManagerUndoTarget(),
+        isEmbeddedInLibrary: Bool = false
     ) {
         self.restorationState = restorationState
         self.snippetUndoManager = snippetUndoManager
         self.snippetUndoTarget = snippetUndoTarget
+        self.isEmbeddedInLibrary = isEmbeddedInLibrary
         self.hasResolvedInitialGroupSelection = restorationState != nil
         super.init(nibName: nil, bundle: nil)
         snippetUndoTarget.owner = self
@@ -152,6 +155,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         restorationState = nil
         snippetUndoManager = UndoManager()
         snippetUndoTarget = SnippetManagerUndoTarget()
+        isEmbeddedInLibrary = false
         hasResolvedInitialGroupSelection = false
         super.init(coder: coder)
         snippetUndoTarget.owner = self
@@ -233,6 +237,12 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             action: #selector(openSettings)
         )
         settingsButton.toolTip = loc.s("manager.settings")
+
+        if isEmbeddedInLibrary {
+            logo.isHidden = true
+            titleLabel.isHidden = true
+            settingsButton.isHidden = true
+        }
 
         mainView.addSubview(logo)
         mainView.addSubview(titleLabel)
@@ -559,34 +569,17 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         let preferredFilterWidth = filterField.widthAnchor.constraint(equalToConstant: 200)
         preferredFilterWidth.priority = .defaultHigh
 
-        NSLayoutConstraint.activate([
-            logo.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 20),
-            logo.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 40),
-            logo.widthAnchor.constraint(equalToConstant: 28),
-            logo.heightAnchor.constraint(equalToConstant: 28),
-
-            titleLabel.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 10),
-            titleLabel.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
-
-            statsPill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 10),
-            statsPill.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
-
-            settingsButton.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -20),
-            settingsButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
-
-            filterField.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -10),
-            filterField.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+        var constraints: [NSLayoutConstraint] = [
             filterField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
             preferredFilterWidth,
 
             sortPopup.trailingAnchor.constraint(equalTo: filterField.leadingAnchor, constant: -8),
-            sortPopup.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+            sortPopup.centerYAnchor.constraint(equalTo: filterField.centerYAnchor),
 
             densityControl.trailingAnchor.constraint(equalTo: sortPopup.leadingAnchor, constant: -8),
-            densityControl.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+            densityControl.centerYAnchor.constraint(equalTo: filterField.centerYAnchor),
             densityControl.leadingAnchor.constraint(greaterThanOrEqualTo: statsPill.trailingAnchor, constant: 10),
 
-            sidebarCard.topAnchor.constraint(equalTo: logo.bottomAnchor, constant: 14),
             sidebarCard.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 16),
             sidebarCard.bottomAnchor.constraint(equalTo: primaryStack.topAnchor, constant: -14),
             sidebarCard.widthAnchor.constraint(equalToConstant: 224),
@@ -607,7 +600,42 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             bulkBar.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16),
             bulkBar.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -12),
             bulkBar.heightAnchor.constraint(equalToConstant: 44)
-        ])
+        ]
+
+        if isEmbeddedInLibrary {
+            constraints.append(contentsOf: [
+                filterField.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 10),
+                filterField.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16),
+
+                statsPill.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 16),
+                statsPill.centerYAnchor.constraint(equalTo: filterField.centerYAnchor),
+
+                sidebarCard.topAnchor.constraint(equalTo: filterField.bottomAnchor, constant: 10)
+            ])
+        } else {
+            constraints.append(contentsOf: [
+                logo.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 20),
+                logo.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 40),
+                logo.widthAnchor.constraint(equalToConstant: 28),
+                logo.heightAnchor.constraint(equalToConstant: 28),
+
+                titleLabel.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 10),
+                titleLabel.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+
+                statsPill.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 10),
+                statsPill.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+
+                settingsButton.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -20),
+                settingsButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+
+                filterField.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -10),
+                filterField.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+
+                sidebarCard.topAnchor.constraint(equalTo: logo.bottomAnchor, constant: 14)
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         self.view = mainView
     }

@@ -283,12 +283,18 @@ final class UIPerformanceReuseTests: XCTestCase {
         XCTAssertTrue(text.contains("cached.revision == revision"))
     }
 
-    func testSecretsWindowRestoresItsFrame() throws {
-        let text = try source("Sources/DevTypeAppCore/AppDelegate.swift")
-        let range = try XCTUnwrap(text.range(of: "@objc func openSecretManager"))
-        let body = String(text[range.lowerBound...].prefix(1_200))
-        XCTAssertTrue(body.contains("dtRestoreFrame(named: \"DevTypeSecretsWindow\")"))
-        XCTAssertFalse(body.contains("window.center()"))
+    func testSecretsRoutesToLibraryWindowWhichRestoresItsFrame() throws {
+        let secrets = try source("Sources/DevTypeAppCore/AppDelegate+Secrets.swift")
+        let range = try XCTUnwrap(secrets.range(of: "@objc func openSecretManager"))
+        let body = String(secrets[range.lowerBound...].prefix(200))
+        XCTAssertTrue(body.contains("openLibrary(tab: .secrets)"))
+
+        let windows = try source("Sources/DevTypeAppCore/AppDelegate+Windows.swift")
+        let libRange = try XCTUnwrap(windows.range(of: "func openLibrary(tab: LibraryTab)"))
+        let libBody = String(windows[libRange.lowerBound...].prefix(1_200))
+        XCTAssertTrue(libBody.contains("dtRestoreFrame(named: \"DevTypeSnippetManagerWindow\")"))
+        XCTAssertTrue(libBody.contains("NSSize(width: 700, height: 460)"))
+        XCTAssertFalse(libBody.contains("window.center()"))
     }
 
     func testSidebarOutlineRowsAreDequeued() throws {

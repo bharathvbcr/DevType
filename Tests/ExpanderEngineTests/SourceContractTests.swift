@@ -1427,20 +1427,24 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The Home dashboard is itself an `NSScrollView`, but Preferences embeds its view in a
-    /// constraint-managed pane host. Leaving the outer scroll view's autoresizing mask enabled
-    /// adds a second set of constraints at that seam and can collapse every preferences pane.
-    func testEmbeddedHomePreferencesPaneDisablesAutoresizingMaskConstraints() throws {
+    /// Home was retired from Preferences tabs in favor of the Library window status strip.
+    /// Keep `HomeViewController`'s outer scroll view constraint-managed while verifying
+    /// `PreferencesViewController` no longer embeds it or declares a `.home` tab.
+    func testEmbeddedHomePreferencesPaneIsRetiredAndHomeScrollRemainsConstraintManaged() throws {
         let home = try source("Sources/DevTypeAppCore/HomeViewController.swift")
         let preferences = try PreferencesSource.read()
 
         XCTAssertTrue(
             home.contains("scroll.translatesAutoresizingMaskIntoConstraints = false"),
-            "The Home scroll view must be constraint-managed before Preferences embeds it."
+            "The Home scroll view must remain constraint-managed."
         )
-        XCTAssertTrue(
-            preferences.contains("homeView.translatesAutoresizingMaskIntoConstraints = false"),
-            "The Preferences pane host must explicitly own the embedded Home view's constraints."
+        XCTAssertFalse(
+            preferences.contains("case home"),
+            "PreferencesTab must no longer declare a .home tab."
+        )
+        XCTAssertFalse(
+            preferences.contains("HomeViewController("),
+            "PreferencesViewController must no longer embed HomeViewController."
         )
     }
 

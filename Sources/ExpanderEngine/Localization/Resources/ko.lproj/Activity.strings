@@ -17,6 +17,7 @@
 "menu.recent.unavailable" = "해당 최근 스니펫은 더 이상 사용할 수 없습니다.";
 "menu.openAtLogin" = "로그인 시 열기";
 "menu.language" = "언어";
+"menu.troubleshooting" = "문제 해결";
 "menu.recovery" = "권한 복구…";
 "menu.diagnostics" = "진단…";
 "menu.diagnoseSecure" = "보안 입력 진단";
