@@ -128,6 +128,7 @@ extension EventTapEngine {
 
         if firstPass.needsFillIn {
             let fields = firstPass.fillFields
+            let targetPID = armedFocusPID ?? mainProbe.currentPID
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let presenter = self.presentFillIn
@@ -140,41 +141,59 @@ extension EventTapEngine {
                     )
                     return
                 }
+                let targetApp = targetPID.flatMap { NSRunningApplication(processIdentifier: $0) }
+                    ?? NSWorkspace.shared.frontmostApplication
                 presenter(snippet.displayTitle, fields) { values in
-                    self.processingQueue.async {
-                        guard let values else {
+                    guard let values else {
+                        self.processingQueue.async {
                             self.refuseAfterSwallow(
                                 reason: "Fill-in cancelled",
                                 drop: .fillInAborted,
                                 erasePlan: erasePlan,
                                 swallowed: swallowed
                             )
-                            return
                         }
-                        // Double-arm quiescence on panel close (panel Return must not abort).
-                        let postPanel = self.inputClock.arm()
-                        let resolved = MacroRenderer.expand(
-                            content: snippet.replacementText,
-                            fillValues: values,
-                            lookup: lookup,
-                            clipboardText: clipboardSnapshot,
-                            context: renderContext,
-                            caseShape: caseShape
+                        return
+                    }
+                    let continueAfterReactivation = {
+                        self.processingQueue.async {
+                            // Double-arm quiescence after target app reactivation (panel Return must not abort).
+                            let postPanel = self.inputClock.arm()
+                            let resolved = MacroRenderer.expand(
+                                content: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                            self.finishDeferredInject(
+                                snippet: snippet,
+                                triggerUTF16Length: triggerUTF16Length,
+                                lastEventUTF16Count: lastEventUTF16Count,
+                                swallowed: swallowed,
+                                terminator: terminator,
+                                eraseCountOverride: eraseCountOverride,
+                                erasePlan: erasePlan,
+                                resolved: resolved,
+                                clipboardSnapshot: clipboardSnapshot,
+                                quiescence: postPanel,
+                                armedFocusPID: armedFocusPID,
+                                textSuffix: textSuffix
+                            )
+                        }
+                    }
+                    let reactivateOnMain = {
+                        Self.reactivateFillInTargetApp(
+                            targetApp,
+                            expectedPID: targetPID,
+                            completion: continueAfterReactivation
                         )
-                        self.finishDeferredInject(
-                            snippet: snippet,
-                            triggerUTF16Length: triggerUTF16Length,
-                            lastEventUTF16Count: lastEventUTF16Count,
-                            swallowed: swallowed,
-                            terminator: terminator,
-                            eraseCountOverride: eraseCountOverride,
-                            erasePlan: erasePlan,
-                            resolved: resolved,
-                            clipboardSnapshot: clipboardSnapshot,
-                            quiescence: postPanel,
-                            armedFocusPID: armedFocusPID,
-                            textSuffix: textSuffix
-                        )
+                    }
+                    if Thread.isMainThread {
+                        reactivateOnMain()
+                    } else {
+                        DispatchQueue.main.async(execute: reactivateOnMain)
                     }
                 }
             }
@@ -603,6 +622,70 @@ extension EventTapEngine {
             }
             self?.endExpansion()
         }
+    }
+
+    /// Reactivates `targetApp` after a fill-in panel closes and waits (bounded by
+    /// `SelectionReader.sourceFocusMaxPolls`) for it to return to the front before
+    /// `finishDeferredInject` runs its `armedFocusPID` check.
+    static func reactivateFillInTargetApp(
+        _ targetApp: NSRunningApplication?,
+        expectedPID: pid_t?,
+        completion: @escaping () -> Void
+    ) {
+        let resolvedPID = expectedPID ?? targetApp?.processIdentifier
+        guard let targetPID = resolvedPID, targetPID > 0 else {
+            completion()
+            return
+        }
+        let app = targetApp ?? NSRunningApplication(processIdentifier: targetPID)
+        guard let app else {
+            completion()
+            return
+        }
+        reactivateFillInTargetApp(
+            targetPID: targetPID,
+            isTerminated: { app.isTerminated },
+            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            activate: { app.activate() },
+            completion: completion
+        )
+    }
+
+    static func reactivateFillInTargetApp(
+        targetPID: pid_t,
+        isTerminated: @escaping () -> Bool,
+        frontmostPID: @escaping () -> pid_t?,
+        activate: @escaping () -> Void,
+        schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+        },
+        completion: @escaping () -> Void
+    ) {
+        guard targetPID > 0, !isTerminated() else {
+            completion()
+            return
+        }
+        if frontmostPID() == targetPID {
+            completion()
+            return
+        }
+        activate()
+        func poll(remainingPolls: Int) {
+            switch SelectionReader.sourceFocusRetryDecision(
+                sourcePID: targetPID,
+                frontmostPID: frontmostPID(),
+                sourceTerminated: isTerminated(),
+                remainingPolls: remainingPolls
+            ) {
+            case .read, .fail:
+                completion()
+            case .wait(let next):
+                schedule(SelectionReader.sourceFocusPollInterval) {
+                    poll(remainingPolls: next)
+                }
+            }
+        }
+        poll(remainingPolls: SelectionReader.sourceFocusMaxPolls)
     }
 
     /// Records refuse and reinjects the swallowed key while `isExpanding` still suppresses rematch.

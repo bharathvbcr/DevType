@@ -2,6 +2,8 @@
 "fillin.subtitle" = "아래 필드를 입력한 후 삽입하세요.";
 "fillin.insert" = "삽입";
 "fillin.include" = "%@ 포함";
+"fillin.unsaved" = "저장되지 않은 입력";
+"fillin.hint.newline" = "줄바꿈";
 "search.placeholder" = "스니펫, AI 도구, 명령 검색…";
 "search.hint.navigate" = "이동";
 "search.hint.expand" = "실행";

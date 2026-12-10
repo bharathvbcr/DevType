@@ -159,6 +159,10 @@ extension AppDelegate {
         if resolved.needsFillIn {
             FillInPanel.present(title: snippet.displayTitle, fields: resolved.fillFields) { values in
                 guard let values else { return }
+                // Reactivate the captured target app immediately after submit so a user who
+                // switched to another app to copy text while editing returns to the original
+                // target before SourceAppDelivery checks focus and injects.
+                sourceApp?.activate()
                 let filled = MacroRenderer.expand(
                     content: snippet.replacementText,
                     fillValues: values,

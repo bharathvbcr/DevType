@@ -2,6 +2,8 @@
 "fillin.subtitle" = "以下のフィールドに入力して挿入してください。";
 "fillin.insert" = "挿入";
 "fillin.include" = "%@ を含める";
+"fillin.unsaved" = "未保存の入力";
+"fillin.hint.newline" = "改行";
 "search.placeholder" = "スニペット、AI、コマンドを検索…";
 "search.hint.navigate" = "移動";
 "search.hint.expand" = "実行";
