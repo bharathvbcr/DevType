@@ -25,6 +25,9 @@ done
 echo "==> Release, installer, and publication fixtures"
 ./Scripts/ci-release-fixtures.sh
 
+echo "==> Specification structure"
+python3 "${ROOT}/Scripts/validate-specs.py"
+
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job
 # before that suite when Korean is dropped from the language enum or a

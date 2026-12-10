@@ -11,7 +11,8 @@ This guide covers everything you need to know to build, test, debug, package, an
 - **macOS 14.0 (Sonoma)** or later (macOS 26+ for Apple Foundation Models AI testing).
 - **Full Xcode**, with its developer directory selected. The package declares Swift tools 5.9; use an SDK containing Foundation Models to compile the macOS 26 AI paths. Command Line Tools alone are not the supported test setup.
 - **Swift 5.9+** toolchain.
-- Standard developer tools (`codesign`, `plutil`, `security`, `hdiutil`).
+- Standard developer tools (`codesign`, `plutil`, `security`, `hdiutil`, `python3` with standard library only).
+- **Optional:** `devcouncil` on `PATH` for deep local specification validation (`Scripts/verify-specs.sh`, step 0b of `Scripts/ci-local.sh`). Without it, `Scripts/ci-local.sh` prints a loud `SKIPPED:` notice and still runs the portable baseline validator (`Scripts/validate-specs.py`) inside `Scripts/ci-hygiene.sh`, matching hosted CI. Set `DEVTYPE_REQUIRE_DEVCOUNCIL=1` to fail when `devcouncil` is absent.
 
 ---
 
@@ -53,8 +54,8 @@ flowchart TD
 | **Build Application** | `./Scripts/build_app.sh [release\|debug]` | Thin wrapper delegating to `package-app.sh`. |
 | **Install Application** | `./Scripts/install-app.sh [release\|debug]` | Packages if needed, validates and recoverably swaps the canonical copy into `/Applications` (falls back to `~/Applications`), then quarantines stale build artifacts and a same-bundle copy at the other canonical path. |
 | **Installer Regression** | `./Scripts/test-install-app.sh` | Hermetically exercises staged-bundle validation, rollback, quarantine uniqueness, and canonical-path cleanup entirely under a temporary directory. |
-| **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: script syntax lint, plist lint, publication/installer fixtures, unit tests, debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
-| **Release fixtures** | `./Scripts/ci-release-fixtures.sh` | Signing, installer, DMG/asset/preflight/version, trust-boundary and publication tests. Shared by local CI, GitHub hygiene, and the Release job. |
+| **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: stale module-cache preflight, optional DevCouncil spec gate (`Scripts/verify-specs.sh`; set `DEVTYPE_REQUIRE_DEVCOUNCIL=1` to require it), shared hygiene (`Scripts/ci-hygiene.sh`, including `Scripts/validate-specs.py`), unit tests, optional release benchmark gate (`DEVTYPE_BENCH=1`), debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
+| **Release fixtures** | `./Scripts/ci-release-fixtures.sh` | Signing, installer, DMG/asset/preflight/version, trust-boundary, publication, stress-runner, and specification validator/gate tests. Shared by local CI, GitHub hygiene, and the Release job. |
 | **Reset Permissions** | `./Scripts/reset-tcc.sh` | Resets the macOS TCC database for `com.devtype.app` to test fresh onboarding flows. |
 | **Release & Notarize** | `./Scripts/release.sh` | Build → Developer ID sign → notarize → staple → DMG. Takes no positional arguments; see configuration below. |
 | **DMG Selection** | `./Scripts/select-release-dmg.sh` | Picks exactly one `DevType-<version>.dmg`; zero or multiple candidates is fatal. Has a stubbed self-test (`test-release-dmg-select.sh`). |
@@ -64,14 +65,16 @@ flowchart TD
 | **Verify Packaged Bundle** | `./Scripts/verify-packaged-bundle.sh` | Validates `.build/DevType.app` bundle structure, executable presence, Info.plist metadata, codesign validity, and required embedded resources. |
 | **Asset Verification** | `./Scripts/verify-release-asset-list.sh` | Verifies published GitHub release asset inventories to prevent missing or mismatched assets. |
 | **CI Cache Key** | `./Scripts/ci-cache-key.sh` | Generates isolated SwiftPM cache keys by runner OS, architecture, label, and Xcode version to prevent cross-image cache pollution. |
-| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Lints shell script syntax (`sh -n`), property lists (`plutil -lint`), and whitespace/formatting hygiene. Shared across local and hosted CI. |
+| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Lints shell script syntax (`bash -n`), property lists (`plutil -lint`), release/spec fixtures (`Scripts/ci-release-fixtures.sh`), portable specification structure (`Scripts/validate-specs.py`), and localization table parity. Shared across local and hosted CI. |
+| **Validate Specifications** | `python3 Scripts/validate-specs.py` | Zero-dependency Python 3 validator checking 7-layer spec artifacts, non-empty markdown content/sections, non-empty `contracts/`, and `specs/README.md` index parity. Runs in both local CI and GitHub Actions (`lint` job). |
+| **Verify Specifications (DevCouncil)** | `./Scripts/verify-specs.sh` | Runs `devcouncil spec validate --all --strict` when `devcouncil` is on `PATH`, fails loudly if `DEVTYPE_REQUIRE_DEVCOUNCIL=1` without `devcouncil`, and otherwise announces a `SKIPPED:` notice. |
 | **Purge Stale Module Cache** | `./Scripts/purge-stale-module-cache.sh` | Purges stale Swift module caches across toolchains to eliminate compiler lockups and cross-SDK corruption. |
 | **Publish Verified Draft** | `GH_REPO=owner/repo ./Scripts/publish-release.sh <tag> <dist-dir>` | Requires the remote tag to match HEAD, uploads to a draft, verifies exact notes and downloaded bytes, then publishes and rechecks. Refuses to overwrite a public release. |
 | **Seed Issues** | `./Scripts/seed-good-first-issues.sh` | Seeds curated, self-contained `good first issue` candidates for open-source contributors. |
 | **Safari Live Harness** | `./Scripts/safari-harness.sh --dry-run \| --live \| --add-snippet` | Drives the **installed** `/Applications/DevType.app` in a real Safari with real HID key events against `Tests/Fixtures/SafariHarness/safari-harness.html`, then writes a pass/fail table, field values and DevType log lines to `tmp/`. You launch it; it types for a few minutes. See [Safari live harness](#safari-live-harness). |
 | **Snippet command** | `./Scripts/devtype [--release] …` | Runs the `devtype-cli` product against the snippet library. Build with `swift build --product devtype-cli`. Not part of `DevType.app`. See [Command line](#command-line). |
 
-The resolver and verification scripts have dedicated self-tests (`test-signing-identity.sh`, `test-release-dmg-select.sh`, `test-release-signing-preflight.sh`, `test-release-preflight.sh`, `test-release-asset-list.sh`, `test-release-guard.sh`, `test-release-version.sh`, `test-export-lcov.sh`, `test-ci-cache-isolation.sh`, `test-purge-stale-module-cache.sh`, `test-verify-packaged-bundle.sh`) that run inside local CI with stubbed environments.
+The resolver and verification scripts have dedicated self-tests (`test-signing-identity.sh`, `test-release-dmg-select.sh`, `test-release-signing-preflight.sh`, `test-release-preflight.sh`, `test-release-asset-list.sh`, `test-release-guard.sh`, `test-release-version.sh`, `test-export-lcov.sh`, `test-ci-cache-isolation.sh`, `test-purge-stale-module-cache.sh`, `test-verify-packaged-bundle.sh`, `test-verify-specs.sh`, `test-validate-specs.py`) that run inside local CI and GitHub hygiene with stubbed environments.
 
 ### Safari live harness
 

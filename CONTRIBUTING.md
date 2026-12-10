@@ -18,7 +18,8 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 
 - **macOS 14.0 (Sonoma)** or later (macOS 26+ required for on-device Apple Foundation Models support).
 - **Full Xcode** with a Swift 5.9+ toolchain; use an SDK containing Foundation Models for the macOS 26 AI paths. The test wrapper selects full Xcode when available.
-- Standard macOS developer utilities: `plutil`, `codesign`, `security`.
+- Standard macOS developer utilities: `plutil`, `codesign`, `security`, and `python3` (standard library only, used by `Scripts/validate-specs.py` and fixture tests).
+- **Optional:** `devcouncil` on `PATH` for strict local specification validation in step 0b of `./Scripts/ci-local.sh` (set `DEVTYPE_REQUIRE_DEVCOUNCIL=1` to require it). When absent, `./Scripts/ci-local.sh` announces the skip and still enforces baseline structural checks via `Scripts/validate-specs.py` in `Scripts/ci-hygiene.sh` (matching hosted GitHub Actions).
 
 ### 1. Clone the Repository
 

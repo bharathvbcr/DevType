@@ -25,10 +25,11 @@ echo "==> 0. Stale module-cache preflight"
 # Hosted CI runs the same script after restoring .build.
 "${ROOT}/Scripts/purge-stale-module-cache.sh"
 
-echo "==> 0b. DevCouncil specification gate"
-# Local only: hosted runners do not carry the devcouncil binary, so this is not in
-# ci-hygiene.sh (which GitHub Actions also runs). A missing binary fails loudly.
-devcouncil spec validate --all --strict
+echo "==> 0b. DevCouncil specification gate (optional)"
+# Runs `devcouncil spec validate --all --strict` automatically when `devcouncil` is on PATH.
+# Set DEVTYPE_REQUIRE_DEVCOUNCIL=1 to fail if `devcouncil` is absent; otherwise announces a
+# loud SKIPPED notice while step 1 (`Scripts/ci-hygiene.sh`) runs `Scripts/validate-specs.py`.
+"${ROOT}/Scripts/verify-specs.sh"
 
 echo "==> 1. Linting & Repo Hygiene"
 "${ROOT}/Scripts/ci-hygiene.sh"
