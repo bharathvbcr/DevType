@@ -30,6 +30,7 @@
 "ax.groupeditor.name" = "グループ名";
 "ax.groupeditor.enabled" = "グループを有効にする";
 "ax.fillin.form" = "入力フィールド";
+"ax.fillin.preview" = "ライブ入力プレビュー";
 "ax.symbol.manage" = "スニペットを管理";
 "ax.symbol.allSnippets" = "すべてのスニペット";
 "ax.symbol.search" = "検索";

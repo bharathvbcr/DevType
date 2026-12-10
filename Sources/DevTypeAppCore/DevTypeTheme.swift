@@ -1838,6 +1838,8 @@ final class RoundedSelectionRowView: NSTableRowView {
 
 /// Rounded, crimson-focus text field matching the glass theme.
 final class GlassTextField: NSTextField {
+    var onFocus: (() -> Void)?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isBezeled = true
@@ -1853,6 +1855,7 @@ final class GlassTextField: NSTextField {
 
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
+        if result { onFocus?() }
         needsDisplay = true
         return result
     }

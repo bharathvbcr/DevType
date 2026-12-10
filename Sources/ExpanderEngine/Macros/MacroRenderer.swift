@@ -3,6 +3,23 @@
 import AppKit
 import Foundation
 
+public struct FillInPreview: Equatable {
+    public let text: String
+    /// UTF-16 ranges in `text` produced by each fill-in field, keyed by `FillField.id`.
+    public let fieldRanges: [Int: [NSRange]]
+    public let failure: MacroRenderFailure?
+
+    public init(
+        text: String,
+        fieldRanges: [Int: [NSRange]] = [:],
+        failure: MacroRenderFailure? = nil
+    ) {
+        self.text = text
+        self.fieldRanges = fieldRanges
+        self.failure = failure
+    }
+}
+
 public struct MacroExpansionResult: Equatable {
     public let text: String
     /// UTF-16 offset from start (DevType caret style).
@@ -169,6 +186,84 @@ public enum MacroRenderer {
             trailingKeys: document.failure == nil ? teResult.trailingKeys : [],
             fillFields: fields,
             needsFillIn: needsFillIn,
+            failure: mustacheResult.failure
+        )
+    }
+
+    /// Side-effect-free live preview for an in-progress fill-in expansion.
+    ///
+    /// Reuses `context`'s frozen date, clipboard snapshot, compiled tokens, and volatile memo
+    /// while peeking `%counter:%` / `{{counter:}}` values instead of incrementing them.
+    public static func preview(
+        content: String,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten
+    ) -> FillInPreview {
+        preview(
+            content: content,
+            fillValues: fillValues,
+            lookup: lookup,
+            clipboardText: clipboardText,
+            now: now,
+            templateEngine: templateEngine,
+            environment: .default,
+            context: context,
+            caseShape: caseShape
+        )
+    }
+
+    public static func preview(
+        content: String,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten
+    ) -> FillInPreview {
+        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return FillInPreview(text: "", failure: .sizeLimit)
+        }
+        let context = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? "",
+            now: now,
+            environment: environment
+        )
+        let tokens: [MacroToken]
+        switch context.tokens(for: content, lookup: lookup) {
+        case .success(let compiled): tokens = compiled
+        case .failure(let reason):
+            return FillInPreview(text: "", failure: reason)
+        }
+
+        var previewEnvironment = context.environment
+        previewEnvironment.peekCounters = true
+
+        let teResult = MacroParser.renderDocument(
+            tokens: tokens,
+            fillValues: fillValues,
+            clipboard: context.clipboardText,
+            now: context.now,
+            environment: previewEnvironment
+        )
+        let document = templateEngine.render(
+            teResult.document,
+            currentDate: context.now,
+            clipboardText: context.clipboardText,
+            environment: previewEnvironment
+        ).propagatingCase(caseShape, locale: previewEnvironment.locale)
+        let mustacheResult = templateEngine.result(document)
+
+        return FillInPreview(
+            text: mustacheResult.text,
+            fieldRanges: document.failure == nil ? document.groupedFieldRanges() : [:],
             failure: mustacheResult.failure
         )
     }

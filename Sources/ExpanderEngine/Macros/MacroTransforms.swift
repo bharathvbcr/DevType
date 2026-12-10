@@ -331,19 +331,25 @@ public struct MacroEnvironment {
     public var counters: MacroCounterStore
     public var volatileValues: MacroVolatileStore
     public var memoSalt: String
+    /// When true, `%counter:%` and `{{counter:}}` peek the next value without advancing
+    /// `counters` or memoizing into `volatileValues`. Used by live fill-in previews so edits
+    /// stay side-effect-free while showing the exact value that submission will insert.
+    public var peekCounters: Bool
 
     public init(
         locale: Locale = .current,
         timeZone: TimeZone = .current,
         counters: MacroCounterStore = .shared,
         volatileValues: MacroVolatileStore = MacroVolatileStore(),
-        memoSalt: String = UUID().uuidString
+        memoSalt: String = UUID().uuidString,
+        peekCounters: Bool = false
     ) {
         self.locale = locale
         self.timeZone = timeZone
         self.counters = counters
         self.volatileValues = volatileValues
         self.memoSalt = memoSalt
+        self.peekCounters = peekCounters
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }
@@ -367,6 +373,12 @@ public struct MacroEnvironment {
     /// Counter identity is intentionally *not* salted by template or occurrence: every
     /// `{{counter:invoice}}` in one expansion renders the same number.
     public func counterValue(name: String, step: Int) -> String {
+        if peekCounters {
+            let current = counters.value(for: name)
+            let (sum, overflow) = current.addingReportingOverflow(step)
+            let next = overflow ? (step > 0 ? Int.max : Int.min) : sum
+            return String(next)
+        }
         let key = ["counter", name.trimmingCharacters(in: .whitespaces).lowercased(), "\(step)", memoSalt]
             .joined(separator: Self.keySeparator)
         return volatileValues.value(forKey: key) {

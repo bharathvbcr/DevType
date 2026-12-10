@@ -62,6 +62,7 @@ extension SnippetEditorController {
         let has = hasImage
         editorContainer?.isHidden = has
         macroButton?.isHidden = has
+        fillInButton?.isHidden = has
         imagePreviewBar?.isHidden = !has
         if has {
             let image = pickedImageURL.flatMap { NSImage(contentsOf: $0) }
