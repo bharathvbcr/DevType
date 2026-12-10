@@ -208,4 +208,76 @@ final class CoreUXRegressionTests: XCTestCase {
         XCTAssertTrue(hud.isVisible, "Pinning during the fade must invalidate its pending orderOut")
         XCTAssertEqual(hud.alphaValue, 1, accuracy: 0.001)
     }
+
+    func testVoiceHUDSpeakingModeStopsSpeechWithoutCancelingDictation() throws {
+        _ = NSApplication.shared
+        var dictationCancelled = 0
+        var speechStopped = 0
+        var pauseToggled = 0
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            onCancelDictation: { dictationCancelled += 1 }
+        )
+        hud.onStopSpeaking = { speechStopped += 1 }
+        hud.onTogglePauseSpeaking = { pauseToggled += 1 }
+        defer { hud.hide() }
+
+        XCTAssertFalse(hud.canBecomeKey)
+        XCTAssertFalse(hud.canBecomeMain)
+
+        hud.updateState(.speaking(preview: "Reading snippet aloud", voiceLabel: "Samantha", isPaused: false))
+
+        XCTAssertTrue(hud.isSpeaking)
+        XCTAssertFalse(hud.isSpeakingPaused)
+        XCTAssertTrue(hud.isVisible)
+
+        let buttons = descendants(of: try XCTUnwrap(hud.contentView))
+            .compactMap { $0 as? NSButton }
+        let pauseBtn = try XCTUnwrap(buttons.first {
+            $0.action == NSSelectorFromString("togglePauseSpeaking")
+        })
+        let stopBtn = try XCTUnwrap(buttons.first {
+            $0.action == NSSelectorFromString("cancelRecording")
+        })
+        let loc = LocalizationManager.shared
+
+        XCTAssertFalse(pauseBtn.isHidden)
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(stopBtn.accessibilityLabel(), loc.s("voice.hud.stopSpeaking"))
+
+        pauseBtn.performClick(nil)
+        XCTAssertEqual(pauseToggled, 1)
+
+        hud.updateState(.speaking(preview: "Reading snippet aloud", voiceLabel: "Samantha", isPaused: true))
+        XCTAssertTrue(hud.isSpeakingPaused)
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.resumeSpeaking"))
+
+        stopBtn.performClick(nil)
+        XCTAssertEqual(speechStopped, 1)
+        XCTAssertEqual(dictationCancelled, 0, "Stopping speech must never cancel dictation")
+        XCTAssertFalse(hud.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertTrue(pauseBtn.isHidden)
+    }
+
+    func testVoiceHUDCompleteSpeakingUsesPlaybackCompletionHoldDuration() throws {
+        _ = NSApplication.shared
+        VoiceHUDPresentationTiming.playbackCompletionHoldDuration = 0.05
+        VoiceHUDPresentationTiming.fadeOutDuration = 0.05
+        defer {
+            VoiceHUDPresentationTiming.resetToDefaults()
+        }
+
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        hud.updateState(.speaking(preview: "Short confirmation", voiceLabel: nil, isPaused: false))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(hud.isVisible, "Active speaking must stay visible until playback ends or is stopped")
+
+        hud.completeSpeaking()
+        XCTAssertFalse(hud.isSpeaking)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertFalse(hud.isVisible, "Completed speaking must auto-dismiss after playbackCompletionHoldDuration")
+    }
 }

@@ -75,3 +75,10 @@
 "voice.hud.cancel" = "音声入力をキャンセル";
 "voice.hud.compact" = "コンパクトモード";
 "voice.hud.expand" = "HUD を展開";
+"voice.hud.status.speaking" = "読み上げ中";
+"voice.hud.status.speaking.voice" = "読み上げ中 · %@";
+"voice.hud.status.paused" = "一時停止";
+"voice.hud.status.paused.voice" = "一時停止 · %@";
+"voice.hud.stopSpeaking" = "読み上げを停止";
+"voice.hud.pauseSpeaking" = "読み上げを一時停止";
+"voice.hud.resumeSpeaking" = "読み上げを再開";

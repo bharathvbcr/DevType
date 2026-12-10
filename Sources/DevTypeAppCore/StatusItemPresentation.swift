@@ -87,6 +87,7 @@ struct StatusItemPresentation {
     let statusColor: NSColor
     let needsAttention: Bool
     let offersCopySecret: Bool
+    let offersStopSpeaking: Bool
     let title: String
     let image: NSImage
     let toolTip: String
@@ -98,6 +99,7 @@ struct StatusItemPresentation {
         display: EngineDisplayStatus,
         snapshot: PermissionSnapshot,
         isSecureInputActive: Bool,
+        isSpeaking: Bool = false,
         urgentInject: Bool,
         libraryUnhealthy: Bool,
         differentiateWithoutColor: Bool,
@@ -117,6 +119,7 @@ struct StatusItemPresentation {
         statusColor = Self.statusColor(for: display, urgent: urgent)
         needsAttention = display.requiresAction || urgent
         offersCopySecret = isSecureInputActive
+        offersStopSpeaking = !isSecureInputActive && isSpeaking
         accessibilityLabel = loc.s("ax.status.item")
 
         if offersCopySecret {
@@ -127,6 +130,18 @@ struct StatusItemPresentation {
             image = DevTypeTheme.menuIcon("key.fill", description: action)
                 ?? DevTypeTheme.statusItemImage(badge: nil, highlighted: highlighted, accessibilityLabel: action)
             let help = loc.s("status.secure.copyHelp", action)
+            let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
+            toolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
+            accessibilityValue = action
+            accessibilityHelp = showsSeparateDiagnosis
+                ? "\(help) \(statusName). \(enginePresentation.toolTip)"
+                : help
+        } else if offersStopSpeaking {
+            let action = loc.s("menu.stopSpeaking")
+            title = " \(action)"
+            image = DevTypeTheme.menuIcon("speaker.wave.2.fill", description: action)
+                ?? DevTypeTheme.statusItemImage(badge: nil, highlighted: highlighted, accessibilityLabel: action)
+            let help = loc.s("status.speaking.stopHelp", action)
             let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
             toolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
             accessibilityValue = action
@@ -155,7 +170,7 @@ struct StatusItemPresentation {
         button.title = title
         button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         button.toolTip = toolTip
-        button.setAccessibilityRole(offersCopySecret ? .button : .menuButton)
+        button.setAccessibilityRole((offersCopySecret || offersStopSpeaking) ? .button : .menuButton)
         button.setAccessibilityLabel(accessibilityLabel)
         button.setAccessibilityValue(accessibilityValue)
         button.setAccessibilityHelp(accessibilityHelp)
@@ -195,19 +210,27 @@ struct StatusItemPresentation {
 struct StatusItemContext {
     private(set) var menuIsOpen = false
     private(set) var offersCopySecret = false
+    private(set) var isSpeakingActive = false
 
-    mutating func refresh(secureInputActive: Bool) {
+    /// True when the status button's one-click action is "Stop Speaking"
+    /// (speech is active and Secure Input does not claim the button for "Copy Secret").
+    var offersStopSpeaking: Bool {
+        !offersCopySecret && isSpeakingActive
+    }
+
+    mutating func refresh(secureInputActive: Bool, speakingActive: Bool = false) {
         offersCopySecret = secureInputActive || (menuIsOpen && offersCopySecret)
+        isSpeakingActive = speakingActive || (menuIsOpen && isSpeakingActive)
     }
 
-    mutating func openMenu(secureInputActive: Bool) {
+    mutating func openMenu(secureInputActive: Bool, speakingActive: Bool = false) {
         menuIsOpen = true
-        refresh(secureInputActive: secureInputActive)
+        refresh(secureInputActive: secureInputActive, speakingActive: speakingActive)
     }
 
-    mutating func closeMenu(secureInputActive: Bool) {
+    mutating func closeMenu(secureInputActive: Bool, speakingActive: Bool = false) {
         menuIsOpen = false
-        refresh(secureInputActive: secureInputActive)
+        refresh(secureInputActive: secureInputActive, speakingActive: speakingActive)
     }
 }
 
@@ -215,18 +238,24 @@ struct StatusItemContext {
 /// A secondary click always preserves access to settings, diagnostics, and the full menu.
 final class StatusItemInteraction: NSObject {
     private let offersCopySecret: () -> Bool
+    private let offersStopSpeaking: () -> Bool
     private let openSearchSecrets: () -> Void
+    private let stopSpeaking: () -> Void
     private let openMenu: (NSButton) -> Void
     private var lastClickEvent: NSEvent?
 
     init(
         button: NSButton,
         offersCopySecret: @escaping () -> Bool,
+        offersStopSpeaking: @escaping () -> Bool = { false },
         openSearchSecrets: @escaping () -> Void,
+        stopSpeaking: @escaping () -> Void = {},
         openMenu: @escaping (NSButton) -> Void
     ) {
         self.offersCopySecret = offersCopySecret
+        self.offersStopSpeaking = offersStopSpeaking
         self.openSearchSecrets = openSearchSecrets
+        self.stopSpeaking = stopSpeaking
         self.openMenu = openMenu
         super.init()
         button.target = self
@@ -253,6 +282,8 @@ final class StatusItemInteraction: NSObject {
             || event?.modifierFlags.contains(.control) == true
         if !secondaryClick && offersCopySecret() {
             openSearchSecrets()
+        } else if !secondaryClick && offersStopSpeaking() {
+            stopSpeaking()
         } else {
             openMenu(sender)
         }

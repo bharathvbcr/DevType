@@ -147,6 +147,21 @@ final class LiquidBlobGeometryTests: XCTestCase {
         )
     }
 
+    func testVoiceHUDPlaybackCompletionHoldTimingDefaultsAndResets() {
+        XCTAssertEqual(VoiceHUDPresentationTiming.playbackCompletionHoldDuration, 0.35)
+        XCTAssertGreaterThan(VoiceHUDPresentationTiming.playbackCompletionHoldDuration, 0)
+        XCTAssertLessThan(
+            VoiceHUDPresentationTiming.playbackCompletionHoldDuration,
+            VoiceHUDPresentationTiming.errorHoldDuration
+        )
+        VoiceHUDPresentationTiming.playbackCompletionHoldDuration = 1.25
+        VoiceHUDPresentationTiming.resetToDefaults()
+        XCTAssertEqual(
+            VoiceHUDPresentationTiming.playbackCompletionHoldDuration,
+            VoiceHUDPresentationTiming.defaultPlaybackCompletionHoldDuration
+        )
+    }
+
     func testHUDSizeStaysBoundedForOversizedAndUnbrokenTranscripts() {
         let font = NSFont.systemFont(ofSize: 14.5, weight: .regular)
         let maximum = CGSize(width: 500, height: 188)

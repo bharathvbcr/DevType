@@ -5,6 +5,7 @@
 "menu.inlineSearch" = "コマンドパレット";
 "menu.copySnippet" = "スニペットをコピー…";
 "menu.copySecret" = "シークレットをコピー";
+"menu.stopSpeaking" = "読み上げを停止";
 "menu.requireTouchID" = "%@ を要求";
 "menu.requireTouchID.generic" = "認証を要求";
 "menu.searchSecrets" = "シークレットを検索…";
@@ -38,6 +39,7 @@
 "status.paused" = "一時停止";
 "status.secure" = "セキュア入力";
 "status.secure.copyHelp" = "セキュア入力が有効です。%@ をクリックしてシークレット検索を開き、シークレットを選んでからパスワード欄で ⌘V を押してください。右クリックまたは Control-クリックで DevType メニューが開きます。入力による展開は一時停止したままです。";
+"status.speaking.stopHelp" = "読み上げが再生中です。%@ をクリックするとすぐに停止します。右クリックまたは Control-クリックで DevType メニューが開きます。";
 "status.needsPermissions" = "権限が必要";
 "status.tapFailed" = "タップ失敗";
 "status.injectIssue" = "挿入の問題";

@@ -29,7 +29,12 @@ extension AppDelegate {
                     self?.statusItemContext.offersCopySecret == true
                         || AXContextChecker.isSecureEventInputEnabledLive()
                 },
+                offersStopSpeaking: { [weak self] in
+                    self?.statusItemContext.offersStopSpeaking == true
+                        || self?.isSpeakingProvider() == true
+                },
                 openSearchSecrets: { [weak self] in self?.openSecretSearch(nil) },
+                stopSpeaking: { [weak self] in self?.stopSpeaking(nil) },
                 openMenu: { [weak self] button in self?.showStatusMenu(from: button) }
             )
         }
@@ -123,6 +128,17 @@ extension AppDelegate {
             if !key.isEmpty { menuItem.keyEquivalentModifierMask = modifiers }
             return menuItem
         }
+
+        // Conditional speaking stop action near the top of the menu; hidden when not
+        // speaking so the menu stays quiet during normal typing workflows.
+        let stopSpeakingItem = item(
+            loc.s("menu.stopSpeaking"),
+            "stop.circle",
+            #selector(stopSpeaking(_:))
+        )
+        stopSpeakingItem.isHidden = !isSpeakingProvider()
+        menu.addItem(stopSpeakingItem)
+        stopSpeakingMenuItem = stopSpeakingItem
 
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
@@ -355,8 +371,13 @@ extension AppDelegate {
         if let signal = activityTransitionTracker.signalForSecureInput(active: secureInputActive) {
             ActivityHistoryStore.publish(signal)
         }
+        let speakingActive = isSpeakingProvider()
         EventTapEngine.shared.isSecureInputActive = secureInputActive
-        statusItemContext.refresh(secureInputActive: secureInputActive)
+        statusItemContext.refresh(
+            secureInputActive: secureInputActive,
+            speakingActive: speakingActive
+        )
+        stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeakingActive
         let snapshot = PermissionProbe().snapshot()
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
@@ -402,6 +423,7 @@ extension AppDelegate {
             display: display,
             snapshot: snapshot,
             isSecureInputActive: statusItemContext.offersCopySecret,
+            isSpeaking: statusItemContext.isSpeakingActive,
             urgentInject: urgentInject,
             libraryUnhealthy: LibraryHealthMonitor.shared.condition != nil,
             differentiateWithoutColor: DevTypeAccessibility.differentiateWithoutColor,
@@ -440,6 +462,12 @@ extension AppDelegate {
         // XPC round trip; skip it on every status refresh (each expansion, each menu open).
         guard let item = openAtLoginMenuItem else { return }
         item.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    @objc func stopSpeaking(_ sender: Any?) {
+        assertMainThread()
+        stopSpeakingHandler()
+        refreshStatusItemUI()
     }
 
     @objc func toggleEngine(_ sender: NSMenuItem) {
@@ -578,14 +606,20 @@ extension AppDelegate {
     private func showStatusMenu(from button: NSButton) {
         guard let menu = statusMenu, !statusItemContext.menuIsOpen else { return }
         updateDynamicMenuItems()
-        statusItemContext.openMenu(secureInputActive: statusItemContext.offersCopySecret)
+        statusItemContext.openMenu(
+            secureInputActive: statusItemContext.offersCopySecret,
+            speakingActive: statusItemContext.isSpeakingActive
+        )
         button.highlight(true)
         refreshStatusItemUI()
         defer {
             // popUp has finished tracking. AppKit forbids restructuring menus inside
             // menuWillOpen/menuDidClose; deferred store updates are safe here instead.
             button.highlight(false)
-            statusItemContext.closeMenu(secureInputActive: AXContextChecker.isSecureEventInputEnabledLive())
+            statusItemContext.closeMenu(
+                secureInputActive: AXContextChecker.isSecureEventInputEnabledLive(),
+                speakingActive: isSpeakingProvider()
+            )
             if menuRebuildPending {
                 rebuildMenu()
             } else {

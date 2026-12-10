@@ -75,3 +75,10 @@
 "voice.hud.cancel" = "음성 입력 취소";
 "voice.hud.compact" = "컴팩트 모드";
 "voice.hud.expand" = "HUD 펼치기";
+"voice.hud.status.speaking" = "말하는 중";
+"voice.hud.status.speaking.voice" = "말하는 중 · %@";
+"voice.hud.status.paused" = "일시정지";
+"voice.hud.status.paused.voice" = "일시정지 · %@";
+"voice.hud.stopSpeaking" = "말하기 중지";
+"voice.hud.pauseSpeaking" = "말하기 일시정지";
+"voice.hud.resumeSpeaking" = "말하기 재개";

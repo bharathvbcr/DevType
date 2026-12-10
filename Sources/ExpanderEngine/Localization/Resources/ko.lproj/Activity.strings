@@ -5,6 +5,7 @@
 "menu.inlineSearch" = "명령 팔레트";
 "menu.copySnippet" = "스니펫 복사…";
 "menu.copySecret" = "비밀 복사";
+"menu.stopSpeaking" = "말하기 중지";
 "menu.requireTouchID" = "%@ 요구";
 "menu.requireTouchID.generic" = "인증 요구";
 "menu.searchSecrets" = "비밀 검색…";
@@ -38,6 +39,7 @@
 "status.paused" = "일시정지";
 "status.secure" = "보안 입력";
 "status.secure.copyHelp" = "보안 입력이 활성화되어 있습니다. %@을 클릭하여 비밀 검색을 열고 비밀을 선택한 다음 암호 입력란에서 ⌘V를 누르세요. 오른쪽 클릭 또는 Control-클릭으로 DevType 메뉴를 열 수 있습니다. 입력 확장은 일시 정지된 상태로 유지됩니다.";
+"status.speaking.stopHelp" = "음성 재생이 활성 상태입니다. %@을 클릭하여 즉시 중지하세요. 오른쪽 클릭 또는 Control-클릭으로 DevType 메뉴를 열 수 있습니다.";
 "status.needsPermissions" = "권한 필요";
 "status.tapFailed" = "탭 실패";
 "status.injectIssue" = "삽입 문제";

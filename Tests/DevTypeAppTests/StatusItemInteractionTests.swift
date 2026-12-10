@@ -81,4 +81,80 @@ final class StatusItemInteractionTests: XCTestCase {
         XCTAssertEqual(searches, 1_000)
         XCTAssertEqual(menus, 1_000)
     }
+
+    func testPrimaryClickStopsSpeakingAndSecondaryOrControlClickOpensMenu() throws {
+        _ = NSApplication.shared
+        let button = NSButton()
+        var secure = false
+        var speaking = false
+        var searches = 0
+        var stops = 0
+        var menus = 0
+        let interaction = StatusItemInteraction(
+            button: button,
+            offersCopySecret: { secure },
+            offersStopSpeaking: { speaking },
+            openSearchSecrets: { searches += 1 },
+            stopSpeaking: { stops += 1 },
+            openMenu: { _ in menus += 1 }
+        )
+
+        for secureState in [true, false] {
+            for speakingState in [true, false] {
+                secure = secureState
+                speaking = speakingState
+                for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .rightMouseUp] {
+                    for flags in [NSEvent.ModifierFlags(), .control, [.control, .shift], .shift, .option, .command] {
+                        let event = try XCTUnwrap(NSEvent.mouseEvent(
+                            with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                        ))
+                        let before = (searches, stops, menus)
+                        interaction.activate(button, event: event)
+                        let primaryClick = type == .leftMouseDown && !flags.contains(.control)
+                        let expectsSearch = primaryClick && secureState
+                        let expectsStop = primaryClick && !secureState && speakingState
+                        let expectsMenu = !expectsSearch && !expectsStop
+                        XCTAssertEqual(searches - before.0, expectsSearch ? 1 : 0)
+                        XCTAssertEqual(stops - before.1, expectsStop ? 1 : 0)
+                        XCTAssertEqual(menus - before.2, expectsMenu ? 1 : 0)
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(searches + stops + menus, 72)
+    }
+
+    func testAccessibilityActivationRespectsSecureInputPriorityOverStopSpeaking() {
+        _ = NSApplication.shared
+        let button = NSButton()
+        var context = StatusItemContext()
+        var searches = 0
+        var stops = 0
+        var menus = 0
+        let interaction = StatusItemInteraction(
+            button: button,
+            offersCopySecret: { context.offersCopySecret },
+            offersStopSpeaking: { context.offersStopSpeaking },
+            openSearchSecrets: { searches += 1 },
+            stopSpeaking: { stops += 1 },
+            openMenu: { _ in menus += 1 }
+        )
+
+        context.refresh(secureInputActive: false, speakingActive: true)
+        interaction.activate(button, event: nil)
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(searches, 0)
+        XCTAssertEqual(menus, 0)
+
+        context.refresh(secureInputActive: true, speakingActive: true)
+        interaction.activate(button, event: nil)
+        XCTAssertEqual(searches, 1)
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(menus, 0)
+
+        context.refresh(secureInputActive: false, speakingActive: false)
+        interaction.activate(button, event: nil)
+        XCTAssertEqual(menus, 1)
+    }
 }

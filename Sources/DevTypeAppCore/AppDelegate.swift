@@ -18,6 +18,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
     var statusToggleMenuItem: NSMenuItem?
+    /// Shown only while speech playback is active. See `refreshStatusItemUI`.
+    var stopSpeakingMenuItem: NSMenuItem?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
@@ -72,6 +74,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// One launch-time escalation per run, not one per observer callback.
     var libraryAlertShown = false
     var activityTransitionTracker = ActivityTransitionTracker()
+    /// Live speaking query; defaults to `VoiceHUDPanel.shared.isSpeaking`.
+    var isSpeakingProvider: () -> Bool = {
+        MainActor.assumeIsolated { VoiceHUDPanel.shared.isSpeaking }
+    }
+    /// Stops active speech playback; defaults to `VoiceHUDPanel.shared.stopSpeaking()`.
+    var stopSpeakingHandler: () -> Void = {
+        MainActor.assumeIsolated { VoiceHUDPanel.shared.stopSpeaking() }
+    }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         UncleanExitSentinel.noteLaunch()
@@ -154,6 +164,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.updateDynamicMenuItems()
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: .devTypeSpeakingStateChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshStatusItemUI()
         }
 
         // §5.2: Differentiate Without Color / Reduce Motion / Reduce Transparency
@@ -241,6 +259,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Internal test hooks
 
 extension AppDelegate {
+    var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     func rebuildMenuForTesting() { rebuildMenu() }
