@@ -160,7 +160,7 @@ final class PermissionPresentationLocalizationTests: XCTestCase {
         XCTAssertTrue(onboarding.contains("func refreshLocalization()"))
         XCTAssertTrue(recovery.contains("EngineDisplayPresentation.statusName"))
         XCTAssertTrue(recovery.contains("permissionCopy.settingsToggleMismatchGuidance"))
-        XCTAssertTrue(onboarding.contains("permissionCopy.settingsToggleMismatchGuidance"))
+        XCTAssertFalse(onboarding.contains("permissionCopy.settingsToggleMismatchGuidance"))
         XCTAssertTrue(
             appDelegate.contains("diagnosticsMenuItem?.title = \"\\(loc.s(\"menu.diagnostics\")) ⚠\""),
             "The status-item attention glyph belongs on Diagnostics"

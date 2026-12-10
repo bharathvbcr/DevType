@@ -39,8 +39,11 @@ final class PermissionOnboardingController: NSViewController {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let identityBlock = NSView()
     private let identityLabel = NSTextField(wrappingLabelWithString: "")
+    private var identityBlockWidthConstraint: NSLayoutConstraint?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let footerHintLabel = NSTextField(wrappingLabelWithString: "")
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private let tertiaryButton = NSButton(
@@ -154,8 +157,7 @@ final class PermissionOnboardingController: NSViewController {
         statusLabel.textColor = DevTypeTheme.textSecondary
         statusLabel.preferredMaxLayoutWidth = 500
 
-        // Identity readout inside a dark inset block.
-        let identityBlock = NSView()
+        // Identity readout inside a dark inset block (shown only when an install anomaly exists).
         identityBlock.wantsLayer = true
         identityBlock.translatesAutoresizingMaskIntoConstraints = false
         identityBlock.layer?.cornerRadius = 10
@@ -186,9 +188,12 @@ final class PermissionOnboardingController: NSViewController {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(contentStack)
 
-        for arranged in [titleLabel, bodyLabel, identityBlock, statusLabel] {
+        for arranged in [titleLabel, bodyLabel, statusLabel] {
             arranged.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
+        let identityWidth = identityBlock.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+        identityWidth.isActive = true
+        identityBlockWidthConstraint = identityWidth
 
         NSLayoutConstraint.activate([
             contentStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
@@ -219,10 +224,10 @@ final class PermissionOnboardingController: NSViewController {
         )
         secondaryButton = secondary
 
-        // Return activates the step's main action; Escape is Cancel, matching every other Mac
-        // wizard. Neither key did anything before, so keyboard-only users could not advance.
+        // Return activates the step's main action; Escape is handled by `cancelOperation(_:)`
+        // so repurposing `tertiaryButton` on Verify/Done never hijacks Escape.
         primary.keyEquivalent = "\r"
-        tertiaryButton.keyEquivalent = "\u{1b}"
+        tertiaryButton.keyEquivalent = ""
 
         let back = CapsuleButton(
             title: loc.s("onboarding.back"),
@@ -245,6 +250,13 @@ final class PermissionOnboardingController: NSViewController {
         leftStack.spacing = 12
         leftStack.translatesAutoresizingMaskIntoConstraints = false
 
+        footerHintLabel.font = DevTypeTheme.font(10.5)
+        footerHintLabel.textColor = DevTypeTheme.textTertiary
+        footerHintLabel.preferredMaxLayoutWidth = 576
+        footerHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerHintLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        mainView.addSubview(footerHintLabel)
         mainView.addSubview(primary)
         mainView.addSubview(secondary)
         mainView.addSubview(leftStack)
@@ -265,7 +277,11 @@ final class PermissionOnboardingController: NSViewController {
             scrollView.topAnchor.constraint(equalTo: progressStack.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: leftStack.topAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: footerHintLabel.topAnchor, constant: -8),
+
+            footerHintLabel.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
+            footerHintLabel.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
+            footerHintLabel.bottomAnchor.constraint(equalTo: primary.topAnchor, constant: -10),
 
             leftStack.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
             leftStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16),
@@ -409,6 +425,15 @@ final class PermissionOnboardingController: NSViewController {
         }
     }
 
+    static func shouldShowIdentityBlock(
+        isPackaged: Bool,
+        hasDuplicateSiblings: Bool,
+        hasDualInstall: Bool,
+        hasStaleLegacyBundle: Bool
+    ) -> Bool {
+        !isPackaged || hasDuplicateSiblings || hasDualInstall || hasStaleLegacyBundle
+    }
+
     private func render() {
         assertMainThread()
         lastRenderedSignature = currentRenderSignature()
@@ -421,46 +446,44 @@ final class PermissionOnboardingController: NSViewController {
         // async cache — resolving it here would spawn `mdfind` on the main thread on every render.
         let buildPresent = identity.cachedDevelopmentBundlePresent
         let runningIDs = NSWorkspace.shared.runningApplications.map(\.bundleIdentifier)
-        let hashText = cdHashLoadFinished
-            ? (cdHash ?? loc.s("onboarding.identity.unavailable"))
-            : loc.s("onboarding.identity.loading")
-        var identityLines = [
-            loc.s("onboarding.identity.bundleID", identity.bundleIdentifier),
-            loc.s("onboarding.identity.path", identity.bundlePath),
-            loc.s("onboarding.identity.cdHash", hashText),
-            permissionCopy.livePreflightSummary(snapshot: snapshot)
-        ]
-        if let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: identity.bundlePath) {
-            identityLines.append(unpackaged)
-        }
-        if let dual = permissionCopy.dualInstallWarning(
+        let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: identity.bundlePath)
+        let dual = permissionCopy.dualInstallWarning(
             runningPath: identity.bundlePath,
             applicationsExists: appsExists,
             buildBundleExists: buildPresent
-        ) {
-            identityLines.append(dual)
+        )
+        let dup = permissionCopy.duplicateProcessWarning(siblingPaths: siblings)
+        let stale = permissionCopy.staleLegacyBundleWarning(runningBundleIDs: runningIDs)
+        let showIdentityBlock = Self.shouldShowIdentityBlock(
+            isPackaged: identity.isPackaged,
+            hasDuplicateSiblings: !siblings.isEmpty,
+            hasDualInstall: dual != nil,
+            hasStaleLegacyBundle: stale != nil
+        )
+        identityBlock.isHidden = !showIdentityBlock
+        if showIdentityBlock {
+            identityBlockWidthConstraint?.isActive = true
+            let hashText = cdHashLoadFinished
+                ? (cdHash ?? loc.s("onboarding.identity.unavailable"))
+                : loc.s("onboarding.identity.loading")
+            var identityLines = [
+                loc.s("onboarding.identity.bundleID", identity.bundleIdentifier),
+                loc.s("onboarding.identity.path", identity.bundlePath),
+                loc.s("onboarding.identity.cdHash", hashText),
+                permissionCopy.livePreflightSummary(snapshot: snapshot)
+            ]
+            identityLines.append(contentsOf: [unpackaged, dual, dup, stale].compactMap { $0 })
+            identityLabel.stringValue = identityLines.joined(separator: "\n")
+        } else {
+            identityLabel.stringValue = ""
         }
-        if let dup = permissionCopy.duplicateProcessWarning(siblingPaths: siblings) {
-            identityLines.append(dup)
-        }
-        if let stale = permissionCopy.staleLegacyBundleWarning(runningBundleIDs: runningIDs) {
-            identityLines.append(stale)
-        }
-        if !snapshot.isFullyCapable {
-            identityLines.append(
-                permissionCopy.settingsToggleMismatchGuidance(
-                    executablePath: identity.executablePath,
-                    cdHash: cdHash
-                )
-            )
-            identityLines.append(permissionCopy.staleLegacyBundleIdGuidance)
-        }
-        identityLabel.stringValue = identityLines.joined(separator: "\n")
+        footerHintLabel.stringValue = loc.s("onboarding.footer.recoveryHint")
 
         guard let primaryButton, let secondaryButton else { return }
         secondaryButton.isHidden = false
         secondaryButton.isEnabled = true
         tertiaryButton.isHidden = false
+        tertiaryButton.keyEquivalent = ""
         tertiaryButton.title = loc.s("onboarding.skip")
         primaryButton.isEnabled = true
         // Welcome is the first step, and Done is past the point where re-answering an earlier
@@ -489,8 +512,7 @@ final class PermissionOnboardingController: NSViewController {
         case .inputMonitoring:
             DevTypeLog.permission.debug("[Permission] onboarding step=inputMonitoring")
             titleLabel.stringValue = loc.s("onboarding.im.title")
-            bodyLabel.stringValue = permissionCopy.unlockDescription(for: .inputMonitoring)
-                + "\n\n" + loc.s("onboarding.im.body")
+            bodyLabel.stringValue = loc.s("onboarding.im.body")
             if snapshot.canListenTap {
                 statusLabel.stringValue = loc.s("onboarding.im.granted")
             } else if didAttemptInputMonitoringRequest {
@@ -520,9 +542,7 @@ final class PermissionOnboardingController: NSViewController {
         case .accessibilityAndPost:
             DevTypeLog.permission.debug("[Permission] onboarding step=accessibilityAndPost")
             titleLabel.stringValue = loc.s("onboarding.ax.title")
-            bodyLabel.stringValue = permissionCopy.unlockDescription(for: .accessibility)
-                + "\n\n" + permissionCopy.unlockDescription(for: .postEvent)
-                + "\n\n" + loc.s("onboarding.ax.body")
+            bodyLabel.stringValue = loc.s("onboarding.ax.body")
             var bits: [String] = []
             bits.append(snapshot.canUseAX ? loc.s("onboarding.ax.ok") : loc.s("onboarding.ax.missing"))
             bits.append(snapshot.canPostEvents ? loc.s("onboarding.post.ok") : loc.s("onboarding.post.optional"))
@@ -571,9 +591,6 @@ final class PermissionOnboardingController: NSViewController {
             lines.append(tap
                 ? loc.s("onboarding.verify.tap.running")
                 : loc.s("onboarding.verify.tap.stopped"))
-            if snapshot.isDegradedInject {
-                lines.append(permissionCopy.degradedInjectTooltip(snapshot: snapshot))
-            }
             if !snapshot.canUseAX {
                 lines.append(loc.s("onboarding.verify.blocked"))
             } else if listenTapIncomplete {
@@ -923,6 +940,17 @@ final class PermissionOnboardingController: NSViewController {
         TestExpansionLab.run(from: view.window)
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        dismissOnboarding()
+    }
+
+    private func dismissOnboarding() {
+        DevTypeLog.permission.info("[Permission] onboarding skipped")
+        // Allow skipping to recovery later; do not mark onboarding completed.
+        onFinished()
+        view.window?.close()
+    }
+
     @objc private func skipAction() {
         // On Verify with missing permissions, tertiary is Relaunch; on Done Post-only, Request Post.
         if step == .verify {
@@ -951,10 +979,7 @@ final class PermissionOnboardingController: NSViewController {
                 return
             }
         }
-        DevTypeLog.permission.info("[Permission] onboarding skipped")
-        // Allow skipping to recovery later; do not mark onboarding completed.
-        onFinished()
-        view.window?.close()
+        dismissOnboarding()
     }
 
     private func presentOpenSettings(for kind: PermissionKind) {
@@ -995,6 +1020,27 @@ final class PermissionOnboardingController: NSViewController {
         guard AppRelauncher.relaunch() else {
             setTransientHint(loc.s("onboarding.relaunchFailed"), color: DevTypeTheme.redBright)
             return
+        }
+    }
+
+    // MARK: - Testing
+
+    var isIdentityBlockHiddenForTesting: Bool {
+        identityBlock.isHidden
+    }
+
+    var tertiaryButtonKeyEquivalentForTesting: String {
+        tertiaryButton.keyEquivalent
+    }
+
+    var footerHintTextForTesting: String {
+        footerHintLabel.stringValue
+    }
+
+    func setStepForTesting(_ newStep: Step) {
+        step = newStep
+        if isViewLoaded {
+            render()
         }
     }
 }
