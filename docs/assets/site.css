@@ -23,6 +23,14 @@
   --radius: 14px;
   --panel-radius: 22px;
   --control-radius: 9px;
+  --control-surface: #efeae8;
+  --control-border: rgba(0, 0, 0, .48);
+  --control-accent-surface: #f6e7e6;
+  --control-accent-surface-hover: #eed8d6;
+  --control-accent-border: rgba(186, 28, 28, .72);
+  --input-surface: #f4efed;
+  --input-border: var(--control-border);
+  --control-border-width: 1.5px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -45,14 +53,43 @@
     --shadow: rgba(0, 0, 0, .50);
     --positive: #30d159;
     --positive-fill: rgba(48, 209, 89, .10);
+    --control-surface: #2b1815;
+    --control-border: rgba(255, 255, 255, .44);
+    --control-accent-surface: #2b1311;
+    --control-accent-surface-hover: #210e0c;
+    --control-accent-border: rgba(242, 74, 61, .75);
+    --input-surface: #160b09;
+    --input-border: var(--control-border);
   }
 }
 
 @media (prefers-contrast: more) {
-  :root { --line: rgba(0, 0, 0, .34); --muted: #24201f; --tertiary: #24201f; }
+  :root {
+    --line: rgba(0, 0, 0, .34);
+    --muted: #24201f;
+    --tertiary: #24201f;
+    --control-surface: var(--surface);
+    --control-accent-surface: var(--surface);
+    --control-accent-surface-hover: #f6e7e6;
+    --input-surface: var(--surface);
+    --control-border: #24201f;
+    --control-accent-border: var(--accent-deep);
+    --control-border-width: 2px;
+  }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-  :root { --line: rgba(255, 255, 255, .34); --muted: #f5f2f0; --tertiary: #f5f2f0; }
+  :root {
+    --line: rgba(255, 255, 255, .34);
+    --muted: #f5f2f0;
+    --tertiary: #f5f2f0;
+    --control-surface: var(--surface);
+    --control-accent-surface: var(--surface);
+    --control-accent-surface-hover: #2b1311;
+    --input-surface: var(--surface);
+    --control-border: #f5f2f0;
+    --control-accent-border: var(--accent-text);
+    --control-border-width: 2px;
+  }
 }
 
 *{box-sizing:border-box}
@@ -79,7 +116,7 @@ code{font-size:.9em}
 .nav-links a,.nav-download{text-decoration:none;font-size:14px;font-weight:500}
 .nav-links a{color:var(--muted)}
 .nav-links a:hover,.text-link:hover{color:var(--accent-text)}
-.nav-download{border:1px solid var(--line);background:var(--surface);padding:8px 17px;border-radius:999px}
+.nav-download{border:var(--control-border-width) solid var(--control-border);background:var(--control-surface);padding:calc(9.5px - var(--control-border-width)) calc(18.5px - var(--control-border-width));border-radius:999px;box-shadow:0 1px 2px var(--shadow)}
 .nav-download span{margin-left:12px}
 .hero{display:grid;grid-template-columns:1fr 1.02fr;align-items:center;gap:55px;padding-block:112px 95px}
 .eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:1.55px;font-weight:600;color:var(--accent-text);margin-bottom:24px}
@@ -108,15 +145,14 @@ h1 span{color:var(--accent-text)}
 .note-meta{margin:0 25px;padding-block:17px 12px;border-bottom:1px solid var(--line);font-size:12px}
 .note-meta>span:first-child{color:var(--tertiary);margin-right:13px}
 .note-subject{display:block;color:var(--muted);font-size:11px;margin-top:5px}
-#demo-editor{display:block;resize:vertical;width:100%;min-height:240px;max-height:450px;border:0;background:var(--surface);color:var(--ink);padding:20px 25px;font-size:15px;line-height:1.9;border-radius:0}
+#demo-editor{display:block;resize:vertical;width:calc(100% - 50px);margin:14px 25px;min-height:240px;max-height:450px;border:var(--control-border-width) solid var(--input-border);background:var(--input-surface);color:var(--ink);padding:16px 18px;font-size:15px;line-height:1.9;border-radius:var(--control-radius);box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
 #demo-editor::placeholder{color:var(--tertiary);opacity:1}
-#demo-editor:focus-visible{outline-offset:-4px;border-radius:5px}
 .demo-bottom{min-height:49px;border-top:1px solid var(--line);padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:10px;color:var(--muted)}
 #demo-reset{border:0;background:none;color:var(--accent-text);font-size:11px;padding:4px}
 .demo-controls{display:flex;align-items:center;justify-content:center;gap:9px;margin-top:27px}
 .demo-controls>span{font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin-right:4px}
-.demo-controls button{border:1px solid var(--accent-border);background:var(--surface);color:var(--accent-text);border-radius:var(--control-radius);font-size:12px;font-family:ui-monospace,monospace;padding:7px 10px;transition:background .15s}
-.demo-controls button:hover{background:var(--tint)}
+.demo-controls button{border:var(--control-border-width) solid var(--control-accent-border);background:var(--control-accent-surface);color:var(--accent-text);border-radius:var(--control-radius);font-size:12px;font-family:ui-monospace,monospace;padding:calc(8.5px - var(--control-border-width)) calc(11.5px - var(--control-border-width));transition:background .15s}
+.demo-controls button:hover{background:var(--control-accent-surface-hover)}
 .demo-controls button span{display:block;font:9px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--muted)}
 .demo-caption{text-align:center;font-size:10px;line-height:1.6;margin-top:15px}
 .intro-strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding-block:24px;display:flex;justify-content:space-between;font-size:13px}
@@ -212,8 +248,9 @@ h1{font-size:58px}
 .nav{height:68px;gap:15px}
 .nav-links{gap:18px}
 .nav-links a{font-size:12px}
-.nav-download{font-size:12px;padding:7px 11px}
+.nav-download{font-size:12px;padding:calc(8.5px - var(--control-border-width)) calc(12.5px - var(--control-border-width))}
 .nav-download span{display:none}
+#demo-editor{width:calc(100% - 32px);margin:14px 16px}
 .hero{grid-template-columns:1fr;padding-block:60px;gap:50px}
 .hero-copy{max-width:550px}
 h1{font-size:clamp(51px,11vw,76px)}
@@ -256,7 +293,7 @@ h1{font-size:clamp(51px,11vw,76px)}
 .brand img{width:29px;height:29px}
 .nav-links{gap:13px}
 .nav-links a:first-child{display:none}
-.nav-download{padding-inline:9px}
+.nav-download{padding-inline:calc(10.5px - var(--control-border-width))}
 .feature{padding:25px}
 .expansion-example{gap:12px}
 .expansion-example>div{padding:14px}
