@@ -498,6 +498,7 @@ extension AppDelegate {
             "[App] keyboard shortcuts \(HotkeyPreferences.shortcutsDisabled ? "disabled" : "enabled", privacy: .public) from status menu"
         )
         hotkeyManager.registerAll()
+        syncSelectionMonitorWithAIPreferences()
         rebuildMenu()
     }
 
@@ -559,14 +560,17 @@ extension AppDelegate {
         openPreferences(sender, tab: .general)
     }
 
-    /// Start/stop `SelectionMonitor` from persisted `devtype.ai.enabled` (default off).
-    /// Preferences also toggles via `AIPreferences.isEnabled`; this covers cold launch.
+    /// Start/stop `SelectionMonitor` whenever AI features or global speech hotkeys are enabled.
+    /// Preferences also toggles the AI consumer via `AIPreferences.isEnabled`; this covers cold
+    /// launch and status-menu shortcut toggles.
     func syncSelectionMonitorWithAIPreferences() {
-        SelectionMonitor.shared.isFeatureEnabled = AIPreferences.isEnabled
+        SelectionMonitor.shared.setConsumer(.ai, enabled: AIPreferences.isEnabled)
+        SelectionMonitor.shared.setConsumer(.speechHotkey, enabled: !HotkeyPreferences.shortcutsDisabled)
     }
 
     @objc private func quitApp(_ sender: NSMenuItem) {
         DevTypeLog.app.info("[App] quit requested")
+        SpeechPlaybackController.shared.stop()
         SelectionMonitor.shared.stop()
         EventTapEngine.shared.stop()
         SecureInputMonitor.shared.stopMonitoring()

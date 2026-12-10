@@ -77,6 +77,9 @@
 "prefs.hotkeys.inlineSearch" = "コマンドパレット";
 "prefs.hotkeys.inlineSearch.hint" = "コマンドパレット（スニペット、AI ツール、マクロ）を開きます。デフォルトの ⌘/ は多くのエディタでコメント切り替えと競合するため、ここで変更できます。";
 "prefs.hotkeys.reset" = "デフォルトに戻す (⌘/)";
+"prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
+"prefs.hotkeys.speakSelection.hint" = "現在のアプリからフォーカスを外さずに選択テキストを読み上げます。読み上げ中に再度押すと即座に停止します。";
+"prefs.hotkeys.speakSelection.reset" = "デフォルトに戻す (⌥⌘S)";
 "prefs.hotkeys.apply" = "適用";
 "prefs.hotkeys.macros" = "ショートカットマクロ";
 "prefs.hotkeys.macros.hint" = "ショートカットをテキストや URL に直接割り当てます。以前は devtype.hotkeyMacros を手作業で編集する必要がありました。";

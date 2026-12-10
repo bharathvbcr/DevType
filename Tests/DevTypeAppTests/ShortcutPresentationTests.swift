@@ -66,15 +66,20 @@ final class ShortcutPresentationTests: XCTestCase {
         let search = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_S), carbonModifiers: UInt32(controlKey))
         let ai = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_A), carbonModifiers: UInt32(optionKey))
         let voice = DevTypeShortcut(keyCode: UInt32(kVK_F9), carbonModifiers: UInt32(cmdKey))
+        let speak = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_R), carbonModifiers: UInt32(cmdKey | optionKey))
 
         let entries = ShortcutReferenceCatalog.make(
             loc: .shared,
             inlineSearch: search,
             aiPalette: ai,
-            voice: voice
+            voice: voice,
+            speakSelection: speak
         )
 
-        XCTAssertEqual(Array(entries.prefix(3).map(\.keyCaps)), [search.keyCaps, ai.keyCaps, voice.keyCaps])
+        XCTAssertEqual(
+            Array(entries.prefix(4).map(\.keyCaps)),
+            [search.keyCaps, ai.keyCaps, voice.keyCaps, speak.keyCaps]
+        )
         XCTAssertFalse(entries.contains { $0.note == "Prefix query with >" })
         XCTAssertFalse(entries.contains { $0.note == "Click HUD" })
         XCTAssertFalse(entries.contains { $0.note == "Insert dynamic macro" })

@@ -115,17 +115,23 @@ final class P1UICompletionTests: XCTestCase {
             keyCode: UInt32(kVK_F9),
             carbonModifiers: UInt32(cmdKey)
         )
+        let speak = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_R),
+            carbonModifiers: UInt32(cmdKey | optionKey)
+        )
 
         let actual = ShortcutReferenceCatalog.make(
             loc: loc,
             inlineSearch: search,
             aiPalette: ai,
-            voice: voice
+            voice: voice,
+            speakSelection: speak
         ).map { ($0.title, $0.keyCaps) }
         let expected: [(String, [String])] = [
             (loc.s("home.hotkeys.search"), search.keyCaps),
             (loc.s("home.hotkeys.ai"), ai.keyCaps),
             (loc.s("home.hotkeys.dictation"), voice.keyCaps),
+            (loc.s("home.hotkeys.speakSelection"), speak.keyCaps),
 
             (loc.s("common.edit"), ["↩"]),
             (loc.s("manager.context.duplicate"), ["⌘", "D"]),

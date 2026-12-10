@@ -19,13 +19,20 @@ import Foundation
 /// Policy lives in `SelectionGate.swift` (`evaluate`); this file is the I/O around it.
 public enum SelectionReader {
 
-    /// Internal capability for the only path allowed to synthesize copy. Keeping this private
-    /// prevents ordinary selection reads from acquiring the behavior through a Boolean toggle.
+    /// Internal capability for explicit user-invoked paths allowed to synthesize copy. Keeping
+    /// this private prevents ordinary selection reads from acquiring the behavior through a
+    /// Boolean toggle.
     private enum ClipboardFallbackPolicy {
         case disabled
         case explicitAIAction
+        case explicitUserAction
 
-        var isAuthorized: Bool { self == .explicitAIAction }
+        var isAuthorized: Bool {
+            switch self {
+            case .disabled: return false
+            case .explicitAIAction, .explicitUserAction: return true
+            }
+        }
     }
 
     // MARK: - Budgets and limits
@@ -293,6 +300,56 @@ public enum SelectionReader {
                 now: now,
                 diagnostics: diagnostics,
                 clipboardFallbackPolicy: .explicitAIAction,
+                clipboardCapture: clipboardCapture,
+                platform: platform,
+                frontmost: $0
+            )
+        }, completion: completion)
+    }
+
+    /// Read for an explicit user-invoked action (such as the speak-selection hotkey), permitting
+    /// the brokered ⌘C tier only when AX exposes no focused element. Ordinary `readSelection`
+    /// calls remain strictly AX-only. `completion` runs on main.
+    public static func readSelectionForExplicitUserAction(
+        checker: AXContextChecker = .shared,
+        muteStore: AppMuteStore = .shared,
+        monitor: SelectionMonitor = .shared,
+        now: Date = Date(),
+        diagnostics: AIDiagnosticsStore? = .shared,
+        clipboardCapture: (() -> PasteboardBroker.CopyCaptureOutcome)? = nil,
+        completion: @escaping (Outcome) -> Void
+    ) {
+        readExplicitUserAction(
+            checker: checker,
+            muteStore: muteStore,
+            monitor: monitor,
+            now: now,
+            diagnostics: diagnostics,
+            clipboardCapture: clipboardCapture,
+            platform: .live,
+            completion: completion
+        )
+    }
+
+    /// `readSelectionForExplicitUserAction` with the platform seam exposed to tests.
+    static func readExplicitUserAction(
+        checker: AXContextChecker,
+        muteStore: AppMuteStore,
+        monitor: SelectionMonitor,
+        now: Date,
+        diagnostics: AIDiagnosticsStore?,
+        clipboardCapture: (() -> PasteboardBroker.CopyCaptureOutcome)?,
+        platform: Platform,
+        completion: @escaping (Outcome) -> Void
+    ) {
+        readOffMain(platform: platform, {
+            readSelectionImpl(
+                checker: checker,
+                muteStore: muteStore,
+                monitor: monitor,
+                now: now,
+                diagnostics: diagnostics,
+                clipboardFallbackPolicy: .explicitUserAction,
                 clipboardCapture: clipboardCapture,
                 platform: platform,
                 frontmost: $0

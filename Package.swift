@@ -66,6 +66,7 @@ let package = Package(
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("ServiceManagement")
             ]
         ),

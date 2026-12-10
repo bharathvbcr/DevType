@@ -135,6 +135,7 @@
 "home.hotkeys.search" = "Search Palette";
 "home.hotkeys.ai" = "AI Actions";
 "home.hotkeys.dictation" = "Smart Dictation";
+"home.hotkeys.speakSelection" = "Speak Selection";
 "home.try.title" = "Try Typing";
 "home.try.hint" = "Type your trigger below to test expansion live (e.g. ;sig or :test):";
 "home.try.placeholder" = "Type snippet trigger here…";

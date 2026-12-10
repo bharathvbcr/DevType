@@ -35,6 +35,12 @@ struct DevTypeShortcut: Equatable, Codable {
         carbonModifiers: UInt32(cmdKey | optionKey)
     )
 
+    /// Default Speak Selection: ⌘⌥S
+    static let speakSelectionDefault = DevTypeShortcut(
+        keyCode: UInt32(kVK_ANSI_S),
+        carbonModifiers: UInt32(cmdKey | optionKey)
+    )
+
     /// A shortcut with no modifier would swallow a plain key system-wide.
     var hasModifier: Bool { carbonModifiers != 0 }
 
@@ -136,18 +142,20 @@ struct DevTypeShortcut: Equatable, Codable {
     }
 }
 
-/// The three Carbon shortcuts DevType registers for itself. Macros stay off this list:
+/// The built-in Carbon shortcuts DevType registers for itself. Macros stay off this list:
 /// they are a user-authored table, not a built-in binding.
 enum BuiltInHotkey: CaseIterable {
     case inlineSearch
     case aiPalette
     case voiceDictation
+    case speakSelection
 
     var logName: String {
         switch self {
         case .inlineSearch: return "inline search"
         case .aiPalette: return "AI palette"
         case .voiceDictation: return "Voice dictation"
+        case .speakSelection: return "speak selection"
         }
     }
 
@@ -156,6 +164,7 @@ enum BuiltInHotkey: CaseIterable {
         case .inlineSearch: return HotkeyPreferences.inlineSearchKey
         case .aiPalette: return HotkeyPreferences.aiPaletteKey
         case .voiceDictation: return HotkeyPreferences.voiceKey
+        case .speakSelection: return HotkeyPreferences.speakSelectionKey
         }
     }
 
@@ -164,6 +173,7 @@ enum BuiltInHotkey: CaseIterable {
         case .inlineSearch: return .inlineSearchDefault
         case .aiPalette: return .aiPaletteDefault
         case .voiceDictation: return .voiceDefault
+        case .speakSelection: return .speakSelectionDefault
         }
     }
 }
@@ -176,6 +186,7 @@ enum HotkeyPreferences {
     static let inlineSearchKey = "devtype.hotkey.inlineSearch"
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
     static let voiceKey = "devtype.voice.hotkey"
+    static let speakSelectionKey = "devtype.hotkey.speakSelection"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -237,6 +248,13 @@ enum HotkeyPreferences {
     }
 
     static func resetVoiceShortcut() { reset(.voiceDictation) }
+
+    static var speakSelectionShortcut: DevTypeShortcut {
+        get { shortcut(for: .speakSelection) }
+        set { setShortcut(newValue, for: .speakSelection) }
+    }
+
+    static func resetSpeakSelectionShortcut() { reset(.speakSelection) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI

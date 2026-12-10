@@ -126,6 +126,7 @@
 "home.hotkeys.search" = "検索パレット";
 "home.hotkeys.ai" = "AI アクション";
 "home.hotkeys.dictation" = "スマート音声入力";
+"home.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "home.try.title" = "入力テスト";
 "home.try.hint" = "下のフィールドにトリガーを入力して展開をテストしてください（例: ;sig または :test）:";
 "home.try.placeholder" = "ここにスニペットのトリガーを入力…";

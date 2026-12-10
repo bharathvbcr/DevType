@@ -6,7 +6,7 @@ import Foundation
 /// Per-action output mode falls back to `AITransformKind.defaultOutputMode` when unset.
 /// Typed-path allowlist: empty means all apps; non-empty restricts to listed bundle IDs.
 public enum AIPreferences {
-    public static let enabledKey = SelectionMonitor.featureEnabledDefaultsKey
+    public static let enabledKey = "devtype.ai.enabled"
     public static let typedPathAllowlistKey = "devtype.ai.typedPathAllowlist"
 
     private static func outputModeKey(for kind: AITransformKind) -> String {
@@ -19,7 +19,7 @@ public enum AIPreferences {
         get { UserDefaults.standard.bool(forKey: enabledKey) }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
-            SelectionMonitor.shared.isFeatureEnabled = newValue
+            SelectionMonitor.shared.setConsumer(.ai, enabled: newValue)
         }
     }
 

@@ -14,8 +14,16 @@ import Foundation
 public final class SelectionMonitor {
     public static let shared = SelectionMonitor()
 
-    /// Prefs key owned by the AI tab (`devtype.ai.*`). Default off.
-    public static let featureEnabledDefaultsKey = "devtype.ai.enabled"
+    /// Prefs key for background selection monitoring. Decoupled from `devtype.ai.enabled`
+    /// so explicit non-AI consumers (such as the speak-selection hotkey) keep caching active
+    /// even when AI features are disabled.
+    public static let featureEnabledDefaultsKey = "devtype.selectionMonitor.enabled"
+
+    /// Features that require background selection monitoring.
+    public enum Consumer: Hashable {
+        case ai
+        case speechHotkey
+    }
 
     /// How long a cached selection remains usable for the typed path.
     /// Long enough to type a short trigger; single-use + same-element carry the safety.
@@ -66,6 +74,7 @@ public final class SelectionMonitor {
     }
 
     private let lock = UnfairLock()
+    private var activeConsumers: Set<Consumer> = []
     private var cache: CachedSelection?
     /// AX element that owned the cached text — used for same-element checks at expand time.
     private var cacheElement: AXUIElement?
@@ -207,6 +216,20 @@ public final class SelectionMonitor {
                 stop()
             }
         }
+    }
+
+    /// Enable or disable a specific selection-monitoring consumer. The monitor stays active
+    /// as long as at least one consumer is enabled, and stops/clears only when none remain.
+    public func setConsumer(_ consumer: Consumer, enabled: Bool) {
+        lock.lock()
+        if enabled {
+            activeConsumers.insert(consumer)
+        } else {
+            activeConsumers.remove(consumer)
+        }
+        let shouldEnable = !activeConsumers.isEmpty
+        lock.unlock()
+        isFeatureEnabled = shouldEnable
     }
 
     /// Begin observing when the feature is on and Accessibility is trusted.

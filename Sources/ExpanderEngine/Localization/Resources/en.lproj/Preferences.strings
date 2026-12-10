@@ -79,6 +79,9 @@
 "prefs.hotkeys.inlineSearch" = "Command Palette";
 "prefs.hotkeys.inlineSearch.hint" = "Opens the command palette (snippets, AI tools, and macros). The default ⌘/ collides with Comment Line in most editors — rebind it here.";
 "prefs.hotkeys.reset" = "Use Default (⌘/)";
+"prefs.hotkeys.speakSelection" = "Speak Selection";
+"prefs.hotkeys.speakSelection.hint" = "Reads the selected text aloud without leaving your current app. Press again while speaking to stop immediately.";
+"prefs.hotkeys.speakSelection.reset" = "Use Default (⌥⌘S)";
 "prefs.hotkeys.apply" = "Apply";
 "prefs.hotkeys.macros" = "Hotkey Macros";
 "prefs.hotkeys.macros.hint" = "Bind a shortcut straight to text or a URL. These used to be readable only by hand-editing the devtype.hotkeyMacros defaults key.";

@@ -130,6 +130,9 @@ extension AppDelegate {
         hotkeyManager.onVoiceDictation = {
             VoiceDictationController.shared.toggleDictation()
         }
+        hotkeyManager.onSpeakSelection = {
+            SpeechPlaybackController.shared.toggleSpeakSelection()
+        }
         hotkeyManager.onInsertText = { text in
             TextInjectionPipeline.shared.inject(
                 snippet: SnippetModel(title: "Hotkey", triggerKeyword: "", replacementText: text),
