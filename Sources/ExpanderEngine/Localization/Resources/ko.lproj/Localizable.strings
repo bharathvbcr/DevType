@@ -77,6 +77,11 @@
 "alert.import.note.markdown.other" = "Markdown 매치 %d개를 리터럴 Markdown 텍스트로 가져왔습니다.";
 "alert.import.note.appScope.other" = "매치 %d개의 앱 포함 또는 제외 범위를 유지했습니다.";
 "alert.import.note.uppercaseStyle.other" = "uppercase_style이 capitalize 또는 capitalize_words인 propagate_case 매치 %d개는 기본 대소문자 형태로 가져왔습니다.";
+"alert.import.note.dynamicTranslated.other" = "Espanso 폼 및 변수 매치 %d개를 DevType 매크로로 변환했습니다.";
+"alert.import.note.dynamicSkipped.other" = "동적 스크립트 또는 지원되지 않는 변수 매치 %d개를 건너뛰었습니다.";
+"alert.import.note.regexSkipped.other" = "정규식 매치 %d개를 건너뛰었습니다.";
+"alert.import.note.htmlSkipped.other" = "HTML 매치 %d개를 건너뛰었습니다.";
+"alert.import.note.unsafeOrMalformed.other" = "안전하지 않거나 손상된 가져오기 파일 %d개를 건너뛰었습니다.";
 "alert.import.note.unsupported.other" = "지원되지 않거나 불완전한 매치 %d개를 건너뛰었습니다.";
 "alert.import.saveFailed.title" = "가져오기가 저장되지 않음";
 "alert.import.saveFailed.remote" = "가져오기를 저장하기 전에 스니펫 라이브러리가 다른 곳에서 변경되었습니다. 라이브러리를 다시 불러와 변경 사항을 검토한 후 다시 가져오세요.";

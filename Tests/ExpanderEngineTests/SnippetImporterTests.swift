@@ -162,4 +162,92 @@ final class SnippetImporterTests: XCTestCase {
         let imported = store.loadGroups().first { $0.name == "Test Group" }
         XCTAssertEqual(imported?.snippets.count, 1)
     }
+
+    func testImportTextExpanderAdaptToCaseSetsPropagateCase() throws {
+        let dir = try makeTempDir("te-case")
+        defer { removeTempDir(dir) }
+
+        let plist: [String: Any] = [
+            "uuidString": UUID().uuidString,
+            "name": "Case Modes",
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";exact",
+                    "plainText": "exact",
+                    "label": "Exact",
+                    "snippetType": 0,
+                    "abbreviationMode": 0
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";adapt",
+                    "plainText": "although",
+                    "label": "Adapt",
+                    "snippetType": 0,
+                    "abbreviationMode": 1
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";ignore",
+                    "plainText": "ignore",
+                    "label": "Ignore",
+                    "snippetType": 0,
+                    "abbreviationMode": 2
+                ]
+            ]
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: dir.appendingPathComponent("group_1.xml"))
+
+        let result = try SnippetImporter.importFrom(dir)
+        let byTrigger = Dictionary(uniqueKeysWithValues: result.groups.flatMap(\.snippets).map { ($0.triggerKeyword, $0) })
+
+        let exact = try XCTUnwrap(byTrigger[";exact"])
+        XCTAssertTrue(exact.isCaseSensitive)
+        XCTAssertFalse(exact.propagateCase)
+
+        let adapt = try XCTUnwrap(byTrigger[";adapt"])
+        XCTAssertFalse(adapt.isCaseSensitive)
+        XCTAssertTrue(adapt.propagateCase)
+
+        let ignore = try XCTUnwrap(byTrigger[";ignore"])
+        XCTAssertFalse(ignore.isCaseSensitive)
+        XCTAssertFalse(ignore.propagateCase)
+    }
+
+    func testEspansoImportEmitsCategorizedImportNotes() throws {
+        let dir = try makeTempDir("espanso-notes")
+        defer { removeTempDir(dir) }
+
+        try """
+        imports:
+          - "../escape.yml"
+        matches:
+          - trigger: ":form"
+            form: "Hello [[name]]"
+          - trigger: ":sh"
+            replace: "{{out}}"
+            vars:
+              - name: out
+                type: shell
+                params:
+                  cmd: "echo hi"
+          - regex: ":re(?P<x>\\\\d+)"
+            replace: "match"
+          - trigger: ":html"
+            html: "<p>hi</p>"
+        """.write(to: dir.appendingPathComponent("base.yml"), atomically: true, encoding: .utf8)
+
+        let result = try SnippetImporter.importFrom(dir)
+        XCTAssertTrue(result.notes.contains(.dynamicMatchTranslated(1)))
+        XCTAssertTrue(result.notes.contains(.dynamicMatchSkipped(1)))
+        XCTAssertTrue(result.notes.contains(.regexMatchSkipped(1)))
+        XCTAssertTrue(result.notes.contains(.htmlMatchSkipped(1)))
+        XCTAssertTrue(result.notes.contains(.unsafeOrMalformedImportSkipped(1)))
+        XCTAssertFalse(result.notes.contains {
+            if case .unsupportedMatchSkipped = $0 { return true }
+            return false
+        })
+    }
 }

@@ -88,6 +88,11 @@ public enum SnippetImporter {
         case markdownImportedLiterally(Int)
         case appScopePreserved(Int)
         case uppercaseStyleNotAdapted(Int)
+        case dynamicMatchTranslated(Int)
+        case dynamicMatchSkipped(Int)
+        case regexMatchSkipped(Int)
+        case htmlMatchSkipped(Int)
+        case unsafeOrMalformedImportSkipped(Int)
         case unsupportedMatchSkipped(Int)
     }
 
@@ -533,11 +538,28 @@ public enum SnippetImporter {
             if result.uppercaseStyleNotAdaptedCount > 0 {
                 notes.append(.uppercaseStyleNotAdapted(result.uppercaseStyleNotAdaptedCount))
             }
-            let nonImageSkipped = result.skippedVars + result.skippedForm + result.skippedHtml
-                + result.skippedMarkdown + result.skippedRegex + result.skippedEmptyTrigger
-                + result.skippedUnsafeImports + result.skippedParseFailed
-            if nonImageSkipped > 0 {
-                notes.append(.unsupportedMatchSkipped(nonImageSkipped))
+            if result.translatedDynamicCount > 0 {
+                notes.append(.dynamicMatchTranslated(result.translatedDynamicCount))
+            }
+            let skippedDynamic = result.skippedVars + result.skippedForm
+            if skippedDynamic > 0 {
+                notes.append(.dynamicMatchSkipped(skippedDynamic))
+            }
+            if result.skippedRegex > 0 {
+                notes.append(.regexMatchSkipped(result.skippedRegex))
+            }
+            if result.skippedHtml > 0 {
+                notes.append(.htmlMatchSkipped(result.skippedHtml))
+            }
+            let skippedUnsafeOrMalformed = result.skippedUnsafeImports + result.skippedParseFailed
+            if skippedUnsafeOrMalformed > 0 {
+                notes.append(.unsafeOrMalformedImportSkipped(skippedUnsafeOrMalformed))
+            }
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedMarkdown > 0 {
+                notes.append(.unsupportedMatchSkipped(result.skippedMarkdown))
             }
             if result.skippedOversized > 0 {
                 notes.append(.oversizedItemSkipped(result.skippedOversized))

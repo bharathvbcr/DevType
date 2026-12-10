@@ -40,14 +40,17 @@ final class EspansoImporterTests: XCTestCase {
         XCTAssertEqual(cursor.replacementText, "code({{cursor}});")
     }
 
-    func testSkipsVarsAndUntranslatedMustache() throws {
+    func testTranslatesDateVarAndSkipsUntranslatedMustache() throws {
         let result = try EspansoImporter.importFrom(matchDir)
         let base = try XCTUnwrap(result.groups.first { $0.name == "base" })
-        let triggers = Set(base.snippets.map(\.triggerKeyword))
+        let byTrigger = Dictionary(uniqueKeysWithValues: base.snippets.map { ($0.triggerKeyword, $0) })
 
-        XCTAssertFalse(triggers.contains(":now"))
-        XCTAssertFalse(triggers.contains(":barevar"))
-        XCTAssertGreaterThanOrEqual(result.skippedVars, 2)
+        let nowSnippet = try XCTUnwrap(byTrigger[":now"])
+        XCTAssertEqual(nowSnippet.replacementText, "It's {{date:HH:mm}}")
+        XCTAssertEqual(result.translatedDynamicCount, 1)
+
+        XCTAssertNil(byTrigger[":barevar"])
+        XCTAssertEqual(result.skippedVars, 1)
     }
 
     func testUnderscoreFileSkippedUnlessImported() throws {
@@ -71,7 +74,8 @@ final class EspansoImporterTests: XCTestCase {
         XCTAssertEqual(result.groups.count, 1)
         XCTAssertEqual(result.groups[0].name, "base")
         XCTAssertGreaterThan(result.snippetCount, 0)
-        XCTAssertFalse(result.groups[0].snippets.contains { $0.triggerKeyword == ":now" })
+        XCTAssertTrue(result.groups[0].snippets.contains { $0.triggerKeyword == ":now" })
+        XCTAssertFalse(result.groups[0].snippets.contains { $0.triggerKeyword == ":barevar" })
     }
 
     func testImportPackageUsesManifestTitle() throws {
@@ -115,5 +119,179 @@ final class EspansoImporterTests: XCTestCase {
         XCTAssertTrue(RunningAppCheck.isEspanso(bundleID: "com.federicoterzi.espanso", name: nil))
         XCTAssertTrue(RunningAppCheck.isEspanso(bundleID: nil, name: "Espanso"))
         XCTAssertFalse(RunningAppCheck.isEspanso(bundleID: "com.apple.TextEdit", name: "TextEdit"))
+    }
+
+    func testTranslatesFormAndFormFieldsToFillMacrosWithEscaping() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("espanso-form-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try """
+        matches:
+          - trigger: ":greet"
+            form: |
+              Hey [[name]],
+              Discount: [[discount]]
+              [[notes]]
+              Priority: [[priority]]
+              Channel: [[channel]]
+            form_fields:
+              name:
+                default: "World"
+              discount:
+                default: "50% off"
+              notes:
+                multiline: true
+                default: "Line 1"
+              priority:
+                type: choice
+                values:
+                  - High
+                  - Low
+                default: High
+              channel:
+                type: list
+                values: "Email\\nChat"
+        """.write(to: dir.appendingPathComponent("forms.yml"), atomically: true, encoding: .utf8)
+
+        let result = try EspansoImporter.importFrom(dir)
+        XCTAssertEqual(result.translatedDynamicCount, 1)
+        XCTAssertEqual(result.skippedForm, 0)
+
+        let snippet = try XCTUnwrap(result.groups.flatMap(\.snippets).first { $0.triggerKeyword == ":greet" })
+        let tokens = MacroParser.parse(snippet.replacementText)
+        XCTAssertTrue(tokens.contains(.fillText(name: "name", defaultValue: "World")))
+        XCTAssertTrue(tokens.contains(.fillText(name: "discount", defaultValue: "50% off")))
+        XCTAssertTrue(tokens.contains(.fillArea(name: "notes", defaultValue: "Line 1")))
+        XCTAssertTrue(tokens.contains(.fillPopup(name: "priority", options: ["High", "Low"], defaultValue: "High")))
+        XCTAssertTrue(tokens.contains(.fillPopup(name: "channel", options: ["Email", "Chat"], defaultValue: "")))
+    }
+
+    func testTranslatesBuiltInVarsAndResolvesThroughEngine() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("espanso-vars-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try """
+        matches:
+          - trigger: ":tomorrow"
+            replace: "Due {{d}}"
+            vars:
+              - name: d
+                type: date
+                params:
+                  format: "%Y-%m-%d"
+                  offset: 86400
+          - trigger: ":clip"
+            replace: "Link: {{c}}"
+            vars:
+              - name: c
+                type: clipboard
+          - trigger: ":rand"
+            replace: "{{r}}"
+            vars:
+              - name: r
+                type: random
+                params:
+                  choices:
+                    - "alpha"
+                    - "beta"
+          - trigger: ":pick"
+            replace: "Env: {{env}}"
+            vars:
+              - name: env
+                type: choice
+                params:
+                  values:
+                    - "Staging"
+                    - "Production"
+          - trigger: ":echo"
+            replace: "Host: {{host}}"
+            vars:
+              - name: host
+                type: echo
+                params:
+                  echo: "example.com"
+        """.write(to: dir.appendingPathComponent("vars.yml"), atomically: true, encoding: .utf8)
+
+        let result = try EspansoImporter.importFrom(dir)
+        XCTAssertEqual(result.snippetCount, 5)
+        XCTAssertEqual(result.translatedDynamicCount, 5)
+        XCTAssertEqual(result.skippedVars, 0)
+
+        let byTrigger = Dictionary(uniqueKeysWithValues: result.groups.flatMap(\.snippets).map { ($0.triggerKeyword, $0) })
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000) // 2023-11-14T22:13:20Z
+        let env = MacroEnvironment(locale: Locale(identifier: "en_US_POSIX"), timeZone: TimeZone(secondsFromGMT: 0)!)
+
+        let tomorrow = try XCTUnwrap(byTrigger[":tomorrow"])
+        XCTAssertEqual(tomorrow.replacementText, "Due {{date:yyyy-MM-dd:+1d}}")
+        let resolvedTomorrow = DynamicTemplateEngine.shared.resolve(tomorrow.replacementText, currentDate: fixedDate, environment: env)
+        XCTAssertEqual(resolvedTomorrow.text, "Due 2023-11-15")
+
+        let clip = try XCTUnwrap(byTrigger[":clip"])
+        XCTAssertEqual(clip.replacementText, "Link: {{clipboard}}")
+        let resolvedClip = DynamicTemplateEngine.shared.resolve(clip.replacementText, clipboardText: "https://devtype.app", environment: env)
+        XCTAssertEqual(resolvedClip.text, "Link: https://devtype.app")
+
+        let rand = try XCTUnwrap(byTrigger[":rand"])
+        XCTAssertEqual(rand.replacementText, "{{random:alpha|beta}}")
+        let resolvedRand = DynamicTemplateEngine.shared.resolve(rand.replacementText, environment: env)
+        XCTAssertTrue(["alpha", "beta"].contains(resolvedRand.text))
+
+        let pick = try XCTUnwrap(byTrigger[":pick"])
+        let pickTokens = MacroParser.parse(pick.replacementText)
+        XCTAssertTrue(pickTokens.contains(.fillPopup(name: "env", options: ["Staging", "Production"], defaultValue: "")))
+
+        let echo = try XCTUnwrap(byTrigger[":echo"])
+        XCTAssertEqual(echo.replacementText, "Host: example.com")
+    }
+
+    func testSkipsShellScriptRegexHtmlUnknownVarsWithSeparateCounters() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("espanso-skips-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sentinel = dir.appendingPathComponent("must-not-exist")
+        try """
+        matches:
+          - trigger: ":ok"
+            replace: "ok"
+          - trigger: ":sh"
+            replace: "{{out}}"
+            vars:
+              - name: out
+                type: shell
+                params:
+                  cmd: "touch '\(sentinel.path)'"
+          - trigger: ":sc"
+            replace: "{{out}}"
+            vars:
+              - name: out
+                type: script
+                params:
+                  args: ["python3", "-c", "print(1)"]
+          - trigger: ":unk"
+            replace: "{{x}}"
+            vars:
+              - name: x
+                type: unknown_ext
+          - trigger: ":unres"
+            replace: "Hi {{missing_var}}"
+          - regex: ":re(?P<n>\\\\d+)"
+            replace: "num"
+          - trigger: ":html"
+            html: "<b>bold</b>"
+        """.write(to: dir.appendingPathComponent("mixed.yml"), atomically: true, encoding: .utf8)
+
+        let result = try EspansoImporter.importFrom(dir)
+        XCTAssertEqual(result.snippetCount, 1)
+        XCTAssertEqual(result.skippedVars, 4)
+        XCTAssertEqual(result.skippedRegex, 1)
+        XCTAssertEqual(result.skippedHtml, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path), "Shell vars must never execute during import")
     }
 }

@@ -381,6 +381,9 @@
 "import.preview.status.new" = "New";
 "import.preview.status.update" = "Update";
 "import.preview.status.conflict" = "Conflict";
+"import.preview.notes.title" = "Import Notes (%d)";
+"import.preview.notes.toggle.expand" = "Show import notes";
+"import.preview.notes.toggle.collapse" = "Hide import notes";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";

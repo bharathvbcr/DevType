@@ -454,6 +454,16 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.appScope", count: count, count)
         case .uppercaseStyleNotAdapted(let count):
             return loc.p("alert.import.note.uppercaseStyle", count: count, count)
+        case .dynamicMatchTranslated(let count):
+            return loc.p("alert.import.note.dynamicTranslated", count: count, count)
+        case .dynamicMatchSkipped(let count):
+            return loc.p("alert.import.note.dynamicSkipped", count: count, count)
+        case .regexMatchSkipped(let count):
+            return loc.p("alert.import.note.regexSkipped", count: count, count)
+        case .htmlMatchSkipped(let count):
+            return loc.p("alert.import.note.htmlSkipped", count: count, count)
+        case .unsafeOrMalformedImportSkipped(let count):
+            return loc.p("alert.import.note.unsafeOrMalformed", count: count, count)
         case .unsupportedMatchSkipped(let count):
             return loc.p("alert.import.note.unsupported", count: count, count)
         }

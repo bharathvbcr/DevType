@@ -362,6 +362,9 @@
 "import.preview.status.new" = "신규";
 "import.preview.status.update" = "업데이트";
 "import.preview.status.conflict" = "충돌";
+"import.preview.notes.title" = "가져오기 참고 사항 (%d)";
+"import.preview.notes.toggle.expand" = "가져오기 참고 사항 펼치기";
+"import.preview.notes.toggle.collapse" = "가져오기 참고 사항 접기";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "기본";

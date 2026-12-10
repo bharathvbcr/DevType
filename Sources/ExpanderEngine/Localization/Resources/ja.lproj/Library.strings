@@ -362,6 +362,9 @@
 "import.preview.status.new" = "新規";
 "import.preview.status.update" = "更新";
 "import.preview.status.conflict" = "競合";
+"import.preview.notes.title" = "インポートの注意事項 (%d)";
+"import.preview.notes.toggle.expand" = "インポートの注意事項を表示";
+"import.preview.notes.toggle.collapse" = "インポートの注意事項を隠す";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "快適";

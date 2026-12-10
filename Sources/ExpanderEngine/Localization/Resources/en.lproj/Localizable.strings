@@ -96,6 +96,16 @@
 "alert.import.note.appScope.other" = "%d matches kept their app inclusion or exclusion scope.";
 "alert.import.note.uppercaseStyle.one" = "%d propagate_case match uses uppercase_style capitalize or capitalize_words; it was imported with the default case shapes.";
 "alert.import.note.uppercaseStyle.other" = "%d propagate_case matches use uppercase_style capitalize or capitalize_words; they were imported with the default case shapes.";
+"alert.import.note.dynamicTranslated.one" = "%d Espanso form or variable match was translated to DevType macros.";
+"alert.import.note.dynamicTranslated.other" = "%d Espanso forms and variables were translated to DevType macros.";
+"alert.import.note.dynamicSkipped.one" = "%d dynamic script or unsupported variable match was skipped.";
+"alert.import.note.dynamicSkipped.other" = "%d dynamic script or unsupported variable matches were skipped.";
+"alert.import.note.regexSkipped.one" = "%d regex match was skipped.";
+"alert.import.note.regexSkipped.other" = "%d regex matches were skipped.";
+"alert.import.note.htmlSkipped.one" = "%d HTML match was skipped.";
+"alert.import.note.htmlSkipped.other" = "%d HTML matches were skipped.";
+"alert.import.note.unsafeOrMalformed.one" = "%d unsafe or malformed imported file was skipped.";
+"alert.import.note.unsafeOrMalformed.other" = "%d unsafe or malformed imported files were skipped.";
 "alert.import.note.unsupported.one" = "%d unsupported or incomplete match was skipped.";
 "alert.import.note.unsupported.other" = "%d unsupported or incomplete matches were skipped.";
 "alert.import.saveFailed.title" = "Import Was Not Saved";

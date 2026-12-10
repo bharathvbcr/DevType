@@ -30,9 +30,10 @@ public enum TEImporter {
     /// `snippetPlists[].abbreviationMode`.
     ///
     /// Replaces the bare `mode == 0` magic number that used to sit in this file with no comment.
-    /// Mode 0 is TextExpander's "case sensitive" abbreviation matching; the other modes both
-    /// match case-insensitively (they differ only in how the *output* case is adapted, which
-    /// DevType has no equivalent for).
+    /// Mode 0 is TextExpander's "case sensitive" abbreviation matching; mode 1 ("Adapt to Case")
+    /// matches case-insensitively and adapts the expansion's case to match the typed trigger
+    /// (`SnippetModel.propagateCase`); mode 2 ("Ignore Case") matches case-insensitively without
+    /// altering output case.
     public enum TEAbbreviationMode: Int, Equatable {
         case caseSensitive = 0
         case adaptToCase = 1
@@ -43,6 +44,7 @@ public enum TEImporter {
         }
 
         public var isCaseSensitive: Bool { self == .caseSensitive }
+        public var propagatesCase: Bool { self == .adaptToCase }
     }
 
     /// Group-level "Expand Abbreviations" setting.
@@ -284,6 +286,7 @@ public enum TEImporter {
                     replacementText: plainText,
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
                     isCaseSensitive: mode.isCaseSensitive,
+                    propagateCase: mode == .adaptToCase,
                     requireWordBoundary: snippetExpandAfter,
                     isPlainText: snippetType.isPlainText,
                     enabled: true,

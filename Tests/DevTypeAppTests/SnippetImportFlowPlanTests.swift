@@ -98,7 +98,12 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .imageMatchImported(4),
             .imageMatchSkipped(5),
             .appScopePreserved(6),
-            .unsupportedMatchSkipped(7)
+            .dynamicMatchTranslated(7),
+            .dynamicMatchSkipped(8),
+            .regexMatchSkipped(9),
+            .htmlMatchSkipped(10),
+            .unsafeOrMalformedImportSkipped(11),
+            .unsupportedMatchSkipped(12)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -115,6 +120,11 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[3].contains("5"))
             XCTAssertTrue(rendered[4].contains("6"))
             XCTAssertTrue(rendered[5].contains("7"))
+            XCTAssertTrue(rendered[6].contains("8"))
+            XCTAssertTrue(rendered[7].contains("9"))
+            XCTAssertTrue(rendered[8].contains("10"))
+            XCTAssertTrue(rendered[9].contains("11"))
+            XCTAssertTrue(rendered[10].contains("12"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
@@ -128,11 +138,71 @@ final class SnippetImportFlowPlanTests: XCTestCase {
 
         XCTAssertTrue(source.contains("preview: SnippetStore.ImportPreview"))
         XCTAssertTrue(source.contains("preview.plan.snippetCount"))
+        XCTAssertTrue(source.contains("preview.plan.notes"))
+        XCTAssertTrue(source.contains("SnippetImportFlow.localizedNote"))
         XCTAssertTrue(source.contains("preview.items"))
         XCTAssertFalse(
             source.contains("private func buildPreviewItems()"),
             "The UI must not maintain a second trigger-collision implementation."
         )
+    }
+
+    @MainActor
+    func testPreviewSheetRendersLocalizedNotesBeforeCommitAndCancelLeavesStoreUnchanged() throws {
+        _ = NSApplication.shared
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-preview-notes-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let yamlFile = dir.appendingPathComponent("base.yml")
+        try """
+        matches:
+          - trigger: ":greet"
+            form: "Hello [[name]]"
+          - trigger: ":sh"
+            replace: "{{out}}"
+            vars:
+              - name: out
+                type: shell
+                params:
+                  cmd: "echo hi"
+          - regex: ":re(?P<n>\\\\d+)"
+            replace: "num"
+        """.write(to: yamlFile, atomically: true, encoding: .utf8)
+
+        let storeFile = dir.appendingPathComponent("snippets.json")
+        let store = SnippetStore(fileURL: storeFile)
+        let baseline = store.loadGroups()
+
+        let plan = try SnippetImporter.prepareImport(from: yamlFile)
+        XCTAssertEqual(plan.notes.count, 3)
+
+        let preview = store.previewImport(plan)
+        var didConfirm = false
+        var didCancel = false
+        let sheet = SnippetImportPreviewSheet(
+            preview: preview,
+            onConfirm: { _ in didConfirm = true },
+            onCancel: { didCancel = true }
+        )
+        _ = sheet.view
+
+        XCTAssertTrue(sheet.isNotesBannerVisible)
+        XCTAssertTrue(sheet.isNotesBannerExpanded)
+        XCTAssertEqual(sheet.displayedNoteStrings.count, 3)
+        XCTAssertFalse(sheet.displayedNoteStrings.joined().contains("alert.import.note"))
+
+        sheet.toggleNotesBanner()
+        XCTAssertFalse(sheet.isNotesBannerExpanded)
+        sheet.toggleNotesBanner()
+        XCTAssertTrue(sheet.isNotesBannerExpanded)
+
+        sheet.viewWillDisappear()
+        XCTAssertFalse(didConfirm)
+        XCTAssertTrue(didCancel)
+        XCTAssertEqual(store.loadGroups(), baseline, "Cancelling preview must leave SnippetStore unchanged.")
     }
 
     func testTagSuggestionsMergeOntoLatestLibraryWithoutRevertingConcurrentEdits() {

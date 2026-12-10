@@ -52,8 +52,17 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tableView = NSTableView()
+    private var notesBanner: ImportNotesBannerView?
     private var didConfirm = false
     private var didCancel = false
+
+    var isNotesBannerVisible: Bool { notesBanner != nil }
+    var isNotesBannerExpanded: Bool { notesBanner?.isExpanded ?? false }
+    var displayedNoteStrings: [String] { notesBanner?.noteStrings ?? [] }
+
+    func toggleNotesBanner() {
+        notesBanner?.toggleExpanded()
+    }
 
     init(
         preview: SnippetStore.ImportPreview,
@@ -165,10 +174,29 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         root.addSubview(countLabel)
         root.addSubview(statsRow)
         root.addSubview(modeRow)
+
+        let bannerTopAnchorView: NSView
+        let scrollTopConstant: CGFloat
+        if !preview.plan.notes.isEmpty {
+            let localizedNotes = preview.plan.notes.map {
+                SnippetImportFlow.localizedNote($0, loc: loc)
+            }
+            let banner = ImportNotesBannerView(notes: localizedNotes, loc: loc)
+            banner.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(banner)
+            notesBanner = banner
+            bannerTopAnchorView = banner
+            scrollTopConstant = 10
+        } else {
+            notesBanner = nil
+            bannerTopAnchorView = statsRow
+            scrollTopConstant = 12
+        }
+
         root.addSubview(scroll)
         root.addSubview(buttonsRow)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
 
@@ -182,14 +210,25 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             modeRow.centerYAnchor.constraint(equalTo: statsRow.centerYAnchor),
 
-            scroll.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12),
+            scroll.topAnchor.constraint(equalTo: bannerTopAnchorView.bottomAnchor, constant: scrollTopConstant),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             scroll.bottomAnchor.constraint(equalTo: buttonsRow.topAnchor, constant: -12),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
 
             buttonsRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             buttonsRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
-        ])
+        ]
+
+        if let banner = notesBanner {
+            constraints.append(contentsOf: [
+                banner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12),
+                banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16)
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         view = root
     }
@@ -270,4 +309,204 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         return cell
     }
+}
+
+/// Collapsible amber warning banner displaying pre-commit import notes.
+/// Adapts live to Light Aqua, Dark Aqua, and Increase Contrast appearances.
+private final class ImportNotesBannerView: NSView {
+    let noteStrings: [String]
+    private let loc: LocalizationManager
+    private(set) var isExpanded = true
+
+    private let toggleButton = NSButton()
+    private let chevronView = NSImageView()
+    private let bodyContainer = NSView()
+
+    override var wantsUpdateLayer: Bool { true }
+
+    init(notes: [String], loc: LocalizationManager) {
+        self.noteStrings = notes
+        self.loc = loc
+        super.init(frame: .zero)
+        wantsLayer = true
+        buildUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let highContrast = DevTypeAccessibility.increaseContrast
+            layer?.backgroundColor = DevTypeTheme.statusOrange
+                .withAlphaComponent(highContrast ? 0.16 : 0.10).cgColor
+            layer?.borderColor = DevTypeTheme.statusOrange
+                .withAlphaComponent(highContrast ? 0.70 : 0.30).cgColor
+            layer?.borderWidth = highContrast ? 1.5 : 1.0
+            layer?.cornerRadius = DevTypeTheme.Radius.card
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    private func buildUI() {
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        let warningIcon = NSImageView()
+        warningIcon.image = NSImage(
+            systemSymbolName: "exclamationmark.triangle.fill",
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(symbolConfig)
+        warningIcon.contentTintColor = DevTypeTheme.statusOrange
+        warningIcon.translatesAutoresizingMaskIntoConstraints = false
+        warningIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleText = loc.s("import.preview.notes.title", noteStrings.count)
+        let titleLabel = DevTypeTheme.makeLabel(
+            titleText,
+            font: DevTypeTheme.font(12.5, .semibold),
+            color: DevTypeTheme.statusOrange
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        chevronView.contentTintColor = DevTypeTheme.statusOrange
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let headerContainer = NSView()
+        headerContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        toggleButton.title = ""
+        toggleButton.isBordered = false
+        toggleButton.bezelStyle = .inline
+        toggleButton.focusRingType = .default
+        toggleButton.target = self
+        toggleButton.action = #selector(toggleExpanded)
+        toggleButton.setAccessibilityLabel(titleText)
+        toggleButton.translatesAutoresizingMaskIntoConstraints = false
+
+        headerContainer.addSubview(warningIcon)
+        headerContainer.addSubview(titleLabel)
+        headerContainer.addSubview(chevronView)
+        headerContainer.addSubview(toggleButton)
+
+        NSLayoutConstraint.activate([
+            warningIcon.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+            warningIcon.centerYAnchor.constraint(equalTo: headerContainer.centerYAnchor),
+
+            titleLabel.leadingAnchor.constraint(equalTo: warningIcon.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: headerContainer.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -8),
+
+            chevronView.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+            chevronView.centerYAnchor.constraint(equalTo: headerContainer.centerYAnchor),
+
+            headerContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+
+            toggleButton.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+            toggleButton.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+            toggleButton.topAnchor.constraint(equalTo: headerContainer.topAnchor),
+            toggleButton.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor)
+        ])
+
+        let listStack = NSStackView()
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 4
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+
+        for note in noteStrings {
+            let label = DevTypeTheme.makeLabel(
+                "• \(note)",
+                font: DevTypeTheme.font(11.5),
+                color: DevTypeTheme.textPrimary
+            )
+            label.maximumNumberOfLines = 0
+            label.lineBreakMode = .byWordWrapping
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            listStack.addArrangedSubview(label)
+        }
+
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+        if noteStrings.count > 4 {
+            let notesScroll = NSScrollView()
+            notesScroll.translatesAutoresizingMaskIntoConstraints = false
+            notesScroll.hasVerticalScroller = true
+            notesScroll.autohidesScrollers = true
+            notesScroll.borderType = .noBorder
+            notesScroll.drawsBackground = false
+
+            let flippedDoc = FlippedNotesDocumentView()
+            flippedDoc.translatesAutoresizingMaskIntoConstraints = false
+            flippedDoc.addSubview(listStack)
+            notesScroll.documentView = flippedDoc
+
+            bodyContainer.addSubview(notesScroll)
+            NSLayoutConstraint.activate([
+                notesScroll.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+                notesScroll.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
+                notesScroll.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+                notesScroll.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+                notesScroll.heightAnchor.constraint(equalToConstant: 96),
+
+                flippedDoc.leadingAnchor.constraint(equalTo: notesScroll.contentView.leadingAnchor),
+                flippedDoc.trailingAnchor.constraint(equalTo: notesScroll.contentView.trailingAnchor),
+
+                listStack.topAnchor.constraint(equalTo: flippedDoc.topAnchor),
+                listStack.leadingAnchor.constraint(equalTo: flippedDoc.leadingAnchor),
+                listStack.trailingAnchor.constraint(equalTo: flippedDoc.trailingAnchor),
+                listStack.bottomAnchor.constraint(equalTo: flippedDoc.bottomAnchor)
+            ])
+        } else {
+            bodyContainer.addSubview(listStack)
+            NSLayoutConstraint.activate([
+                listStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+                listStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 18),
+                listStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+                listStack.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor)
+            ])
+        }
+
+        let mainStack = NSStackView(views: [headerContainer, bodyContainer])
+        mainStack.orientation = .vertical
+        mainStack.alignment = .leading
+        mainStack.spacing = 6
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(mainStack)
+
+        NSLayoutConstraint.activate([
+            mainStack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            mainStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            mainStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            mainStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            headerContainer.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            bodyContainer.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
+        ])
+
+        updateDisclosureState()
+    }
+
+    @objc func toggleExpanded() {
+        isExpanded.toggle()
+        updateDisclosureState()
+    }
+
+    private func updateDisclosureState() {
+        bodyContainer.isHidden = !isExpanded
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        let symbolName = isExpanded ? "chevron.up" : "chevron.down"
+        chevronView.image = NSImage(
+            systemSymbolName: symbolName,
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(symbolConfig)
+        toggleButton.setAccessibilityHelp(
+            loc.s(isExpanded ? "import.preview.notes.toggle.collapse" : "import.preview.notes.toggle.expand")
+        )
+    }
+}
+
+private final class FlippedNotesDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }

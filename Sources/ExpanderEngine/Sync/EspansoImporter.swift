@@ -1,8 +1,10 @@
 import Foundation
 
-/// Imports static Espanso matches (Tier A) into DevType snippet groups.
-/// `image_path` matches import as image snippets; dynamic vars, forms,
-/// HTML/markdown, and regex triggers are skipped.
+/// Imports Espanso matches into DevType snippet groups.
+/// Static matches, `image_path` matches, `form:` layouts, and built-in `vars:`
+/// (`date`, `clipboard`, `random`, `choice`, `echo`) are translated into native
+/// DevType snippets and macros; `shell`/`script` vars, unknown variable extensions,
+/// HTML payloads, and regex triggers are skipped.
 public enum EspansoImporter {
 
     public struct ImportResult {
@@ -26,6 +28,9 @@ public enum EspansoImporter {
         /// §3.8: matches scoped with `apps:` / `exclude_apps:` mapped onto
         /// `SnippetModel.includeApps` / `excludeApps`.
         public var appScopedCount: Int = 0
+        /// Espanso matches whose `form:` or supported `vars:` were translated into
+        /// native DevType macros.
+        public var translatedDynamicCount: Int = 0
         /// Items refused at the size boundary (`SnippetImporter.SnippetImportLimits`).
         public var skippedOversized: Int = 0
         /// §hardening: `imports:` entries refused because they pointed outside the
@@ -350,10 +355,6 @@ public enum EspansoImporter {
             counters.skippedRegex += 1
             return
         }
-        if match["form"] != nil {
-            counters.skippedForm += 1
-            return
-        }
         if match["html"] != nil {
             // HTML is a rendered payload, not source text the user typed — importing the raw
             // markup would inject angle brackets into plain-text fields.
@@ -371,28 +372,44 @@ public enum EspansoImporter {
             )
             return
         }
-        if let vars = match["vars"] as? [Any], !vars.isEmpty {
-            counters.skippedVars += 1
-            return
-        }
 
         // §3.8: `markdown:` is source text the user typed, so import it verbatim as plain text
         // (the same downgrade the TextExpander importer applies to rich text) instead of
         // dropping the match entirely.
         var importedMarkdown = false
-        let payload: String
-        if let replace = match["replace"] as? String {
+        var translatedDynamic = false
+        var payload: String
+        if match["form"] != nil {
+            guard let translatedForm = translateForm(from: match) else {
+                counters.skippedForm += 1
+                return
+            }
+            payload = translatedForm
+            translatedDynamic = true
+        } else if let replace = match["replace"] as? String {
             payload = replace
         } else if let markdown = match["markdown"] as? String {
             payload = markdown
             importedMarkdown = true
         } else {
-            // No static payload (and not already counted above).
-            if match["form"] == nil && match["html"] == nil
-                && match["markdown"] == nil && match["image_path"] == nil {
-                counters.skippedVars += 1
-            }
+            // No static or translatable payload (and not already counted above).
+            counters.skippedVars += 1
             return
+        }
+
+        if let rawVars = match["vars"] {
+            guard let vars = rawVars as? [Any] else {
+                counters.skippedVars += 1
+                return
+            }
+            if !vars.isEmpty {
+                guard let translatedPayload = translateVars(vars, in: payload) else {
+                    counters.skippedVars += 1
+                    return
+                }
+                payload = translatedPayload
+                translatedDynamic = true
+            }
         }
 
         // §3.8: the old rule rejected the match on **any** `{{`, including literal braces the
@@ -467,6 +484,358 @@ public enum EspansoImporter {
         if addedAny && importedMarkdown {
             counters.markdownAsPlainCount += 1
         }
+        if addedAny && translatedDynamic {
+            counters.translatedDynamicCount += 1
+        }
+    }
+
+    // MARK: - Form & variable translation
+
+    /// Escapes `%` as `%%` so `MacroParser.scanBody` parses fill-in names, options, and defaults safely.
+    private static func escapeMacroBody(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "%", with: "%%")
+    }
+
+    /// Translates an Espanso `form:` layout and optional `form_fields:` metadata into DevType
+    /// `%filltext:`, `%fillarea:`, and `%fillpopup:` fill-in macros.
+    static func translateForm(from match: [String: Any]) -> String? {
+        guard let layout = match["form"] as? String, !layout.isEmpty else { return nil }
+        guard let regex = espansoFormFieldRegex else { return layout }
+        let formFields = match["form_fields"] as? [String: Any] ?? [:]
+
+        let ns = layout as NSString
+        let matches = regex.matches(in: layout, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return layout }
+
+        var output = ""
+        var cursor = 0
+        for item in matches where item.numberOfRanges >= 2 {
+            let fullRange = item.range(at: 0)
+            if fullRange.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
+            }
+            let rawName = ns.substring(with: item.range(at: 1))
+            let fieldName = rawName.trimmingCharacters(in: .whitespaces)
+            guard !fieldName.isEmpty else { return nil }
+
+            let fieldConfig = (formFields[fieldName] as? [String: Any])
+                ?? (formFields[rawName] as? [String: Any])
+            let defaultValue = scalarString(fieldConfig?["default"]) ?? ""
+            let fieldType = (fieldConfig?["type"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? "text"
+            let multiline = boolValue(fieldConfig?["multiline"])
+
+            let escapedName = escapeMacroBody(fieldName)
+            let escapedDefault = escapeMacroBody(defaultValue)
+
+            if fieldType == "choice" || fieldType == "list" {
+                let values = extractChoiceValues(fieldConfig?["values"])
+                if !values.isEmpty {
+                    var body = "name=\(escapedName)"
+                    for option in values {
+                        body += ":\(escapeMacroBody(option))"
+                    }
+                    if !escapedDefault.isEmpty {
+                        body += ":default=\(escapedDefault)"
+                    }
+                    output += "%fillpopup:\(body)%"
+                } else if multiline {
+                    output += escapedDefault.isEmpty
+                        ? "%fillarea:name=\(escapedName)%"
+                        : "%fillarea:name=\(escapedName):default=\(escapedDefault)%"
+                } else {
+                    output += escapedDefault.isEmpty
+                        ? "%filltext:name=\(escapedName)%"
+                        : "%filltext:name=\(escapedName):default=\(escapedDefault)%"
+                }
+            } else if multiline {
+                output += escapedDefault.isEmpty
+                    ? "%fillarea:name=\(escapedName)%"
+                    : "%fillarea:name=\(escapedName):default=\(escapedDefault)%"
+            } else {
+                output += escapedDefault.isEmpty
+                    ? "%filltext:name=\(escapedName)%"
+                    : "%filltext:name=\(escapedName):default=\(escapedDefault)%"
+            }
+
+            cursor = fullRange.location + fullRange.length
+        }
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return output
+    }
+
+    /// Translates supported Espanso `vars:` entries (`date`, `clipboard`, `random`, `choice`, `echo`)
+    /// into native DevType macros and substitutes their `{{name}}` placeholders in `payload`.
+    /// Returns `nil` if any variable is unsupported or code-executing (`shell`, `script`, `match`, etc.).
+    static func translateVars(_ vars: [Any], in payload: String) -> String? {
+        var replacements: [String: String] = [:]
+        for entry in vars {
+            guard let dict = entry as? [String: Any],
+                  let rawName = dict["name"] as? String,
+                  let rawType = dict["type"] as? String else {
+                return nil
+            }
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let type = rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !name.isEmpty, !type.isEmpty else { return nil }
+            let params = dict["params"] as? [String: Any] ?? [:]
+
+            switch type {
+            case "date":
+                guard let dateMacro = translateDateVar(params: params) else { return nil }
+                replacements[name] = dateMacro
+            case "clipboard":
+                replacements[name] = "{{clipboard}}"
+            case "random":
+                let choices = extractChoiceValues(params["choices"])
+                guard !choices.isEmpty else { return nil }
+                if choices.count == 1 {
+                    replacements[name] = choices[0]
+                } else {
+                    guard choices.allSatisfy({ !$0.contains("|") && !$0.contains("}}") }) else {
+                        return nil
+                    }
+                    replacements[name] = "{{random:\(choices.joined(separator: "|"))}}"
+                }
+            case "choice":
+                let values = extractChoiceValues(params["values"])
+                guard !values.isEmpty else { return nil }
+                var body = "name=\(escapeMacroBody(name))"
+                for value in values {
+                    body += ":\(escapeMacroBody(value))"
+                }
+                replacements[name] = "%fillpopup:\(body)%"
+            case "echo":
+                guard let echoed = scalarString(params["echo"]) else { return nil }
+                replacements[name] = echoed
+            default:
+                // Never execute or partially translate `shell`, `script`, `match`, or unknown extensions.
+                return nil
+            }
+        }
+
+        guard payload.contains("{{"), let regex = espansoSimpleVarRegex else {
+            return payload
+        }
+        let ns = payload as NSString
+        let matches = regex.matches(in: payload, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return payload }
+
+        var output = ""
+        var cursor = 0
+        for item in matches where item.numberOfRanges >= 2 {
+            let fullRange = item.range(at: 0)
+            if fullRange.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
+            }
+            let varName = ns.substring(with: item.range(at: 1))
+            if let replacement = replacements[varName] {
+                output += replacement
+            } else {
+                output += ns.substring(with: fullRange)
+            }
+            cursor = fullRange.location + fullRange.length
+        }
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return output
+    }
+
+    private static func translateDateVar(params: [String: Any]) -> String? {
+        var unicodeFormat: String?
+        if let rawFormat = params["format"] {
+            guard let formatString = rawFormat as? String else { return nil }
+            if !formatString.isEmpty {
+                guard let converted = convertStrftimeToDateFormat(formatString),
+                      !converted.contains("}}") else {
+                    return nil
+                }
+                unicodeFormat = converted
+            }
+        }
+
+        var offsetSpec: String?
+        if let rawOffset = params["offset"] {
+            guard let seconds = intValue(rawOffset) else { return nil }
+            if seconds != 0 {
+                guard let formatted = formatDateOffset(seconds: seconds) else { return nil }
+                offsetSpec = formatted
+            }
+        }
+
+        switch (unicodeFormat, offsetSpec) {
+        case (nil, nil):
+            return "{{date}}"
+        case (let fmt?, nil):
+            return "{{date:\(fmt)}}"
+        case (nil, let off?):
+            return "{{date:\(off)}}"
+        case (let fmt?, let off?):
+            return "{{date:\(fmt):\(off)}}"
+        }
+    }
+
+    /// Converts an Espanso `strftime` format string into a Unicode `DateFormatter` pattern.
+    /// Returns `nil` when the string contains an unsupported `%` specifier.
+    static func convertStrftimeToDateFormat(_ strftime: String) -> String? {
+        var result = ""
+        var pendingLetters = ""
+
+        func flushLetters() {
+            if !pendingLetters.isEmpty {
+                result += "'\(pendingLetters)'"
+                pendingLetters = ""
+            }
+        }
+
+        var index = strftime.startIndex
+        while index < strftime.endIndex {
+            let ch = strftime[index]
+            if ch != "%" {
+                if ch == "'" {
+                    flushLetters()
+                    result += "''"
+                } else if ch.isASCII && ch.isLetter {
+                    pendingLetters.append(ch)
+                } else {
+                    flushLetters()
+                    result.append(ch)
+                }
+                index = strftime.index(after: index)
+                continue
+            }
+
+            flushLetters()
+            index = strftime.index(after: index)
+            guard index < strftime.endIndex else { return nil }
+
+            var flag: Character?
+            if strftime[index] == "-" || strftime[index] == "_" || strftime[index] == "0" {
+                flag = strftime[index]
+                index = strftime.index(after: index)
+                guard index < strftime.endIndex else { return nil }
+            }
+
+            let spec = strftime[index]
+            index = strftime.index(after: index)
+
+            let unpadded = (flag == "-" || flag == "_")
+            switch spec {
+            case "Y": result += "yyyy"
+            case "y": result += "yy"
+            case "m": result += unpadded ? "M" : "MM"
+            case "B": result += "MMMM"
+            case "b", "h": result += "MMM"
+            case "d": result += unpadded ? "d" : "dd"
+            case "e": result += "d"
+            case "A": result += "EEEE"
+            case "a": result += "EEE"
+            case "H": result += unpadded ? "H" : "HH"
+            case "k": result += "H"
+            case "I": result += unpadded ? "h" : "hh"
+            case "l": result += "h"
+            case "M": result += unpadded ? "m" : "mm"
+            case "S": result += unpadded ? "s" : "ss"
+            case "p", "P": result += "a"
+            case "Z": result += "zzz"
+            case "z": result += "Z"
+            case "j": result += "DDD"
+            case "F": result += "yyyy-MM-dd"
+            case "T": result += "HH:mm:ss"
+            case "R": result += "HH:mm"
+            case "D": result += "MM/dd/yy"
+            case "r": result += "hh:mm:ss a"
+            case "%":
+                guard flag == nil else { return nil }
+                result += "%"
+            default:
+                return nil
+            }
+        }
+        flushLetters()
+        return result
+    }
+
+    /// Converts an Espanso numeric date offset (in seconds) into DevType `DateOffset` syntax.
+    private static func formatDateOffset(seconds: Int) -> String? {
+        guard seconds != 0 else { return "" }
+        let sign = seconds < 0 ? "-" : "+"
+        let magnitude = seconds.magnitude
+        let days = magnitude / 86_400
+        // `DateOffset.parse` accepts at most 6 digits per component.
+        guard days <= 999_999 else { return nil }
+        var remainder = magnitude % 86_400
+        let hours = remainder / 3_600
+        remainder %= 3_600
+        let minutes = remainder / 60
+        let secs = remainder % 60
+
+        var parts = ""
+        if days > 0 { parts += "\(sign)\(days)d" }
+        if hours > 0 { parts += "\(sign)\(hours)h" }
+        if minutes > 0 { parts += "\(sign)\(minutes)m" }
+        if secs > 0 { parts += "\(sign)\(secs)s" }
+        return parts
+    }
+
+    private static func extractChoiceValues(_ raw: Any?) -> [String] {
+        if let str = raw as? String {
+            return str.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if let list = raw as? [Any] {
+            var values: [String] = []
+            for item in list {
+                if let dict = item as? [String: Any] {
+                    if let id = scalarString(dict["id"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !id.isEmpty {
+                        values.append(id)
+                    } else if let label = scalarString(dict["label"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !label.isEmpty {
+                        values.append(label)
+                    }
+                } else if let text = scalarString(item)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !text.isEmpty {
+                    values.append(text)
+                }
+            }
+            return values
+        }
+        return []
+    }
+
+    private static func scalarString(_ value: Any?) -> String? {
+        if let s = value as? String { return s }
+        if let b = value as? Bool { return b ? "true" : "false" }
+        if let i = value as? Int { return String(i) }
+        if let d = value as? Double { return String(d) }
+        if let n = value as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    private static func intValue(_ value: Any) -> Int? {
+        if let i = value as? Int { return i }
+        if let d = value as? Double {
+            guard d.isFinite, d.rounded(.towardZero) == d,
+                  d >= Double(Int.min), d < Double(Int.max) else { return nil }
+            return Int(d)
+        }
+        if let n = value as? NSNumber {
+            // Reject booleans masquerading as NSNumber.
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            let d = n.doubleValue
+            guard d.isFinite, d.rounded(.towardZero) == d else { return nil }
+            return n.intValue
+        }
+        if let s = value as? String {
+            return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
     }
 
     /// §3.8: Espanso variable syntax is `{{name}}` / `{{name.field}}` / `{{form.field}}`.
@@ -498,6 +867,18 @@ public enum EspansoImporter {
     /// `{{ident}}` / `{{ident.field}}` / `{{ident:arg}}` — no spaces, identifier-shaped.
     private static let espansoVariableRegex = try? NSRegularExpression(
         pattern: "\\{\\{([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)*)(?::[^{}]*)?\\}\\}",
+        options: []
+    )
+
+    /// `{{ident}}` — simple variable reference replaced by `translateVars`.
+    private static let espansoSimpleVarRegex = try? NSRegularExpression(
+        pattern: "\\{\\{([A-Za-z_][A-Za-z0-9_]*)\\}\\}",
+        options: []
+    )
+
+    /// `[[field]]` — Espanso form placeholder replaced by `translateForm`.
+    private static let espansoFormFieldRegex = try? NSRegularExpression(
+        pattern: "\\[\\[([^\\[\\]\\r\\n]+)\\]\\]",
         options: []
     )
 
@@ -789,6 +1170,7 @@ public enum EspansoImporter {
         var markdownAsPlainCount = 0
         var uppercaseStyleNotAdaptedCount = 0
         var appScopedCount = 0
+        var translatedDynamicCount = 0
         var skippedOversized = 0
         // §hardening
         var skippedUnsafeImports = 0
@@ -825,6 +1207,7 @@ public enum EspansoImporter {
                 markdownAsPlainCount: markdownAsPlainCount,
                 uppercaseStyleNotAdaptedCount: uppercaseStyleNotAdaptedCount,
                 appScopedCount: appScopedCount,
+                translatedDynamicCount: translatedDynamicCount,
                 skippedOversized: skippedOversized,
                 skippedUnsafeImports: skippedUnsafeImports,
                 skippedParseFailed: skippedParseFailed,
