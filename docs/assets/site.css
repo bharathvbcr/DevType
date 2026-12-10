@@ -23,6 +23,7 @@
   --radius: 14px;
   --panel-radius: 22px;
   --control-radius: 9px;
+  --header-offset: 100px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -56,11 +57,12 @@
 }
 
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:100px}
+html{scroll-behavior:smooth;scroll-padding-top:var(--header-offset)}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:inherit;text-underline-offset:4px}
 button,textarea{font:inherit}
 button,a,textarea,summary{-webkit-tap-highlight-color:transparent}
+a,button,textarea,summary,main[id],section[id]{scroll-margin-top:var(--header-offset)}
 button{cursor:pointer;appearance:none}
 a:focus-visible,button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--accent-text);outline-offset:5px}
 h1,h2,h3,p{margin:0}
@@ -208,7 +210,7 @@ h1{font-size:58px}
 .faq-section{gap:35px}
 }
 
-@media(max-width:760px){html{scroll-padding-top:85px}
+@media(max-width:760px){:root{--header-offset:88px}
 .nav{height:68px;gap:15px}
 .nav-links{gap:18px}
 .nav-links a{font-size:12px}
