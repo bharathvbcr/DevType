@@ -65,6 +65,8 @@ struct DecodedCorrectionText: Equatable, Sendable {
 
 public final class OpenAICompatibleCorrector: LocalHTTPCorrector, @unchecked Sendable {
     public static let probeCapabilities = ["chatCompletions", "openAICompatible"]
+    public static let nonLoopbackRefusalDetail = "OpenAI-compatible correction refused a non-loopback endpoint"
+    public static let non200StatusDetail = "OpenAI-compatible endpoint returned non-200"
     public let descriptor: CorrectionProviderDescriptor
     private let endpointOverride: URL?
     private let modelOverride: String?
@@ -89,61 +91,6 @@ public final class OpenAICompatibleCorrector: LocalHTTPCorrector, @unchecked Sen
         )
     }
 
-    public func correct(_ request: CorrectionRequest) async throws -> CorrectionCandidate {
-        let endpoint = endpointURL
-        guard LocalEndpointSecurity.isValid(endpoint) else {
-            throw VoiceFailure(
-                stage: .correction,
-                code: .endpointUnreachable,
-                providerID: descriptor.id,
-                retryClass: .afterUserAction,
-                artifactState: .durable,
-                userAction: .configureEndpoint,
-                redactedDetail: "OpenAI-compatible correction refused a non-loopback endpoint"
-            )
-        }
-        let startTime = Date()
-        let urlRequest = try Self.correctionRequest(request, endpoint: endpoint, model: modelName)
-
-        let (data, response) = try await LocalEndpointSecurity.data(
-            for: urlRequest,
-            maximumResponseBytes: LocalEndpointSecurity.maximumCorrectionResponseBytes
-        )
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw VoiceFailure(
-                stage: .correction,
-                code: .endpointUnreachable,
-                providerID: descriptor.id,
-                redactedDetail: "OpenAI-compatible endpoint returned non-200"
-            )
-        }
-
-        let decoded = try Self.responseText(from: data)
-        var cleaned = decoded.text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("\"") && cleaned.hasSuffix("\"") && cleaned.count >= 2 {
-            cleaned = String(cleaned.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        let latency = Date().timeIntervalSince(startTime) * 1000
-        return CorrectionCandidate(
-            text: CorrectionOutputSanitizer.sanitize(
-                cleaned,
-                original: request.rawTranscript,
-                markdown: AIPreferences.voiceMarkdownPolicy
-            ),
-            providerID: descriptor.id,
-            modelVersion: descriptor.modelVersion,
-            edits: [],
-            latencyMs: latency,
-            promptVersion: CorrectionPromptBuilder.version,
-            refusalDetected: false,
-            modelStopIsComplete: decoded.modelStopIsComplete
-        )
-    }
-
-    public func cancel(sessionID: VoiceSessionID) async {}
-
     public static func probeRequest(endpoint: URL) throws -> URLRequest {
         let route = try LocalCorrectionEndpointRoute.resolve(endpoint)
         guard route.api == .openAIChatCompletions else {
@@ -152,7 +99,7 @@ public final class OpenAICompatibleCorrector: LocalHTTPCorrector, @unchecked Sen
         return LocalCorrectorProbe.request(for: route)
     }
 
-    static func correctionRequest(
+    public static func correctionRequest(
         _ request: CorrectionRequest,
         endpoint: URL,
         model: String
@@ -177,12 +124,19 @@ public final class OpenAICompatibleCorrector: LocalHTTPCorrector, @unchecked Sen
             "max_tokens": 1024
         ]
 
-        var urlRequest = URLRequest(url: route.correctionURL)
-        urlRequest.httpMethod = "POST"
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.timeoutInterval = max(1.0, request.deadline.timeIntervalSince(Date()))
-        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
-        return urlRequest
+        return try makeJSONPostRequest(
+            url: route.correctionURL,
+            body: body,
+            timeout: request.deadline.timeIntervalSince(Date())
+        )
+    }
+
+    public static func decodeCorrectionResponse(
+        from data: Data,
+        endpoint: URL
+    ) throws -> (text: String, modelStopIsComplete: Bool) {
+        let decoded = try responseText(from: data)
+        return (decoded.text, decoded.modelStopIsComplete)
     }
 
     static func responseText(from data: Data) throws -> DecodedCorrectionText {
