@@ -102,6 +102,115 @@ final class SnippetImporterTests: XCTestCase {
         XCTAssertEqual(result.groups[0].snippets.first?.triggerKeyword, ";sig")
     }
 
+    func testImportFromTextExpanderPreservesAdaptToCase() throws {
+        let dir = try makeTempDir("te-case-modes")
+        defer { removeTempDir(dir) }
+
+        let plist: [String: Any] = [
+            "uuidString": UUID().uuidString,
+            "name": "Case Modes",
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";exact",
+                    "plainText": "exact match",
+                    "label": "Case Sensitive",
+                    "snippetType": 0,
+                    "abbreviationMode": 0,
+                    "creationDate": Date(),
+                    "modificationDate": Date()
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";adapt",
+                    "plainText": "adapted text",
+                    "label": "Adapt To Case",
+                    "snippetType": 0,
+                    "abbreviationMode": 1,
+                    "creationDate": Date(),
+                    "modificationDate": Date()
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";ignore",
+                    "plainText": "ignored case",
+                    "label": "Ignore Case",
+                    "snippetType": 0,
+                    "abbreviationMode": 2,
+                    "creationDate": Date(),
+                    "modificationDate": Date()
+                ]
+            ]
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: dir.appendingPathComponent("group_1.xml"))
+
+        let result = try SnippetImporter.importFrom(dir)
+        let snippetsByTrigger = Dictionary(
+            uniqueKeysWithValues: result.groups[0].snippets.map { ($0.triggerKeyword, $0) }
+        )
+
+        let exact = try XCTUnwrap(snippetsByTrigger[";exact"])
+        XCTAssertTrue(exact.isCaseSensitive)
+        XCTAssertFalse(exact.propagateCase)
+
+        let adapt = try XCTUnwrap(snippetsByTrigger[";adapt"])
+        XCTAssertFalse(adapt.isCaseSensitive)
+        XCTAssertTrue(adapt.propagateCase)
+
+        let ignore = try XCTUnwrap(snippetsByTrigger[";ignore"])
+        XCTAssertFalse(ignore.isCaseSensitive)
+        XCTAssertFalse(ignore.propagateCase)
+    }
+
+    func testImportFromEspansoEmitsCategorizedSkipNotes() throws {
+        let dir = try makeTempDir("espanso-categorized-skips")
+        defer { removeTempDir(dir) }
+        let store = ImageAttachmentStore(directory: try makeTempDir("img-store-skips"))
+        defer { removeTempDir(store.imagesDirectory) }
+
+        let yaml = """
+        matches:
+          - trigger: ":ok"
+            replace: "Static replacement"
+          - trigger: ":form"
+            form: "Hello [[name]]"
+          - trigger: ":var"
+            replace: "Value: {{custom}}"
+            vars:
+              - name: custom
+                type: echo
+                params:
+                  echo: "hi"
+          - trigger: ":unresolvable"
+            replace: "Hello {{unknown_var}}"
+          - regex: ":re(?P<num>\\\\d+)"
+            replace: "Regex"
+          - trigger: ":html"
+            html: "<b>Bold</b>"
+          - trigger: ""
+            replace: "Missing trigger"
+        """
+        let file = dir.appendingPathComponent("mixed.yml")
+        try yaml.write(to: file, atomically: true, encoding: .utf8)
+
+        let result = try SnippetImporter.importFrom(file, imageStore: store)
+        XCTAssertEqual(result.snippetCount, 1)
+        XCTAssertEqual(
+            result.notes,
+            [
+                .skippedForm(1),
+                .skippedVars(2),
+                .skippedRegex(1),
+                .skippedHtml(1),
+                .skippedInvalidOrUnsafe(1)
+            ]
+        )
+
+        let plan = try SnippetImporter.prepareImport(from: file, imageStore: store)
+        XCTAssertEqual(plan.notes, result.notes)
+    }
+
     func testImportFromEspansoMatchDir() throws {
         let store = ImageAttachmentStore(directory: try makeTempDir("img-store"))
         defer { removeTempDir(store.imagesDirectory) }

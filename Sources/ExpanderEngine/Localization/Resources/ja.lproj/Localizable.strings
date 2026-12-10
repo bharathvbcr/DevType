@@ -75,7 +75,11 @@
 "alert.import.note.markdown.other" = "%d 件の Markdown マッチをリテラル Markdown テキストとしてインポートしました。";
 "alert.import.note.appScope.other" = "%d 件のマッチでアプリの包含または除外範囲を保持しました。";
 "alert.import.note.uppercaseStyle.other" = "%d 件の propagate_case マッチは uppercase_style が capitalize または capitalize_words のため、既定の大文字小文字の形で読み込みました。";
-"alert.import.note.unsupported.other" = "%d 件の非対応または不完全なマッチをスキップしました。";
+"alert.import.note.skippedForm.other" = "%d 件のフォームマッチをスキップしました（Espanso フォームは非対応です）。";
+"alert.import.note.skippedVars.other" = "%d 件の動的変数マッチをスキップしました。";
+"alert.import.note.skippedRegex.other" = "%d 件の正規表現マッチをスキップしました。";
+"alert.import.note.skippedHtml.other" = "%d 件の HTML マッチをスキップしました。";
+"alert.import.note.skippedInvalidOrUnsafe.other" = "%d 件の無効または安全でない項目をスキップしました。";
 "alert.import.saveFailed.title" = "インポートは保存されませんでした";
 "alert.import.saveFailed.remote" = "インポートを保存する前に、別の場所でスニペットライブラリが変更されました。ライブラリを再読み込みして変更を確認し、もう一度インポートしてください。";
 "alert.import.saveFailed.schema" = "このスニペットライブラリは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";

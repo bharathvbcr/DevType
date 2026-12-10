@@ -98,7 +98,11 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .imageMatchImported(4),
             .imageMatchSkipped(5),
             .appScopePreserved(6),
-            .unsupportedMatchSkipped(7)
+            .skippedForm(7),
+            .skippedVars(8),
+            .skippedRegex(9),
+            .skippedHtml(10),
+            .skippedInvalidOrUnsafe(11)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -115,12 +119,39 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[3].contains("5"))
             XCTAssertTrue(rendered[4].contains("6"))
             XCTAssertTrue(rendered[5].contains("7"))
+            XCTAssertTrue(rendered[6].contains("8"))
+            XCTAssertTrue(rendered[7].contains("9"))
+            XCTAssertTrue(rendered[8].contains("10"))
+            XCTAssertTrue(rendered[9].contains("11"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
         XCTAssertNotEqual(renderedByLanguage[.en], renderedByLanguage[.ko])
         XCTAssertNotEqual(renderedByLanguage[.en], renderedByLanguage[.ja])
         XCTAssertNotEqual(renderedByLanguage[.ko], renderedByLanguage[.ja])
+
+        let englishLoc = LocalizationManager()
+        englishLoc.language = .en
+        XCTAssertNotEqual(
+            SnippetImportFlow.localizedNote(.skippedForm(1), loc: englishLoc),
+            SnippetImportFlow.localizedNote(.skippedForm(2), loc: englishLoc)
+        )
+        XCTAssertNotEqual(
+            SnippetImportFlow.localizedNote(.skippedVars(1), loc: englishLoc),
+            SnippetImportFlow.localizedNote(.skippedVars(2), loc: englishLoc)
+        )
+        XCTAssertNotEqual(
+            SnippetImportFlow.localizedNote(.skippedRegex(1), loc: englishLoc),
+            SnippetImportFlow.localizedNote(.skippedRegex(2), loc: englishLoc)
+        )
+        XCTAssertNotEqual(
+            SnippetImportFlow.localizedNote(.skippedHtml(1), loc: englishLoc),
+            SnippetImportFlow.localizedNote(.skippedHtml(2), loc: englishLoc)
+        )
+        XCTAssertNotEqual(
+            SnippetImportFlow.localizedNote(.skippedInvalidOrUnsafe(1), loc: englishLoc),
+            SnippetImportFlow.localizedNote(.skippedInvalidOrUnsafe(2), loc: englishLoc)
+        )
     }
 
     func testPreviewSheetRendersCountsAndRowsFromTheSamePreparedPlanProjection() throws {
@@ -253,5 +284,118 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
         presentation.dismiss()
         XCTAssertNil(host.attachedSheet)
         XCTAssertFalse(presentation.isVisible)
+    }
+}
+
+@MainActor
+final class SnippetImportPreviewSheetTests: XCTestCase {
+    private func makeTempDir(_ label: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-preview-\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testPreviewSheetDisplaysLocalizedWarningStripWhenNotesAreNonEmpty() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("with-notes")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let yaml = """
+        matches:
+          - trigger: ":sig"
+            replace: "Best regards"
+          - trigger: ":form"
+            form: "Name: [[name]]"
+          - trigger: ":var"
+            replace: "Hi {{user}}"
+          - regex: ":re(?P<id>\\\\d+)"
+            replace: "Regex"
+        """
+        let source = dir.appendingPathComponent("espanso.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+
+        let store = SnippetStore(fileURL: dir.appendingPathComponent("snippets.json"))
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let preview = store.previewImport(plan)
+        XCTAssertFalse(preview.plan.notes.isEmpty)
+
+        let sheet = SnippetImportPreviewSheet(preview: preview, onConfirm: { _ in }, onCancel: nil)
+        _ = sheet.view
+
+        XCTAssertNotNil(sheet.warningBannerView)
+        let warningText = try XCTUnwrap(sheet.warningBannerLabel?.stringValue)
+        XCTAssertFalse(warningText.isEmpty)
+        XCTAssertFalse(warningText.contains(dir.path))
+        XCTAssertFalse(warningText.contains("alert.import.note"))
+    }
+
+    func testPreviewSheetOmitsWarningStripWhenNotesAreEmpty() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("no-notes")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let yaml = """
+        matches:
+          - trigger: ":sig"
+            replace: "Best regards"
+        """
+        let source = dir.appendingPathComponent("clean.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+
+        let store = SnippetStore(fileURL: dir.appendingPathComponent("snippets.json"))
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let preview = store.previewImport(plan)
+        XCTAssertTrue(preview.plan.notes.isEmpty)
+
+        let sheet = SnippetImportPreviewSheet(preview: preview, onConfirm: { _ in }, onCancel: nil)
+        _ = sheet.view
+
+        XCTAssertNil(sheet.warningBannerView)
+        XCTAssertNil(sheet.warningBannerLabel)
+    }
+
+    func testCancellingPreviewSheetLeavesStoreUnmodified() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("cancel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let baseline = [
+            SnippetGroup(
+                name: "Existing",
+                snippets: [
+                    SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "Original")
+                ]
+            )
+        ]
+        let store = SnippetStore(fileURL: dir.appendingPathComponent("snippets.json"))
+        XCTAssertEqual(store.saveGroups(baseline), .saved)
+
+        let yaml = """
+        matches:
+          - trigger: ":new"
+            replace: "Should not be committed"
+          - trigger: ":form"
+            form: "Hello [[name]]"
+        """
+        let source = dir.appendingPathComponent("incoming.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let preview = store.previewImport(plan)
+
+        var didConfirm = false
+        var didCancel = false
+        let sheet = SnippetImportPreviewSheet(
+            preview: preview,
+            onConfirm: { _ in didConfirm = true },
+            onCancel: { didCancel = true }
+        )
+        _ = sheet.view
+        sheet.viewWillDisappear()
+
+        XCTAssertTrue(didCancel)
+        XCTAssertFalse(didConfirm)
+        XCTAssertEqual(store.loadGroups(), baseline)
     }
 }

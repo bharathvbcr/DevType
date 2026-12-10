@@ -52,8 +52,20 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tableView = NSTableView()
+    private(set) var warningBannerView: NSView?
+    private(set) var warningBannerLabel: NSTextField?
     private var didConfirm = false
     private var didCancel = false
+
+    static func warningSummary(
+        for notes: [SnippetImporter.ImportNote],
+        loc: LocalizationManager
+    ) -> String? {
+        guard !notes.isEmpty else { return nil }
+        return notes
+            .map { SnippetImportFlow.localizedNote($0, loc: loc) }
+            .joined(separator: " · ")
+    }
 
     init(
         preview: SnippetStore.ImportPreview,
@@ -168,7 +180,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         root.addSubview(scroll)
         root.addSubview(buttonsRow)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
 
@@ -182,16 +194,85 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             modeRow.centerYAnchor.constraint(equalTo: statsRow.centerYAnchor),
 
-            scroll.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             scroll.bottomAnchor.constraint(equalTo: buttonsRow.topAnchor, constant: -12),
 
             buttonsRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             buttonsRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
-        ])
+        ]
+
+        if let warningText = Self.warningSummary(for: preview.plan.notes, loc: loc) {
+            let banner = makeWarningBanner(text: warningText)
+            warningBannerView = banner
+            root.addSubview(banner)
+            constraints.append(contentsOf: [
+                banner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 10),
+                banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                scroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
+            ])
+        } else {
+            warningBannerView = nil
+            warningBannerLabel = nil
+            constraints.append(
+                scroll.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         view = root
+    }
+
+    private func makeWarningBanner(text: String) -> NSView {
+        let banner = NSView()
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 8
+        banner.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.12).cgColor
+        banner.layer?.borderWidth = 1
+        banner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.30).cgColor
+        banner.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "exclamationmark.triangle.fill",
+                size: 14,
+                color: DevTypeTheme.statusOrange
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+
+        let label = DevTypeTheme.makeLabel(
+            text,
+            font: DevTypeTheme.font(12),
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.maximumNumberOfLines = 3
+        label.lineBreakMode = .byTruncatingTail
+        label.toolTip = text
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        warningBannerLabel = label
+
+        banner.addSubview(icon)
+        banner.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 12),
+            icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.heightAnchor.constraint(equalToConstant: 16),
+
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -12),
+            label.topAnchor.constraint(equalTo: banner.topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: banner.bottomAnchor, constant: -8)
+        ])
+
+        return banner
     }
 
     @objc private func cancelTapped() {

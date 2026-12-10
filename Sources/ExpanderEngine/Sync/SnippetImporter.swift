@@ -88,7 +88,11 @@ public enum SnippetImporter {
         case markdownImportedLiterally(Int)
         case appScopePreserved(Int)
         case uppercaseStyleNotAdapted(Int)
-        case unsupportedMatchSkipped(Int)
+        case skippedForm(Int)
+        case skippedVars(Int)
+        case skippedRegex(Int)
+        case skippedHtml(Int)
+        case skippedInvalidOrUnsafe(Int)
     }
 
     /// A detected on-disk location the user can import from.
@@ -533,11 +537,24 @@ public enum SnippetImporter {
             if result.uppercaseStyleNotAdaptedCount > 0 {
                 notes.append(.uppercaseStyleNotAdapted(result.uppercaseStyleNotAdaptedCount))
             }
-            let nonImageSkipped = result.skippedVars + result.skippedForm + result.skippedHtml
-                + result.skippedMarkdown + result.skippedRegex + result.skippedEmptyTrigger
-                + result.skippedUnsafeImports + result.skippedParseFailed
-            if nonImageSkipped > 0 {
-                notes.append(.unsupportedMatchSkipped(nonImageSkipped))
+            if result.skippedForm > 0 {
+                notes.append(.skippedForm(result.skippedForm))
+            }
+            if result.skippedVars > 0 {
+                notes.append(.skippedVars(result.skippedVars))
+            }
+            if result.skippedRegex > 0 {
+                notes.append(.skippedRegex(result.skippedRegex))
+            }
+            if result.skippedHtml > 0 {
+                notes.append(.skippedHtml(result.skippedHtml))
+            }
+            let invalidOrUnsafeSkipped = result.skippedMarkdown
+                + result.skippedEmptyTrigger
+                + result.skippedUnsafeImports
+                + result.skippedParseFailed
+            if invalidOrUnsafeSkipped > 0 {
+                notes.append(.skippedInvalidOrUnsafe(invalidOrUnsafeSkipped))
             }
             if result.skippedOversized > 0 {
                 notes.append(.oversizedItemSkipped(result.skippedOversized))
