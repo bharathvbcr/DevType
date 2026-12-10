@@ -43,7 +43,10 @@ final class SelectionReaderThreadingTests: XCTestCase {
         }
     }
 
-    private func platform(_ recorder: Recorder) -> SelectionReader.Platform {
+    private func platform(
+        _ recorder: Recorder,
+        isElementSecure: @escaping (AXContextChecker, AXUIElement) -> Bool = { _, _ in false }
+    ) -> SelectionReader.Platform {
         SelectionReader.Platform(
             frontmostApp: {
                 recorder.mainOnly("frontmostApp")
@@ -52,6 +55,10 @@ final class SelectionReaderThreadingTests: XCTestCase {
             isAXTrusted: { _ in recorder.note("isAXTrusted"); return true },
             canPostEvents: { recorder.note("canPostEvents"); return true },
             isSecureInputActive: { recorder.note("isSecureInputActive"); return false },
+            isElementSecure: { checker, element in
+                recorder.offMainOnly("isElementSecure")
+                return isElementSecure(checker, element)
+            },
             isProcessFrontmost: { pid in
                 recorder.note("isProcessFrontmost")
                 return pid == Self.sourcePID
@@ -59,14 +66,17 @@ final class SelectionReaderThreadingTests: XCTestCase {
         )
     }
 
-    private func checker(_ recorder: Recorder) -> AXContextChecker {
+    private func checker(_ recorder: Recorder, candidates: [AXUIElement] = []) -> AXContextChecker {
         AXContextChecker(
             settle: AXSettleRetry(
                 delay: 0, isMainThread: { false }, sleep: { _ in }, scheduleOnMain: { _, work in work() }
             ),
             focusProbes: { _ in
                 recorder.offMainOnly("focusProbes")
-                return .init(candidates: [], summary: "systemWide:noValue appScoped:noValue chain:noValue")
+                let summary = candidates.isEmpty
+                    ? "systemWide:noValue appScoped:noValue chain:noValue"
+                    : "systemWide:available"
+                return .init(candidates: candidates, summary: summary)
             },
             manualAccessibilityWrite: { _ in
                 recorder.offMainOnly("manualAccessibilityWrite")
@@ -164,5 +174,98 @@ final class SelectionReaderThreadingTests: XCTestCase {
         wait(for: [delivered], timeout: 30)
         XCTAssertEqual(recorder.count("clipboardCapture"), 0)
         if case .selection? = outcome { XCTFail("Copied from an app that lost focus") }
+    }
+
+    /// A focused `AXSecureTextField` (even with Secure Event Input off) must refuse the read off
+    /// main, skip widening and clipboard fallback, and never fall back to a cached selection.
+    func testSecureFieldRefusesReadSkipsWideningAndClipboardFallbackOffMain() {
+        let recorder = Recorder()
+        let secureElement = AXUIElementCreateApplication(Self.sourcePID)
+        let diagnostics = AIDiagnosticsStore()
+        let monitor = SelectionMonitor(
+            defaults: UserDefaults(suiteName: "SelectionReaderThreadingTests.\(UUID().uuidString)")!,
+            environment: .fixed()
+        )
+        monitor.seedCacheForTesting(
+            SelectionMonitor.CachedSelection(
+                text: "stale cached selection",
+                bundleID: "com.example.threading-test",
+                changeToken: 1,
+                timestamp: Date()
+            ),
+            element: secureElement
+        )
+
+        let delivered = expectation(description: "delivered")
+        var outcome: SelectionReader.Outcome?
+        var deliveredOnMain = false
+        SelectionReader.readExplicitAIAction(
+            checker: checker(recorder, candidates: [secureElement]),
+            muteStore: AppMuteStore(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("threading-mute-\(UUID().uuidString).json")),
+            monitor: monitor,
+            now: Date(),
+            diagnostics: diagnostics,
+            clipboardCapture: {
+                recorder.offMainOnly("clipboardCapture")
+                return .captured("must not run")
+            },
+            platform: platform(recorder, isElementSecure: { _, _ in true })
+        ) {
+            outcome = $0
+            deliveredOnMain = Thread.isMainThread
+            delivered.fulfill()
+        }
+        wait(for: [delivered], timeout: 30)
+
+        XCTAssertTrue(deliveredOnMain, "The outcome is delivered on main")
+        XCTAssertEqual(outcome?.failure, .secureInputActive)
+        XCTAssertEqual(recorder.count("isElementSecure"), 1)
+        XCTAssertEqual(recorder.count("clipboardCapture"), 0)
+        XCTAssertEqual(recorder.violationsOffMain, [], "A main-only API ran on readQueue")
+        XCTAssertEqual(recorder.ipcOnMain, [], "Secure-field AX check ran on the main thread")
+        let record = diagnostics.recentSelectionReads().last
+        XCTAssertEqual(record?.outcome, "secureInput")
+        XCTAssertEqual(record?.probeSummary.contains("secureField"), true)
+        XCTAssertEqual(record?.probeSummary.contains("widened:"), false)
+    }
+
+    /// If multiple focused elements are returned by the probe ladder and any of them is secure,
+    /// probing must stop immediately and fail closed without checking further elements or widening.
+    func testMultipleProbedElementsFailClosedWhenAnyElementIsSecure() {
+        let recorder = Recorder()
+        let first = AXUIElementCreateApplication(1)
+        let second = AXUIElementCreateApplication(2)
+        let third = AXUIElementCreateApplication(3)
+
+        let delivered = expectation(description: "delivered")
+        var outcome: SelectionReader.Outcome?
+        SelectionReader.readExplicitAIAction(
+            checker: checker(recorder, candidates: [first, second, third]),
+            muteStore: AppMuteStore(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("threading-mute-\(UUID().uuidString).json")),
+            monitor: SelectionMonitor(
+                defaults: UserDefaults(suiteName: "SelectionReaderThreadingTests.\(UUID().uuidString)")!,
+                environment: .fixed()
+            ),
+            now: Date(),
+            diagnostics: nil,
+            clipboardCapture: {
+                recorder.offMainOnly("clipboardCapture")
+                return .captured("must not run")
+            },
+            platform: platform(recorder, isElementSecure: { _, element in
+                CFEqual(element, second)
+            })
+        ) {
+            outcome = $0
+            delivered.fulfill()
+        }
+        wait(for: [delivered], timeout: 30)
+
+        XCTAssertEqual(outcome?.failure, .secureInputActive)
+        XCTAssertEqual(recorder.count("isElementSecure"), 2, "Must stop probing once a secure field is seen")
+        XCTAssertEqual(recorder.count("clipboardCapture"), 0)
+        XCTAssertEqual(recorder.ipcOnMain, [])
     }
 }
