@@ -4,9 +4,52 @@ import ExpanderEngine
 
 // MARK: - AI
 
-/// Apple Intelligence transforms: enablement, the palette shortcut, per-action output modes,
-/// Lappi routing, typed-repetition consent and the typed-path allowlist.
+/// Apple Intelligence transforms: enablement, the palette shortcut, assistant behavior,
+/// per-action output modes, and the typed-path allowlist.
 final class AIPreferencesViewController: PreferencesPaneViewController {
+
+    enum OutputModeCategory: CaseIterable {
+        case writing
+        case code
+        case formatAndTranslate
+
+        var localizationKey: String {
+            switch self {
+            case .writing: return "prefs.ai.outputModes.section.writing"
+            case .code: return "prefs.ai.outputModes.section.code"
+            case .formatAndTranslate: return "prefs.ai.outputModes.section.formatTranslate"
+            }
+        }
+    }
+
+    static let experimentalLappiEnvKey = "DEVTYPE_SHOW_EXPERIMENTAL_LAPPI"
+
+    static func shouldShowExperimentalLappi(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        #if DEBUG
+        return environment[experimentalLappiEnvKey] == "1"
+        #else
+        return false
+        #endif
+    }
+
+    static func outputModeCategory(for kind: AITransformKind) -> OutputModeCategory {
+        switch kind {
+        case .proofread, .rewrite, .paraphrase, .expand, .condense, .mergeRewrite,
+             .formal, .friendly, .bulletize, .promptEnhance, .custom:
+            return .writing
+        case .explainCode, .generateDocstring, .fixCode, .generateUnitTests,
+             .gitCommitMessage, .explainRegex, .sqlQuery:
+            return .code
+        case .toJson, .removeMarkdown, .toMarkdown, .toTable,
+             .translate, .translateTelugu, .translateHindi:
+            return .formatAndTranslate
+        }
+    }
+
+    private let featureAvailable: Bool
+    private let showExperimentalLappi: Bool
 
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
@@ -15,7 +58,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private let aiSemanticRoutingSwitch = NSSwitch()
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
-    private let repetitionSwitch = NSSwitch()
     private let aiAvailabilityLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.font(11),
@@ -24,6 +66,15 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     )
     private var aiPaletteRecorder: ShortcutRecorderView?
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
+    private let outputModesSummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(12, .medium),
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    private var outputModesDisclosureButton: CapsuleButton?
+    private let outputModesListContainer = PreferenceRowView()
+    private(set) var isOutputModesExpanded = false
     private let aiAllowlistTable = NSTableView()
     private let aiAllowlistEmptyLabel = DevTypeTheme.makeLabel(
         "",
@@ -33,9 +84,16 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     let aiAllowlistField = NSTextField()
     private var aiAllowlist: [String] = []
 
-    override func build(into stack: NSStackView) {
-        let featureAvailable = AITextTransformSupport.isRunningOnCompatibleOS
+    init(
+        featureAvailable: Bool = AITextTransformSupport.isRunningOnCompatibleOS,
+        showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi()
+    ) {
+        self.featureAvailable = featureAvailable
+        self.showExperimentalLappi = showExperimentalLappi
+        super.init()
+    }
 
+    override func build(into stack: NSStackView) {
         if !featureAvailable {
             let unsupportedCard = makeCard(title: loc.s("prefs.tab.ai"), symbol: "sparkles")
             let disclaimerPill = PillBadgeView(text: "Apple Intelligence", tint: DevTypeTheme.statusOrange, showsDot: true)
@@ -101,15 +159,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         recorderRow.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(hotkeyCard, views: [hotkeyHint, recorderRow])
 
-        // Per-action output modes
-        let modesCard = makeCard(title: loc.s("prefs.ai.outputModes"), symbol: "arrow.left.arrow.right")
-        let modesHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.ai.outputModes.hint"),
-            font: DevTypeTheme.font(10.5),
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        modesHint.translatesAutoresizingMaskIntoConstraints = false
+        // Assistant behavior
+        let behaviorCard = makeCard(title: loc.s("prefs.ai.behavior"), symbol: "slider.horizontal.3")
         let markdownRow = makeToggleRow(
             title: loc.s("prefs.ai.removeMarkdown"),
             toggle: aiRemoveMarkdownSwitch,
@@ -134,30 +185,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             wrapping: true
         )
         routingHint.translatesAutoresizingMaskIntoConstraints = false
-        let lappiAskRow = makeToggleRow(
-            title: loc.s("prefs.ai.lappiAsk"),
-            toggle: lappiAskSwitch,
-            action: #selector(lappiAskChanged)
-        )
-        let lappiAskHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.ai.lappiAsk.hint"),
-            font: DevTypeTheme.font(10.5),
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        lappiAskHint.translatesAutoresizingMaskIntoConstraints = false
-        let lappiRecordRow = makeToggleRow(
-            title: loc.s("prefs.ai.lappiRecord"),
-            toggle: lappiRecordSwitch,
-            action: #selector(lappiRecordChanged)
-        )
-        let lappiRecordHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.ai.lappiRecord.hint"),
-            font: DevTypeTheme.font(10.5),
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        lappiRecordHint.translatesAutoresizingMaskIntoConstraints = false
         let tagRow = makeToggleRow(
             title: loc.s("prefs.ai.tagSuggestions"),
             toggle: aiTagSuggestionsSwitch,
@@ -170,53 +197,67 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             wrapping: true
         )
         tagHint.translatesAutoresizingMaskIntoConstraints = false
-        let repetitionRow = makeToggleRow(
-            title: loc.s("prefs.repetition"),
-            toggle: repetitionSwitch,
-            action: #selector(repetitionChanged)
-        )
-        let repetitionHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.repetition.hint"),
+
+        var behaviorRows: [NSView] = [
+            markdownRow, markdownHint,
+            routingRow, routingHint,
+            tagRow, tagHint,
+        ]
+        if showExperimentalLappi {
+            let lappiAskRow = makeToggleRow(
+                title: loc.s("prefs.ai.lappiAsk"),
+                toggle: lappiAskSwitch,
+                action: #selector(lappiAskChanged)
+            )
+            let lappiAskHint = DevTypeTheme.makeLabel(
+                loc.s("prefs.ai.lappiAsk.hint"),
+                font: DevTypeTheme.font(10.5),
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            lappiAskHint.translatesAutoresizingMaskIntoConstraints = false
+            let lappiRecordRow = makeToggleRow(
+                title: loc.s("prefs.ai.lappiRecord"),
+                toggle: lappiRecordSwitch,
+                action: #selector(lappiRecordChanged)
+            )
+            let lappiRecordHint = DevTypeTheme.makeLabel(
+                loc.s("prefs.ai.lappiRecord.hint"),
+                font: DevTypeTheme.font(10.5),
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            lappiRecordHint.translatesAutoresizingMaskIntoConstraints = false
+            behaviorRows.append(contentsOf: [
+                lappiAskRow, lappiAskHint,
+                lappiRecordRow, lappiRecordHint,
+            ])
+        }
+        stackInCard(behaviorCard, views: behaviorRows)
+
+        // Per-action output modes
+        let modesCard = makeCard(title: loc.s("prefs.ai.outputModes"), symbol: "arrow.left.arrow.right")
+        let modesHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.outputModes.hint"),
             font: DevTypeTheme.font(10.5),
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
-        repetitionHint.translatesAutoresizingMaskIntoConstraints = false
-        let forgetButton = NSButton(
-            title: loc.s("prefs.repetition.forget"),
+        modesHint.translatesAutoresizingMaskIntoConstraints = false
+
+        outputModesSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        outputModesSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let disclosureButton = CapsuleButton(
+            title: loc.s("prefs.ai.outputModes.showAll"),
+            symbol: "chevron.right",
+            style: .secondary,
             target: self,
-            action: #selector(repetitionForget)
+            action: #selector(toggleOutputModesExpanded)
         )
-        forgetButton.translatesAutoresizingMaskIntoConstraints = false
-        forgetButton.bezelStyle = .rounded
-        var modeRows: [NSView] = [
-            modesHint, markdownRow, markdownHint, routingRow, routingHint,
-            lappiAskRow, lappiAskHint, lappiRecordRow, lappiRecordHint, tagRow, tagHint,
-            repetitionRow, repetitionHint, forgetButton,
-        ]
-        aiOutputModePopups.removeAll()
-        for kind in AITransformKind.builtInPalette {
-            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-            popup.translatesAutoresizingMaskIntoConstraints = false
-            popup.removeAllItems()
-            popup.addItem(withTitle: loc.s("prefs.ai.output.direct"))
-            popup.lastItem?.representedObject = AIOutputMode.direct.rawValue
-            popup.addItem(withTitle: loc.s("prefs.ai.output.preview"))
-            popup.lastItem?.representedObject = AIOutputMode.preview.rawValue
-            popup.target = self
-            popup.action = #selector(aiOutputModeChanged(_:))
-            popup.setAccessibilityLabel(loc.s(kind.localizationKey))
-            popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
-            aiOutputModePopups[kind] = popup
+        outputModesDisclosureButton = disclosureButton
 
-            let row = makeLabeledControlRow(
-                title: loc.s(kind.localizationKey),
-                control: popup
-            )
-            modeRows.append(row)
-        }
-
-        // Every popup above writes a per-kind override; without this there is no way back to
+        // Every popup below writes a per-kind override; without this there is no way back to
         // the built-in default short of knowing which mode each kind shipped with.
         let resetModesButton = CapsuleButton(
             title: loc.s("prefs.ai.output.restoreDefaults"),
@@ -224,14 +265,83 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(aiOutputModeRestoreDefaultsClicked)
         )
-        resetModesButton.translatesAutoresizingMaskIntoConstraints = false
-        let resetRow = NSStackView(views: [resetModesButton])
-        resetRow.orientation = .horizontal
-        resetRow.alignment = .centerY
-        resetRow.translatesAutoresizingMaskIntoConstraints = false
-        modeRows.append(resetRow)
 
-        stackInCard(modesCard, views: modeRows)
+        let summaryActions = NSStackView(views: [disclosureButton, resetModesButton])
+        summaryActions.orientation = .horizontal
+        summaryActions.alignment = .centerY
+        summaryActions.spacing = 8
+        summaryActions.translatesAutoresizingMaskIntoConstraints = false
+
+        let summaryRow = PreferenceRowView()
+        summaryRow.translatesAutoresizingMaskIntoConstraints = false
+        summaryRow.addSubview(outputModesSummaryLabel)
+        summaryRow.addSubview(summaryActions)
+        NSLayoutConstraint.activate([
+            outputModesSummaryLabel.leadingAnchor.constraint(equalTo: summaryRow.leadingAnchor),
+            outputModesSummaryLabel.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
+            outputModesSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: summaryActions.leadingAnchor, constant: -12),
+            summaryActions.trailingAnchor.constraint(equalTo: summaryRow.trailingAnchor),
+            summaryActions.topAnchor.constraint(greaterThanOrEqualTo: summaryRow.topAnchor),
+            summaryActions.bottomAnchor.constraint(lessThanOrEqualTo: summaryRow.bottomAnchor),
+            summaryActions.centerYAnchor.constraint(equalTo: summaryRow.centerYAnchor),
+            summaryRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
+        ])
+
+        outputModesListContainer.translatesAutoresizingMaskIntoConstraints = false
+        outputModesListContainer.isHidden = !isOutputModesExpanded
+
+        let groupedStack = NSStackView()
+        groupedStack.orientation = .vertical
+        groupedStack.alignment = .leading
+        groupedStack.spacing = 8
+        groupedStack.translatesAutoresizingMaskIntoConstraints = false
+        outputModesListContainer.addSubview(groupedStack)
+        NSLayoutConstraint.activate([
+            groupedStack.topAnchor.constraint(equalTo: outputModesListContainer.topAnchor, constant: 4),
+            groupedStack.leadingAnchor.constraint(equalTo: outputModesListContainer.leadingAnchor),
+            groupedStack.trailingAnchor.constraint(equalTo: outputModesListContainer.trailingAnchor),
+            groupedStack.bottomAnchor.constraint(equalTo: outputModesListContainer.bottomAnchor),
+        ])
+
+        aiOutputModePopups.removeAll()
+        for category in OutputModeCategory.allCases {
+            let hairline = DevTypeTheme.makeHairline()
+            groupedStack.addArrangedSubview(hairline)
+            hairline.widthAnchor.constraint(equalTo: groupedStack.widthAnchor).isActive = true
+
+            let sectionHeader = DevTypeTheme.makeLabel(
+                loc.s(category.localizationKey),
+                font: DevTypeTheme.font(11, .semibold),
+                color: DevTypeTheme.textSecondary
+            )
+            sectionHeader.translatesAutoresizingMaskIntoConstraints = false
+            groupedStack.addArrangedSubview(sectionHeader)
+
+            for kind in AITransformKind.builtInPalette where Self.outputModeCategory(for: kind) == category {
+                let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+                popup.translatesAutoresizingMaskIntoConstraints = false
+                popup.removeAllItems()
+                popup.addItem(withTitle: loc.s("prefs.ai.output.direct"))
+                popup.lastItem?.representedObject = AIOutputMode.direct.rawValue
+                popup.addItem(withTitle: loc.s("prefs.ai.output.preview"))
+                popup.lastItem?.representedObject = AIOutputMode.preview.rawValue
+                popup.target = self
+                popup.action = #selector(aiOutputModeChanged(_:))
+                popup.setAccessibilityLabel(loc.s(kind.localizationKey))
+                popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
+                aiOutputModePopups[kind] = popup
+
+                let row = makeLabeledControlRow(
+                    title: loc.s(kind.localizationKey),
+                    control: popup
+                )
+                groupedStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: groupedStack.widthAnchor).isActive = true
+            }
+        }
+
+        stackInCard(modesCard, views: [modesHint, summaryRow, outputModesListContainer])
+        refreshOutputModesSummary()
 
         // Typed-path allowlist
         let allowCard = makeCard(title: loc.s("prefs.ai.allowlist"), symbol: "checkmark.seal")
@@ -294,10 +404,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(allowCard, views: [allowHint, allowlistArea, editorRow, allowButtons])
 
-        for card in [enableCard, hotkeyCard, modesCard, allowCard] {
+        let cards = [enableCard, hotkeyCard, behaviorCard, modesCard, allowCard]
+        for card in cards {
             stack.addArrangedSubview(card)
         }
-        pinWidth(of: [enableCard, hotkeyCard, modesCard, allowCard], to: stack)
+        pinWidth(of: cards, to: stack)
     }
 
     override func reload() {
@@ -306,9 +417,10 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         aiRemoveMarkdownSwitch.state = AIPreferences.removesMarkdown ? .on : .off
         aiTagSuggestionsSwitch.state = SnippetTagSuggester.isEnabled ? .on : .off
         aiSemanticRoutingSwitch.state = AIPreferences.isSemanticRoutingEnabled ? .on : .off
-        lappiAskSwitch.state = LappiPreferences.isAskEnabled ? .on : .off
-        lappiRecordSwitch.state = LappiPreferences.isRecordEnabled ? .on : .off
-        repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        if showExperimentalLappi {
+            lappiAskSwitch.state = LappiPreferences.isAskEnabled ? .on : .off
+            lappiRecordSwitch.state = LappiPreferences.isRecordEnabled ? .on : .off
+        }
         // One read per reload: each `availability` call constructs a SystemLanguageModel.
         let availability = AITextTransformSupport.availability
         aiAvailabilityLabel.stringValue = loc.s(
@@ -327,6 +439,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             let index = mode == .direct ? 0 : 1
             popup.selectItem(at: index)
         }
+        refreshOutputModesSummary()
         aiAllowlist = AIPreferences.typedPathAllowlist
         aiAllowlistTable.reloadData()
         aiAllowlistEmptyLabel.stringValue = aiAllowlist.isEmpty
@@ -337,6 +450,49 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     }
 
     override var refreshesOnSelect: Bool { true }
+
+    private func refreshOutputModesSummary() {
+        let kinds = AITransformKind.builtInPalette
+        var directCount = 0
+        var previewCount = 0
+        var customCount = 0
+        for kind in kinds {
+            let mode = AIPreferences.outputMode(for: kind)
+            if mode == .direct {
+                directCount += 1
+            } else {
+                previewCount += 1
+            }
+            if mode != kind.defaultOutputMode {
+                customCount += 1
+            }
+        }
+        if customCount > 0 {
+            outputModesSummaryLabel.stringValue = loc.s(
+                "prefs.ai.outputModes.summary.custom",
+                kinds.count,
+                directCount,
+                previewCount,
+                customCount
+            )
+        } else {
+            outputModesSummaryLabel.stringValue = loc.s(
+                "prefs.ai.outputModes.summary.default",
+                kinds.count,
+                directCount,
+                previewCount
+            )
+        }
+    }
+
+    @objc private func toggleOutputModesExpanded() {
+        isOutputModesExpanded.toggle()
+        outputModesListContainer.isHidden = !isOutputModesExpanded
+        outputModesDisclosureButton?.title = loc.s(
+            isOutputModesExpanded ? "prefs.ai.outputModes.hideAll" : "prefs.ai.outputModes.showAll"
+        )
+        outputModesDisclosureButton?.setSymbol(isOutputModesExpanded ? "chevron.down" : "chevron.right")
+    }
 
     @objc private func aiEnabledChanged() {
         AIPreferences.isEnabled = aiEnabledSwitch.state == .on
@@ -363,43 +519,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         LappiPreferences.isRecordEnabled = lappiRecordSwitch.state == .on
     }
 
-    /// Turning this on is a consent decision, not a preference toggle, so the switch does not
-    /// take effect until the prompt is confirmed — and springs back if it is not. Turning it
-    /// off revokes consent and forgets everything rather than merely pausing.
-    @objc private func repetitionChanged() {
-        guard repetitionSwitch.state == .on else {
-            TypedRepetitionPreferences.revokeConsent()
-            return
-        }
-        if TypedRepetitionPreferences.hasCurrentConsent {
-            TypedRepetitionPreferences.isEnabled = true
-            return
-        }
-        repetitionSwitch.state = .off
-        DevTypeAlert.confirm(
-            title: loc.s("prefs.repetition.consent.title"),
-            message: loc.s("prefs.repetition.consent.body"),
-            confirmTitle: loc.s("prefs.repetition.consent.confirm"),
-            cancelTitle: loc.s("common.cancel"),
-            style: .informational,
-            window: view.window
-        ) { [weak self] in
-            TypedRepetitionPreferences.grantedConsentVersion =
-                TypedRepetitionPreferences.currentConsentVersion
-            TypedRepetitionPreferences.isEnabled = true
-            self?.repetitionSwitch.state = .on
-        }
-    }
-
-    @objc private func repetitionForget() {
-        TypedRepetitionDetector.shared.forgetAll()
-        DevTypeAlert.info(
-            title: loc.s("prefs.repetition.forget"),
-            message: loc.s("prefs.repetition.forget.done"),
-            window: view.window
-        )
-    }
-
     /// Clears every per-kind output-mode override so each transform falls back to the
     /// built-in default. `resetOutputMode` removes the key rather than writing a value, so
     /// a later change to a default reaches users who never touched the setting.
@@ -415,6 +534,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
               let mode = AIOutputMode(rawValue: raw) else { return }
         guard let kind = aiOutputModePopups.first(where: { $0.value === sender })?.key else { return }
         AIPreferences.setOutputMode(mode, for: kind)
+        refreshOutputModesSummary()
     }
 
     private func applyAIPaletteShortcut(_ shortcut: DevTypeShortcut?) {

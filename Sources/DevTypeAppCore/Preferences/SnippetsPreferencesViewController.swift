@@ -3,10 +3,12 @@ import ExpanderEngine
 
 // MARK: - Snippets (§4.5 / §0.4 / §1.9)
 
-/// The secrets gate, library statistics, where the library lives, and trigger conflicts.
+/// The secrets gate, library statistics, where the library lives, typed-repetition consent,
+/// and trigger conflicts.
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
+    private let repetitionSwitch = NSSwitch()
     private lazy var stats = StatsViewController(store: store)
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
@@ -101,6 +103,29 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, locationNote, locationButtons])
 
+        let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
+        repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        let repetitionRow = makeToggleRow(
+            title: loc.s("prefs.repetition"),
+            toggle: repetitionSwitch,
+            action: #selector(repetitionChanged)
+        )
+        let repetitionHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.repetition.hint"),
+            font: DevTypeTheme.font(10.5),
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        repetitionHint.translatesAutoresizingMaskIntoConstraints = false
+        let forgetButton = CapsuleButton(
+            title: loc.s("prefs.repetition.forget"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(repetitionForget)
+        )
+        stackInCard(repetitionCard, views: [repetitionRow, repetitionHint, forgetButton])
+
         // §1.9: `SnippetSearch.conflictingTriggers` was dead code. Surfacing the
         // store's `triggerConflicts()` is how the user learns that `:Hi` and `:hi`
         // both live on disk while only one can ever fire.
@@ -117,11 +142,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         stack.addArrangedSubview(statsView)
         stack.addArrangedSubview(libraryCard)
+        stack.addArrangedSubview(repetitionCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [statsView, libraryCard, conflictCard], to: stack)
+        pinWidth(of: [statsView, libraryCard, repetitionCard, conflictCard], to: stack)
     }
 
     override func reload() {
+        repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         refreshLibraryLocation()
         rescanConflicts()
     }
@@ -437,5 +464,42 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         SnippetImportFlow.present(from: view.window) { [weak self] in
             self?.reload()
         }
+    }
+
+    /// Turning this on is a consent decision, not a preference toggle, so the switch does not
+    /// take effect until the prompt is confirmed — and springs back if it is not. Turning it
+    /// off revokes consent and forgets everything rather than merely pausing.
+    @objc private func repetitionChanged() {
+        guard repetitionSwitch.state == .on else {
+            TypedRepetitionPreferences.revokeConsent()
+            return
+        }
+        if TypedRepetitionPreferences.hasCurrentConsent {
+            TypedRepetitionPreferences.isEnabled = true
+            return
+        }
+        repetitionSwitch.state = .off
+        DevTypeAlert.confirm(
+            title: loc.s("prefs.repetition.consent.title"),
+            message: loc.s("prefs.repetition.consent.body"),
+            confirmTitle: loc.s("prefs.repetition.consent.confirm"),
+            cancelTitle: loc.s("common.cancel"),
+            style: .informational,
+            window: view.window
+        ) { [weak self] in
+            TypedRepetitionPreferences.grantedConsentVersion =
+                TypedRepetitionPreferences.currentConsentVersion
+            TypedRepetitionPreferences.isEnabled = true
+            self?.repetitionSwitch.state = .on
+        }
+    }
+
+    @objc private func repetitionForget() {
+        TypedRepetitionDetector.shared.forgetAll()
+        DevTypeAlert.info(
+            title: loc.s("prefs.repetition.forget"),
+            message: loc.s("prefs.repetition.forget.done"),
+            window: view.window
+        )
     }
 }
