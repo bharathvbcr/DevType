@@ -216,6 +216,117 @@ final class SnippetManagerDuplicationTests: XCTestCase {
         XCTAssertEqual(addGroupButton.imagePosition, .imageOnly)
     }
 
+    @MainActor
+    func testDuplicateImageAttachmentRejectsAbsolutePathsAndSymlinkEscapes() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-dup-confinement-\(UUID().uuidString)", isDirectory: true)
+        let storeDir = root.appendingPathComponent("Images", isDirectory: true)
+        let outsideDir = root.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let png = try makeTestPNGData()
+        let store = ImageAttachmentStore(directory: storeDir)
+        let storedName = try store.save(data: png, preferredExtension: "png")
+
+        let outsideFile = outsideDir.appendingPathComponent("outside.png")
+        try png.write(to: outsideFile)
+
+        let leafSymlink = storeDir.appendingPathComponent("escape.png")
+        try FileManager.default.createSymbolicLink(at: leafSymlink, withDestinationURL: outsideFile)
+
+        let dirSymlink = storeDir.appendingPathComponent("linked-dir")
+        try FileManager.default.createSymbolicLink(at: dirSymlink, withDestinationURL: outsideDir)
+
+        let controller = SnippetManagerViewController()
+
+        // Managed image inside Images/ duplicates cleanly.
+        let duplicated = try controller.duplicateImageAttachment(storedName, imageStore: store)
+        XCTAssertNotEqual(duplicated, storedName)
+        XCTAssertNotNil(store.containedURL(forImagePath: duplicated))
+
+        // Absolute paths, traversal, and symlink escapes are rejected without laundering into Images/.
+        let countBefore = try FileManager.default.contentsOfDirectory(atPath: storeDir.path).count
+        for rejected in [outsideFile.path, "../Outside/outside.png", "escape.png", "linked-dir/outside.png"] {
+            XCTAssertThrowsError(try controller.duplicateImageAttachment(rejected, imageStore: store), rejected) { error in
+                guard case ImageAttachmentStore.StoreError.unreadableImage = error else {
+                    return XCTFail("Expected unreadableImage for \(rejected), got \(error)")
+                }
+            }
+        }
+        let countAfter = try FileManager.default.contentsOfDirectory(atPath: storeDir.path).count
+        XCTAssertEqual(countAfter, countBefore)
+    }
+
+    func testSnippetEditResourceAccessDeleteImageRejectsSymlinkEscapesAndPreservesAbsoluteTargets() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-tx-confinement-\(UUID().uuidString)", isDirectory: true)
+        let storeDir = root.appendingPathComponent("Images", isDirectory: true)
+        let outsideDir = root.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let png = try makeTestPNGData()
+        let store = ImageAttachmentStore(directory: storeDir)
+        let storedName = try store.save(data: png, preferredExtension: "png")
+
+        let outsideFile = outsideDir.appendingPathComponent("outside.png")
+        try png.write(to: outsideFile)
+
+        let leafSymlink = storeDir.appendingPathComponent("escape.png")
+        try FileManager.default.createSymbolicLink(at: leafSymlink, withDestinationURL: outsideFile)
+
+        let dirSymlink = storeDir.appendingPathComponent("linked-dir")
+        try FileManager.default.createSymbolicLink(at: dirSymlink, withDestinationURL: outsideDir)
+
+        let secretStore = SecretStore(
+            backing: ConsolidatedSecretBackingStore(
+                fileURL: root.appendingPathComponent("secrets.enc"),
+                tier: InMemorySecretBackingStore()
+            )
+        )
+        let access = SnippetEditResourceAccess.using(secretStore: secretStore, imageStore: store)
+
+        // Absolute paths are never deleted on disk.
+        if case .success = access.deleteImage(outsideFile.path) {} else {
+            XCTFail("Expected legacy absolute path delete to be a no-op success")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+
+        // Symlink escapes and traversal paths fail and never touch outside files.
+        for rejected in ["escape.png", "linked-dir/outside.png", "../Outside/outside.png"] {
+            if case .failure(.unavailable) = access.deleteImage(rejected) {} else {
+                XCTFail("Expected .failure(.unavailable) for \(rejected)")
+            }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+
+        // Managed image inside Images/ is deleted as expected.
+        if case .success = access.deleteImage(storedName) {} else {
+            XCTFail("Expected managed image deletion to succeed")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storeDir.appendingPathComponent(storedName).path))
+    }
+
+    private func makeTestPNGData() throws -> Data {
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 2,
+            pixelsHigh: 2,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
     func testSecretCleanupDebtHasALocalizedProductionRetrySurface() throws {
         let keys = [
             "prefs.advanced.secretCleanup.retry",

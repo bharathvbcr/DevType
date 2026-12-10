@@ -311,6 +311,8 @@ final class ImagePasteBytesTests: XCTestCase {
         let image = try oneByOneImage()
         let path = "/tmp/devtype-image-bytes-\(UUID().uuidString).png"
         let bytes = Data("absolute-legacy-bytes".utf8)
+        try bytes.write(to: URL(fileURLWithPath: path))
+        defer { try? FileManager.default.removeItem(atPath: path) }
         var seen: URL?
         var reads = 0
         let result = broker.expansionImageRepresentations(
@@ -330,6 +332,33 @@ final class ImagePasteBytesTests: XCTestCase {
         XCTAssertEqual(seen?.path, URL(fileURLWithPath: path).path)
         XCTAssertEqual(ImageAttachmentStore.shared.resolvedURL(forImagePath: path)?.path, URL(fileURLWithPath: path).path)
         assertNative(result, type: .png, bytes: bytes)
+    }
+
+    func testAbsolutePathRejectsSymlinksDirectoriesAndUnsupportedExtensions() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-abs-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let regularPNG = tempDir.appendingPathComponent("regular.png")
+        try Data("png".utf8).write(to: regularPNG)
+
+        let symlinkPNG = tempDir.appendingPathComponent("symlink.png")
+        try FileManager.default.createSymbolicLink(at: symlinkPNG, withDestinationURL: regularPNG)
+
+        let dirWithPNGExt = tempDir.appendingPathComponent("folder.png", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirWithPNGExt, withIntermediateDirectories: true)
+
+        let unsupportedText = tempDir.appendingPathComponent("secret.txt")
+        try Data("secret".utf8).write(to: unsupportedText)
+
+        let missingPNG = tempDir.appendingPathComponent("missing.png")
+
+        XCTAssertNotNil(ImageAttachmentStore.shared.resolvedURL(forImagePath: regularPNG.path))
+        XCTAssertNil(ImageAttachmentStore.shared.resolvedURL(forImagePath: symlinkPNG.path))
+        XCTAssertNil(ImageAttachmentStore.shared.resolvedURL(forImagePath: dirWithPNGExt.path))
+        XCTAssertNil(ImageAttachmentStore.shared.resolvedURL(forImagePath: unsupportedText.path))
+        XCTAssertNil(ImageAttachmentStore.shared.resolvedURL(forImagePath: missingPNG.path))
     }
 
     func testCacheHitDoesNotRereadOrRefreshAge() throws {

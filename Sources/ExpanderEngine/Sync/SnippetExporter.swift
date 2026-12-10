@@ -360,31 +360,7 @@ public enum SnippetExporter {
     /// File URL strictly inside the image store after symlink resolution.
     /// Absolute paths, `..`, and links that resolve outside the store are `nil`.
     private static func containedStoreImageURL(store: ImageAttachmentStore, imagePath: String) -> URL? {
-        guard !imagePath.isEmpty,
-              !imagePath.hasPrefix("/"),
-              !imagePath.hasPrefix("\\"),
-              !imagePath.contains("..") else {
-            return nil
-        }
-        guard let unresolved = store.resolvedURL(forImagePath: imagePath) else { return nil }
-
-        let storeRoot = store.imagesDirectory.standardizedFileURL
-        let unresolvedParts = (unresolved.standardizedFileURL.path as NSString).pathComponents
-        let storeParts = (storeRoot.path as NSString).pathComponents
-        guard unresolvedParts.count > storeParts.count,
-              Array(unresolvedParts.prefix(storeParts.count)) == storeParts else {
-            return nil
-        }
-
-        let root = storeRoot.resolvingSymlinksInPath()
-        let resolved = unresolved.resolvingSymlinksInPath()
-        let rootParts = (root.path as NSString).pathComponents
-        let resolvedParts = (resolved.path as NSString).pathComponents
-        guard resolvedParts.count > rootParts.count,
-              Array(resolvedParts.prefix(rootParts.count)) == rootParts else {
-            return nil
-        }
-
+        guard let resolved = store.containedURL(forImagePath: imagePath) else { return nil }
         let values = try? resolved.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
         guard values?.isSymbolicLink != true, values?.isRegularFile == true else { return nil }
         return resolved
