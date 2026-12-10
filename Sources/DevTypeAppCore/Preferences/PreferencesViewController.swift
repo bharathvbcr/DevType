@@ -97,6 +97,7 @@ final class PreferencesViewController: NSViewController {
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
         )
+        voice.dismissSpeechOutputPopover()
     }
 
     // MARK: Layout
@@ -328,6 +329,9 @@ final class PreferencesViewController: NSViewController {
     }
 
     private func applyTabSelection(_ tab: PreferencesTab, animated: Bool) {
+        if tab != .voice {
+            voice.dismissSpeechOutputPopover()
+        }
         let isFirstPresentation = tabsShownAtLeastOnce.insert(tab).inserted
         let wasBuilt = panes[tab] != nil
         selectedTab = tab

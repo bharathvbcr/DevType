@@ -19,6 +19,10 @@ public enum VoicePreferences {
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
+    public static let speechVoiceIdentifierKey = "devtype.voice.speechVoiceIdentifier"
+    public static let speechRateKey = "devtype.voice.speechRate"
+    public static let speechPitchKey = "devtype.voice.speechPitch"
+    public static let speechVolumeKey = "devtype.voice.speechVolume"
 
     // MARK: - Tone
 
@@ -444,6 +448,103 @@ public enum VoicePreferences {
         customVoiceTriggers = triggers
     }
 
+    // MARK: - Speech Output
+
+    public static let defaultSpeechRate: Float = 0.5
+    public static let speechRateRange: ClosedRange<Float> = 0.1...1.0
+
+    public static let defaultSpeechPitch: Float = 1.0
+    public static let speechPitchRange: ClosedRange<Float> = 0.5...2.0
+
+    public static let defaultSpeechVolume: Float = 1.0
+    public static let speechVolumeRange: ClosedRange<Float> = 0.0...1.0
+
+    public static func clampSpeechRate(_ value: Float) -> Float {
+        clamped(value, to: speechRateRange, fallback: defaultSpeechRate)
+    }
+
+    public static func clampSpeechPitch(_ value: Float) -> Float {
+        clamped(value, to: speechPitchRange, fallback: defaultSpeechPitch)
+    }
+
+    public static func clampSpeechVolume(_ value: Float) -> Float {
+        clamped(value, to: speechVolumeRange, fallback: defaultSpeechVolume)
+    }
+
+    /// Preferred `AVSpeechSynthesisVoice` identifier, or `nil` for System Default.
+    public static var speechVoiceIdentifier: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: speechVoiceIdentifierKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: speechVoiceIdentifierKey)
+            }
+        }
+    }
+
+    /// Speaking rate passed to `AVSpeechUtterance.rate`, clamped to `speechRateRange`.
+    public static var speechRate: Float {
+        get {
+            guard let number = UserDefaults.standard.object(forKey: speechRateKey) as? NSNumber else {
+                return defaultSpeechRate
+            }
+            return clampSpeechRate(number.floatValue)
+        }
+        set {
+            UserDefaults.standard.set(clampSpeechRate(newValue), forKey: speechRateKey)
+        }
+    }
+
+    /// Pitch multiplier passed to `AVSpeechUtterance.pitchMultiplier`, clamped to `speechPitchRange`.
+    public static var speechPitch: Float {
+        get {
+            guard let number = UserDefaults.standard.object(forKey: speechPitchKey) as? NSNumber else {
+                return defaultSpeechPitch
+            }
+            return clampSpeechPitch(number.floatValue)
+        }
+        set {
+            UserDefaults.standard.set(clampSpeechPitch(newValue), forKey: speechPitchKey)
+        }
+    }
+
+    /// Output volume passed to `AVSpeechUtterance.volume`, clamped to `speechVolumeRange`.
+    public static var speechVolume: Float {
+        get {
+            guard let number = UserDefaults.standard.object(forKey: speechVolumeKey) as? NSNumber else {
+                return defaultSpeechVolume
+            }
+            return clampSpeechVolume(number.floatValue)
+        }
+        set {
+            UserDefaults.standard.set(clampSpeechVolume(newValue), forKey: speechVolumeKey)
+        }
+    }
+
+    public static func resetSpeechOutputToDefaults() {
+        UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: speechRateKey)
+        UserDefaults.standard.removeObject(forKey: speechPitchKey)
+        UserDefaults.standard.removeObject(forKey: speechVolumeKey)
+    }
+
+    private static func clamped(
+        _ value: Float,
+        to range: ClosedRange<Float>,
+        fallback: Float
+    ) -> Float {
+        guard value.isFinite else { return fallback }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
     public static func resetAllForTesting() {
         UserDefaults.standard.removeObject(forKey: toneKey)
         UserDefaults.standard.removeObject(forKey: autoPunctuateKey)
@@ -464,5 +565,6 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
+        resetSpeechOutputToDefaults()
     }
 }

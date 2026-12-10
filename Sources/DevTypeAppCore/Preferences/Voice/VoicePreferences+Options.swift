@@ -60,14 +60,94 @@ extension VoicePreferencesViewController {
             action: #selector(voiceProofreadChanged)
         )
 
+        let speechOutputRow = makeSpeechOutputSummaryRow()
         let whisperRow = makeWhisperServerRow()
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
             toneRow, realTimeTypingRow, disfluencyRow, autoPunctuateRow, proofreadRow,
-            soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
+            soundFeedbackRow, speechOutputRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
         ])
         return optionsCard
+    }
+
+    private func makeSpeechOutputSummaryRow() -> NSView {
+        speechOutputSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        speechOutputSummaryLabel.lineBreakMode = .byTruncatingTail
+        speechOutputSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let configureButton = CapsuleButton(
+            title: loc.s("prefs.voice.speech.configure"),
+            style: .secondary,
+            target: self,
+            action: #selector(openSpeechOutputPopover(_:))
+        )
+        configureButton.setAccessibilityLabel(loc.s("prefs.voice.speech.configure.ax"))
+        speechOutputConfigureButton = configureButton
+
+        let controlStack = NSStackView(views: [speechOutputSummaryLabel, configureButton])
+        controlStack.orientation = .horizontal
+        controlStack.alignment = .centerY
+        controlStack.spacing = 10
+        controlStack.translatesAutoresizingMaskIntoConstraints = false
+
+        refreshSpeechOutputSummary()
+
+        return makeLabeledControlRow(
+            title: loc.s("prefs.voice.speech.row"),
+            control: controlStack,
+            font: DevTypeTheme.font(12, .semibold)
+        )
+    }
+
+    func refreshSpeechOutputSummary() {
+        let voiceName = speechPreviewService
+            .resolvedVoice(for: VoicePreferences.speechVoiceIdentifier)?
+            .name ?? loc.s("prefs.voice.speech.voice.systemDefault")
+        let rateText = SpeechOutputPopoverViewController.formattedRate(VoicePreferences.speechRate)
+        let summary = loc.s("prefs.voice.speech.summary", voiceName, rateText)
+        speechOutputSummaryLabel.stringValue = summary
+        speechOutputSummaryLabel.setAccessibilityLabel(summary)
+    }
+
+    @objc func openSpeechOutputPopover(_ sender: NSView) {
+        if speechOutputPopover?.isShown == true {
+            dismissSpeechOutputPopover()
+            return
+        }
+
+        let contentController = SpeechOutputPopoverViewController(
+            previewService: speechPreviewService,
+            onPreferencesChanged: { [weak self] in
+                self?.refreshSpeechOutputSummary()
+            },
+            onRequestClose: { [weak self] in
+                self?.dismissSpeechOutputPopover()
+            }
+        )
+
+        let popover = NSPopover()
+        popover.contentViewController = contentController
+        popover.behavior = .transient
+        popover.delegate = self
+
+        speechOutputPopover = popover
+        speechOutputPopoverController = contentController
+
+        guard sender.window != nil else { return }
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+    }
+
+    func dismissSpeechOutputPopover() {
+        speechPreviewService.stop()
+        guard let popover = speechOutputPopover else {
+            speechOutputPopoverController = nil
+            return
+        }
+        speechOutputPopover = nil
+        speechOutputPopoverController = nil
+        popover.close()
+        refreshSpeechOutputSummary()
     }
 
     @objc private func voiceProofreadChanged() {

@@ -9,7 +9,9 @@ import ExpanderEngine
 /// The controls and the state of every asynchronous provider operation live here. Each card's
 /// builder, actions and helpers live beside it in `VoicePreferences+<Card>.swift`, which is why
 /// these members are internal rather than private.
-final class VoicePreferencesViewController: PreferencesPaneViewController, NSTextFieldDelegate {
+final class VoicePreferencesViewController: PreferencesPaneViewController,
+                                            NSTextFieldDelegate,
+                                            NSPopoverDelegate {
 
     weak var hotkeyManager: HotkeyManager?
 
@@ -32,6 +34,15 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceAutoPunctuateSwitch = NSSwitch()
     let voiceDisfluenciesSwitch = NSSwitch()
     let voiceSoundFeedbackSwitch = NSSwitch()
+    let speechOutputSummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(11.5),
+        color: DevTypeTheme.textSecondary
+    )
+    var speechOutputConfigureButton: CapsuleButton?
+    let speechPreviewService: any SpeechOutputPreviewServicing
+    var speechOutputPopover: NSPopover?
+    var speechOutputPopoverController: SpeechOutputPopoverViewController?
     var voiceShortcutRecorder: ShortcutRecorderView?
     let voiceDictionaryTable = NSTableView()
     let voiceDictionaryEmptyLabel = DevTypeTheme.makeLabel(
@@ -89,8 +100,12 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     var localModelScanTask: Task<Void, Never>?
 
-    init(onLocalizationBlockingOperationDidEnd: (() -> Void)?) {
+    init(
+        onLocalizationBlockingOperationDidEnd: (() -> Void)?,
+        speechPreviewService: (any SpeechOutputPreviewServicing)? = nil
+    ) {
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
+        self.speechPreviewService = speechPreviewService ?? SpeechOutputPreviewService()
         super.init()
     }
 
@@ -105,11 +120,25 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         whisperServerStartTask?.cancel()
         localModelScanTask?.cancel()
         geminiKeyValidationTask?.cancel()
+        let popover = speechOutputPopover
+        let previewService = speechPreviewService
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                previewService.stop()
+                popover?.close()
+            }
+        } else {
+            Task { @MainActor in
+                previewService.stop()
+                popover?.close()
+            }
+        }
     }
 
     /// Cancels every provider operation this pane owns. The host calls it as the window goes
     /// away; every step is idempotent, and only an operation that was live reports its end.
     func retireLiveOperations() {
+        dismissSpeechOutputPopover()
         appleSpeechReadinessTask?.cancel()
         appleSpeechReadinessTask = nil
         appleSpeechReadinessRefresh.invalidate()
@@ -121,6 +150,14 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         whisperReadinessRefresh.invalidate()
         whisperModelStatus = nil
         invalidateWhisperActions()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard (notification.object as? NSPopover) === speechOutputPopover else { return }
+        speechPreviewService.stop()
+        speechOutputPopover = nil
+        speechOutputPopoverController = nil
+        refreshSpeechOutputSummary()
     }
 
     var blocksLocalizationReplacement: Bool {
@@ -231,6 +268,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         voiceAutoPunctuateSwitch.state = VoicePreferences.isAutoPunctuateEnabled ? .on : .off
         voiceDisfluenciesSwitch.state = VoicePreferences.isRemoveDisfluenciesEnabled ? .on : .off
         voiceSoundFeedbackSwitch.state = VoicePreferences.isSoundFeedbackEnabled ? .on : .off
+        refreshSpeechOutputSummary()
 
         voiceShortcutRecorder?.setShortcut(HotkeyPreferences.voiceShortcut)
 
