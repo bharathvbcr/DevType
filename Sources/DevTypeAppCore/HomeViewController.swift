@@ -17,6 +17,12 @@ final class HomeViewController: NSViewController {
     // UI Elements
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
+    private let scratchHintLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(11),
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     private let scratchField = NSTextField()
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
@@ -62,6 +68,53 @@ final class HomeViewController: NSViewController {
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
         self.hotkeyManager = manager
         refresh()
+    }
+
+    func focusScratchpad() {
+        _ = view
+        guard let window = view.window else { return }
+        window.makeFirstResponder(scratchField)
+    }
+
+    static func sampleTryTypingTriggers(from groups: [SnippetGroup], limit: Int = 2) -> [String] {
+        guard limit > 0 else { return [] }
+        let preferredOrder = [":hello", ":tdate"]
+        var enabledTriggers: [String] = []
+        var seen = Set<String>()
+
+        for snippet in SnippetStore.expandableSnippets(in: groups) {
+            guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+            let trigger = snippet.triggerKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trigger.isEmpty, seen.insert(trigger).inserted else { continue }
+            enabledTriggers.append(trigger)
+        }
+
+        var selected: [String] = []
+        for preferred in preferredOrder where selected.count < limit {
+            if let match = enabledTriggers.first(where: { $0.caseInsensitiveCompare(preferred) == .orderedSame }) {
+                selected.append(match)
+            }
+        }
+        for trigger in enabledTriggers where selected.count < limit {
+            if !selected.contains(trigger) {
+                selected.append(trigger)
+            }
+        }
+        return selected
+    }
+
+    static func formattedTryTypingHint(
+        for triggers: [String],
+        loc: LocalizationManager = .shared
+    ) -> String {
+        switch triggers.count {
+        case 0:
+            return loc.s("home.try.hint.empty")
+        case 1:
+            return loc.s("home.try.hint.single", triggers[0])
+        default:
+            return loc.s("home.try.hint", triggers[0], triggers[1])
+        }
     }
 
     override func loadView() {
@@ -287,13 +340,11 @@ final class HomeViewController: NSViewController {
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
-        let hint = DevTypeTheme.makeLabel(
-            loc.s("home.try.hint"),
-            font: DevTypeTheme.font(11),
-            color: DevTypeTheme.textSecondary
-        )
-        hint.translatesAutoresizingMaskIntoConstraints = false
+        scratchHintLabel.identifier = NSUserInterfaceItemIdentifier("home.try.hint")
+        scratchHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        refreshScratchpadHint()
 
+        scratchField.identifier = NSUserInterfaceItemIdentifier("home.try.field")
         scratchField.placeholderString = loc.s("home.try.placeholder")
         scratchField.font = DevTypeTheme.mono(13)
         scratchField.translatesAutoresizingMaskIntoConstraints = false
@@ -313,18 +364,18 @@ final class HomeViewController: NSViewController {
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
 
         content.addSubview(title)
-        content.addSubview(hint)
+        content.addSubview(scratchHintLabel)
         content.addSubview(fieldRow)
 
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
             title.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
 
-            hint.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
-            hint.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            hint.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -14),
+            scratchHintLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
+            scratchHintLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            scratchHintLabel.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -14),
 
-            fieldRow.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 8),
+            fieldRow.topAnchor.constraint(equalTo: scratchHintLabel.bottomAnchor, constant: 8),
             fieldRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
             fieldRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
             fieldRow.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
@@ -564,6 +615,7 @@ final class HomeViewController: NSViewController {
 
     func refresh() {
         refreshShortcutPresentation()
+        refreshScratchpadHint()
         let snapshot = PermissionProbe().snapshot()
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
@@ -603,6 +655,12 @@ final class HomeViewController: NSViewController {
         // Snippets lists
         populateSnippetsList(topStack, snippets: store.topUsedSnippets(limit: 4))
         populateSnippetsList(recentStack, snippets: store.recentlyUsedSnippets(limit: 4))
+    }
+
+    private func refreshScratchpadHint() {
+        let groups = store.loadGroupsWithRevision().groups
+        let triggers = Self.sampleTryTypingTriggers(from: groups)
+        scratchHintLabel.stringValue = Self.formattedTryTypingHint(for: triggers, loc: loc)
     }
 
     private func refreshShortcutPresentation() {

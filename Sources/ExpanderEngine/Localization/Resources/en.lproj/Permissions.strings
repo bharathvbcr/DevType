@@ -152,7 +152,7 @@
 "onboarding.verify.cannotContinue" = "Cannot continue — Accessibility is required. Listen or tap being incomplete does not block once AX is granted.";
 "onboarding.done.title" = "Done";
 "onboarding.done.body.blocked" = "Setup cannot finish without Accessibility. Listen and a running tap are recommended for Active expansion but do not block Finish.\n\nTest Expansion runs a real inject into an in-app text view — it does not need Notes.";
-"onboarding.done.body.pending" = "Finish is blocked until Accessibility is granted and the code signature hash has finished loading. Post Events stays optional.\n\nSample live trigger after Finish: :test";
+"onboarding.done.body.pending" = "Finish is blocked until Accessibility is granted and the code signature hash has finished loading. Post Events stays optional.\n\nSample live trigger after Finish: :hello";
 "onboarding.done.body.ready" = "Ready to finish. DevType stores the completion flag plus this binary's hash and path, so Setup will not reappear.\n\nThe menu still needs Input Monitoring and a running tap to show Active. Permission Recovery (⌘⇧P) is always available.";
 "onboarding.done.waitingHash" = "Waiting for the code signature hash before Finish…";
 "onboarding.done.noHash" = "Code signature hash unavailable — Finish will not store a hash.";

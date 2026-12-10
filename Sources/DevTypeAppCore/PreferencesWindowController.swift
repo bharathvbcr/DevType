@@ -176,6 +176,11 @@ final class PreferencesWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Moves keyboard focus into the Home tab's live Try Typing scratchpad.
+    func focusHomeScratchpad() {
+        preferences?.focusHomeScratchpad()
+    }
+
     /// Re-read the secrets preference into its switch.
     ///
     /// The same setting is reachable from the Copy Secret menu, and a window showing the opposite

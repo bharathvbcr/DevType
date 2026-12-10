@@ -127,7 +127,9 @@
 "home.hotkeys.ai" = "AI アクション";
 "home.hotkeys.dictation" = "スマート音声入力";
 "home.try.title" = "入力テスト";
-"home.try.hint" = "下のフィールドにトリガーを入力して展開をテストしてください（例: ;sig または :test）:";
+"home.try.hint" = "下のフィールドにトリガーを入力して展開をテストしてください（例: %@ または %@）:";
+"home.try.hint.single" = "下のフィールドにトリガーを入力して展開をテストしてください（例: %@）:";
+"home.try.hint.empty" = "有効なスニペットがまだありません。上の「新規スニペット」をクリックしてトリガーを作成してください。";
 "home.try.placeholder" = "ここにスニペットのトリガーを入力…";
 "home.recent.title" = "最近使用したスニペット";
 "home.top.title" = "よく使うスニペット";

@@ -60,6 +60,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var isPermissionRecoveryVisible: Bool {
         permissionWindowController?.window?.isVisible == true
     }
+    /// Set when onboarding's Finish action completes setup, then consumed once
+    /// `NSWindow.willCloseNotification` finishes ending setup activation so Preferences opens
+    /// key and frontmost under `.accessory` policy without triggering on Skip or red-button close.
+    var openHomeAfterOnboardingClose = false
     /// Token for the Setup window's close observer, so re-creating the window cannot register a
     /// second one against the same notification.
     var onboardingCloseObserver: NSObjectProtocol?

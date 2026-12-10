@@ -275,6 +275,11 @@ final class PreferencesViewController: NSViewController {
         applyTabSelection(resolved, animated: false)
     }
 
+    func focusHomeScratchpad() {
+        ensurePane(.home)
+        homeViewController?.focusScratchpad()
+    }
+
     @objc private func navRowTapped(_ sender: SidebarNavRow) {
         applyTabSelection(sender.tab, animated: true)
     }

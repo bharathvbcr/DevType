@@ -122,10 +122,15 @@ extension AppDelegate {
             return
         }
         DevTypeLog.permission.info("[Permission] UI → open onboarding wizard")
+        openHomeAfterOnboardingClose = false
         if onboardingWindowController == nil || onboardingWindowController?.window == nil {
             let viewController = PermissionOnboardingController { [weak self] in
-                self?.onboardingPresentationInFlight = false
-                self?.refreshStatusItemUI()
+                guard let self else { return }
+                self.onboardingPresentationInFlight = false
+                if ProcessIdentity.isOnboardingCompleted() {
+                    self.openHomeAfterOnboardingClose = true
+                }
+                self.refreshStatusItemUI()
                 PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             }
             let window = NSWindow(contentViewController: viewController)
@@ -147,6 +152,8 @@ extension AppDelegate {
                 queue: .main
             ) { [weak self] _ in
                 guard let self else { return }
+                let shouldOpenHome = self.openHomeAfterOnboardingClose
+                self.openHomeAfterOnboardingClose = false
                 self.onboardingPresentationInFlight = false
                 PermissionRequester.shared.endSetupActivation()
                 // Covers every dismissal, including the close button — which never reaches
@@ -159,6 +166,13 @@ extension AppDelegate {
                 }
                 PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
                 self.refreshStatusItemUI()
+                if shouldOpenHome {
+                    // Dispatch after `endSetupActivation()` restores `.accessory` policy so the
+                    // Home window stays key and frontmost across the policy handoff.
+                    DispatchQueue.main.async { [weak self] in
+                        self?.openHomeAfterOnboarding()
+                    }
+                }
             }
             onboardingWindowController = NSWindowController(window: window)
         }
@@ -166,5 +180,10 @@ extension AppDelegate {
         WindowOrdering.makeKeyAndOrderFront(onboardingWindowController?.window, context: "Onboarding")
         NSApp.activate(ignoringOtherApps: true)
         onboardingPresentationInFlight = false
+    }
+
+    func openHomeAfterOnboarding() {
+        PreferencesWindowController.shared.show(tab: .home, hotkeyManager: hotkeyManager)
+        PreferencesWindowController.shared.focusHomeScratchpad()
     }
 }

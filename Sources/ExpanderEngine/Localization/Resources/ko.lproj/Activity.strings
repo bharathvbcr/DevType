@@ -127,7 +127,9 @@
 "home.hotkeys.ai" = "AI 작업";
 "home.hotkeys.dictation" = "스마트 음성 입력";
 "home.try.title" = "입력해 보기";
-"home.try.hint" = "아래 입력창에 트리거를 입력하여 실시간 확장을 테스트해 보세요 (예: ;sig 또는 :test):";
+"home.try.hint" = "아래 입력창에 트리거를 입력하여 실시간 확장을 테스트해 보세요 (예: %@ 또는 %@):";
+"home.try.hint.single" = "아래 입력창에 트리거를 입력하여 실시간 확장을 테스트해 보세요 (예: %@):";
+"home.try.hint.empty" = "활성화된 스니펫이 아직 없습니다. 위의 '새 스니펫'을 클릭해 트리거를 만들어 보세요.";
 "home.try.placeholder" = "여기에 스니펫 트리거 입력…";
 "home.recent.title" = "최근 사용한 스니펫";
 "home.top.title" = "가장 많이 사용된 스니펫";

@@ -136,7 +136,9 @@
 "home.hotkeys.ai" = "AI Actions";
 "home.hotkeys.dictation" = "Smart Dictation";
 "home.try.title" = "Try Typing";
-"home.try.hint" = "Type your trigger below to test expansion live (e.g. ;sig or :test):";
+"home.try.hint" = "Type your trigger below to test expansion live (e.g. %@ or %@):";
+"home.try.hint.single" = "Type your trigger below to test expansion live (e.g. %@):";
+"home.try.hint.empty" = "No enabled snippets yet. Click New Snippet above to create a trigger.";
 "home.try.placeholder" = "Type snippet trigger here…";
 "home.recent.title" = "Recent Snippets";
 "home.top.title" = "Most Used Snippets";
