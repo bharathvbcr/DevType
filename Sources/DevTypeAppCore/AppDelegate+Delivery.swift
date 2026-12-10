@@ -157,7 +157,20 @@ extension AppDelegate {
             context: renderContext
         )
         if resolved.needsFillIn {
-            FillInPanel.present(title: snippet.displayTitle, fields: resolved.fillFields) { values in
+            let preview: ([Int: String]) -> String = { values in
+                MacroRenderer.preview(
+                    content: snippet.replacementText,
+                    fillValues: values,
+                    lookup: lookup,
+                    clipboardText: clipboard,
+                    context: renderContext
+                ).text
+            }
+            FillInPanel.present(
+                title: snippet.displayTitle,
+                fields: resolved.fillFields,
+                preview: preview
+            ) { values in
                 guard let values else { return }
                 let filled = MacroRenderer.expand(
                     content: snippet.replacementText,

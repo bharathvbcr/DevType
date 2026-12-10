@@ -252,6 +252,15 @@ public final class MacroCounterStore: @unchecked Sendable {
         return lock.withLock { values[key] ?? 0 }
     }
 
+    /// Value the next `advance(name, by: step)` would produce, without mutating state.
+    /// Used by live fill-in previews so the preview matches the post-submit expansion
+    /// while remaining completely side-effect-free.
+    public func peekNext(_ name: String, by step: Int = 1) -> Int {
+        let current = value(for: name)
+        let (sum, overflow) = current.addingReportingOverflow(step)
+        return overflow ? (step > 0 ? Int.max : Int.min) : sum
+    }
+
     /// Advances and returns the new value.
     ///
     /// Addition is saturating: a crafted `%counter:x:+9223372036854775807%` spec
@@ -331,19 +340,24 @@ public struct MacroEnvironment {
     public var counters: MacroCounterStore
     public var volatileValues: MacroVolatileStore
     public var memoSalt: String
+    /// When `true`, counter macros peek the next value without advancing `counters` or
+    /// caching into `volatileValues`. Used exclusively by side-effect-free live previews.
+    public var peekCounters: Bool
 
     public init(
         locale: Locale = .current,
         timeZone: TimeZone = .current,
         counters: MacroCounterStore = .shared,
         volatileValues: MacroVolatileStore = MacroVolatileStore(),
-        memoSalt: String = UUID().uuidString
+        memoSalt: String = UUID().uuidString,
+        peekCounters: Bool = false
     ) {
         self.locale = locale
         self.timeZone = timeZone
         self.counters = counters
         self.volatileValues = volatileValues
         self.memoSalt = memoSalt
+        self.peekCounters = peekCounters
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }
@@ -366,7 +380,12 @@ public struct MacroEnvironment {
     /// Resolves a `counter` token, advancing it at most once per expansion.
     /// Counter identity is intentionally *not* salted by template or occurrence: every
     /// `{{counter:invoice}}` in one expansion renders the same number.
+    /// When `peekCounters` is true, returns the next value without advancing `counters`
+    /// or memoizing into `volatileValues` so a later submit still advances the counter.
     public func counterValue(name: String, step: Int) -> String {
+        if peekCounters {
+            return String(counters.peekNext(name, by: step))
+        }
         let key = ["counter", name.trimmingCharacters(in: .whitespaces).lowercased(), "\(step)", memoSalt]
             .joined(separator: Self.keySeparator)
         return volatileValues.value(forKey: key) {

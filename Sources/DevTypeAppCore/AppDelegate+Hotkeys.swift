@@ -96,8 +96,8 @@ extension AppDelegate {
             SnippetStore.shared.incrementUsage(for: snippet.id)
             self?.recordRecent(snippet)
         }
-        EventTapEngine.shared.presentFillIn = { title, fields, completion in
-            _ = FillInPanel.present(title: title, fields: fields, completion: completion)
+        EventTapEngine.shared.presentFillIn = { title, fields, preview, completion in
+            _ = FillInPanel.present(title: title, fields: fields, preview: preview, completion: completion)
         }
         // Typed AI path handoff — always preview in phase 1.
         EventTapEngine.shared.presentAITransform = { [weak self] input, kind, sourceApp, customInstructions, restoreOnCancel in

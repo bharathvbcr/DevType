@@ -173,6 +173,61 @@ public enum MacroRenderer {
         )
     }
 
+    /// Side-effect-free preview of a template with candidate fill-in values.
+    ///
+    /// Evaluates `fillValues` against the compiled tokens in `context` (when provided) with
+    /// `peekCounters = true`, so live form edits show the exact output without advancing
+    /// persistent `%counter:%` / `{{counter:}}` state before submission.
+    public static func preview(
+        content: String,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten
+    ) -> MacroExpansionResult {
+        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
+        }
+        let context = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            now: now, environment: environment
+        )
+        let clipboardSnapshot = context.clipboardText
+        let now = context.now
+        var previewEnvironment = context.environment
+        previewEnvironment.peekCounters = true
+
+        let tokens: [MacroToken]
+        switch context.tokens(for: content, lookup: lookup) {
+        case .success(let compiled): tokens = compiled
+        case .failure(let reason):
+            return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: reason)
+        }
+        let fields = MacroParser.fillFields(in: tokens)
+        let needsFillIn = MacroParser.hasFillIns(tokens)
+
+        let teResult = MacroParser.renderDocument(
+            tokens: tokens, fillValues: fillValues, clipboard: clipboardSnapshot, now: now, environment: previewEnvironment
+        )
+        let document = templateEngine.render(teResult.document, currentDate: now, clipboardText: clipboardSnapshot,
+                                             environment: previewEnvironment)
+            .propagatingCase(caseShape, locale: previewEnvironment.locale)
+        let mustacheResult = templateEngine.result(document)
+
+        return MacroExpansionResult(
+            text: mustacheResult.text,
+            cursorOffset: mustacheResult.cursorOffset,
+            trailingKeys: document.failure == nil ? teResult.trailingKeys : [],
+            fillFields: fields,
+            needsFillIn: needsFillIn,
+            failure: mustacheResult.failure
+        )
+    }
+
     /// Resolves `{{snippet:trigger}}` mustache nested snippets (depth < 10).
     ///
     /// The budget bounds total fan-out across this pass *and* every TE resolution

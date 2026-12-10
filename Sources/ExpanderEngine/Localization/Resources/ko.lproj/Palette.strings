@@ -2,6 +2,10 @@
 "fillin.subtitle" = "아래 필드를 입력한 후 삽입하세요.";
 "fillin.insert" = "삽입";
 "fillin.include" = "%@ 포함";
+"fillin.preview" = "실시간 미리보기";
+"fillin.preview.empty" = "미리보기가 여기에 표시됩니다…";
+"editor.preview.full" = "전체 미리보기";
+"editor.preview.clickHint" = "클릭하여 전체 미리보기 보기";
 "search.placeholder" = "스니펫, AI 도구, 명령 검색…";
 "search.hint.navigate" = "이동";
 "search.hint.expand" = "실행";

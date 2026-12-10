@@ -30,6 +30,8 @@
 "ax.groupeditor.name" = "그룹 이름";
 "ax.groupeditor.enabled" = "그룹 활성화";
 "ax.fillin.form" = "입력 필드";
+"ax.fillin.preview" = "실시간 미리보기";
+"ax.fillin.preview.toggle" = "실시간 미리보기 전환";
 "ax.symbol.manage" = "스니펫 관리";
 "ax.symbol.allSnippets" = "모든 스니펫";
 "ax.symbol.search" = "검색";

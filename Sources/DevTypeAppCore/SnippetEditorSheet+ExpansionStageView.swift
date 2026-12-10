@@ -20,6 +20,11 @@ final class ExpansionStageView: NSView {
     private var currentPreview = ""
     private var currentFillIns: String?
     private var currentlyInvalid = false
+    private var previewPopover: NSPopover?
+    private var popoverTextView: NSTextView?
+
+    var isPreviewPopoverShown: Bool { previewPopover?.isShown == true }
+    var popoverPreviewText: String? { popoverTextView?.string }
 
     override init(frame frameRect: NSRect) {
         chipLabel = DevTypeTheme.makeLabel(":trigger", font: DevTypeTheme.mono(12, .bold), color: DevTypeTheme.textTertiary)
@@ -140,7 +145,114 @@ final class ExpansionStageView: NSView {
         }
         currentPreview = rendered
         currentFillIns = fillInsText
+        toolTip = rendered.isEmpty ? nil : LocalizationManager.shared.s("editor.preview.clickHint")
+        window?.invalidateCursorRects(for: self)
+        if rendered.isEmpty {
+            previewPopover?.performClose(nil)
+        } else if previewPopover?.isShown == true {
+            popoverTextView?.string = rendered
+        }
         refreshAccessibility()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        togglePreviewPopover()
+    }
+
+    override func resetCursorRects() {
+        if !currentPreview.isEmpty {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            previewPopover?.performClose(nil)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard !currentPreview.isEmpty else { return false }
+        togglePreviewPopover()
+        return true
+    }
+
+    @objc func togglePreviewPopover() {
+        if let popover = previewPopover, popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard !currentPreview.isEmpty, window != nil else { return }
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentSize = NSSize(width: 440, height: 220)
+        popover.contentViewController = makePreviewPopoverController(text: currentPreview)
+        previewPopover = popover
+        popover.show(relativeTo: bounds, of: self, preferredEdge: .minY)
+    }
+
+    private func makePreviewPopoverController(text: String) -> NSViewController {
+        let controller = NSViewController()
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 220))
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let heading = DevTypeTheme.makeLabel(
+            LocalizationManager.shared.s("editor.preview.full"),
+            font: DevTypeTheme.font(11.5, .semibold),
+            color: DevTypeTheme.textSecondary
+        )
+        heading.translatesAutoresizingMaskIntoConstraints = false
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let textView = NSTextView()
+        textView.string = text
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.font = DevTypeTheme.mono(11.5)
+        textView.textColor = DevTypeTheme.textPrimary
+        textView.backgroundColor = .clear
+        textView.textContainerInset = NSSize(width: 4, height: 4)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(
+            width: 408,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.textContainer?.widthTracksTextView = true
+        scroll.documentView = textView
+        popoverTextView = textView
+
+        container.addSubview(heading)
+        container.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            container.widthAnchor.constraint(equalToConstant: 440),
+            container.heightAnchor.constraint(equalToConstant: 220),
+            heading.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            heading.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -14),
+            scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12)
+        ])
+        controller.view = container
+        return controller
     }
 
     /// Conflict state: the chip goes crimson so an invalid trigger is visible in

@@ -2,6 +2,10 @@
 "fillin.subtitle" = "Complete the fields below, then insert.";
 "fillin.insert" = "Insert";
 "fillin.include" = "Include %@";
+"fillin.preview" = "Live Preview";
+"fillin.preview.empty" = "Preview will appear here…";
+"editor.preview.full" = "Full Preview";
+"editor.preview.clickHint" = "Click to view full preview";
 "search.placeholder" = "Search snippets, AI tools, commands…";
 "search.hint.navigate" = "Navigate";
 "search.hint.expand" = "Run";

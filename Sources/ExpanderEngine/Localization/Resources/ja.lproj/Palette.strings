@@ -2,6 +2,10 @@
 "fillin.subtitle" = "以下のフィールドに入力して挿入してください。";
 "fillin.insert" = "挿入";
 "fillin.include" = "%@ を含める";
+"fillin.preview" = "ライブプレビュー";
+"fillin.preview.empty" = "プレビューがここに表示されます…";
+"editor.preview.full" = "完全なプレビュー";
+"editor.preview.clickHint" = "クリックして完全なプレビューを表示";
 "search.placeholder" = "スニペット、AI、コマンドを検索…";
 "search.hint.navigate" = "移動";
 "search.hint.expand" = "実行";

@@ -48,4 +48,41 @@ final class MacroRenderContextTests: XCTestCase {
         XCTAssertNil(rendered.cursorOffset)
         XCTAssertEqual(counters.value(for: "form"), 1)
     }
+
+    func testPreviewEvaluatesFillValuesWithoutAdvancingCountersAndMatchesSubmit() throws {
+        let suite = "devtype.macro.preview.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let counters = MacroCounterStore(defaults: defaults)
+        let context = MacroRenderContext(clipboardText: "clip", environment: MacroEnvironment(counters: counters))
+        let content = "#%counter:ticket% ({{counter:ticket}}) Hi %filltext:name=Name:default=Alex% [%fillpopup:name=Prio:High:Low:default=High%]%fillpart:name=Note:default=yes% - %fillarea:name=Body:default=Thanks%%fillpartend%"
+
+        let discovery = MacroRenderer.expand(content: content, context: context)
+        XCTAssertTrue(discovery.needsFillIn)
+        XCTAssertEqual(counters.value(for: "ticket"), 0)
+
+        let preview1 = MacroRenderer.preview(
+            content: content,
+            fillValues: [0: "Sarah", 1: "High", 2: "yes", 3: "See attached"],
+            context: context
+        )
+        XCTAssertEqual(preview1.text, "#1 (1) Hi Sarah [High] - See attached")
+        XCTAssertEqual(counters.value(for: "ticket"), 0, "Preview must not advance persistent counters")
+
+        let preview2 = MacroRenderer.preview(
+            content: content,
+            fillValues: [0: "Jordan", 1: "Low", 2: "no", 3: "Ignored"],
+            context: context
+        )
+        XCTAssertEqual(preview2.text, "#1 (1) Hi Jordan [Low]")
+        XCTAssertEqual(counters.value(for: "ticket"), 0, "Repeated preview edits must remain side-effect-free")
+
+        let submitted = MacroRenderer.expand(
+            content: content,
+            fillValues: [0: "Jordan", 1: "Low", 2: "no", 3: "Ignored"],
+            context: context
+        )
+        XCTAssertEqual(submitted.text, preview2.text)
+        XCTAssertEqual(counters.value(for: "ticket"), 1, "Final submission advances the counter exactly once")
+    }
 }

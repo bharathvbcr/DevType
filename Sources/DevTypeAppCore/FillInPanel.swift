@@ -22,6 +22,7 @@ enum FillInPanel {
         title: String,
         fields: [FillField],
         loc: LocalizationManager = .shared,
+        preview: (([Int: String]) -> String)? = nil,
         completion: @escaping ([Int: String]?) -> Void
     ) -> NSPanel {
         // A second fill-in request cancels the pending form instead of stacking:
@@ -63,6 +64,7 @@ enum FillInPanel {
             title: title.isEmpty ? loc.s("fillin.title") : title,
             fields: fields,
             loc: loc,
+            preview: preview,
             onSubmit: { finish($0) },
             onCancel: { finish(nil) }
         )
@@ -111,10 +113,14 @@ enum FillInPanel {
 
 // MARK: - Form controller
 
-private final class FillInFormController: NSViewController {
+private final class FillInFormController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+    private static let previewDrawerHeight: CGFloat = 88
+    private static let previewSectionExtraHeight: Int = 132
+
     private let formTitle: String
     private let fields: [FillField]
     private let loc: LocalizationManager
+    private let previewRenderer: (([Int: String]) -> String)?
     private let onSubmit: ([Int: String]) -> Void
     private let onCancel: () -> Void
     private var values: [Int: String] = [:]
@@ -122,12 +128,22 @@ private final class FillInFormController: NSViewController {
     private var textViews: [Int: NSTextView] = [:]
     private var popups: [Int: NSPopUpButton] = [:]
     private var toggles: [Int: NSSwitch] = [:]
+    private var isPreviewExpanded = true
+    private var previewToggleButton: NSButton?
+    private var previewDrawer: NSView?
+    private var previewTextView: NSTextView?
+    private var previewDrawerHeightConstraint: NSLayoutConstraint?
+    private var previewDrawerTopConstraint: NSLayoutConstraint?
 
     var preferredSize: NSSize {
         let fieldHeight = fields.reduce(0) { total, field in
             total + (field.kind == .area ? 112 : 54)
         }
         let spacing = max(0, fields.count - 1) * 12
+        if previewRenderer != nil {
+            let height = min(620, max(360, 150 + fieldHeight + spacing + Self.previewSectionExtraHeight))
+            return NSSize(width: 460, height: height)
+        }
         return NSSize(width: 460, height: min(540, max(240, 150 + fieldHeight + spacing)))
     }
 
@@ -135,12 +151,14 @@ private final class FillInFormController: NSViewController {
         title: String,
         fields: [FillField],
         loc: LocalizationManager,
+        preview: (([Int: String]) -> String)? = nil,
         onSubmit: @escaping ([Int: String]) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.formTitle = title
         self.fields = fields
         self.loc = loc
+        self.previewRenderer = preview
         self.onSubmit = onSubmit
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -233,7 +251,7 @@ private final class FillInFormController: NSViewController {
         root.addSubview(cancel)
         root.addSubview(insert)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
             headerText.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
@@ -243,7 +261,6 @@ private final class FillInFormController: NSViewController {
             formScroll.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 16),
             formScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             formScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            formScroll.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
 
             document.widthAnchor.constraint(equalTo: formScroll.contentView.widthAnchor),
             stack.topAnchor.constraint(equalTo: document.topAnchor),
@@ -259,8 +276,51 @@ private final class FillInFormController: NSViewController {
             cancel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             insert.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             insert.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
-        ])
+        ]
+
+        if previewRenderer != nil {
+            let previewHairline = DevTypeTheme.makeHairline()
+            let toggleButton = makePreviewToggleButton()
+            let (drawer, previewText) = makePreviewDrawer()
+
+            root.addSubview(previewHairline)
+            root.addSubview(toggleButton)
+            root.addSubview(drawer)
+
+            previewToggleButton = toggleButton
+            previewDrawer = drawer
+            previewTextView = previewText
+
+            let drawerTop = drawer.topAnchor.constraint(equalTo: toggleButton.bottomAnchor, constant: 8)
+            let drawerHeight = drawer.heightAnchor.constraint(equalToConstant: Self.previewDrawerHeight)
+            previewDrawerTopConstraint = drawerTop
+            previewDrawerHeightConstraint = drawerHeight
+
+            constraints.append(contentsOf: [
+                formScroll.bottomAnchor.constraint(equalTo: previewHairline.topAnchor, constant: -10),
+
+                previewHairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                previewHairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+                toggleButton.topAnchor.constraint(equalTo: previewHairline.bottomAnchor, constant: 10),
+                toggleButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                toggleButton.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+
+                drawerTop,
+                drawer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                drawer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                drawerHeight,
+                drawer.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12)
+            ])
+        } else {
+            constraints.append(
+                formScroll.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
         view = glass
+        refreshPreview()
     }
 
     func focusFirstField() {
@@ -284,6 +344,119 @@ private final class FillInFormController: NSViewController {
 
     @objc private func submitTapped() { onSubmit(collectValues()) }
     @objc private func cancelTapped() { onCancel() }
+    @objc private func controlValueChanged(_ sender: Any?) { refreshPreview() }
+
+    @objc private func togglePreviewTapped() {
+        isPreviewExpanded.toggle()
+        previewDrawer?.isHidden = !isPreviewExpanded
+        previewDrawerHeightConstraint?.constant = isPreviewExpanded ? Self.previewDrawerHeight : 0
+        previewDrawerTopConstraint?.constant = isPreviewExpanded ? 8 : 0
+        if let toggleButton = previewToggleButton {
+            updatePreviewToggleAppearance(toggleButton)
+        }
+        view.needsLayout = true
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        refreshPreview()
+    }
+
+    func textDidChange(_ notification: Notification) {
+        refreshPreview()
+    }
+
+    private func refreshPreview() {
+        guard let previewRenderer, let previewTextView else { return }
+        let rendered = previewRenderer(collectValues())
+        if rendered.isEmpty {
+            previewTextView.string = loc.s("fillin.preview.empty")
+            previewTextView.textColor = DevTypeTheme.textTertiary
+        } else {
+            previewTextView.string = rendered
+            previewTextView.textColor = DevTypeTheme.textPrimary
+        }
+    }
+
+    private func makePreviewToggleButton() -> NSButton {
+        let button = NSButton()
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.isBordered = false
+        button.bezelStyle = .inline
+        button.imagePosition = .imageLeading
+        button.imageHugsTitle = true
+        button.target = self
+        button.action = #selector(togglePreviewTapped)
+        button.setAccessibilityLabel(loc.s("ax.fillin.preview.toggle"))
+        updatePreviewToggleAppearance(button)
+        return button
+    }
+
+    private func updatePreviewToggleAppearance(_ button: NSButton) {
+        let symbol = isPreviewExpanded ? "chevron.down" : "chevron.right"
+        button.image = DevTypeTheme.tintedSymbol(symbol, size: 10, weight: .semibold, color: DevTypeTheme.textSecondary)
+        button.attributedTitle = NSAttributedString(
+            string: loc.s("fillin.preview"),
+            attributes: [
+                .font: DevTypeTheme.font(11.5, .semibold),
+                .foregroundColor: DevTypeTheme.textSecondary
+            ]
+        )
+        button.setAccessibilityValue(isPreviewExpanded ? loc.s("ax.selected") : loc.s("ax.notSelected"))
+    }
+
+    private func makePreviewDrawer() -> (NSView, NSTextView) {
+        let container = NSView()
+        container.wantsLayer = true
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.layer?.cornerRadius = 10
+        container.layer?.masksToBounds = true
+        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
+        container.layer?.borderWidth = 1
+        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.hasHorizontalScroller = false
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.font = DevTypeTheme.font(12)
+        textView.textColor = DevTypeTheme.textPrimary
+        textView.backgroundColor = .clear
+        textView.textContainerInset = NSSize(width: 8, height: 6)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(
+            width: 400,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.textContainer?.widthTracksTextView = true
+        textView.setAccessibilityLabel(loc.s("ax.fillin.preview"))
+        scroll.documentView = textView
+
+        container.addSubview(scroll)
+        let scrollBottom = scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3)
+        scrollBottom.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -3),
+            scrollBottom
+        ])
+        return (container, textView)
+    }
 
     private func collectValues() -> [Int: String] {
         var out = values
@@ -320,6 +493,7 @@ private final class FillInFormController: NSViewController {
             input.stringValue = field.defaultValue
             input.widthAnchor.constraint(equalToConstant: 400).isActive = true
             input.setAccessibilityLabel(field.name)
+            input.delegate = self
             textFields[field.id] = input
             container.addArrangedSubview(input)
         case .area:
@@ -364,6 +538,7 @@ private final class FillInFormController: NSViewController {
             text.textContainer?.widthTracksTextView = true
             // §4: an unlabelled NSTextView announces only "text entry area".
             text.setAccessibilityLabel(field.name)
+            text.delegate = self
             scroll.documentView = text
             textViews[field.id] = text
 
@@ -388,6 +563,8 @@ private final class FillInFormController: NSViewController {
                 popup.selectItem(at: idx)
             }
             popup.setAccessibilityLabel(field.name)
+            popup.target = self
+            popup.action = #selector(controlValueChanged(_:))
             popups[field.id] = popup
             container.addArrangedSubview(popup)
         case .part:
@@ -407,6 +584,8 @@ private final class FillInFormController: NSViewController {
             // §4: NSSwitch carries no title of its own; the label beside it is a
             // separate view that AppKit will not associate automatically.
             toggle.setAccessibilityLabel(loc.s("fillin.include", field.name))
+            toggle.target = self
+            toggle.action = #selector(controlValueChanged(_:))
             label.setAccessibilityElement(false)
             row.addArrangedSubview(toggle)
             row.addArrangedSubview(label)

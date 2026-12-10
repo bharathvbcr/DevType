@@ -128,6 +128,13 @@ extension EventTapEngine {
 
         if firstPass.needsFillIn {
             let fields = firstPass.fillFields
+            let preview = Self.makeFillInPreviewRenderer(
+                content: snippet.replacementText,
+                lookup: lookup,
+                clipboardSnapshot: clipboardSnapshot,
+                context: renderContext,
+                shape: caseShape
+            )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let presenter = self.presentFillIn
@@ -140,7 +147,7 @@ extension EventTapEngine {
                     )
                     return
                 }
-                presenter(snippet.displayTitle, fields) { values in
+                presenter(snippet.displayTitle, fields, preview) { values in
                     self.processingQueue.async {
                         guard let values else {
                             self.refuseAfterSwallow(
@@ -644,5 +651,25 @@ extension EventTapEngine {
             return work()
         }
         return DispatchQueue.main.sync(execute: work)
+    }
+
+    /// Side-effect-free preview renderer shared with `FillInPanel` while the form is open.
+    private static func makeFillInPreviewRenderer(
+        content: String,
+        lookup: @escaping (String) -> String?,
+        clipboardSnapshot: String?,
+        context: MacroRenderContext,
+        shape: TriggerCaseShape
+    ) -> ([Int: String]) -> String {
+        { fillValues in
+            MacroRenderer.preview(
+                content: content,
+                fillValues: fillValues,
+                lookup: lookup,
+                clipboardText: clipboardSnapshot,
+                context: context,
+                caseShape: shape
+            ).text
+        }
     }
 }
