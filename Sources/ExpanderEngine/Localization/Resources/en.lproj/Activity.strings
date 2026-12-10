@@ -136,8 +136,19 @@
 "home.hotkeys.ai" = "AI Actions";
 "home.hotkeys.dictation" = "Smart Dictation";
 "home.try.title" = "Try Typing";
-"home.try.hint" = "Type your trigger below to test expansion live (e.g. ;sig or :test):";
+"home.try.hint" = "Type any enabled snippet trigger below to test expansion live:";
+"home.try.hint.dynamic" = "Type or click a starter trigger to test expansion live:";
 "home.try.placeholder" = "Type snippet trigger here…";
+"home.try.placeholder.triggers" = "Type %@…";
+"home.try.placeholder.single" = "Type %@ here to test live expansion…";
+"home.checklist.title" = "Getting Started";
+"home.checklist.progress" = "%d of %d complete";
+"home.checklist.dismiss" = "Dismiss";
+"home.checklist.step.expand" = "Try a live expansion";
+"home.checklist.completedInSetup" = "(completed in Setup)";
+"home.checklist.action.tryNow" = "Try Now";
+"home.checklist.step.createSnippet" = "Create your first custom snippet";
+"home.checklist.step.searchPalette" = "Open the Search Palette";
 "home.recent.title" = "Recent Snippets";
 "home.top.title" = "Most Used Snippets";
 

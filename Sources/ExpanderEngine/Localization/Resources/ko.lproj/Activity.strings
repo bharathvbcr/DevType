@@ -127,8 +127,19 @@
 "home.hotkeys.ai" = "AI 작업";
 "home.hotkeys.dictation" = "스마트 음성 입력";
 "home.try.title" = "입력해 보기";
-"home.try.hint" = "아래 입력창에 트리거를 입력하여 실시간 확장을 테스트해 보세요 (예: ;sig 또는 :test):";
+"home.try.hint" = "아래 입력창에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 테스트해 보세요:";
+"home.try.hint.dynamic" = "시작 트리거를 입력하거나 클릭해 실시간 확장을 테스트해 보세요:";
 "home.try.placeholder" = "여기에 스니펫 트리거 입력…";
+"home.try.placeholder.triggers" = "%@ 등을 입력해 보세요…";
+"home.try.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 테스트…";
+"home.checklist.title" = "시작하기";
+"home.checklist.progress" = "%d / %d 완료";
+"home.checklist.dismiss" = "닫기";
+"home.checklist.step.expand" = "실시간 확장 체험하기";
+"home.checklist.completedInSetup" = "(설정에서 완료됨)";
+"home.checklist.action.tryNow" = "지금 해보기";
+"home.checklist.step.createSnippet" = "첫 번째 사용자 스니펫 만들기";
+"home.checklist.step.searchPalette" = "검색 팔레트 열기";
 "home.recent.title" = "최근 사용한 스니펫";
 "home.top.title" = "가장 많이 사용된 스니펫";
 

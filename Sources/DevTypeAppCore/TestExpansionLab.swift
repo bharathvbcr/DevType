@@ -4,14 +4,16 @@ import ExpanderEngine
 /// In-app inject lab: focuses a controlled NSTextView and runs the real inject pipeline.
 /// Proves AX (and optional HID) delivery without requiring Notes/TextEdit.
 enum TestExpansionLab {
-    /// Presents a sheet (or panel) with a lab field, injects `:test` (or fallback), and reports the outcome.
+    /// Presents a sheet (or panel) with a lab field, injects a live starter snippet from `SnippetStore`, and reports the outcome.
     static func run(from hostWindow: NSWindow?) {
         // §6.1: this file had zero `loc.s` calls — 308 lines of English shown to
         // a user who may not have got the app working yet.
         let loc = LocalizationManager.shared
         let snippets = SnippetStore.shared.loadSnippets()
-        let snippet = snippets.first { $0.triggerKeyword == ":test" }
-            ?? SnippetModel(title: "Test", triggerKeyword: ":test", replacementText: "DevType OK")
+        let snippet = StarterTriggers.preferredLabSnippet(
+            from: snippets,
+            defaults: SnippetStore.shared.defaultSnippets()
+        )
         let resolved = MacroRenderer.expand(content: snippet.replacementText,
                                             lookup: NestedSnippetResolver(snippets: snippets).lookup)
         if let failure = resolved.failure {

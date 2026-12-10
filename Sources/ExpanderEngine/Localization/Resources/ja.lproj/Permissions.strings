@@ -103,7 +103,7 @@
 "onboarding.relaunchFailed" = "再起動ヘルパーを開始できませんでした — DevType は実行中のままです。終了してから /Applications/DevType.app を開き直してください。";
 "onboarding.continue" = "続ける";
 "onboarding.continueAXOnly" = "続ける（AX のみ）";
-"onboarding.finish" = "完了";
+"onboarding.finish" = "完了してホームを開く";
 "onboarding.request" = "リクエスト";
 "onboarding.requestAccessibility" = "アクセシビリティをリクエスト";
 "onboarding.requestPostEvents" = "イベント送信をリクエスト";
@@ -146,7 +146,14 @@
 "onboarding.verify.cannotContinue" = "続行できません — アクセシビリティが必要です。AX が許可されていれば受信/タップの未完了は問題になりません。";
 "onboarding.done.title" = "完了";
 "onboarding.done.body.blocked" = "アクセシビリティなしではセットアップを完了できません。受信と動作中のタップは推奨ですが完了を妨げません。\n\n展開のテストはアプリ内のテキストビューに実際の挿入を行います。他のアプリは不要です。";
-"onboarding.done.body.pending" = "アクセシビリティが許可され、コード署名ハッシュの読み込みが終わるまで完了できません。イベント送信は任意です。\n\n完了後に試すトリガー: :test";
+"onboarding.done.body.pending" = "アクセシビリティが許可され、コード署名ハッシュの読み込みが終わるまで完了できません。イベント送信は任意です。";
+"onboarding.done.body.pending.withTrigger" = "アクセシビリティが許可され、コード署名ハッシュの読み込みが終わるまで完了できません。イベント送信は任意です。\n\n完了後に試すトリガー: %@";
+"onboarding.sandbox.title" = "最初の展開を試す";
+"onboarding.sandbox.hint" = "スタータートリガーをクリックするか下に入力してライブ展開を確認してください:";
+"onboarding.sandbox.empty" = "有効なスニペットのトリガーを下に入力してライブ展開を確認してください:";
+"onboarding.sandbox.placeholder" = "ここにスニペットのトリガーを入力…";
+"onboarding.sandbox.placeholder.single" = "ここに %@ と入力してライブ展開を確認…";
+"onboarding.sandbox.verified" = "展開を確認しました！";
 "onboarding.done.body.ready" = "完了の準備ができました。DevType は完了フラグとこのバイナリのハッシュ・パスを保存するため、セットアップは再表示されません。\n\nメニューに動作中と表示するには入力監視と動作中のタップが必要です。権限の復旧（⌘⇧P）はいつでも利用できます。";
 "onboarding.done.waitingHash" = "完了前にコード署名ハッシュを待っています…";
 "onboarding.done.noHash" = "コード署名ハッシュを取得できません — 完了時にハッシュは保存されません。";

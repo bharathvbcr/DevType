@@ -1,0 +1,130 @@
+import AppKit
+import ExpanderEngine
+
+/// Interactive monospace trigger chip used in the onboarding Done sandbox and the Home
+/// Try Typing scratchpad. Shows the trigger keyword and displays its expansion preview on hover.
+final class StarterTriggerChipButton: NSButton {
+    let snippet: SnippetModel
+
+    var isChipSelected: Bool = false {
+        didSet {
+            guard oldValue != isChipSelected else { return }
+            updateAppearance()
+        }
+    }
+
+    private var isHovered: Bool = false {
+        didSet {
+            guard oldValue != isHovered else { return }
+            updateAppearance()
+        }
+    }
+
+    private var trackingAreaRef: NSTrackingArea?
+
+    init(snippet: SnippetModel, target: AnyObject?, action: Selector?) {
+        self.snippet = snippet
+        super.init(frame: .zero)
+        self.title = snippet.triggerKeyword
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .exterior
+        font = DevTypeTheme.mono(11.5, .medium)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let preview = SnippetOneLinePreview.text(snippet.replacementText)
+        toolTip = preview.isEmpty
+            ? snippet.triggerKeyword
+            : "\(snippet.triggerKeyword) → \(preview)"
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(snippet.triggerKeyword)
+        setAccessibilityHelp(preview)
+
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: max(base.width + 20, 48), height: 24)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef {
+            removeTrackingArea(trackingAreaRef)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+    }
+
+    private func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = max(bounds.height / 2, 12)
+            layer?.borderWidth = 1
+
+            let textColor: NSColor
+            if isChipSelected {
+                layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.20).cgColor
+                layer?.borderColor = DevTypeTheme.accent.cgColor
+                textColor = DevTypeTheme.accentBright
+            } else if isHovered {
+                layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.08).cgColor
+                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.65).cgColor
+                textColor = DevTypeTheme.textPrimary
+            } else {
+                layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
+                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.35).cgColor
+                textColor = DevTypeTheme.textSecondary
+            }
+
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .font: DevTypeTheme.mono(11.5, .medium),
+                    .foregroundColor: textColor,
+                    .paragraphStyle: paragraph
+                ]
+            )
+        }
+    }
+}

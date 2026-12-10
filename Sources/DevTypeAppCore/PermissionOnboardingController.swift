@@ -27,7 +27,9 @@ final class PermissionOnboardingController: NSViewController {
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
 
-    private let onFinished: () -> Void
+    private let onFinished: (Bool) -> Void
+    private let store: SnippetStore
+    private let checklistStore: OnboardingChecklistStore
     private var step: Step = .welcome
 
     // Permission-facing labels are localized through LocalizationManager so the first-run
@@ -39,8 +41,22 @@ final class PermissionOnboardingController: NSViewController {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let identityBlock = NSView()
     private let identityLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let sandboxContainer = NSView()
+    private let sandboxTitleLabel = NSTextField(labelWithString: "")
+    private let sandboxHintLabel = NSTextField(wrappingLabelWithString: "")
+    private let sandboxChipsStack = NSStackView()
+    private let sandboxField = NSTextField()
+    private let sandboxVerifiedBadge = NSStackView()
+    private let sandboxVerifiedLabel = NSTextField(labelWithString: "")
+    private var sandboxStarterSnippets: [SnippetModel] = []
+    private var selectedSandboxTrigger: String?
+    private var hasPreparedDoneSandbox = false
+    private var didVerifySandboxExpansion = false
+    private var checklistObserver: NSObjectProtocol?
+    private var sandboxTextObserver: NSObjectProtocol?
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private let tertiaryButton = NSButton(
@@ -82,9 +98,24 @@ final class PermissionOnboardingController: NSViewController {
     private var transientHint: (text: String, color: NSColor)?
     private var lastAnnouncedStatus: String?
 
-    init(onFinished: @escaping () -> Void) {
+    init(
+        store: SnippetStore = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        onFinished: @escaping (Bool) -> Void
+    ) {
+        self.store = store
+        self.checklistStore = checklistStore
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
+    }
+
+    deinit {
+        if let checklistObserver {
+            NotificationCenter.default.removeObserver(checklistObserver)
+        }
+        if let sandboxTextObserver {
+            NotificationCenter.default.removeObserver(sandboxTextObserver)
+        }
     }
 
     @available(*, unavailable)
@@ -155,7 +186,6 @@ final class PermissionOnboardingController: NSViewController {
         statusLabel.preferredMaxLayoutWidth = 500
 
         // Identity readout inside a dark inset block.
-        let identityBlock = NSView()
         identityBlock.wantsLayer = true
         identityBlock.translatesAutoresizingMaskIntoConstraints = false
         identityBlock.layer?.cornerRadius = 10
@@ -176,17 +206,20 @@ final class PermissionOnboardingController: NSViewController {
             identityLabel.bottomAnchor.constraint(equalTo: identityBlock.bottomAnchor, constant: -10)
         ])
 
+        // Compact inline live expansion sandbox shown on the Done step.
+        setupSandboxContainer()
+
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        let contentStack = NSStackView(views: [titleLabel, bodyLabel, identityBlock, statusLabel])
+        let contentStack = NSStackView(views: [titleLabel, bodyLabel, sandboxContainer, identityBlock, statusLabel])
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 12
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(contentStack)
 
-        for arranged in [titleLabel, bodyLabel, identityBlock, statusLabel] {
+        for arranged in [titleLabel, bodyLabel, sandboxContainer, identityBlock, statusLabel] {
             arranged.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
 
@@ -296,6 +329,7 @@ final class PermissionOnboardingController: NSViewController {
         ProcessIdentity.shared.refreshDevelopmentBundlePresenceAsync { [weak self] _ in
             self?.render()
         }
+        installSandboxObservers()
         render()
     }
 
@@ -458,6 +492,12 @@ final class PermissionOnboardingController: NSViewController {
         identityLabel.stringValue = identityLines.joined(separator: "\n")
 
         guard let primaryButton, let secondaryButton else { return }
+        let isDone = (step == .done)
+        sandboxContainer.isHidden = !isDone
+        identityBlock.isHidden = isDone && snapshot.isFullyCapable && siblings.isEmpty && identity.isPackaged
+        if !isDone {
+            hasPreparedDoneSandbox = false
+        }
         secondaryButton.isHidden = false
         secondaryButton.isEnabled = true
         tertiaryButton.isHidden = false
@@ -621,10 +661,16 @@ final class PermissionOnboardingController: NSViewController {
             if !snapshot.canUseAX {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.blocked")
             } else if !canFinish {
-                bodyLabel.stringValue = loc.s("onboarding.done.body.pending")
+                if let sampleTrigger = StarterTriggers.firstTrigger(from: store.loadSnippets()) {
+                    bodyLabel.stringValue = loc.s("onboarding.done.body.pending.withTrigger", sampleTrigger)
+                } else {
+                    bodyLabel.stringValue = loc.s("onboarding.done.body.pending")
+                }
             } else {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.ready")
             }
+            prepareDoneSandboxIfNeeded()
+            refreshSandboxLocalization()
             var doneLines = [permissionCopy.missingCapabilitiesSummary(snapshot)]
             if !cdHashLoadFinished {
                 doneLines.append(loc.s("onboarding.done.waitingHash"))
@@ -875,7 +921,7 @@ final class PermissionOnboardingController: NSViewController {
                 cdHash: hash,
                 path: ProcessIdentity.shared.bundlePath
             )
-            onFinished()
+            onFinished(true)
             view.window?.close()
             return
         }
@@ -953,8 +999,202 @@ final class PermissionOnboardingController: NSViewController {
         }
         DevTypeLog.permission.info("[Permission] onboarding skipped")
         // Allow skipping to recovery later; do not mark onboarding completed.
-        onFinished()
+        onFinished(false)
         view.window?.close()
+    }
+
+    // MARK: - Inline Live Expansion Sandbox
+
+    private func setupSandboxContainer() {
+        sandboxContainer.wantsLayer = true
+        sandboxContainer.translatesAutoresizingMaskIntoConstraints = false
+        sandboxContainer.layer?.cornerRadius = 10
+        sandboxContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.22).cgColor
+        sandboxContainer.layer?.borderWidth = 1
+        sandboxContainer.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
+        sandboxContainer.isHidden = true
+
+        sandboxTitleLabel.font = DevTypeTheme.font(12.5, .semibold)
+        sandboxTitleLabel.textColor = DevTypeTheme.textPrimary
+        sandboxTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let checkImage = DevTypeTheme.tintedSymbol(
+            "checkmark.circle.fill",
+            size: 13,
+            weight: .semibold,
+            color: DevTypeTheme.statusGreen
+        ) ?? NSImage()
+        let checkIcon = NSImageView(image: checkImage)
+        checkIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        sandboxVerifiedLabel.font = DevTypeTheme.font(11.5, .semibold)
+        sandboxVerifiedLabel.textColor = DevTypeTheme.statusGreen
+        sandboxVerifiedLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        sandboxVerifiedBadge.orientation = .horizontal
+        sandboxVerifiedBadge.alignment = .centerY
+        sandboxVerifiedBadge.spacing = 4
+        sandboxVerifiedBadge.translatesAutoresizingMaskIntoConstraints = false
+        sandboxVerifiedBadge.addArrangedSubview(checkIcon)
+        sandboxVerifiedBadge.addArrangedSubview(sandboxVerifiedLabel)
+        sandboxVerifiedBadge.isHidden = true
+
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [sandboxTitleLabel, headerSpacer, sandboxVerifiedBadge])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        sandboxHintLabel.font = DevTypeTheme.font(11)
+        sandboxHintLabel.textColor = DevTypeTheme.textSecondary
+        sandboxHintLabel.preferredMaxLayoutWidth = 476
+        sandboxHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        sandboxChipsStack.orientation = .horizontal
+        sandboxChipsStack.alignment = .centerY
+        sandboxChipsStack.spacing = 6
+        sandboxChipsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        sandboxField.font = DevTypeTheme.mono(12.5)
+        sandboxField.focusRingType = .exterior
+        sandboxField.translatesAutoresizingMaskIntoConstraints = false
+
+        sandboxContainer.addSubview(headerRow)
+        sandboxContainer.addSubview(sandboxHintLabel)
+        sandboxContainer.addSubview(sandboxChipsStack)
+        sandboxContainer.addSubview(sandboxField)
+
+        NSLayoutConstraint.activate([
+            checkIcon.widthAnchor.constraint(equalToConstant: 14),
+            checkIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            headerRow.topAnchor.constraint(equalTo: sandboxContainer.topAnchor, constant: 10),
+            headerRow.leadingAnchor.constraint(equalTo: sandboxContainer.leadingAnchor, constant: 12),
+            headerRow.trailingAnchor.constraint(equalTo: sandboxContainer.trailingAnchor, constant: -12),
+
+            sandboxHintLabel.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 4),
+            sandboxHintLabel.leadingAnchor.constraint(equalTo: sandboxContainer.leadingAnchor, constant: 12),
+            sandboxHintLabel.trailingAnchor.constraint(equalTo: sandboxContainer.trailingAnchor, constant: -12),
+
+            sandboxChipsStack.topAnchor.constraint(equalTo: sandboxHintLabel.bottomAnchor, constant: 8),
+            sandboxChipsStack.leadingAnchor.constraint(equalTo: sandboxContainer.leadingAnchor, constant: 12),
+            sandboxChipsStack.trailingAnchor.constraint(lessThanOrEqualTo: sandboxContainer.trailingAnchor, constant: -12),
+
+            sandboxField.topAnchor.constraint(equalTo: sandboxChipsStack.bottomAnchor, constant: 8),
+            sandboxField.leadingAnchor.constraint(equalTo: sandboxContainer.leadingAnchor, constant: 12),
+            sandboxField.trailingAnchor.constraint(equalTo: sandboxContainer.trailingAnchor, constant: -12),
+            sandboxField.bottomAnchor.constraint(equalTo: sandboxContainer.bottomAnchor, constant: -10)
+        ])
+    }
+
+    private func installSandboxObservers() {
+        checklistObserver = NotificationCenter.default.addObserver(
+            forName: OnboardingChecklistStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.step == .done else { return }
+            if self.checklistStore.isLiveExpansionCompleted {
+                self.markSandboxVerified()
+            }
+        }
+
+        sandboxTextObserver = NotificationCenter.default.addObserver(
+            forName: NSControl.textDidChangeNotification,
+            object: sandboxField,
+            queue: .main
+        ) { [weak self] _ in
+            self?.checkSandboxFieldForExpansion()
+        }
+    }
+
+    private func prepareDoneSandboxIfNeeded() {
+        guard !hasPreparedDoneSandbox else { return }
+        hasPreparedDoneSandbox = true
+        reloadSandboxStarterChips()
+        if checklistStore.isLiveExpansionCompleted {
+            markSandboxVerified()
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.step == .done else { return }
+            self.view.window?.makeFirstResponder(self.sandboxField)
+        }
+    }
+
+    private func reloadSandboxStarterChips() {
+        sandboxStarterSnippets = StarterTriggers.select(from: store.loadSnippets(), limit: 4)
+        sandboxChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if selectedSandboxTrigger == nil || !sandboxStarterSnippets.contains(where: { $0.triggerKeyword == selectedSandboxTrigger }) {
+            selectedSandboxTrigger = sandboxStarterSnippets.first?.triggerKeyword
+        }
+
+        for snippet in sandboxStarterSnippets {
+            let chip = StarterTriggerChipButton(
+                snippet: snippet,
+                target: self,
+                action: #selector(sandboxChipTapped(_:))
+            )
+            chip.isChipSelected = (snippet.triggerKeyword == selectedSandboxTrigger)
+            sandboxChipsStack.addArrangedSubview(chip)
+        }
+        sandboxChipsStack.isHidden = sandboxStarterSnippets.isEmpty
+        updateSandboxPlaceholder()
+    }
+
+    private func refreshSandboxLocalization() {
+        sandboxTitleLabel.stringValue = loc.s("onboarding.sandbox.title")
+        sandboxHintLabel.stringValue = sandboxStarterSnippets.isEmpty
+            ? loc.s("onboarding.sandbox.empty")
+            : loc.s("onboarding.sandbox.hint")
+        sandboxVerifiedLabel.stringValue = loc.s("onboarding.sandbox.verified")
+        updateSandboxPlaceholder()
+    }
+
+    private func updateSandboxPlaceholder() {
+        if let selected = selectedSandboxTrigger {
+            sandboxField.placeholderString = loc.s("onboarding.sandbox.placeholder.single", selected)
+        } else if let first = sandboxStarterSnippets.first?.triggerKeyword {
+            sandboxField.placeholderString = loc.s("onboarding.sandbox.placeholder.single", first)
+        } else {
+            sandboxField.placeholderString = loc.s("onboarding.sandbox.placeholder")
+        }
+    }
+
+    @objc private func sandboxChipTapped(_ sender: StarterTriggerChipButton) {
+        selectedSandboxTrigger = sender.snippet.triggerKeyword
+        for case let chip as StarterTriggerChipButton in sandboxChipsStack.arrangedSubviews {
+            chip.isChipSelected = (chip.snippet.triggerKeyword == selectedSandboxTrigger)
+        }
+        updateSandboxPlaceholder()
+        view.window?.makeFirstResponder(sandboxField)
+    }
+
+    private func checkSandboxFieldForExpansion() {
+        guard step == .done, !didVerifySandboxExpansion else { return }
+        let current = sandboxField.stringValue
+        guard !current.isEmpty else { return }
+        let lookup = NestedSnippetResolver(snippets: store.loadSnippets()).lookup
+        for snippet in sandboxStarterSnippets {
+            let expanded = MacroRenderer.expand(
+                content: snippet.replacementText,
+                lookup: lookup
+            ).text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !expanded.isEmpty, current.contains(expanded) {
+                checklistStore.markLiveExpansionCompleted(inSetup: true)
+                markSandboxVerified()
+                return
+            }
+        }
+    }
+
+    private func markSandboxVerified() {
+        guard !didVerifySandboxExpansion else { return }
+        didVerifySandboxExpansion = true
+        sandboxVerifiedBadge.isHidden = false
+        sandboxContainer.layer?.borderColor = DevTypeTheme.statusGreen.withAlphaComponent(0.55).cgColor
+        DevTypeAccessibility.announce(loc.s("onboarding.sandbox.verified"))
     }
 
     private func presentOpenSettings(for kind: PermissionKind) {

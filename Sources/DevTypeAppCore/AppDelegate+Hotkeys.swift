@@ -85,7 +85,9 @@ extension AppDelegate {
                         latest = after
                         return true
                     },
-                    finalize: { _, _ in }
+                    finalize: { _, _ in
+                        OnboardingChecklistStore.shared.markCustomSnippetCreated()
+                    }
                 )
             }
         )
@@ -95,6 +97,9 @@ extension AppDelegate {
         EventTapEngine.shared.onExpansionSucceeded = { [weak self] snippet in
             SnippetStore.shared.incrementUsage(for: snippet.id)
             self?.recordRecent(snippet)
+            OnboardingChecklistStore.shared.markLiveExpansionCompleted(
+                inSetup: self?.isOnboardingVisible == true
+            )
         }
         EventTapEngine.shared.presentFillIn = { title, fields, completion in
             _ = FillInPanel.present(title: title, fields: fields, completion: completion)

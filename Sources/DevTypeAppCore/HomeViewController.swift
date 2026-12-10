@@ -10,14 +10,21 @@ import ExpanderEngine
 final class HomeViewController: NSViewController {
     private let loc = LocalizationManager.shared
     private let store: SnippetStore
+    private let checklistStore: OnboardingChecklistStore
     private let engine: EventTapEngine
     private let resumeTap: () -> Void
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
+    private var gettingStartedCard: NSView?
+    private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
+    private let checklistRowsStack = NSStackView()
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
+    private let scratchHintLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary, wrapping: true)
+    private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
+    private var selectedStarterTrigger: String?
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
     private let warningBanner = NSView()
@@ -36,9 +43,11 @@ final class HomeViewController: NSViewController {
     )
 
     private var statusObserver: NSObjectProtocol?
+    private var checklistObserver: NSObjectProtocol?
 
     init(
         store: SnippetStore = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
         hotkeyManager: HotkeyManager? = nil,
         engine: EventTapEngine = .shared,
         resumeTap: @escaping () -> Void = {
@@ -46,6 +55,7 @@ final class HomeViewController: NSViewController {
         }
     ) {
         self.store = store
+        self.checklistStore = checklistStore
         self.hotkeyManager = hotkeyManager
         self.engine = engine
         self.resumeTap = resumeTap
@@ -57,6 +67,7 @@ final class HomeViewController: NSViewController {
 
     deinit {
         if let statusObserver { NotificationCenter.default.removeObserver(statusObserver) }
+        if let checklistObserver { NotificationCenter.default.removeObserver(checklistObserver) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -84,6 +95,11 @@ final class HomeViewController: NSViewController {
         mainStack.spacing = 16
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
+
+        // 0. Getting Started Checklist Card (dismissible)
+        let checklistCard = makeGettingStartedCard()
+        gettingStartedCard = checklistCard
+        mainStack.addArrangedSubview(checklistCard)
 
         // 1. Engine Status Card
         let statusCard = makeStatusCard()
@@ -119,6 +135,7 @@ final class HomeViewController: NSViewController {
             mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
             root.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
 
+            checklistCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             statusCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             quickActionsCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -130,6 +147,7 @@ final class HomeViewController: NSViewController {
         view = scroll
 
         installObservers()
+        refresh()
     }
 
     override func viewWillAppear() {
@@ -145,9 +163,74 @@ final class HomeViewController: NSViewController {
         ) { [weak self] _ in
             self?.refresh()
         }
+        checklistObserver = NotificationCenter.default.addObserver(
+            forName: OnboardingChecklistStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshChecklist()
+        }
     }
 
     // MARK: - Cards Construction
+
+    private func makeGettingStartedCard() -> NSView {
+        let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.08))
+        card.translatesAutoresizingMaskIntoConstraints = false
+        let content = card.contentView
+
+        let title = DevTypeTheme.makeLabel(
+            loc.s("home.checklist.title"),
+            font: DevTypeTheme.font(13, .semibold),
+            color: DevTypeTheme.textPrimary
+        )
+
+        let dismissBtn = NSButton(
+            title: loc.s("home.checklist.dismiss"),
+            target: self,
+            action: #selector(dismissChecklistTapped)
+        )
+        dismissBtn.isBordered = false
+        dismissBtn.font = DevTypeTheme.font(11.5, .medium)
+        dismissBtn.contentTintColor = DevTypeTheme.textSecondary
+        dismissBtn.translatesAutoresizingMaskIntoConstraints = false
+        dismissBtn.setAccessibilityRole(.button)
+        dismissBtn.setAccessibilityLabel(loc.s("home.checklist.dismiss"))
+
+        let leftHeader = NSStackView(views: [title, checklistProgressPill])
+        leftHeader.orientation = .horizontal
+        leftHeader.alignment = .centerY
+        leftHeader.spacing = 8
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [leftHeader, spacer, dismissBtn])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        checklistRowsStack.orientation = .vertical
+        checklistRowsStack.alignment = .leading
+        checklistRowsStack.spacing = 0
+        checklistRowsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(headerRow)
+        content.addSubview(checklistRowsStack)
+
+        NSLayoutConstraint.activate([
+            headerRow.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            headerRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            headerRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+
+            checklistRowsStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
+            checklistRowsStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            checklistRowsStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            checklistRowsStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10)
+        ])
+
+        return card
+    }
 
     private func makeStatusCard() -> NSView {
         let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.04))
@@ -287,12 +370,13 @@ final class HomeViewController: NSViewController {
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
-        let hint = DevTypeTheme.makeLabel(
-            loc.s("home.try.hint"),
-            font: DevTypeTheme.font(11),
-            color: DevTypeTheme.textSecondary
-        )
-        hint.translatesAutoresizingMaskIntoConstraints = false
+        scratchHintLabel.stringValue = loc.s("home.try.hint")
+        scratchHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        starterChipsStack.orientation = .horizontal
+        starterChipsStack.alignment = .centerY
+        starterChipsStack.spacing = 6
+        starterChipsStack.translatesAutoresizingMaskIntoConstraints = false
 
         scratchField.placeholderString = loc.s("home.try.placeholder")
         scratchField.font = DevTypeTheme.mono(13)
@@ -312,23 +396,23 @@ final class HomeViewController: NSViewController {
         fieldRow.spacing = 8
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
 
-        content.addSubview(title)
-        content.addSubview(hint)
-        content.addSubview(fieldRow)
+        let bodyStack = NSStackView(views: [title, scratchHintLabel, starterChipsStack, fieldRow])
+        bodyStack.orientation = .vertical
+        bodyStack.alignment = .leading
+        bodyStack.spacing = 8
+        bodyStack.setCustomSpacing(2, after: title)
+        bodyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(bodyStack)
 
         NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            title.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            bodyStack.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            bodyStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            bodyStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            bodyStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
 
-            hint.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
-            hint.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            hint.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -14),
-
-            fieldRow.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 8),
-            fieldRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            fieldRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            fieldRow.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
-
+            scratchHintLabel.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
+            fieldRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
             clearBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 70)
         ])
 
@@ -490,6 +574,30 @@ final class HomeViewController: NSViewController {
 
     @objc private func clearScratchpad() {
         scratchField.stringValue = ""
+        view.window?.makeFirstResponder(scratchField)
+    }
+
+    @objc private func dismissChecklistTapped() {
+        checklistStore.dismiss()
+        refreshChecklist()
+        DevTypeAccessibility.announce(loc.s("home.checklist.dismiss"))
+    }
+
+    @objc private func focusScratchpadMilestoneTapped() {
+        view.window?.makeFirstResponder(scratchField)
+    }
+
+    @objc private func openSearchPaletteTapped() {
+        (NSApp.delegate as? AppDelegate)?.toggleInlineSearch(nil)
+    }
+
+    @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
+        selectedStarterTrigger = sender.snippet.triggerKeyword
+        for case let chip as StarterTriggerChipButton in starterChipsStack.arrangedSubviews {
+            chip.isChipSelected = (chip.snippet.triggerKeyword == selectedStarterTrigger)
+        }
+        scratchField.placeholderString = loc.s("home.try.placeholder.single", sender.snippet.triggerKeyword)
+        view.window?.makeFirstResponder(scratchField)
     }
 
     @objc private func newSnippetTapped() {
@@ -515,7 +623,10 @@ final class HomeViewController: NSViewController {
                         latest = after
                         return true
                     },
-                    finalize: { [weak self] _, _ in self?.refresh() }
+                    finalize: { [weak self] _, _ in
+                        self?.checklistStore.markCustomSnippetCreated()
+                        self?.refresh()
+                    }
                 )
             }
         )
@@ -547,7 +658,10 @@ final class HomeViewController: NSViewController {
                             latest = after
                             return true
                         },
-                        finalize: { [weak self] _, _ in self?.refresh() }
+                        finalize: { [weak self] _, _ in
+                            self?.checklistStore.markCustomSnippetCreated()
+                            self?.refresh()
+                        }
                     )
                 }
             )
@@ -563,6 +677,8 @@ final class HomeViewController: NSViewController {
     // MARK: - Refresh
 
     func refresh() {
+        refreshChecklist()
+        refreshStarterTriggerChips()
         refreshShortcutPresentation()
         let snapshot = PermissionProbe().snapshot()
         let display = EngineDisplayStatus.resolve(
@@ -603,6 +719,209 @@ final class HomeViewController: NSViewController {
         // Snippets lists
         populateSnippetsList(topStack, snippets: store.topUsedSnippets(limit: 4))
         populateSnippetsList(recentStack, snippets: store.recentlyUsedSnippets(limit: 4))
+    }
+
+    private func refreshChecklist() {
+        let shouldShow = checklistStore.shouldShowChecklist
+        gettingStartedCard?.isHidden = !shouldShow
+        guard shouldShow else { return }
+
+        let completed = checklistStore.completedCount
+        let total = OnboardingChecklistStore.totalMilestoneCount
+        checklistProgressPill.update(
+            text: loc.s("home.checklist.progress", completed, total),
+            tint: completed >= total ? DevTypeTheme.statusGreen : DevTypeTheme.accent
+        )
+
+        checklistRowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        let expansionDone = checklistStore.isLiveExpansionCompleted
+        let expansionSubtitle = (expansionDone && checklistStore.isLiveExpansionCompletedInSetup)
+            ? loc.s("home.checklist.completedInSetup")
+            : nil
+        let expansionRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.expand"),
+            subtitle: expansionSubtitle,
+            completed: expansionDone,
+            actionButton: expansionDone
+                ? nil
+                : CapsuleButton(
+                    title: loc.s("home.checklist.action.tryNow"),
+                    style: .secondary,
+                    target: self,
+                    action: #selector(focusScratchpadMilestoneTapped)
+                ),
+            rowAction: #selector(focusScratchpadMilestoneTapped)
+        )
+
+        let snippetDone = checklistStore.isCustomSnippetCreated
+        let snippetRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.createSnippet"),
+            subtitle: nil,
+            completed: snippetDone,
+            actionButton: snippetDone
+                ? nil
+                : CapsuleButton(
+                    title: loc.s("home.quickActions.newSnippet"),
+                    style: .primary,
+                    target: self,
+                    action: #selector(newSnippetTapped)
+                ),
+            rowAction: #selector(newSnippetTapped)
+        )
+
+        let paletteDone = checklistStore.isSearchPaletteOpened
+        let shortcutText = HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " ")
+        let paletteActionButton: NSButton?
+        if paletteDone {
+            paletteActionButton = nil
+        } else {
+            let btn = CapsuleButton(
+                title: shortcutText,
+                style: .secondary,
+                target: self,
+                action: #selector(openSearchPaletteTapped)
+            )
+            btn.font = DevTypeTheme.mono(11, .medium)
+            btn.setAccessibilityLabel("\(loc.s("home.checklist.step.searchPalette")) (\(shortcutText))")
+            paletteActionButton = btn
+        }
+        let paletteRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.searchPalette"),
+            subtitle: nil,
+            completed: paletteDone,
+            actionButton: paletteActionButton,
+            rowAction: #selector(openSearchPaletteTapped)
+        )
+
+        let rows = [expansionRow, snippetRow, paletteRow]
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let divider = NSView()
+                divider.wantsLayer = true
+                divider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
+                divider.translatesAutoresizingMaskIntoConstraints = false
+                checklistRowsStack.addArrangedSubview(divider)
+                NSLayoutConstraint.activate([
+                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor),
+                    divider.heightAnchor.constraint(equalToConstant: 1)
+                ])
+            }
+            checklistRowsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeChecklistRow(
+        title: String,
+        subtitle: String?,
+        completed: Bool,
+        actionButton: NSButton?,
+        rowAction: Selector
+    ) -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let symbolName = completed ? "checkmark.circle.fill" : "circle"
+        let symbolColor = completed ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(symbolName, size: 16, weight: .medium, color: symbolColor) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleButton = NSButton(title: title, target: self, action: rowAction)
+        titleButton.isBordered = false
+        titleButton.alignment = .left
+        titleButton.translatesAutoresizingMaskIntoConstraints = false
+        titleButton.setAccessibilityRole(.button)
+        titleButton.setAccessibilityLabel(title)
+
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
+            .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        ]
+        if completed {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            attrs[.strikethroughColor] = DevTypeTheme.textSecondary
+        }
+        titleButton.attributedTitle = NSAttributedString(string: title, attributes: attrs)
+
+        let leftStack = NSStackView(views: [icon, titleButton])
+        leftStack.orientation = .horizontal
+        leftStack.alignment = .centerY
+        leftStack.spacing = 8
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let subtitle, !subtitle.isEmpty {
+            let subLabel = DevTypeTheme.makeLabel(
+                subtitle,
+                font: DevTypeTheme.font(11.5),
+                color: DevTypeTheme.textTertiary
+            )
+            leftStack.addArrangedSubview(subLabel)
+        }
+
+        row.addSubview(leftStack)
+
+        var constraints: [NSLayoutConstraint] = [
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.heightAnchor.constraint(equalToConstant: 16),
+            leftStack.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            leftStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 7),
+            leftStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -7)
+        ]
+
+        if let actionButton {
+            actionButton.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(actionButton)
+            constraints.append(contentsOf: [
+                actionButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                actionButton.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                leftStack.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -10)
+            ])
+        } else {
+            constraints.append(
+                leftStack.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
+        return row
+    }
+
+    private func refreshStarterTriggerChips() {
+        let starters = StarterTriggers.select(from: store.loadSnippets(), limit: 4)
+        starterChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        if let selected = selectedStarterTrigger,
+           !starters.contains(where: { $0.triggerKeyword == selected }) {
+            selectedStarterTrigger = nil
+        }
+
+        for snippet in starters {
+            let chip = StarterTriggerChipButton(
+                snippet: snippet,
+                target: self,
+                action: #selector(starterChipTapped(_:))
+            )
+            chip.isChipSelected = (snippet.triggerKeyword == selectedStarterTrigger)
+            starterChipsStack.addArrangedSubview(chip)
+        }
+
+        starterChipsStack.isHidden = starters.isEmpty
+
+        if starters.isEmpty {
+            scratchHintLabel.stringValue = loc.s("home.try.hint")
+            scratchField.placeholderString = loc.s("home.try.placeholder")
+        } else {
+            scratchHintLabel.stringValue = loc.s("home.try.hint.dynamic")
+            if let selected = selectedStarterTrigger {
+                scratchField.placeholderString = loc.s("home.try.placeholder.single", selected)
+            } else {
+                let triggerList = starters.map(\.triggerKeyword).joined(separator: ", ")
+                scratchField.placeholderString = loc.s("home.try.placeholder.triggers", triggerList)
+            }
+        }
     }
 
     private func refreshShortcutPresentation() {

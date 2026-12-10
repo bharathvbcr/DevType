@@ -103,7 +103,7 @@
 "onboarding.relaunchFailed" = "다시 실행 도우미를 시작할 수 없습니다 — DevType은 계속 실행 중입니다. 종료한 뒤 /Applications/DevType.app에서 다시 여세요.";
 "onboarding.continue" = "계속";
 "onboarding.continueAXOnly" = "계속 (AX 전용)";
-"onboarding.finish" = "완료";
+"onboarding.finish" = "완료하고 홈 열기";
 "onboarding.request" = "요청";
 "onboarding.requestAccessibility" = "손쉬운 사용 요청";
 "onboarding.requestPostEvents" = "이벤트 전송 요청";
@@ -146,7 +146,14 @@
 "onboarding.verify.cannotContinue" = "계속할 수 없습니다 — 손쉬운 사용이 필요합니다. AX가 허용되면 수신/탭 미완료는 문제가 되지 않습니다.";
 "onboarding.done.title" = "완료";
 "onboarding.done.body.blocked" = "손쉬운 사용 없이는 설정을 완료할 수 없습니다. 수신과 실행 중인 탭은 권장되지만 완료를 막지는 않습니다.\n\n확장 테스트는 앱 내 텍스트 뷰에 실제 삽입을 실행하며 다른 앱이 필요하지 않습니다.";
-"onboarding.done.body.pending" = "손쉬운 사용이 허용되고 코드 서명 해시 로딩이 끝날 때까지 완료가 차단됩니다. 이벤트 전송은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: :test";
+"onboarding.done.body.pending" = "손쉬운 사용이 허용되고 코드 서명 해시 로딩이 끝날 때까지 완료가 차단됩니다. 이벤트 전송은 선택 사항입니다.";
+"onboarding.done.body.pending.withTrigger" = "손쉬운 사용이 허용되고 코드 서명 해시 로딩이 끝날 때까지 완료가 차단됩니다. 이벤트 전송은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: %@";
+"onboarding.sandbox.title" = "첫 번째 확장 체험하기";
+"onboarding.sandbox.hint" = "시작 트리거를 클릭하거나 아래에 입력하여 실시간 확장을 확인해 보세요:";
+"onboarding.sandbox.empty" = "아래에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 확인해 보세요:";
+"onboarding.sandbox.placeholder" = "여기에 스니펫 트리거 입력…";
+"onboarding.sandbox.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 확인…";
+"onboarding.sandbox.verified" = "확장이 확인되었습니다!";
 "onboarding.done.body.ready" = "완료할 준비가 되었습니다. DevType는 완료 플래그와 이 바이너리의 해시 및 경로를 저장하므로 설정이 다시 나타나지 않습니다.\n\n메뉴에 활성으로 표시되려면 입력 모니터링과 실행 중인 탭이 필요합니다. 권한 복구(⌘⇧P)는 언제든 사용할 수 있습니다.";
 "onboarding.done.waitingHash" = "완료 전에 코드 서명 해시를 기다리는 중…";
 "onboarding.done.noHash" = "코드 서명 해시를 사용할 수 없습니다 — 완료 시 해시가 저장되지 않습니다.";

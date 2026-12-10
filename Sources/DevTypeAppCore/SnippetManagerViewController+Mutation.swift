@@ -252,6 +252,9 @@ extension SnippetManagerViewController {
                         }
                         self.groups = after
                         self.reloadGroups()
+                        if !isEdit {
+                            OnboardingChecklistStore.shared.markCustomSnippetCreated()
+                        }
                     }
                 )
             }
