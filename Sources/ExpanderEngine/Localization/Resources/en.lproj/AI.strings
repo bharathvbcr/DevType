@@ -27,6 +27,9 @@
 "ai.error.missingInstructions" = "A Custom transform is only the instructions you write for it, and this one has none. Nothing was sent to the model.";
 "ai.preview.subtitle" = "Review the result, then Replace, Copy, Retry, or Cancel.";
 "ai.preview.waiting" = "Generating…";
+"ai.hud.running" = "%@…";
+"ai.hud.ax.title" = "AI Transform Progress";
+"ai.hud.cancelled" = "AI transform cancelled";
 "ai.preview.result" = "Transformed text";
 "ai.preview.copy" = "Copy";
 "ai.preview.replace" = "Replace";

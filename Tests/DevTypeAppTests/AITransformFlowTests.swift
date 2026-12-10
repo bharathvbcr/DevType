@@ -265,4 +265,80 @@ final class AITransformFlowTests: XCTestCase {
         ) { _, _, _ in }
         waitForExpectations(timeout: 5.0)
     }
+
+    func testRunDirectModelTransformShowsNonActivatingHUDAndCancelsCleanly() {
+        AIPreferences.setOutputMode(.direct, for: .proofread)
+        defer {
+            AITransformFlow.cancelActiveDirectTransform(announce: false)
+            AITransformHUDPanel.dismiss(immediate: true)
+            AIPreferences.resetOutputMode(for: .proofread)
+        }
+
+        let baselineOwners = EventTapEngine.shared.matchingSuspensionOwners().count
+        var injectedTexts: [String] = []
+        var capturedCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+        let handle = AITransformDiscardHandle.unattached()
+
+        AITransformFlow.run(
+            input: "teh quick fox",
+            kind: .proofread,
+            sourceApp: nil,
+            customInstructions: nil,
+            forcePreview: false,
+            replacing: SelectionReplacement(original: "teh quick fox"),
+            onInject: { text, _, _ in
+                injectedTexts.append(text)
+            },
+            directRunner: { _, _, _, _, _, completion in
+                capturedCompletion = completion
+                return handle
+            }
+        )
+
+        XCTAssertTrue(AITransformHUDPanel.isVisible)
+        XCTAssertEqual(AITransformHUDPanel.panelForTesting?.canBecomeKey, false)
+        XCTAssertEqual(AITransformHUDPanel.panelForTesting?.canBecomeMain, false)
+        XCTAssertEqual(
+            EventTapEngine.shared.matchingSuspensionOwners().count,
+            baselineOwners + 1,
+            "Direct-mode model transform must suspend matching while running."
+        )
+
+        AITransformHUDPanel.triggerCancelForTesting()
+
+        XCTAssertFalse(AITransformHUDPanel.isVisible)
+        XCTAssertEqual(
+            EventTapEngine.shared.matchingSuspensionOwners().count,
+            baselineOwners,
+            "Cancelling direct-mode transform must release EventTapEngine.MatchingSuspension."
+        )
+
+        // Late completion after cancel must neither inject text nor leak state.
+        capturedCompletion?(.success("the quick fox"))
+        XCTAssertTrue(injectedTexts.isEmpty)
+
+        // Subsequent direct run receives the discarded handle for clean handoff.
+        var handedOffHandle: AITransformDiscardHandle?
+        AITransformFlow.run(
+            input: "second run",
+            kind: .proofread,
+            sourceApp: nil,
+            customInstructions: nil,
+            forcePreview: false,
+            replacing: nil,
+            onInject: { text, _, _ in
+                injectedTexts.append(text)
+            },
+            directRunner: { _, _, _, after, _, completion in
+                handedOffHandle = after
+                completion(.success("Second run."))
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        XCTAssertTrue(handedOffHandle === handle)
+        XCTAssertEqual(injectedTexts, ["Second run."])
+        XCTAssertFalse(AITransformHUDPanel.isVisible)
+        XCTAssertEqual(EventTapEngine.shared.matchingSuspensionOwners().count, baselineOwners)
+    }
 }

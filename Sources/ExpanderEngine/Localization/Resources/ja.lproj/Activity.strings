@@ -27,6 +27,7 @@
 "menu.mute.apps" = "ミュート中のアプリ…";
 "menu.quit" = "DevType を終了";
 "menu.checkForUpdates" = "アップデートを確認…";
+"menu.checkingForUpdates" = "アップデートを確認中…";
 "menu.textExpanderWarning" = "TextExpander が実行中です — 競合を避けるには無効にしてください。";
 "menu.espansoWarning" = "Espanso が実行中です — 競合を避けるには無効にしてください。";
 "status.active" = "動作中";

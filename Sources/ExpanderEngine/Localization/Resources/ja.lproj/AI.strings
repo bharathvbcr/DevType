@@ -27,6 +27,9 @@
 "ai.error.missingInstructions" = "カスタム変換は自分で書いた指示がすべてですが、この変換には指示がありません。モデルには何も送信していません。";
 "ai.preview.subtitle" = "結果を確認してから置換・コピー・再試行・キャンセルしてください。";
 "ai.preview.waiting" = "生成中…";
+"ai.hud.running" = "%@…";
+"ai.hud.ax.title" = "AI変換の進行状況";
+"ai.hud.cancelled" = "AI変換をキャンセルしました";
 "ai.preview.result" = "変換後のテキスト";
 "ai.preview.copy" = "コピー";
 "ai.preview.replace" = "置換";

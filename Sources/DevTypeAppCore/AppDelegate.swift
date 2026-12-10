@@ -27,6 +27,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var smartDictationMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
+    var checkForUpdatesMenuItem: NSMenuItem?
     var menuHeaderStatusPill: PillBadgeView?
     /// §5.1: the custom menu-header view whose AX label tracks the status pill.
     var menuHeaderAccessibilityHost: NSView?
@@ -67,6 +68,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     let loc = LocalizationManager.shared
     /// §5.2: token for the `accessibilityDisplayOptionsDidChange` observer.
     private var accessibilityObserver: NSObjectProtocol?
+    private var updateCheckingObserver: NSObjectProtocol?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
     /// One launch-time escalation per run, not one per observer callback.
@@ -163,6 +165,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refreshStatusItemUI()
         }
 
+        updateCheckingObserver = NotificationCenter.default.addObserver(
+            forName: UpdateFlow.checkingStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCheckForUpdatesMenuItem()
+        }
+
         PermissionCoordinator.shared.start(
             onStatusChanged: { [weak self] status in
                 self?.handleCoordinatorStatus(status)
@@ -230,6 +240,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let accessibilityObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
         }
+        if let updateCheckingObserver {
+            NotificationCenter.default.removeObserver(updateCheckingObserver)
+        }
         if let libraryHealthToken {
             LibraryHealthMonitor.shared.removeObserver(libraryHealthToken)
         }
@@ -243,6 +256,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate {
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     func rebuildMenuForTesting() { rebuildMenu() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
 }

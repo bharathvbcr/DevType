@@ -17,24 +17,48 @@ import ExpanderEngine
 @MainActor
 enum UpdateFlow {
 
-    private static var isChecking = false
+    /// Posted on the main queue whenever `isChecking` changes.
+    static let checkingStateDidChangeNotification = Notification.Name(
+        "devtype.updates.checkingStateDidChange"
+    )
+
+    private(set) static var isChecking = false
+
+    /// Stand-in for `UpdateChecker.shared.check(honorSkip:)` used by unit tests.
+    static var checkRunnerForTesting: ((_ honorSkip: Bool) async -> UpdateCheckOutcome)?
 
     private static var loc: LocalizationManager { .shared }
+
+    private static func setChecking(_ checking: Bool) {
+        guard isChecking != checking else { return }
+        isChecking = checking
+        NotificationCenter.default.post(
+            name: checkingStateDidChangeNotification,
+            object: nil
+        )
+    }
 
     // MARK: - Manual
 
     /// Runs a check in response to an explicit user action and reports every outcome.
     static func checkManually(window: NSWindow? = nil) {
         // A second click while the first request is in flight would stack a second alert behind
-        // the first; the menu item is disabled during a check, and this backstops that.
+        // the first; both triggers are disabled during a check, and this backstops that.
         guard !isChecking else { return }
-        isChecking = true
+        setChecking(true)
+        DevTypeAccessibility.announce(loc.s("prefs.general.updates.checking"))
 
+        let runner = checkRunnerForTesting
         Task {
-            defer { isChecking = false }
+            defer { setChecking(false) }
             // Manual checks ignore the skip list: asking explicitly overrides a past "skip",
             // otherwise the menu item would silently do nothing for a skipped version.
-            let outcome = await UpdateChecker.shared.check(honorSkip: false)
+            let outcome: UpdateCheckOutcome
+            if let runner {
+                outcome = await runner(false)
+            } else {
+                outcome = await UpdateChecker.shared.check(honorSkip: false)
+            }
             present(outcome, window: window, silentWhenNothingToReport: false)
         }
     }
@@ -46,10 +70,10 @@ enum UpdateFlow {
     static func checkAutomaticallyIfDue() {
         guard UpdatePreferences.automaticCheckEnabled else { return }
         guard !isChecking else { return }
-        isChecking = true
+        setChecking(true)
 
         Task {
-            defer { isChecking = false }
+            defer { setChecking(false) }
             guard let outcome = await UpdateChecker.shared.checkIfDue() else { return }
             present(outcome, window: nil, silentWhenNothingToReport: true)
         }

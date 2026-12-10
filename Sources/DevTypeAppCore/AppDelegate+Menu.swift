@@ -268,11 +268,14 @@ extension AppDelegate {
 
         // Always present, regardless of the automatic-check preference: the preference governs
         // whether DevType checks *on its own*, never whether the user may ask.
-        menu.addItem(item(
+        let checkForUpdatesItem = item(
             loc.s("menu.checkForUpdates"),
             "arrow.down.circle",
             #selector(checkForUpdates(_:))
-        ))
+        )
+        menu.addItem(checkForUpdatesItem)
+        checkForUpdatesMenuItem = checkForUpdatesItem
+        refreshCheckForUpdatesMenuItem()
 
         menu.addItem(NSMenuItem.separator())
 
@@ -287,6 +290,18 @@ extension AppDelegate {
     @MainActor
     @objc private func checkForUpdates(_ sender: Any?) {
         UpdateFlow.checkManually()
+    }
+
+    func refreshCheckForUpdatesMenuItem() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.refreshCheckForUpdatesMenuItem() }
+            return
+        }
+        assertMainThread()
+        guard let item = checkForUpdatesMenuItem else { return }
+        let checking = MainActor.assumeIsolated { UpdateFlow.isChecking }
+        item.title = loc.s(checking ? "menu.checkingForUpdates" : "menu.checkForUpdates")
+        item.isEnabled = !checking
     }
 
     /// Synchronize all preference-dependent and dynamic menu items.
@@ -307,6 +322,7 @@ extension AppDelegate {
 
         rebuildSecretsMenu()
         rebuildRecentMenu()
+        refreshCheckForUpdatesMenuItem()
         refreshStatusItemUI()
     }
 
@@ -432,6 +448,7 @@ extension AppDelegate {
         } else {
             diagnosticsMenuItem?.title = loc.s("menu.diagnostics")
         }
+        refreshCheckForUpdatesMenuItem()
         refreshOpenAtLoginMenuItem()
     }
 

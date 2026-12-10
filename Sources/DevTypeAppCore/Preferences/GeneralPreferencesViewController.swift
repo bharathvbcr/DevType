@@ -17,6 +17,9 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
     private var updateStatusObserver: NSObjectProtocol?
+    private var updateCheckingObserver: NSObjectProtocol?
+    private var checkNowButton: CapsuleButton?
+    private let updateCheckSpinner = NSProgressIndicator()
     private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let mutedTable = NSTableView()
     private let mutedEmptyLabel = DevTypeTheme.makeLabel(
@@ -35,6 +38,13 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         ) { [weak self] _ in
             self?.refreshUpdateStatusLabel()
         }
+        updateCheckingObserver = NotificationCenter.default.addObserver(
+            forName: UpdateFlow.checkingStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshUpdateCheckingState()
+        }
     }
 
     @available(*, unavailable)
@@ -43,6 +53,9 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     deinit {
         if let updateStatusObserver {
             NotificationCenter.default.removeObserver(updateStatusObserver)
+        }
+        if let updateCheckingObserver {
+            NotificationCenter.default.removeObserver(updateCheckingObserver)
         }
     }
 
@@ -158,10 +171,24 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(checkForUpdatesNow)
         )
-        let updatesButtons = NSStackView(views: [checkNowButton])
+        self.checkNowButton = checkNowButton
+
+        updateCheckSpinner.style = .spinning
+        updateCheckSpinner.controlSize = .small
+        updateCheckSpinner.isDisplayedWhenStopped = false
+        updateCheckSpinner.translatesAutoresizingMaskIntoConstraints = false
+        updateCheckSpinner.setAccessibilityElement(false)
+        NSLayoutConstraint.activate([
+            updateCheckSpinner.widthAnchor.constraint(equalToConstant: 16),
+            updateCheckSpinner.heightAnchor.constraint(equalToConstant: 16)
+        ])
+
+        let updatesButtons = NSStackView(views: [checkNowButton, updateCheckSpinner])
         updatesButtons.orientation = .horizontal
+        updatesButtons.alignment = .centerY
         updatesButtons.spacing = 8
         updatesButtons.translatesAutoresizingMaskIntoConstraints = false
+        refreshUpdateCheckingState()
         stackInCard(updatesCard, views: [updatesRow, updatesNote, updateStatusLabel, updatesButtons])
 
         stack.addArrangedSubview(startupCard)
@@ -181,6 +208,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         automaticUpdateSwitch.state = UpdatePreferences.automaticCheckEnabled ? .on : .off
         expansionUndoSwitch.state = TextInjectionPipeline.shared.expansionUndoEnabled ? .on : .off
         refreshUpdateStatusLabel()
+        refreshUpdateCheckingState()
         let current = loc.language.rawValue
         for (index, language) in AppLanguage.allCases.enumerated()
         where language.rawValue == current {
@@ -202,6 +230,24 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         // Reports every outcome, including failures — the user asked.
         UpdateFlow.checkManually(window: view.window)
     }
+
+    private func refreshUpdateCheckingState() {
+        let checking = UpdateFlow.isChecking
+        checkNowButton?.isEnabled = !checking
+        checkNowButton?.title = loc.s(
+            checking ? "prefs.general.updates.checking" : "prefs.general.updates.checkNow"
+        )
+        if checking && !DevTypeAccessibility.reduceMotion {
+            updateCheckSpinner.isHidden = false
+            updateCheckSpinner.startAnimation(nil)
+        } else {
+            updateCheckSpinner.stopAnimation(nil)
+            updateCheckSpinner.isHidden = true
+        }
+    }
+
+    var checkNowButtonForTesting: NSButton? { checkNowButton }
+    var updateCheckSpinnerForTesting: NSProgressIndicator { updateCheckSpinner }
 
     /// Shows the running version plus when a check last *succeeded*.
     ///

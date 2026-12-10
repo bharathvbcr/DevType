@@ -12,6 +12,7 @@
 "prefs.general.updates.auto" = "자동으로 업데이트 확인";
 "prefs.general.updates.note" = "기본적으로 꺼져 있습니다. 켜면 DevType이 하루에 한 번 GitHub에 새 릴리스가 있는지 확인합니다. 버전, 기기, 사용 데이터는 전송하지 않으며 무엇도 자동으로 다운로드하거나 설치하지 않습니다.";
 "prefs.general.updates.checkNow" = "지금 확인";
+"prefs.general.updates.checking" = "업데이트 확인 중…";
 "prefs.general.updates.never" = "확인한 적 없음";
 "prefs.general.updates.lastChecked" = "마지막 확인 %@";
 "prefs.general.updates.currentVersion" = "현재 버전 %@";
@@ -179,6 +180,7 @@
 "prefs.voice.appleAssets.label" = "향상된 Apple 음성 인식";
 "prefs.voice.appleAssets.install" = "모델 다운로드";
 "prefs.voice.appleAssets.installing" = "다운로드 중…";
+"prefs.voice.appleAssets.cancelled" = "Apple Speech 에셋 다운로드가 취소되었습니다";
 "prefs.voice.appleAssets.installed" = "설치됨";
 "prefs.voice.appleAssets.unavailable" = "사용할 수 없음";
 "prefs.voice.appleAssets.failed.title" = "Apple 음성 모델을 설치할 수 없음";
@@ -242,6 +244,8 @@
 "prefs.voice.whisper.server" = "로컬 Whisper 서버";
 "prefs.voice.whisper.getModel" = "모델 받기 (148 MB)";
 "prefs.voice.whisper.downloading" = "다운로드 중…";
+"prefs.voice.whisper.downloadingProgress" = "다운로드 중… %d%%";
+"prefs.voice.whisper.downloadCancelled" = "Whisper 모델 다운로드가 취소되었습니다";
 "prefs.voice.whisper.modelFailed" = "모델을 다운로드할 수 없습니다";
 "prefs.voice.whisper.start" = "시작";
 "prefs.voice.whisper.stop" = "중지";

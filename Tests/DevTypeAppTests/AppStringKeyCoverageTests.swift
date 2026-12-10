@@ -152,4 +152,19 @@ final class AppStringKeyCoverageTests: XCTestCase {
             origin: "AppleSpeechReadinessDisplayState.buildLacksSpeechAnalyzer"
         )
     }
+
+    func testAsyncProgressAndCancelKeysResolveInEveryLanguage() {
+        for key in [
+            "ai.hud.running",
+            "ai.hud.ax.title",
+            "ai.hud.cancelled",
+            "menu.checkingForUpdates",
+            "prefs.general.updates.checking",
+            "prefs.voice.whisper.downloadingProgress",
+            "prefs.voice.whisper.downloadCancelled",
+            "prefs.voice.appleAssets.cancelled",
+        ] {
+            assertResolves(key, origin: "Contextual progress & cancel controls")
+        }
+    }
 }

@@ -32,18 +32,56 @@ extension VoicePreferencesViewController {
             wrapping: true
         )
         whisperLabel.translatesAutoresizingMaskIntoConstraints = false
-        whisperRow.addSubview(whisperLabel)
-        whisperRow.addSubview(whisperModelButton)
-        whisperRow.addSubview(whisperServerButton)
+
+        let headerRow = NSView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(whisperLabel)
+        headerRow.addSubview(whisperModelButton)
+        headerRow.addSubview(whisperServerButton)
         NSLayoutConstraint.activate([
-            whisperLabel.leadingAnchor.constraint(equalTo: whisperRow.leadingAnchor),
-            whisperLabel.centerYAnchor.constraint(equalTo: whisperRow.centerYAnchor),
+            whisperLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            whisperLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
             whisperLabel.trailingAnchor.constraint(lessThanOrEqualTo: whisperModelButton.leadingAnchor, constant: -12),
             whisperModelButton.trailingAnchor.constraint(equalTo: whisperServerButton.leadingAnchor, constant: -8),
-            whisperModelButton.centerYAnchor.constraint(equalTo: whisperRow.centerYAnchor),
-            whisperServerButton.trailingAnchor.constraint(equalTo: whisperRow.trailingAnchor),
-            whisperServerButton.topAnchor.constraint(equalTo: whisperRow.topAnchor, constant: 2),
-            whisperServerButton.bottomAnchor.constraint(equalTo: whisperRow.bottomAnchor, constant: -2)
+            whisperModelButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            whisperServerButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            whisperServerButton.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 2),
+            whisperServerButton.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: -2)
+        ])
+
+        whisperProgressBar.style = .bar
+        whisperProgressBar.isIndeterminate = false
+        whisperProgressBar.minValue = 0
+        whisperProgressBar.maxValue = 100
+        whisperProgressBar.doubleValue = 0
+        whisperProgressBar.controlSize = .small
+        whisperProgressBar.translatesAutoresizingMaskIntoConstraints = false
+
+        whisperProgressLabel.translatesAutoresizingMaskIntoConstraints = false
+        whisperProgressLabel.stringValue = loc.s("prefs.voice.whisper.downloading")
+
+        whisperProgressContainer.orientation = .vertical
+        whisperProgressContainer.alignment = .leading
+        whisperProgressContainer.spacing = 4
+        whisperProgressContainer.translatesAutoresizingMaskIntoConstraints = false
+        whisperProgressContainer.addArrangedSubview(whisperProgressLabel)
+        whisperProgressContainer.addArrangedSubview(whisperProgressBar)
+        whisperProgressContainer.isHidden = true
+
+        let container = NSStackView(views: [headerRow, whisperProgressContainer])
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 6
+        container.translatesAutoresizingMaskIntoConstraints = false
+        whisperRow.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: whisperRow.topAnchor),
+            container.leadingAnchor.constraint(equalTo: whisperRow.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: whisperRow.trailingAnchor),
+            container.bottomAnchor.constraint(equalTo: whisperRow.bottomAnchor),
+            headerRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperProgressContainer.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperProgressBar.widthAnchor.constraint(equalTo: whisperProgressContainer.widthAnchor)
         ])
         return whisperRow
     }
@@ -111,14 +149,26 @@ extension VoicePreferencesViewController {
         whisperModelButton.isHidden = controls.isModelButtonHidden
         whisperModelButton.isEnabled = controls.isModelButtonEnabled
         if let modelButtonTitleKey = controls.modelButtonTitleKey {
-            whisperModelButton.title = loc.s(modelButtonTitleKey)
+            let modelTitle = loc.s(modelButtonTitleKey)
+            whisperModelButton.title = modelTitle
+            whisperModelButton.setAccessibilityLabel(modelTitle)
         }
+        whisperProgressContainer.isHidden = !controls.showsDownloadProgress
     }
 
     @objc private func downloadWhisperModel() {
+        if whisperActionLifecycle.activeAction == .modelDownload {
+            cancelPendingWhisperModelDownload()
+            DevTypeAccessibility.announce(loc.s("prefs.voice.whisper.downloadCancelled"))
+            refreshWhisperReadiness()
+            return
+        }
+
         guard let request = whisperActionLifecycle.begin(.modelDownload) else { return }
-        whisperModelButton.isEnabled = false
-        whisperModelButton.title = loc.s("prefs.voice.whisper.downloading")
+        whisperProgressBar.doubleValue = 0
+        whisperProgressLabel.stringValue = loc.s("prefs.voice.whisper.downloading")
+        applyWhisperReadinessPresentation()
+        DevTypeAccessibility.announce(loc.s("prefs.voice.whisper.downloading"))
 
         let controller = WhisperServerController.shared
         whisperModelDownloadTask = Task { @MainActor [weak self] in
@@ -126,7 +176,13 @@ extension VoicePreferencesViewController {
                 DispatchQueue.main.async { [weak self] in
                     guard let self,
                           self.whisperActionLifecycle.allowsProgress(request) else { return }
-                    self.whisperModelButton.title = "\(Int(fraction * 100))%"
+                    let clamped = min(max(fraction, 0), 1)
+                    let percent = Int((clamped * 100).rounded())
+                    self.whisperProgressBar.doubleValue = clamped * 100
+                    self.whisperProgressLabel.stringValue = self.loc.s(
+                        "prefs.voice.whisper.downloadingProgress",
+                        percent
+                    )
                 }
             }
             guard !Task.isCancelled,
@@ -138,6 +194,7 @@ extension VoicePreferencesViewController {
             case .success:
                 break
             case .failure(let failure):
+                if case .cancelled = failure { break }
                 DevTypeAlert.warn(
                     title: self.loc.s("prefs.voice.whisper.modelFailed"),
                     message: failure.userMessage,
@@ -193,10 +250,22 @@ extension VoicePreferencesViewController {
         }
     }
 
+    private func cancelPendingWhisperModelDownload() {
+        whisperModelDownloadTask?.cancel()
+        whisperModelDownloadTask = nil
+        whisperProgressBar.doubleValue = 0
+        whisperProgressContainer.isHidden = true
+        cancelWhisperAction(.modelDownload)
+    }
+
     private func cancelPendingWhisperServerStart() {
         whisperServerStartTask?.cancel()
         whisperServerStartTask = nil
-        if whisperActionLifecycle.cancel(.serverStart) {
+        cancelWhisperAction(.serverStart)
+    }
+
+    private func cancelWhisperAction(_ kind: WhisperActionKind) {
+        if whisperActionLifecycle.cancel(kind) {
             onLocalizationBlockingOperationDidEnd?()
         }
     }
@@ -207,6 +276,8 @@ extension VoicePreferencesViewController {
         whisperModelDownloadTask = nil
         whisperServerStartTask?.cancel()
         whisperServerStartTask = nil
+        whisperProgressBar.doubleValue = 0
+        whisperProgressContainer.isHidden = true
         whisperActionLifecycle.invalidate()
         if hadActiveAction {
             onLocalizationBlockingOperationDidEnd?()

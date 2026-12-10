@@ -82,6 +82,7 @@ struct AppleSpeechAssetControlsPresentation: Equatable {
     let titleKey: String
     let isHidden: Bool
     let isEnabled: Bool
+    let showsProgress: Bool
 
     static func resolve(
         platformSupportsAnalyzer: Bool,
@@ -92,21 +93,24 @@ struct AppleSpeechAssetControlsPresentation: Equatable {
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "prefs.voice.appleAssets.unavailable",
                 isHidden: true,
-                isEnabled: false
+                isEnabled: false,
+                showsProgress: false
             )
         }
         if isInstalling {
             return AppleSpeechAssetControlsPresentation(
-                titleKey: "prefs.voice.appleAssets.installing",
+                titleKey: "common.cancel",
                 isHidden: false,
-                isEnabled: false
+                isEnabled: true,
+                showsProgress: true
             )
         }
         guard let analyzerReadiness else {
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "status.checking",
                 isHidden: false,
-                isEnabled: false
+                isEnabled: false,
+                showsProgress: false
             )
         }
         switch analyzerReadiness {
@@ -114,26 +118,30 @@ struct AppleSpeechAssetControlsPresentation: Equatable {
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "prefs.voice.appleAssets.installed",
                 isHidden: false,
-                isEnabled: false
+                isEnabled: false,
+                showsProgress: false
             )
         case .requiresConfiguration(.missingModelDownload):
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "prefs.voice.appleAssets.install",
                 isHidden: false,
-                isEnabled: true
+                isEnabled: true,
+                showsProgress: false
             )
         case .downloading:
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "prefs.voice.appleAssets.installing",
                 isHidden: false,
-                isEnabled: false
+                isEnabled: false,
+                showsProgress: true
             )
         case .requiresPermission, .temporarilyUnavailable, .incompatible, .corrupt,
              .unsupported, .requiresConfiguration:
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "prefs.voice.appleAssets.unavailable",
                 isHidden: false,
-                isEnabled: false
+                isEnabled: false,
+                showsProgress: false
             )
         }
     }

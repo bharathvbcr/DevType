@@ -26,9 +26,23 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     )
     let voiceProofreadSwitch = NSSwitch()
     let appleSpeechAssetButton = NSButton()
+    let appleSpeechProgressBar = NSProgressIndicator()
+    let appleSpeechProgressLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(10.5),
+        color: DevTypeTheme.textTertiary
+    )
+    let appleSpeechProgressContainer = NSStackView()
     weak var appleSpeechAssetRow: NSView?
     let whisperServerButton = NSButton()
     let whisperModelButton = NSButton()
+    let whisperProgressBar = NSProgressIndicator()
+    let whisperProgressLabel = DevTypeTheme.makeLabel(
+        "",
+        font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+        color: DevTypeTheme.textTertiary
+    )
+    let whisperProgressContainer = NSStackView()
     let voiceAutoPunctuateSwitch = NSSwitch()
     let voiceDisfluenciesSwitch = NSSwitch()
     let voiceSoundFeedbackSwitch = NSSwitch()

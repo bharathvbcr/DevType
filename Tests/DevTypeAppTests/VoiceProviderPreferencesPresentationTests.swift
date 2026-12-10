@@ -168,6 +168,7 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
         )
         XCTAssertFalse(missing.isHidden)
         XCTAssertTrue(missing.isEnabled)
+        XCTAssertFalse(missing.showsProgress)
         XCTAssertEqual(missing.titleKey, "prefs.voice.appleAssets.install")
 
         let installing = AppleSpeechAssetControlsPresentation.resolve(
@@ -175,8 +176,20 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
             analyzerReadiness: .downloading(progress: 0.5),
             isInstalling: true
         )
-        XCTAssertFalse(installing.isEnabled)
-        XCTAssertEqual(installing.titleKey, "prefs.voice.appleAssets.installing")
+        XCTAssertFalse(installing.isHidden)
+        XCTAssertTrue(installing.isEnabled)
+        XCTAssertTrue(installing.showsProgress)
+        XCTAssertEqual(installing.titleKey, "common.cancel")
+
+        let externalDownload = AppleSpeechAssetControlsPresentation.resolve(
+            platformSupportsAnalyzer: true,
+            analyzerReadiness: .downloading(progress: 0.5),
+            isInstalling: false
+        )
+        XCTAssertFalse(externalDownload.isHidden)
+        XCTAssertFalse(externalDownload.isEnabled)
+        XCTAssertTrue(externalDownload.showsProgress)
+        XCTAssertEqual(externalDownload.titleKey, "prefs.voice.appleAssets.installing")
 
         let installed = AppleSpeechAssetControlsPresentation.resolve(
             platformSupportsAnalyzer: true,
@@ -187,6 +200,7 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
             isInstalling: false
         )
         XCTAssertFalse(installed.isEnabled)
+        XCTAssertFalse(installed.showsProgress)
         XCTAssertEqual(installed.titleKey, "prefs.voice.appleAssets.installed")
 
         let olderSystem = AppleSpeechAssetControlsPresentation.resolve(
@@ -196,6 +210,7 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
         )
         XCTAssertTrue(olderSystem.isHidden)
         XCTAssertFalse(olderSystem.isEnabled)
+        XCTAssertFalse(olderSystem.showsProgress)
     }
 
     func testAppleSpeechResolutionNamesTheProviderThatCanActuallyRun() {

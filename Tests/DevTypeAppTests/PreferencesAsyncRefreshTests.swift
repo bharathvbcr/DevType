@@ -205,12 +205,13 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
             readiness: checkingReadiness,
             activeAction: .modelDownload
         )
-        XCTAssertNil(
-            checking.modelButtonTitleKey,
-            "A readiness refresh must preserve the current download percentage."
-        )
+        XCTAssertEqual(checking.modelButtonTitleKey, "common.cancel")
         XCTAssertFalse(checking.isModelButtonHidden)
-        XCTAssertFalse(checking.isModelButtonEnabled)
+        XCTAssertTrue(
+            checking.isModelButtonEnabled,
+            "The model download Cancel action must stay enabled across readiness refreshes."
+        )
+        XCTAssertTrue(checking.showsDownloadProgress)
         XCTAssertFalse(checking.isServerButtonEnabled)
 
         let refreshedReadiness = WhisperReadinessPresentation.resolve(
@@ -222,13 +223,21 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
             readiness: refreshedReadiness,
             activeAction: .modelDownload
         )
-        XCTAssertNil(refreshed.modelButtonTitleKey)
+        XCTAssertEqual(refreshed.modelButtonTitleKey, "common.cancel")
         XCTAssertFalse(refreshed.isModelButtonHidden)
-        XCTAssertFalse(refreshed.isModelButtonEnabled)
+        XCTAssertTrue(refreshed.isModelButtonEnabled)
+        XCTAssertTrue(refreshed.showsDownloadProgress)
         XCTAssertFalse(
             refreshed.isServerButtonEnabled,
             "A readiness result must not offer a conflicting action while download is active."
         )
+
+        let idle = WhisperControlsPresentation.resolve(
+            readiness: refreshedReadiness,
+            activeAction: nil
+        )
+        XCTAssertFalse(idle.showsDownloadProgress)
+        XCTAssertEqual(idle.modelButtonTitleKey, "prefs.voice.whisper.getModel")
     }
 
     func testWhisperPresentationKeepsServerStartCancelableAcrossReadinessRefresh() {

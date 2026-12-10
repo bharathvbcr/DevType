@@ -13,11 +13,38 @@ extension VoicePreferencesViewController {
         appleSpeechAssetButton.action = #selector(installAppleSpeechAssets)
         appleSpeechAssetButton.translatesAutoresizingMaskIntoConstraints = false
         appleSpeechAssetButton.setAccessibilityLabel(loc.s("prefs.voice.appleAssets.install"))
-        let appleAssetRow = makeLabeledControlRow(
+        let headerRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.appleAssets.label"),
             control: appleSpeechAssetButton,
             font: DevTypeTheme.font(11.5, .medium)
         )
+
+        appleSpeechProgressBar.style = .bar
+        appleSpeechProgressBar.isIndeterminate = true
+        appleSpeechProgressBar.controlSize = .small
+        appleSpeechProgressBar.translatesAutoresizingMaskIntoConstraints = false
+
+        appleSpeechProgressLabel.translatesAutoresizingMaskIntoConstraints = false
+        appleSpeechProgressLabel.stringValue = loc.s("prefs.voice.appleAssets.installing")
+
+        appleSpeechProgressContainer.orientation = .vertical
+        appleSpeechProgressContainer.alignment = .leading
+        appleSpeechProgressContainer.spacing = 4
+        appleSpeechProgressContainer.translatesAutoresizingMaskIntoConstraints = false
+        appleSpeechProgressContainer.addArrangedSubview(appleSpeechProgressLabel)
+        appleSpeechProgressContainer.addArrangedSubview(appleSpeechProgressBar)
+        appleSpeechProgressContainer.isHidden = true
+
+        let appleAssetRow = NSStackView(views: [headerRow, appleSpeechProgressContainer])
+        appleAssetRow.orientation = .vertical
+        appleAssetRow.alignment = .leading
+        appleAssetRow.spacing = 6
+        appleAssetRow.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            headerRow.widthAnchor.constraint(equalTo: appleAssetRow.widthAnchor),
+            appleSpeechProgressContainer.widthAnchor.constraint(equalTo: appleAssetRow.widthAnchor),
+            appleSpeechProgressBar.widthAnchor.constraint(equalTo: appleSpeechProgressContainer.widthAnchor)
+        ])
         appleSpeechAssetRow = appleAssetRow
         return appleAssetRow
     }
@@ -126,12 +153,28 @@ extension VoicePreferencesViewController {
         appleSpeechAssetButton.title = loc.s(presentation.titleKey)
         appleSpeechAssetButton.isEnabled = presentation.isEnabled
         appleSpeechAssetButton.setAccessibilityLabel(loc.s(presentation.titleKey))
+        appleSpeechProgressLabel.stringValue = loc.s("prefs.voice.appleAssets.installing")
+        appleSpeechProgressContainer.isHidden = !presentation.showsProgress
+        if presentation.showsProgress && !DevTypeAccessibility.reduceMotion {
+            appleSpeechProgressBar.startAnimation(nil)
+        } else {
+            appleSpeechProgressBar.stopAnimation(nil)
+        }
     }
 
     @objc private func installAppleSpeechAssets() {
+        if appleSpeechAssetInstallLifecycle.isActive {
+            appleSpeechAssetInstallTask?.cancel()
+            appleSpeechAssetInstallLifecycle.invalidate()
+            DevTypeAccessibility.announce(loc.s("prefs.voice.appleAssets.cancelled"))
+            finishAppleSpeechAssetInstall(showFailure: false)
+            return
+        }
+
         guard platformSupportsAppleSpeechAnalyzer,
               let request = appleSpeechAssetInstallLifecycle.begin() else { return }
         applyAppleSpeechAssetPresentation()
+        DevTypeAccessibility.announce(loc.s("prefs.voice.appleAssets.installing"))
 
         let locale = Locale.current
         let adapter = AppleSpeechAnalyzerAdapter(locale: locale)
@@ -170,6 +213,8 @@ extension VoicePreferencesViewController {
 
     private func finishAppleSpeechAssetInstall(showFailure: Bool) {
         appleSpeechAssetInstallTask = nil
+        appleSpeechProgressBar.stopAnimation(nil)
+        appleSpeechProgressContainer.isHidden = true
         defer { onLocalizationBlockingOperationDidEnd?() }
         if showFailure {
             DevTypeAlert.warn(
@@ -185,6 +230,8 @@ extension VoicePreferencesViewController {
         let wasActive = appleSpeechAssetInstallLifecycle.isActive
         appleSpeechAssetInstallTask?.cancel()
         appleSpeechAssetInstallTask = nil
+        appleSpeechProgressBar.stopAnimation(nil)
+        appleSpeechProgressContainer.isHidden = true
         appleSpeechAssetInstallLifecycle.invalidate()
         if wasActive {
             onLocalizationBlockingOperationDidEnd?()

@@ -12,6 +12,7 @@
 "prefs.general.updates.auto" = "自動的にアップデートを確認";
 "prefs.general.updates.note" = "既定ではオフです。オンにすると、DevType は 1 日 1 回 GitHub に新しいリリースがあるかを問い合わせます。バージョン・端末・使用状況のデータは送信せず、自動でダウンロードやインストールを行うこともありません。";
 "prefs.general.updates.checkNow" = "今すぐ確認";
+"prefs.general.updates.checking" = "アップデートを確認中…";
 "prefs.general.updates.never" = "未確認";
 "prefs.general.updates.lastChecked" = "最終確認 %@";
 "prefs.general.updates.currentVersion" = "現在のバージョン %@";
@@ -179,6 +180,7 @@
 "prefs.voice.appleAssets.label" = "強化されたApple音声認識";
 "prefs.voice.appleAssets.install" = "モデルをダウンロード";
 "prefs.voice.appleAssets.installing" = "ダウンロード中…";
+"prefs.voice.appleAssets.cancelled" = "Apple Speechアセットのダウンロードをキャンセルしました";
 "prefs.voice.appleAssets.installed" = "インストール済み";
 "prefs.voice.appleAssets.unavailable" = "利用不可";
 "prefs.voice.appleAssets.failed.title" = "Apple音声モデルをインストールできませんでした";
@@ -242,6 +244,8 @@
 "prefs.voice.whisper.server" = "ローカル Whisper サーバー";
 "prefs.voice.whisper.getModel" = "モデルを取得 (148 MB)";
 "prefs.voice.whisper.downloading" = "ダウンロード中…";
+"prefs.voice.whisper.downloadingProgress" = "ダウンロード中… %d%%";
+"prefs.voice.whisper.downloadCancelled" = "Whisperモデルのダウンロードをキャンセルしました";
 "prefs.voice.whisper.modelFailed" = "モデルをダウンロードできませんでした";
 "prefs.voice.whisper.start" = "開始";
 "prefs.voice.whisper.stop" = "停止";

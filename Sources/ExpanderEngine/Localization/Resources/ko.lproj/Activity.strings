@@ -27,6 +27,7 @@
 "menu.mute.apps" = "음소거된 앱…";
 "menu.quit" = "DevType 종료";
 "menu.checkForUpdates" = "업데이트 확인…";
+"menu.checkingForUpdates" = "업데이트 확인 중…";
 "menu.textExpanderWarning" = "TextExpander가 실행 중입니다 — 충돌을 피하려면 비활성화하세요.";
 "menu.espansoWarning" = "Espanso가 실행 중입니다 — 충돌을 피하려면 비활성화하세요.";
 "status.active" = "활성";

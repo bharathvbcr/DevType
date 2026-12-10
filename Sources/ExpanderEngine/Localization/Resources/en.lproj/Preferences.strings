@@ -12,6 +12,7 @@
 "prefs.general.updates.auto" = "Check for updates automatically";
 "prefs.general.updates.note" = "Off by default. When enabled, DevType asks GitHub once a day whether a newer release exists. It sends no version, machine, or usage data — only the request itself — and never downloads or installs anything on its own.";
 "prefs.general.updates.checkNow" = "Check Now";
+"prefs.general.updates.checking" = "Checking for Updates…";
 "prefs.general.updates.never" = "Never checked";
 "prefs.general.updates.lastChecked" = "Last checked %@";
 "prefs.general.updates.currentVersion" = "Current version %@";
@@ -183,6 +184,7 @@
 "prefs.voice.appleAssets.label" = "Enhanced Apple Speech";
 "prefs.voice.appleAssets.install" = "Download Model";
 "prefs.voice.appleAssets.installing" = "Downloading…";
+"prefs.voice.appleAssets.cancelled" = "Apple Speech asset download cancelled";
 "prefs.voice.appleAssets.installed" = "Installed";
 "prefs.voice.appleAssets.unavailable" = "Unavailable";
 "prefs.voice.appleAssets.failed.title" = "Couldn’t Install Apple Speech Model";
@@ -246,6 +248,8 @@
 "prefs.voice.whisper.server" = "Local Whisper server";
 "prefs.voice.whisper.getModel" = "Get model (148 MB)";
 "prefs.voice.whisper.downloading" = "Downloading…";
+"prefs.voice.whisper.downloadingProgress" = "Downloading… %d%%";
+"prefs.voice.whisper.downloadCancelled" = "Whisper model download cancelled";
 "prefs.voice.whisper.modelFailed" = "Could not download the model";
 "prefs.voice.whisper.start" = "Start";
 "prefs.voice.whisper.stop" = "Stop";

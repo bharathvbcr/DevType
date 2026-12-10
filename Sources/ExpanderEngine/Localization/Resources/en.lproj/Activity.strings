@@ -27,6 +27,7 @@
 "menu.mute.apps" = "Muted Apps…";
 "menu.quit" = "Quit DevType";
 "menu.checkForUpdates" = "Check for Updates…";
+"menu.checkingForUpdates" = "Checking for Updates…";
 "menu.textExpanderWarning" = "TextExpander is running — disable it to avoid conflicts.";
 "menu.espansoWarning" = "Espanso is running — disable it to avoid conflicts.";
 

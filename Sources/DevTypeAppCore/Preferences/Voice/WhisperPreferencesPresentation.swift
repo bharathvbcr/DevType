@@ -60,8 +60,8 @@ struct WhisperControlsPresentation: Equatable {
     let isServerButtonEnabled: Bool
     let isModelButtonHidden: Bool
     let isModelButtonEnabled: Bool
-    /// `nil` preserves the current percentage/download title while progress callbacks are active.
     let modelButtonTitleKey: String?
+    let showsDownloadProgress: Bool
 
     static func resolve(
         readiness: WhisperReadinessPresentation,
@@ -73,8 +73,9 @@ struct WhisperControlsPresentation: Equatable {
                 serverButtonTitleKey: readiness.serverButtonTitleKey,
                 isServerButtonEnabled: false,
                 isModelButtonHidden: false,
-                isModelButtonEnabled: false,
-                modelButtonTitleKey: nil
+                isModelButtonEnabled: true,
+                modelButtonTitleKey: "common.cancel",
+                showsDownloadProgress: true
             )
         case .serverStart:
             return WhisperControlsPresentation(
@@ -84,7 +85,8 @@ struct WhisperControlsPresentation: Equatable {
                 isModelButtonEnabled: false,
                 modelButtonTitleKey: readiness.isModelButtonHidden
                     ? nil
-                    : "prefs.voice.whisper.getModel"
+                    : "prefs.voice.whisper.getModel",
+                showsDownloadProgress: false
             )
         case nil:
             return WhisperControlsPresentation(
@@ -94,7 +96,8 @@ struct WhisperControlsPresentation: Equatable {
                 isModelButtonEnabled: readiness.isModelButtonEnabled,
                 modelButtonTitleKey: readiness.isModelButtonHidden
                     ? nil
-                    : "prefs.voice.whisper.getModel"
+                    : "prefs.voice.whisper.getModel",
+                showsDownloadProgress: false
             )
         }
     }

@@ -27,6 +27,9 @@
 "ai.error.missingInstructions" = "사용자 지정 변환은 직접 작성한 지시문이 전부인데, 이 변환에는 지시문이 없습니다. 모델에 아무것도 보내지 않았습니다.";
 "ai.preview.subtitle" = "결과를 확인한 뒤 바꾸기, 복사, 다시 시도, 취소를 하세요.";
 "ai.preview.waiting" = "생성 중…";
+"ai.hud.running" = "%@…";
+"ai.hud.ax.title" = "AI 변환 진행 중";
+"ai.hud.cancelled" = "AI 변환이 취소되었습니다";
 "ai.preview.result" = "변환된 텍스트";
 "ai.preview.copy" = "복사";
 "ai.preview.replace" = "바꾸기";

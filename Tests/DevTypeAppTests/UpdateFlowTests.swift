@@ -13,6 +13,7 @@ final class UpdateFlowTests: XCTestCase {
     }
 
     override func tearDown() {
+        UpdateFlow.checkRunnerForTesting = nil
         DevTypeAlert.presenterOverride = nil
         DevTypeAlert.scrollablePresenterOverride = nil
         super.tearDown()
@@ -196,5 +197,83 @@ final class UpdateFlowTests: XCTestCase {
 
         UpdateFlow.present(.updateAvailable(release), window: nil, silentWhenNothingToReport: false)
         callback?(2) // exercises default: break
+    }
+
+    func testCheckManuallyStateTransitionsNotifyAndDisableTriggers() async throws {
+        // Wait for any prior unawaited test check to settle so this test starts idle.
+        for _ in 0..<100 where UpdateFlow.isChecking {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(UpdateFlow.isChecking)
+
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in }
+
+        let general = GeneralPreferencesViewController()
+        _ = general.view
+        let button = try XCTUnwrap(general.checkNowButtonForTesting)
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertEqual(button.title, LocalizationManager.shared.s("prefs.general.updates.checkNow"))
+        XCTAssertTrue(general.updateCheckSpinnerForTesting.isHidden)
+
+        var observedStates: [Bool] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: UpdateFlow.checkingStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                observedStates.append(UpdateFlow.isChecking)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var runnerCalls = 0
+        var resumeCheck: CheckedContinuation<UpdateCheckOutcome, Never>?
+        let current = AppVersion("1.0.0")!
+
+        UpdateFlow.checkRunnerForTesting = { _ in
+            runnerCalls += 1
+            return await withCheckedContinuation { continuation in
+                resumeCheck = continuation
+            }
+        }
+
+        let appDelegate = AppDelegate()
+        appDelegate.rebuildMenuForTesting()
+        let menuItem = try XCTUnwrap(appDelegate.checkForUpdatesMenuItemForTesting)
+        XCTAssertTrue(menuItem.isEnabled)
+        XCTAssertEqual(menuItem.title, LocalizationManager.shared.s("menu.checkForUpdates"))
+
+        UpdateFlow.checkManually()
+        // Repeat click while checking must be ignored.
+        UpdateFlow.checkManually()
+        appDelegate.refreshCheckForUpdatesMenuItem()
+
+        XCTAssertTrue(UpdateFlow.isChecking)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.title, LocalizationManager.shared.s("prefs.general.updates.checking"))
+        XCTAssertFalse(menuItem.isEnabled)
+        XCTAssertEqual(menuItem.title, LocalizationManager.shared.s("menu.checkingForUpdates"))
+
+        // Yield so the spawned Task enters checkRunnerForTesting.
+        for _ in 0..<50 where resumeCheck == nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(runnerCalls, 1)
+
+        resumeCheck?.resume(returning: .upToDate(current: current, latest: current))
+
+        for _ in 0..<100 where UpdateFlow.isChecking {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        appDelegate.refreshCheckForUpdatesMenuItem()
+
+        XCTAssertFalse(UpdateFlow.isChecking)
+        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertEqual(button.title, LocalizationManager.shared.s("prefs.general.updates.checkNow"))
+        XCTAssertTrue(general.updateCheckSpinnerForTesting.isHidden)
+        XCTAssertTrue(menuItem.isEnabled)
+        XCTAssertEqual(menuItem.title, LocalizationManager.shared.s("menu.checkForUpdates"))
     }
 }

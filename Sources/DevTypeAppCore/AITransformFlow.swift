@@ -148,6 +148,42 @@ enum AITransformFlow {
         )
     }
 
+    /// Stand-in for `AITextTransformer.transform` on the direct path. Production passes `nil`.
+    typealias AIDirectTransformRunner = (
+        _ kind: AITransformKind,
+        _ input: String,
+        _ customInstructions: String?,
+        _ after: AITransformDiscardHandle?,
+        _ completionQueue: DispatchQueue,
+        _ completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle
+
+    private final class ActiveDirectSession {
+        let generation: UInt64
+        let suspension: EventTapEngine.MatchingSuspension
+        let sourceApp: NSRunningApplication?
+        let loc: LocalizationManager
+        var discardHandle: AITransformDiscardHandle?
+
+        init(
+            generation: UInt64,
+            suspension: EventTapEngine.MatchingSuspension,
+            sourceApp: NSRunningApplication?,
+            loc: LocalizationManager
+        ) {
+            self.generation = generation
+            self.suspension = suspension
+            self.sourceApp = sourceApp
+            self.loc = loc
+        }
+    }
+
+    /// Main-thread state for an in-flight direct-mode model transform.
+    private static var directGeneration: UInt64 = 0
+    private static var activeDirectSession: ActiveDirectSession?
+    /// Handle discarded by a previous direct run so the next run waits for its unwind.
+    private static var supersededDirectHandle: AITransformDiscardHandle?
+
     /// Shared transform entry: resolves output mode, then direct-inject or preview panel.
     ///
     /// `replacing` travels with the result rather than being looked up at delivery: delivery
@@ -161,7 +197,8 @@ enum AITransformFlow {
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
         loc: LocalizationManager = .shared,
-        onInject: @escaping Inject
+        onInject: @escaping Inject,
+        directRunner: AIDirectTransformRunner? = nil
     ) {
         let mode: AIOutputMode = forcePreview
             ? .preview
@@ -185,9 +222,28 @@ enum AITransformFlow {
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
                 loc: loc,
-                onInject: { text, app in onInject(text, app, replacing) }
+                onInject: { text, app in onInject(text, app, replacing) },
+                directRunner: directRunner
             )
         }
+    }
+
+    /// Cancels an active direct-mode model transform, releases matching suspension,
+    /// dismisses the floating progress pill, and reactivates the source app.
+    static func cancelActiveDirectTransform(announce: Bool = true) {
+        guard let session = activeDirectSession else { return }
+        activeDirectSession = nil
+        directGeneration &+= 1
+        AITransformHUDPanel.dismiss()
+        if let handle = session.discardHandle {
+            supersededDirectHandle = handle
+            handle.discard()
+        }
+        session.suspension.release()
+        if announce {
+            DevTypeAccessibility.announce(session.loc.s("ai.hud.cancelled"))
+        }
+        session.sourceApp?.activate()
     }
 
     private static func runDirect(
@@ -196,17 +252,14 @@ enum AITransformFlow {
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
         loc: LocalizationManager,
-        onInject: @escaping (String, NSRunningApplication?) -> Void
+        onInject: @escaping (String, NSRunningApplication?) -> Void,
+        directRunner: AIDirectTransformRunner?
     ) {
-        // Held for the lifetime of the transform. The completion below is guaranteed to run
-        // exactly once (`AITransformOnceCompletion`, including on discard), and even if that
-        // guarantee were ever broken, dropping the last reference to this token releases it.
-        let suspension = EventTapEngine.shared.suspendMatching(reason: "AITransformFlow")
-
         // Local kinds work on every OS DevType supports, so they are answered before the
         // availability branch below — which would otherwise refuse them on any Mac without
         // Apple Intelligence, for a transform that never wanted it.
         if let local = AILocalTransform.run(kind: kind, input: input) {
+            let suspension = EventTapEngine.shared.suspendMatching(reason: "AITransformFlow")
             suspension.release()
             switch local {
             case .success(let text):
@@ -233,49 +286,98 @@ enum AITransformFlow {
             return
         }
 
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            _ = AITextTransformer.shared.transform(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                completionQueue: .main
-            ) { result in
-                suspension.release()
-                switch result {
-                case .success(let text):
-                    // Never let a blank result erase the selection on the direct path.
-                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        softAlert(
-                            title: loc.s("ai.alert.failed.title"),
-                            message: localizedError(.decodingFailure, loc: loc),
-                            loc: loc
-                        )
-                        sourceApp?.activate()
-                        return
-                    }
-                    AIUndoStore.stash(input)
-                    onInject(text, sourceApp)
-                case .failure(let error):
-                    if case .discarded = error { return }
+        let resolvedRunner: AIDirectTransformRunner?
+        if let directRunner {
+            resolvedRunner = directRunner
+        } else {
+            #if canImport(FoundationModels)
+            if #available(macOS 26.0, *) {
+                resolvedRunner = { kind, input, customInstructions, after, queue, completion in
+                    AITextTransformer.shared.transform(
+                        kind: kind,
+                        input: input,
+                        customInstructions: customInstructions,
+                        after: after,
+                        completionQueue: queue,
+                        completion: completion
+                    )
+                }
+            } else {
+                resolvedRunner = nil
+            }
+            #else
+            resolvedRunner = nil
+            #endif
+        }
+
+        guard let runner = resolvedRunner else {
+            softAlert(
+                title: loc.s("ai.alert.unavailable.title"),
+                message: localizedAvailability(.unsupportedOS, loc: loc),
+                loc: loc
+            )
+            return
+        }
+
+        if activeDirectSession != nil {
+            cancelActiveDirectTransform(announce: false)
+        }
+
+        // Held for the lifetime of the transform. Cancelled runs release it immediately;
+        // completed runs release it once via the generation gate below.
+        let suspension = EventTapEngine.shared.suspendMatching(reason: "AITransformFlow")
+        directGeneration &+= 1
+        let generation = directGeneration
+        let session = ActiveDirectSession(
+            generation: generation,
+            suspension: suspension,
+            sourceApp: sourceApp,
+            loc: loc
+        )
+        activeDirectSession = session
+
+        let previousHandle = supersededDirectHandle
+        supersededDirectHandle = nil
+
+        AITransformHUDPanel.show(
+            actionName: loc.s(kind.localizationKey),
+            loc: loc
+        ) {
+            cancelActiveDirectTransform()
+        }
+
+        let handle = runner(kind, input, customInstructions, previousHandle, .main) { result in
+            guard activeDirectSession?.generation == generation else { return }
+            activeDirectSession = nil
+            AITransformHUDPanel.dismiss()
+            suspension.release()
+            switch result {
+            case .success(let text):
+                // Never let a blank result erase the selection on the direct path.
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     softAlert(
                         title: loc.s("ai.alert.failed.title"),
-                        message: localizedError(error, loc: loc),
+                        message: localizedError(.decodingFailure, loc: loc),
                         loc: loc
                     )
                     sourceApp?.activate()
+                    return
                 }
+                AIUndoStore.stash(input)
+                onInject(text, sourceApp)
+            case .failure(let error):
+                if case .discarded = error { return }
+                softAlert(
+                    title: loc.s("ai.alert.failed.title"),
+                    message: localizedError(error, loc: loc),
+                    loc: loc
+                )
+                sourceApp?.activate()
             }
-            return
         }
-        #endif
-
-        suspension.release()
-        softAlert(
-            title: loc.s("ai.alert.unavailable.title"),
-            message: localizedAvailability(.unsupportedOS, loc: loc),
-            loc: loc
-        )
+        if activeDirectSession?.generation == generation {
+            session.discardHandle = handle
+        }
     }
 
     /// `AITransformError.localizationKey` owns which string each case shows; this only supplies
