@@ -1,8 +1,3 @@
-"voice.tone.natural" = "Natural / Cleaned";
-"voice.tone.email" = "Formal Email";
-"voice.tone.chat" = "Casual Chat";
-"voice.tone.code" = "Code Identifier";
-"voice.tone.verbatim" = "Verbatim / Exact";
 "voice.error.keychainUnavailable" = "The Gemini API key is temporarily unavailable in macOS Keychain. Unlock the Mac or Keychain and try again.";
 "voice.error.geminiKeyMissing" = "Gemini API key not configured. Set it in Preferences → Voice, or switch to Apple Speech.";
 "voice.error.noMicrophone" = "No microphone found";

@@ -233,7 +233,6 @@
 "prefs.voice.localLLM.fastRecommended" = "%@ (3B — 빠름, 권장)";
 "prefs.voice.localLLM.ultraFast" = "%@ (1B — 매우 빠름)";
 "prefs.voice.options.card" = "스마트 받아쓰기 옵션";
-"prefs.voice.tone" = "출력 어조";
 "prefs.voice.liveDelivery" = "말하는 동안";
 "prefs.voice.liveDelivery.typeAsYouSpeak" = "말하는 즉시 문서에 입력";
 "prefs.voice.liveDelivery.previewInHUD" = "버블에만 표시하고 끝나면 한 번에 입력";

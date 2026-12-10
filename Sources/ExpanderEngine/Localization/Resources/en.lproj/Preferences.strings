@@ -237,7 +237,6 @@
 "prefs.voice.localLLM.fastRecommended" = "%@ (3B — Fast & Recommended)";
 "prefs.voice.localLLM.ultraFast" = "%@ (1B — Ultra Fast)";
 "prefs.voice.options.card" = "Smart Dictation Settings";
-"prefs.voice.tone" = "Output Tone";
 "prefs.voice.liveDelivery" = "While you speak";
 "prefs.voice.liveDelivery.typeAsYouSpeak" = "Type into the document as I speak";
 "prefs.voice.liveDelivery.previewInHUD" = "Show words in the bubble, insert at the end";

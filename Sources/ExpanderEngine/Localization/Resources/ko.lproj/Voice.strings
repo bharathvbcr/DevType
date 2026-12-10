@@ -1,8 +1,3 @@
-"voice.tone.natural" = "자연스러움 / 정돈됨";
-"voice.tone.email" = "격식 있는 이메일";
-"voice.tone.chat" = "일상 대화";
-"voice.tone.code" = "코드 식별자";
-"voice.tone.verbatim" = "있는 그대로 / 정확히";
 "voice.error.keychainUnavailable" = "macOS 키체인에서 Gemini API 키를 일시적으로 사용할 수 없습니다. Mac 또는 키체인의 잠금을 해제한 뒤 다시 시도하세요.";
 "voice.error.geminiKeyMissing" = "Gemini API 키가 설정되지 않았습니다. 환경설정 → 음성에서 설정하거나 Apple 음성 인식으로 전환하세요.";
 "voice.error.noMicrophone" = "마이크를 찾을 수 없습니다";

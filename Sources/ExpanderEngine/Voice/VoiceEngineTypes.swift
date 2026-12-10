@@ -1,24 +1,5 @@
 import Foundation
 
-public enum DictationTone: String, Sendable, CaseIterable, Identifiable, Codable {
-    /// Balanced natural phrasing with smart punctuation and capitalisation.
-    case natural
-    /// Professional register, formal sign-offs, and polite grammar.
-    case email
-    /// Casual lowercase-friendly phrasing with informal contractions.
-    case chat
-    /// Code syntax formatting: camelCase, snake_case, symbols and punctuation spelled out.
-    case code
-    /// 100% verbatim transcription without any disfluency or hesitation stripping.
-    case verbatim
-
-    public var id: String { rawValue }
-
-    public var localizationKey: String {
-        "voice.tone.\(rawValue)"
-    }
-}
-
 // MARK: - Transcription Engine Selection
 
 /// The transcription backend to use for voice dictation.

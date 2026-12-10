@@ -9,22 +9,6 @@ extension VoicePreferencesViewController {
         // 2. Smart Dictation Options Card
         let optionsCard = makeCard(title: loc.s("prefs.voice.options.card"), symbol: "sparkles")
 
-        voiceTonePopup.translatesAutoresizingMaskIntoConstraints = false
-        voiceTonePopup.removeAllItems()
-        for tone in DictationTone.allCases {
-            voiceTonePopup.addItem(withTitle: loc.s(tone.localizationKey))
-            voiceTonePopup.lastItem?.representedObject = tone.rawValue
-        }
-        voiceTonePopup.target = self
-        voiceTonePopup.action = #selector(voiceTonePopupChanged(_:))
-        voiceTonePopup.setAccessibilityLabel(loc.s("prefs.voice.tone"))
-
-        let toneRow = makeLabeledControlRow(
-            title: loc.s("prefs.voice.tone"),
-            control: voiceTonePopup,
-            font: DevTypeTheme.font(12, .semibold)
-        )
-
         voiceLiveDeliveryPopup.translatesAutoresizingMaskIntoConstraints = false
         voiceLiveDeliveryPopup.removeAllItems()
         for mode in VoicePreferences.LiveDeliveryMode.allCases {
@@ -64,7 +48,7 @@ extension VoicePreferencesViewController {
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
-            toneRow, realTimeTypingRow, disfluencyRow, autoPunctuateRow, proofreadRow,
+            realTimeTypingRow, disfluencyRow, autoPunctuateRow, proofreadRow,
             soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
         ])
         return optionsCard
@@ -78,12 +62,6 @@ extension VoicePreferencesViewController {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let mode = VoicePreferences.LiveDeliveryMode(rawValue: raw) else { return }
         VoicePreferences.liveDeliveryMode = mode
-    }
-
-    @objc private func voiceTonePopupChanged(_ sender: NSPopUpButton) {
-        guard let raw = sender.selectedItem?.representedObject as? String,
-              let tone = DictationTone(rawValue: raw) else { return }
-        VoicePreferences.tone = tone
     }
 
     @objc private func voiceAutoPunctuateChanged() {

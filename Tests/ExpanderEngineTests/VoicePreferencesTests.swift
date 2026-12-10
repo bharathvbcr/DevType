@@ -9,7 +9,6 @@ final class VoicePreferencesTests: XCTestCase {
     }
 
     func testDefaultPreferences() {
-        XCTAssertEqual(VoicePreferences.tone, .natural)
         XCTAssertTrue(VoicePreferences.isAutoPunctuateEnabled)
         XCTAssertTrue(VoicePreferences.isRemoveDisfluenciesEnabled)
         XCTAssertTrue(VoicePreferences.isSoundFeedbackEnabled)
@@ -23,14 +22,6 @@ final class VoicePreferencesTests: XCTestCase {
         VoicePreferences.removeDictionaryEntry(spoken: "dev type")
         let dictAfter = VoicePreferences.customDictionary
         XCTAssertNil(dictAfter["dev type"])
-    }
-
-    func testTonePersistence() {
-        VoicePreferences.tone = .email
-        XCTAssertEqual(VoicePreferences.tone, .email)
-
-        VoicePreferences.tone = .code
-        XCTAssertEqual(VoicePreferences.tone, .code)
     }
 
     func testModelPersistence() {

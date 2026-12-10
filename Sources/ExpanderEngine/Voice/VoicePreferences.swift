@@ -2,7 +2,6 @@ import Foundation
 
 /// Persistence for Voice Dictation preferences (`devtype.voice.*`).
 public enum VoicePreferences {
-    public static let toneKey = "devtype.voice.tone"
     public static let autoPunctuateKey = "devtype.voice.autoPunctuate"
     public static let removeDisfluenciesKey = "devtype.voice.removeDisfluencies"
     public static let soundFeedbackKey = "devtype.voice.soundFeedback"
@@ -19,21 +18,6 @@ public enum VoicePreferences {
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
-
-    // MARK: - Tone
-
-    public static var tone: DictationTone {
-        get {
-            guard let raw = UserDefaults.standard.string(forKey: toneKey),
-                  let tone = DictationTone(rawValue: raw) else {
-                return .natural
-            }
-            return tone
-        }
-        set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: toneKey)
-        }
-    }
 
     // MARK: - Formatting Options
 
@@ -445,7 +429,6 @@ public enum VoicePreferences {
     }
 
     public static func resetAllForTesting() {
-        UserDefaults.standard.removeObject(forKey: toneKey)
         UserDefaults.standard.removeObject(forKey: autoPunctuateKey)
         UserDefaults.standard.removeObject(forKey: removeDisfluenciesKey)
         UserDefaults.standard.removeObject(forKey: soundFeedbackKey)

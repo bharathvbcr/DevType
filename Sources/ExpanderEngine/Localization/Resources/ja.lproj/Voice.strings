@@ -1,8 +1,3 @@
-"voice.tone.natural" = "自然 / 整形";
-"voice.tone.email" = "フォーマルなメール";
-"voice.tone.chat" = "カジュアルチャット";
-"voice.tone.code" = "コード識別子";
-"voice.tone.verbatim" = "そのまま / 完全一致";
 "voice.error.keychainUnavailable" = "Gemini APIキーはmacOSキーチェーンで一時的に利用できません。Macまたはキーチェーンのロックを解除して再試行してください。";
 "voice.error.geminiKeyMissing" = "Gemini APIキーが設定されていません。環境設定 → 音声で設定するか、Apple音声認識に切り替えてください。";
 "voice.error.noMicrophone" = "マイクが見つかりません";

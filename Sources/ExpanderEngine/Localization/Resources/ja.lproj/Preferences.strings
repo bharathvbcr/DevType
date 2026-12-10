@@ -233,7 +233,6 @@
 "prefs.voice.localLLM.fastRecommended" = "%@（3B — 高速・推奨）";
 "prefs.voice.localLLM.ultraFast" = "%@（1B — 超高速）";
 "prefs.voice.options.card" = "スマート音声入力の設定";
-"prefs.voice.tone" = "出力トーン";
 "prefs.voice.liveDelivery" = "話している間";
 "prefs.voice.liveDelivery.typeAsYouSpeak" = "話しながら書類に直接入力";
 "prefs.voice.liveDelivery.previewInHUD" = "バブルにのみ表示し、最後にまとめて挿入";

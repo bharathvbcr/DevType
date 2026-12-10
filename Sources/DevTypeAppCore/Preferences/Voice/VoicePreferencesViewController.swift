@@ -15,7 +15,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     let voiceModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceEngines = TranscriptionEngine.allCases
-    let voiceTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceLiveDeliveryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceTracingSwitch = NSSwitch()
     let voiceTraceStatusLabel = DevTypeTheme.makeLabel(
@@ -197,11 +196,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
         }
         refreshLocalLLMModelsPopup()
-
-        let currentTone = VoicePreferences.tone
-        if let index = DictationTone.allCases.firstIndex(of: currentTone) {
-            voiceTonePopup.selectItem(at: index)
-        }
 
         if let index = VoicePreferences.LiveDeliveryMode.allCases
             .firstIndex(of: VoicePreferences.liveDeliveryMode) {
