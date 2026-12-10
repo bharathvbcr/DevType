@@ -3,13 +3,19 @@ import DevTypeSafety
 import QuartzCore
 import ExpanderEngine
 
+/// Actionable follow-up attached to a transient Voice HUD error state.
+public enum VoiceHUDActionKind: Equatable, Sendable {
+    case recoverTranscript(sessionID: VoiceSessionID, characterCount: Int, recordedAt: Date)
+    case aiErrorDetails(title: String, message: String, canRetry: Bool)
+}
+
 /// State of the floating Voice HUD.
 public enum VoiceHUDState: Equatable, Sendable {
     case listening(modelName: String)
     case streaming(transcript: String, modelName: String)
     case transcribing(modelName: String)
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
-    case error(message: String)
+    case error(message: String, action: VoiceHUDActionKind? = nil)
 }
 
 /// Floating dictation HUD: Liquid Glass on macOS 26+, material fallback below.
@@ -53,6 +59,9 @@ public final class VoiceHUDPanel: NSPanel {
     private var compactBtn: NSButton!
     private var copyBtn: NSButton!
     private var cancelBtn: NSButton!
+    private var recoverBtn: HUDActionPillButton!
+    private var activeAction: VoiceHUDActionKind?
+    private var recoveryPopoverController: VoiceRecoveryPopoverController?
 
     private static let baseWidth: CGFloat = 340
     private static let baseHeight: CGFloat = 68
@@ -166,11 +175,19 @@ public final class VoiceHUDPanel: NSPanel {
         cancelBtn.toolTip = loc.s("voice.hud.cancel")
         cancelBtn.setAccessibilityLabel(loc.s("voice.hud.cancel"))
 
+        recoverBtn = HUDActionPillButton(
+            title: loc.s("voice.hud.recover"),
+            target: self,
+            action: #selector(openRecoveryPopover)
+        )
+        recoverBtn.isHidden = true
+
         headerStack.addArrangedSubview(micImageView)
         headerStack.addArrangedSubview(stateLabel)
         headerStack.addArrangedSubview(timerLabel)
         headerStack.addArrangedSubview(spacer)
         headerStack.addArrangedSubview(fluidWaveView)
+        headerStack.addArrangedSubview(recoverBtn)
         headerStack.addArrangedSubview(copyBtn)
         headerStack.addArrangedSubview(compactBtn)
         headerStack.addArrangedSubview(pinBtn)
@@ -255,8 +272,53 @@ public final class VoiceHUDPanel: NSPanel {
 
     @objc private func cancelRecording() {
         stopTimer()
+        closeRecoveryPopover()
         VoiceDictationController.shared.cancelDictation()
         hide()
+    }
+
+    @objc private func openRecoveryPopover() {
+        guard let activeAction else { return }
+        if let existing = recoveryPopoverController, existing.isShown {
+            existing.close()
+            return
+        }
+
+        let loc = LocalizationManager.shared
+        let content: VoiceRecoveryPopoverContent
+        switch activeAction {
+        case .recoverTranscript(let sessionID, _, _):
+            guard let session = VoiceRecoveryService.shared
+                .recoverableUndelivered()
+                .first(where: { $0.id == sessionID }) else {
+                ToastPanel.show(loc.s("activity.recovery.unavailable.title"), symbol: "exclamationmark.triangle")
+                hide()
+                return
+            }
+            let text = VoiceRecoveryService.recoveredText(session)
+            content = .recoveredTranscript(session: session, text: text)
+
+        case .aiErrorDetails(let title, let message, let canRetry):
+            content = .aiFailure(title: title, message: message, canRetry: canRetry)
+        }
+
+        cancelAutoDismiss()
+        let controller = VoiceRecoveryPopoverController(
+            onDidClose: { [weak self] in
+                guard let self else { return }
+                self.recoveryPopoverController = nil
+                if !self.isPinned, self.isVisible, let delay = self.terminalDismissDelay {
+                    self.scheduleAutoDismiss(after: delay)
+                }
+            }
+        )
+        recoveryPopoverController = controller
+        controller.show(content: content, relativeTo: recoverBtn, preferredEdge: .maxY)
+    }
+
+    public func closeRecoveryPopover() {
+        recoveryPopoverController?.close()
+        recoveryPopoverController = nil
     }
 
     private func startTimer() {
@@ -291,11 +353,14 @@ public final class VoiceHUDPanel: NSPanel {
 
         switch state {
         case .listening(let modelName):
+            closeRecoveryPopover()
+            configureHeaderAction(nil, localization: loc)
             canonicalTranscript = ""
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
+            fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = false
             blobContainer.setActive(true)
             startTimer()
@@ -304,12 +369,15 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .streaming(let transcript, let modelName):
+            closeRecoveryPopover()
+            configureHeaderAction(nil, localization: loc)
             canonicalTranscript = transcript
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
             transcriptLabel.textColor = DevTypeTheme.textPrimary
+            fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = false
             blobContainer.setActive(true)
             scheduleSize(forText: isCompactMode ? "" : transcript)
@@ -317,8 +385,11 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .transcribing(let modelName):
+            closeRecoveryPopover()
+            configureHeaderAction(nil, localization: loc)
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
+            fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = true
             stopTimer()
             updateAudioLevel(0)
@@ -327,6 +398,8 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .success(let text, let diffSegments):
+            closeRecoveryPopover()
+            configureHeaderAction(nil, localization: loc)
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
             stopTimer()
@@ -356,6 +429,7 @@ public final class VoiceHUDPanel: NSPanel {
                 transcriptLabel.stringValue = preview
                 transcriptLabel.textColor = DevTypeTheme.textPrimary
             }
+            fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = false
             updateAudioLevel(0)
             blobContainer.setActive(false)
@@ -363,12 +437,17 @@ public final class VoiceHUDPanel: NSPanel {
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
             showOnScreen()
 
-        case .error(let message):
-            terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration
+        case .error(let message, let action):
+            closeRecoveryPopover()
+            configureHeaderAction(action, localization: loc)
+            terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration(
+                isRecoverable: action != nil
+            )
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
             transcriptLabel.stringValue = message
             transcriptLabel.textColor = DevTypeTheme.textPrimary
+            fluidWaveView.isHidden = action != nil
             fluidWaveView.isTranscribing = false
             updateAudioLevel(0)
             blobContainer.setActive(false)
@@ -381,6 +460,25 @@ public final class VoiceHUDPanel: NSPanel {
         if !isPinned, let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
+    }
+
+    private func configureHeaderAction(_ action: VoiceHUDActionKind?, localization loc: LocalizationManager) {
+        activeAction = action
+        guard let action else {
+            recoverBtn.isHidden = true
+            return
+        }
+        let title: String
+        switch action {
+        case .recoverTranscript:
+            title = loc.s("voice.hud.recover")
+        case .aiErrorDetails:
+            title = loc.s("voice.hud.details")
+        }
+        recoverBtn.title = title
+        recoverBtn.toolTip = title
+        recoverBtn.setAccessibilityLabel(title)
+        recoverBtn.isHidden = false
     }
 
     private func updateStatus(_ text: String, color: NSColor) {
@@ -591,13 +689,86 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     public func hide() {
+        closeRecoveryPopover()
         cancelAutoDismiss()
         terminalDismissDelay = nil
+        activeAction = nil
+        recoverBtn.isHidden = true
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         stopTimer()
         pauseAnimation()
         orderOut(nil)
+    }
+}
+
+/// Compact amber pill button rendered inside the Voice HUD header for Recover / Details triggers.
+private final class HUDActionPillButton: NSButton {
+    init(title: String, target: AnyObject?, action: Selector) {
+        super.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        font = DevTypeTheme.font(10.5, .semibold)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        refreshAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var title: String {
+        didSet {
+            setAccessibilityLabel(title)
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let labelSize = (title as NSString).size(withAttributes: [.font: font ?? DevTypeTheme.font(10.5, .semibold)])
+        return NSSize(width: ceil(labelSize.width) + 16, height: 18)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        let fillAlpha: CGFloat = isHighlighted ? 0.30 : 0.18
+        let strokeAlpha: CGFloat = DevTypeAccessibility.increaseContrast ? 0.72 : 0.45
+        DevTypeTheme.statusOrange.withAlphaComponent(fillAlpha).setFill()
+        path.fill()
+        DevTypeTheme.statusOrange.withAlphaComponent(strokeAlpha).setStroke()
+        path.lineWidth = DevTypeAccessibility.increaseContrast ? 1.2 : 0.8
+        path.stroke()
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font ?? DevTypeTheme.font(10.5, .semibold),
+            .foregroundColor: DevTypeTheme.statusOrange
+        ]
+        let size = (title as NSString).size(withAttributes: attrs)
+        let rect = NSRect(
+            x: (bounds.width - size.width) / 2,
+            y: (bounds.height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
+        (title as NSString).draw(in: rect, withAttributes: attrs)
+    }
+
+    private func refreshAppearance() {
+        needsDisplay = true
     }
 }
 

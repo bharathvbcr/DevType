@@ -7,6 +7,13 @@ private struct RecoveredVoiceActivityMetadata: Sendable {
     let characterCount: Int
 }
 
+private struct RetryableVoiceAICommand: @unchecked Sendable {
+    let command: VoiceAICommand
+    let input: String
+    let replacing: SelectionReplacement?
+    let destination: NSRunningApplication?
+}
+
 /// Lock-owned state machine for the app-side start gesture. Permission prompts and coordinator
 /// setup both suspend; treating those intervals as idle lets repeated hotkeys create overlapping
 /// sessions and lets a late permission continuation resurrect an attempt the user stopped.
@@ -228,6 +235,11 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// user is waiting on a model — and its output has to go back to the app they were dictating
     /// into, not to whatever happens to be in front when the model answers.
     private var sessionSourceApp: NSRunningApplication?
+    /// Latest `.savedButNotInserted` metadata emitted by `VoiceSessionCoordinator` for the active
+    /// session, consumed when `handlePhase` updates the HUD with a `Recover` trigger.
+    private var pendingRecoverableMetadata: RecoveredVoiceActivityMetadata?
+    /// Last retryable spoken AI command that failed, exposed to the recovery popover's `Retry` button.
+    private var lastRetryableAICommand: RetryableVoiceAICommand?
 
     private init() {}
 
@@ -298,6 +310,11 @@ public final class VoiceDictationController: @unchecked Sendable {
         switch decision {
         case .begin(let attempt):
             discardActiveAITransform()
+            lock.withLock {
+                pendingRecoverableMetadata = nil
+                lastRetryableAICommand = nil
+            }
+            Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
             startDictation(
                 attempt: attempt,
@@ -689,6 +706,24 @@ public final class VoiceDictationController: @unchecked Sendable {
         await VoiceSessionCoordinator.shared.setOnTerminalDiagnostic { diagnostic in
             ActivityHistoryStore.publish(.voiceTerminal(diagnostic))
         }
+        await VoiceSessionCoordinator.shared.setOnRecoverableSessionSaved {
+            [weak self] sessionID, characterCount, recordedAt in
+            let metadata = RecoveredVoiceActivityMetadata(
+                sessionID: sessionID,
+                timestamp: recordedAt,
+                characterCount: characterCount
+            )
+            self?.lock.withLock {
+                self?.pendingRecoverableMetadata = metadata
+            }
+            ActivityHistoryStore.publish(
+                .voiceRecovery(
+                    sessionID: sessionID,
+                    characterCount: characterCount,
+                    recordedAt: recordedAt
+                )
+            )
+        }
         await VoiceSessionCoordinator.shared.setOnAudioLevel { level in
             DispatchQueue.main.async {
                 VoiceHUDPanel.shared.updateAudioLevel(level)
@@ -751,8 +786,20 @@ public final class VoiceDictationController: @unchecked Sendable {
                         self.showCorrectionDiff(for: text, attempt: attempt)
                     }
                 case .savedButNotInserted:
+                    let recoveryAction: VoiceHUDActionKind? = self.lock.withLock {
+                        guard let metadata = self.pendingRecoverableMetadata else { return nil }
+                        self.pendingRecoverableMetadata = nil
+                        return .recoverTranscript(
+                            sessionID: metadata.sessionID,
+                            characterCount: metadata.characterCount,
+                            recordedAt: metadata.timestamp
+                        )
+                    }
                     VoiceHUDPanel.shared.updateState(
-                        .error(message: LocalizationManager.shared.s("voice.error.targetChanged"))
+                        .error(
+                            message: LocalizationManager.shared.s("voice.error.targetChanged"),
+                            action: recoveryAction
+                        )
                     )
                 case .copiedToClipboard(let count):
                     VoiceHUDPanel.shared.updateState(.success(
@@ -938,16 +985,39 @@ public final class VoiceDictationController: @unchecked Sendable {
                     guard self.claimAITransformCompletion(operation) else { return }
                     switch result {
                     case .success(let output) where !output.isEmpty:
+                        self.lock.withLock { self.lastRetryableAICommand = nil }
                         VoiceHUDPanel.shared.updateState(.success(text: output))
                         self.deliverAIText(output, to: destination, replacing: replacing)
                     case .success:
+                        self.lock.withLock { self.lastRetryableAICommand = nil }
                         VoiceHUDPanel.shared.updateState(.error(
                             message: LocalizationManager.shared.s("voice.ai.emptyOutput")
                         ))
                         self.restore(fallback, to: destination)
                     case .failure(let error):
+                        if case .discarded = error { return }
+                        let loc = LocalizationManager.shared
+                        let message = Self.aiFailureMessage(error, loc: loc)
+                        let canRetry = Self.isRetryableAIError(error)
+                        self.lock.withLock {
+                            self.lastRetryableAICommand = canRetry
+                                ? RetryableVoiceAICommand(
+                                    command: command,
+                                    input: input,
+                                    replacing: replacing,
+                                    destination: destination
+                                )
+                                : nil
+                        }
                         VoiceHUDPanel.shared.updateState(
-                            .error(message: Self.aiFailureMessage(error))
+                            .error(
+                                message: message,
+                                action: .aiErrorDetails(
+                                    title: loc.s("ai.alert.failed.title"),
+                                    message: message,
+                                    canRetry: canRetry
+                                )
+                            )
                         )
                         self.restore(fallback, to: destination)
                     }
@@ -964,19 +1034,49 @@ public final class VoiceDictationController: @unchecked Sendable {
         restore(fallback, to: destination)
     }
 
-    /// The HUD keeps its short generic line for failures the speaker cannot act on. A system
-    /// deferral is the exception: the model is fine and only freeing memory helps, which
-    /// "The AI action failed" gives no hint of.
+    /// Maps all actionable `AITransformError` cases through `AITransformFlow.localizedError(_:loc:)`
+    /// so spoken AI failures surface specific guidance and remedies in the Voice HUD and popover.
     static func aiFailureMessage(
         _ error: AITransformError,
         loc: LocalizationManager = .shared
     ) -> String {
         switch error {
-        case .deferredBySystem:
-            return AITransformFlow.localizedError(error, loc: loc)
-        default:
+        case .discarded:
             return loc.s("voice.ai.failed")
+        default:
+            return AITransformFlow.localizedError(error, loc: loc)
         }
+    }
+
+    /// Transient or model-output errors where retrying the same spoken AI command can succeed.
+    static func isRetryableAIError(_ error: AITransformError) -> Bool {
+        switch error {
+        case .rateLimited, .deferredBySystem, .busy, .concurrentRequests,
+             .decodingFailure, .languageDrift, .unexpectedRewrite, .promptEcho:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Re-runs the most recent retryable spoken AI command from the recovery popover.
+    @MainActor
+    public func retryLastAITransform() {
+        guard let retryable = lock.withLock({ () -> RetryableVoiceAICommand? in
+            let saved = lastRetryableAICommand
+            lastRetryableAICommand = nil
+            if let destination = saved?.destination {
+                sessionSourceApp = destination
+            }
+            return saved
+        }) else { return }
+
+        runAITransform(
+            retryable.command,
+            input: retryable.input,
+            replacing: retryable.replacing,
+            restoringOnFailure: nil
+        )
     }
 
     /// Starts a new spoken-command transform and invalidates any older result before its provider

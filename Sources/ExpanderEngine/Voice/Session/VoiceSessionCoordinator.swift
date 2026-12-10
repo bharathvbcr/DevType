@@ -79,6 +79,10 @@ public actor VoiceSessionCoordinator {
     /// report cannot drift into two different explanations of the same terminal edge.
     public var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
 
+    /// Emitted immediately when a session finishes as `.savedButNotInserted` so the UI and
+    /// Recent Activity can surface a recoverable dictation without waiting for relaunch.
+    public var onRecoverableSessionSaved: (@Sendable (VoiceSessionID, Int, Date) -> Void)?
+
     private var liveStream: LiveSpeechStream?
     /// The reducer starts capture in a child task. Stop must join that setup task before it asks
     /// the capture actor to finalize; otherwise the actor may process stop first and a delayed
@@ -177,6 +181,12 @@ public actor VoiceSessionCoordinator {
         _ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
     ) {
         onTerminalDiagnostic = handler
+    }
+
+    public func setOnRecoverableSessionSaved(
+        _ handler: (@Sendable (VoiceSessionID, Int, Date) -> Void)?
+    ) {
+        onRecoverableSessionSaved = handler
     }
 
     /// The raw and corrected transcripts of the requested generation, once recognition has run.
@@ -879,8 +889,16 @@ public actor VoiceSessionCoordinator {
                 diagnosticsRecorder.record(
                     "session.phase", note: Self.traceLabel(for: phase)
                 )
-                if let diagnostic = Self.terminalDiagnostic(for: phase, snapshot: snapshot) {
+                let recoverableCount = recoverableCharacterCount()
+                if let diagnostic = Self.terminalDiagnostic(
+                    for: phase,
+                    snapshot: snapshot,
+                    characterCount: recoverableCount
+                ) {
                     emitTerminal(diagnostic)
+                }
+                if case .completed(.savedButNotInserted) = phase {
+                    onRecoverableSessionSaved?(snapshot.sessionID, recoverableCount, snapshot.createdAt)
                 }
                 onPhaseChange?(phase)
                 onPhaseChangeWithGeneration?(phase, generation)
@@ -1326,9 +1344,16 @@ public actor VoiceSessionCoordinator {
         onTerminalDiagnostic?(diagnostic)
     }
 
+    private func recoverableCharacterCount() -> Int {
+        let final = activeState?.finalTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !final.isEmpty { return final.count }
+        return activeState?.rawTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0
+    }
+
     private static func terminalDiagnostic(
         for phase: SessionPhase,
-        snapshot: VoiceSessionSnapshot
+        snapshot: VoiceSessionSnapshot,
+        characterCount: Int = 0
     ) -> VoiceTerminalDiagnostic? {
         switch phase {
         case .failed(let failure):
@@ -1336,7 +1361,9 @@ public actor VoiceSessionCoordinator {
         case .completed(.savedButNotInserted):
             return .deliveryFailure(
                 code: .targetLeaseExpired,
-                recoverability: .userActionRequired
+                recoverability: .userActionRequired,
+                sessionID: snapshot.sessionID,
+                characterCount: characterCount
             )
         case .completed(.inserted(let receipt)) where receipt.deliveredTextLength == 0:
             return .deliveryFailure(

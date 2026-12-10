@@ -75,3 +75,13 @@
 "voice.hud.cancel" = "Cancel Dictation";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";
+"voice.hud.recover" = "Recover";
+"voice.hud.details" = "Details";
+
+/* Voice Recovery Popover */
+"voice.recovery.insertHere" = "Insert Here";
+"voice.recovery.discard" = "Discard";
+"voice.recovery.characters" = "%d characters";
+"voice.recovery.savedAt" = "Saved %@";
+"voice.recovery.insertFailed" = "Could not insert the recovered dictation here";
+"voice.ai.popover.subtitle" = "Review the error details below";

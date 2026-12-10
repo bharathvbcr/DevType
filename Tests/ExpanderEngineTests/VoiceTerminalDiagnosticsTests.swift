@@ -794,6 +794,38 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
         XCTAssertEqual(diagnostics.map(\.code), [.superseded, .cancelled])
         XCTAssertTrue(diagnostics.allSatisfy { $0.stage == .audioCapture })
     }
+
+    func testTerminalDiagnosticDecodesLegacyPayloadWithoutSessionMetadataAndRoundTripsWithMetadata() throws {
+        let legacyJSON = """
+        {
+          "outcome": "failed",
+          "stage": "delivery",
+          "code": "target_lease_expired",
+          "timestamp": 1700000000
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(
+            VoiceTerminalDiagnostic.self,
+            from: Data(legacyJSON.utf8)
+        )
+        XCTAssertEqual(legacyDecoded.outcome, .failed)
+        XCTAssertEqual(legacyDecoded.stage, .delivery)
+        XCTAssertEqual(legacyDecoded.code, .targetLeaseExpired)
+        XCTAssertNil(legacyDecoded.sessionID)
+        XCTAssertNil(legacyDecoded.characterCount)
+
+        let sessionID = VoiceSessionID()
+        let enriched = VoiceTerminalDiagnostic.deliveryFailure(
+            code: .targetLeaseExpired,
+            sessionID: sessionID,
+            characterCount: 142
+        )
+        let encoded = try JSONEncoder().encode(enriched)
+        let roundTripped = try JSONDecoder().decode(VoiceTerminalDiagnostic.self, from: encoded)
+        XCTAssertEqual(roundTripped.sessionID, sessionID)
+        XCTAssertEqual(roundTripped.characterCount, 142)
+        XCTAssertEqual(roundTripped.code, .targetLeaseExpired)
+    }
 }
 
 private actor CaptureStub: VoiceCaptureEngine {

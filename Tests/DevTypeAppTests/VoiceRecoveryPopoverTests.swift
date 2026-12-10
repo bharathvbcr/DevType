@@ -1,0 +1,253 @@
+import AppKit
+import ExpanderEngine
+import XCTest
+@testable import DevTypeAppCore
+
+@MainActor
+final class VoiceRecoveryPopoverTests: XCTestCase {
+    private var previousLanguage: AppLanguage?
+
+    override func setUp() {
+        super.setUp()
+        previousLanguage = LocalizationManager.shared.language
+        LocalizationManager.shared.language = .en
+    }
+
+    override func tearDown() {
+        VoiceHUDPresentationTiming.resetToDefaults()
+        ToastPanel.dismiss()
+        if let previousLanguage {
+            LocalizationManager.shared.language = previousLanguage
+        } else {
+            LocalizationManager.shared.language = .system
+        }
+        super.tearDown()
+    }
+
+    private func descendants(of root: NSView) -> [NSView] {
+        var result: [NSView] = []
+        var stack = root.subviews
+        while let view = stack.popLast() {
+            result.append(view)
+            stack.append(contentsOf: view.subviews)
+        }
+        return result
+    }
+
+    private func makeRecoverableSession(text: String) -> RecoverableVoiceSession {
+        let snapshot = VoiceSessionSnapshot(
+            generation: SessionGeneration(rawValue: 1),
+            speechProvider: SpeechProviderDescriptor(
+                id: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+                displayName: "Apple Speech",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly
+            ),
+            correctionProvider: CorrectionProviderDescriptor(
+                id: VoiceSessionSnapshotFactory.ProviderID.deterministicCorrector,
+                displayName: "Built-in",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly
+            ),
+            privacyRoute: .onDeviceOnly,
+            targetLease: TargetLease(bundleIdentifier: "com.example.editor", processIdentifier: 1234)
+        )
+        let raw = RawTranscript(
+            text: text,
+            segments: [],
+            localeIdentifier: "en_US",
+            providerID: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy
+        )
+        let final = FinalTranscript(
+            text: text,
+            rawTranscript: raw,
+            correctionCandidate: nil,
+            validationOutcome: .notApplicable
+        )
+        return RecoverableVoiceSession(
+            snapshot: snapshot,
+            directoryURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            audioFileURL: nil,
+            rawTranscript: raw,
+            finalTranscript: final,
+            receipt: nil,
+            isDelivered: false
+        )
+    }
+
+    func testRecoverableErrorHoldDurationDefaultsToEightSecondsAndResets() {
+        XCTAssertEqual(VoiceHUDPresentationTiming.defaultErrorHoldDuration, 2.0, accuracy: 0.001)
+        XCTAssertEqual(VoiceHUDPresentationTiming.defaultRecoverableErrorHoldDuration, 8.0, accuracy: 0.001)
+        XCTAssertEqual(VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: false), 2.0, accuracy: 0.001)
+        XCTAssertEqual(VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: true), 8.0, accuracy: 0.001)
+
+        VoiceHUDPresentationTiming.recoverableErrorHoldDuration = 12.0
+        XCTAssertEqual(VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: true), 12.0, accuracy: 0.001)
+
+        VoiceHUDPresentationTiming.resetToDefaults()
+        XCTAssertEqual(VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: true), 8.0, accuracy: 0.001)
+    }
+
+    func testVoiceHUDShowsRecoverAndDetailsHeaderButtonOnlyForActionableErrors() throws {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let loc = LocalizationManager.shared
+        let buttons = descendants(of: try XCTUnwrap(hud.contentView)).compactMap { $0 as? NSButton }
+        let recoverBtn = try XCTUnwrap(buttons.first {
+            $0.action == NSSelectorFromString("openRecoveryPopover")
+        })
+
+        XCTAssertTrue(buttons.allSatisfy { $0.accessibilityRole() == .button })
+        XCTAssertTrue(recoverBtn.isHidden)
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.targetChanged"),
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 88, recordedAt: Date())
+        ))
+        XCTAssertFalse(recoverBtn.isHidden)
+        XCTAssertEqual(recoverBtn.title, loc.s("voice.hud.recover"))
+        XCTAssertEqual(recoverBtn.accessibilityLabel(), loc.s("voice.hud.recover"))
+
+        hud.updateState(.error(
+            message: loc.s("ai.error.rateLimited"),
+            action: .aiErrorDetails(
+                title: loc.s("ai.alert.failed.title"),
+                message: loc.s("ai.error.rateLimited"),
+                canRetry: true
+            )
+        ))
+        XCTAssertFalse(recoverBtn.isHidden)
+        XCTAssertEqual(recoverBtn.title, loc.s("voice.hud.details"))
+        XCTAssertEqual(recoverBtn.accessibilityLabel(), loc.s("voice.hud.details"))
+
+        hud.updateState(.error(message: loc.s("voice.error.noSpeech")))
+        XCTAssertTrue(recoverBtn.isHidden)
+
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        XCTAssertTrue(recoverBtn.isHidden)
+    }
+
+    func testInsertPreflightEnforcesAccessibilityAndSecureInputGates() {
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(
+            VoiceRecoveryInsertPreflight.evaluate(canUseAX: false, isSecureInputActive: false),
+            .accessibilityDenied
+        )
+        XCTAssertEqual(
+            VoiceRecoveryInsertPreflight.accessibilityDenied.refusalMessage(localization: loc),
+            loc.s("voice.error.accessibilityDenied")
+        )
+
+        XCTAssertEqual(
+            VoiceRecoveryInsertPreflight.evaluate(canUseAX: true, isSecureInputActive: true),
+            .secureInputActive
+        )
+        XCTAssertEqual(
+            VoiceRecoveryInsertPreflight.secureInputActive.refusalMessage(localization: loc),
+            loc.s("voice.error.secureInput")
+        )
+
+        XCTAssertEqual(
+            VoiceRecoveryInsertPreflight.evaluate(canUseAX: true, isSecureInputActive: false),
+            .allowed
+        )
+        XCTAssertNil(VoiceRecoveryInsertPreflight.allowed.refusalMessage(localization: loc))
+    }
+
+    func testRecoveredTranscriptPopoverRendersPreviewAndWiresCopyInsertDiscardAndEscape() throws {
+        let transcript = "Please update the release checklist and send the summary to the design team before five."
+        let session = makeRecoverableSession(text: transcript)
+        var copiedText: String?
+        var insertedText: String?
+        var discardedID: VoiceSessionID?
+        var closedCount = 0
+
+        let vc = VoiceRecoveryPopoverViewController(
+            content: .recoveredTranscript(session: session, text: transcript),
+            onCopy: { copiedText = $0 },
+            onInsert: { _, text in insertedText = text },
+            onDiscard: { discardedID = $0.id },
+            onRetry: {},
+            onClose: { closedCount += 1 }
+        )
+        let root = vc.view
+        let views = descendants(of: root)
+        let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)
+        XCTAssertEqual(textView.string, transcript)
+
+        let buttons = views.compactMap { $0 as? NSButton }
+        let loc = LocalizationManager.shared
+        let copyBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.copy") })
+        let insertBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("voice.recovery.insertHere") })
+        let discardBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("voice.recovery.discard") })
+
+        copyBtn.performClick(nil)
+        XCTAssertEqual(copiedText, transcript)
+
+        insertBtn.performClick(nil)
+        XCTAssertEqual(insertedText, transcript)
+
+        discardBtn.performClick(nil)
+        XCTAssertEqual(discardedID, session.id)
+
+        vc.cancelOperation(nil)
+        XCTAssertEqual(closedCount, 1)
+    }
+
+    func testAIFailurePopoverExposesRetryOnlyWhenRetryable() throws {
+        let loc = LocalizationManager.shared
+        var retried = false
+        let retryableVC = VoiceRecoveryPopoverViewController(
+            content: .aiFailure(
+                title: loc.s("ai.alert.failed.title"),
+                message: loc.s("ai.error.rateLimited"),
+                canRetry: true
+            ),
+            onCopy: { _ in },
+            onInsert: { _, _ in },
+            onDiscard: { _ in },
+            onRetry: { retried = true },
+            onClose: {}
+        )
+        let retryButtons = descendants(of: retryableVC.view).compactMap { $0 as? NSButton }
+        let retryBtn = try XCTUnwrap(retryButtons.first { $0.title == loc.s("common.retry") })
+        retryBtn.performClick(nil)
+        XCTAssertTrue(retried)
+
+        let nonRetryableVC = VoiceRecoveryPopoverViewController(
+            content: .aiFailure(
+                title: loc.s("ai.alert.failed.title"),
+                message: loc.s("ai.error.guardrail"),
+                canRetry: false
+            ),
+            onCopy: { _ in },
+            onInsert: { _, _ in },
+            onDiscard: { _ in },
+            onRetry: {},
+            onClose: {}
+        )
+        let nonRetryButtons = descendants(of: nonRetryableVC.view).compactMap { $0 as? NSButton }
+        XCTAssertNil(nonRetryButtons.first { $0.title == loc.s("common.retry") })
+    }
+
+    func testRecoveryPopoverLocalizationKeysExistInAllLanguages() {
+        let keys = [
+            "voice.hud.recover",
+            "voice.hud.details",
+            "voice.recovery.insertHere",
+            "voice.recovery.discard",
+            "voice.recovery.characters",
+            "voice.recovery.savedAt",
+            "voice.recovery.insertFailed",
+            "voice.ai.popover.subtitle"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "Missing \(key) in \(language.rawValue)")
+            }
+        }
+    }
+}
