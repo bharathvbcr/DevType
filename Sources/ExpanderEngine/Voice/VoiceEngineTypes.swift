@@ -17,6 +17,18 @@ public enum DictationTone: String, Sendable, CaseIterable, Identifiable, Codable
     public var localizationKey: String {
         "voice.tone.\(rawValue)"
     }
+
+    /// Maps this user-facing dictation tone to the fallback `ToneCategory` used when
+    /// no per-app override or built-in bundle mapping applies.
+    public var fallbackToneCategory: ToneCategory {
+        switch self {
+        case .natural: return .neutral
+        case .email: return .email
+        case .chat: return .personalChat
+        case .code: return .code
+        case .verbatim: return .neutral
+        }
+    }
 }
 
 // MARK: - Transcription Engine Selection

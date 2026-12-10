@@ -249,7 +249,7 @@ public enum VoiceSessionSnapshotFactory {
     /// the validator enforces. Verbatim mode maps to `.exact`, which disables every
     /// rewriting permission — the transcript is delivered as recognized.
     public static func correctionPolicy(tone: ToneCategory) -> CorrectionPolicy {
-        if VoicePreferences.isVerbatimModeEnabled {
+        if VoicePreferences.isVerbatimModeEnabled || VoicePreferences.tone == .verbatim {
             return CorrectionPolicy(
                 tone: .exact,
                 allowDisfluencyRemoval: false,

@@ -252,14 +252,19 @@ public enum VoicePreferences {
         }
     }
 
-    /// Resolves the effective tone category for a given app, checking user overrides first.
+    /// Resolves the effective tone category for a given app, checking user overrides first,
+    /// then built-in bundle mappings, and finally falling back to `VoicePreferences.tone`.
     public static func effectiveToneCategory(forBundleID bundleID: String?) -> ToneCategory {
         if let bundleID,
            let overrideRaw = perAppToneOverrides[bundleID],
            let override = ToneCategory(rawValue: overrideRaw) {
             return override
         }
-        return ToneCategory.category(forBundleID: bundleID)
+        let builtIn = ToneCategory.category(forBundleID: bundleID)
+        if builtIn != .neutral {
+            return builtIn
+        }
+        return tone.fallbackToneCategory
     }
 
     // MARK: - Local LLM Configuration
