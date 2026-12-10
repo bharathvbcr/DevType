@@ -1,4 +1,5 @@
 import XCTest
+import SourceTreeTestSupport
 @testable import DevTypeAppCore
 
 final class VoiceDictationLifecycleTests: XCTestCase {
@@ -69,6 +70,14 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         XCTAssertFalse(
             lifecycle.claimCompletion(second),
             "A provider completion must be single-consumption even if it fires twice."
+        )
+    }
+
+    func testControllerDoesNotInvokePostCaptureBeepDirectly() throws {
+        let source = try SourceTree.text("Sources/DevTypeAppCore/VoiceDictationController.swift")
+        XCTAssertFalse(
+            source.contains("NSSound.beep()"),
+            "Dictation sound cues must route through VoiceAudioArbitrator, not NSSound.beep() after capture starts."
         )
     }
 }

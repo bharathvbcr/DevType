@@ -57,10 +57,20 @@ public actor DurableVoiceCapture {
 
     private let makeInput: @Sendable () throws -> any CaptureInput
     private let hasInputDevice: @Sendable () -> Bool
+    private let routeChangeDebounceNanoseconds: UInt64
+    private let maximumRouteCoalesceWindowNanoseconds: UInt64
+    /// Uptime timestamp of the most recent system default output route change during capture.
+    private var lastOutputRouteChangeAt: UInt64?
+    private var lastOutputRouteTransport: String?
 
     /// Device switches absorbed per capture before the session stops instead. Bounds a device
     /// that flaps between profiles.
     static let maximumInputRebuilds = 2
+    /// Window within which a system default output hot-swap and an `AVAudioEngineConfigurationChange`
+    /// are treated as a paired route transition and coalesced into one input rebuild.
+    static let defaultRouteChangeDebounceNanoseconds: UInt64 = 150_000_000
+    /// Hard ceiling on coalescing settle waits so paired route bursts never stall recovery.
+    static let defaultMaximumRouteCoalesceWindowNanoseconds: UInt64 = 250_000_000
     /// Below this, an empty recording is a stop before the first tap period could arrive; at or
     /// above it (2.5× the documented 400 ms maximum tap period) the input sent nothing.
     static let minimumStallEvidenceSeconds: TimeInterval = 1
@@ -75,10 +85,17 @@ public actor DurableVoiceCapture {
 
     init(
         makeInput: @escaping @Sendable () throws -> any CaptureInput = { try AVAudioEngineCaptureInput() },
-        hasInputDevice: @escaping @Sendable () -> Bool = { InputDeviceInspector.defaultInputDevice() != nil }
+        hasInputDevice: @escaping @Sendable () -> Bool = { InputDeviceInspector.defaultInputDevice() != nil },
+        routeChangeDebounceNanoseconds: UInt64 = DurableVoiceCapture.defaultRouteChangeDebounceNanoseconds,
+        maximumRouteCoalesceWindowNanoseconds: UInt64 = DurableVoiceCapture.defaultMaximumRouteCoalesceWindowNanoseconds
     ) {
         self.makeInput = makeInput
         self.hasInputDevice = hasInputDevice
+        self.routeChangeDebounceNanoseconds = routeChangeDebounceNanoseconds
+        self.maximumRouteCoalesceWindowNanoseconds = max(
+            routeChangeDebounceNanoseconds,
+            maximumRouteCoalesceWindowNanoseconds
+        )
     }
 
     public func setOnInterruption(_ handler: (@Sendable (CaptureInterruption) -> Void)?) {
@@ -160,6 +177,8 @@ public actor DurableVoiceCapture {
 
         starting = true
         cancelRequestedDuringStart = false
+        lastOutputRouteChangeAt = nil
+        lastOutputRouteTransport = nil
         defer { starting = false }
 
         let writer = try CAFSessionWriter(
@@ -208,6 +227,8 @@ public actor DurableVoiceCapture {
         defer {
             stopping = false
             session = nil
+            lastOutputRouteChangeAt = nil
+            lastOutputRouteTransport = nil
         }
 
         if let segment = current.segment {
@@ -282,6 +303,8 @@ public actor DurableVoiceCapture {
         }
         guard let current = session else { return }
         session = nil
+        lastOutputRouteChangeAt = nil
+        lastOutputRouteTransport = nil
         if let segment = current.segment {
             segment.input.stop()
             let outcome = segment.drain.stopAndJoin(timeout: Self.drainJoinTimeout)
@@ -424,6 +447,15 @@ public actor DurableVoiceCapture {
 
     // MARK: - Device change
 
+    /// Called by `VoiceAudioArbitrator` when the macOS default output device changes during
+    /// capture. Marks a paired route-change burst so a follow-on `AVAudioEngineConfigurationChange`
+    /// settles and coalesces into a single input rebuild instead of burning `maximumInputRebuilds`.
+    public func notifyOutputRouteChange(_ route: AudioDeviceRoute) {
+        guard session != nil, !stopping, session?.segment?.latch.reason == nil else { return }
+        lastOutputRouteChangeAt = DispatchTime.now().uptimeNanoseconds
+        lastOutputRouteTransport = route.transportLabel
+    }
+
     /// AVAudioEngine stopped itself because the input device or its format changed. Reopen the
     /// new default input into the same recording, up to `maximumInputRebuilds` times; beyond
     /// that, or for a segment already stopping for another reason, let the session stop.
@@ -438,10 +470,28 @@ public actor DurableVoiceCapture {
             return
         }
         let detectedAt = Self.hostClockNow()
-        rebuildTask = Task { await self.rebuildInput(replacing: current, detectedAt: detectedAt) }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let coalesceWithOutputChange: Bool
+        if let outputChangeAt = lastOutputRouteChangeAt,
+           now &- outputChangeAt <= routeChangeDebounceNanoseconds {
+            coalesceWithOutputChange = true
+        } else {
+            coalesceWithOutputChange = false
+        }
+        rebuildTask = Task {
+            await self.rebuildInput(
+                replacing: current,
+                detectedAt: detectedAt,
+                coalesceWithOutputChange: coalesceWithOutputChange
+            )
+        }
     }
 
-    private func rebuildInput(replacing old: Segment, detectedAt: Double) async {
+    private func rebuildInput(
+        replacing old: Segment,
+        detectedAt: Double,
+        coalesceWithOutputChange: Bool
+    ) async {
         defer { rebuildTask = nil }
         let reopenStart = DispatchTime.now().uptimeNanoseconds
         let previous = await retire(old)
@@ -452,6 +502,20 @@ public actor DurableVoiceCapture {
             session = nil
             Self.finalizeQuietly(current.writer, context: "capture cancelled during device rebuild")
             return
+        }
+
+        if coalesceWithOutputChange {
+            await settlePairedRouteChangeBurst()
+            guard let currentAfterSettle = session else { return }
+            if cancelRequestedDuringRebuild {
+                cancelRequestedDuringRebuild = false
+                session = nil
+                Self.finalizeQuietly(
+                    currentAfterSettle.writer,
+                    context: "capture cancelled during route coalesce"
+                )
+                return
+            }
         }
 
         let attempt = current.rebuilds + 1
@@ -498,6 +562,29 @@ public actor DurableVoiceCapture {
             )
             old.latch.trip(.deviceChanged)
         }
+    }
+
+    private func settlePairedRouteChangeBurst() async {
+        let burstStart = DispatchTime.now().uptimeNanoseconds
+        let hardDeadline = burstStart &+ maximumRouteCoalesceWindowNanoseconds
+        var totalWaitNs: UInt64 = 0
+        while !cancelRequestedDuringRebuild && !stopping {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < hardDeadline else { break }
+            let reference = lastOutputRouteChangeAt ?? burstStart
+            let target = min(reference &+ routeChangeDebounceNanoseconds, hardDeadline)
+            guard target > now else { break }
+            let remaining = target - now
+            totalWaitNs &+= remaining
+            try? await Task.sleep(nanoseconds: remaining)
+        }
+        let transport = lastOutputRouteTransport ?? "unknown"
+        lastOutputRouteChangeAt = nil
+        lastOutputRouteTransport = nil
+        VoiceDiagnosticsRecorder.shared.record(
+            "capture.routeChangeCoalesced",
+            note: "outputTransport=\(transport) settleMs=\(totalWaitNs / 1_000_000)"
+        )
     }
 
     private func join(_ drain: PCMCaptureDrain) async -> PCMCaptureDrain.Outcome {
@@ -622,6 +709,8 @@ public actor DurableVoiceCapture {
         return Int(frames)
     }
 }
+
+extension DurableVoiceCapture: OutputRouteChangeObserving {}
 
 /// First-wins record of why capture went quiet, shared by the drain and the actor. The handler
 /// runs outside the lock, once, on whichever thread tripped it.
