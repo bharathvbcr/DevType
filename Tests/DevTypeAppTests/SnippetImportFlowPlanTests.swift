@@ -47,6 +47,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             SnippetImporter.ImportError.pathNotFound(privateDetail),
             SnippetImporter.ImportError.unrecognizedSource(privateDetail),
             SnippetImporter.ImportError.noImportableSnippets(privateDetail),
+            SnippetImporter.ImportError.newerSchemaVersion(found: 99, supported: 3),
             SnippetImporter.ImportError.resourceLimitExceeded(.fileCount),
             SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes),
             SnippetImporter.ImportError.resourceLimitExceeded(.snippetCount),
@@ -57,6 +58,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             EspansoImporter.ImportError.pathNotFound(privateDetail),
             EspansoImporter.ImportError.noMatchFiles(privateDetail),
             EspansoImporter.ImportError.parseFailed(privateDetail, privateDetail),
+            DevTypeJSONImporter.ImportError.pathNotFound(privateDetail),
+            DevTypeJSONImporter.ImportError.parseFailed(privateDetail, privateDetail),
             CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: privateDetail])
         ]
 
@@ -98,7 +101,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .imageMatchImported(4),
             .imageMatchSkipped(5),
             .appScopePreserved(6),
-            .unsupportedMatchSkipped(7)
+            .unsupportedMatchSkipped(7),
+            .secretsExcluded(8)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -115,6 +119,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[3].contains("5"))
             XCTAssertTrue(rendered[4].contains("6"))
             XCTAssertTrue(rendered[5].contains("7"))
+            XCTAssertTrue(rendered[6].contains("8"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
@@ -128,6 +133,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
 
         XCTAssertTrue(source.contains("preview: SnippetStore.ImportPreview"))
         XCTAssertTrue(source.contains("preview.plan.snippetCount"))
+        XCTAssertTrue(source.contains("preview.plan.kind.previewBadgeLocalizationKey"))
         XCTAssertTrue(source.contains("preview.items"))
         XCTAssertFalse(
             source.contains("private func buildPreviewItems()"),

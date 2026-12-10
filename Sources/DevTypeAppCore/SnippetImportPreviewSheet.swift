@@ -11,6 +11,16 @@ extension SnippetStore.ImportPreview.Status {
     }
 }
 
+extension SnippetImporter.SourceKind {
+    var previewBadgeLocalizationKey: String {
+        switch self {
+        case .devType: return "import.preview.source.devType"
+        case .textExpander: return "import.preview.source.textExpander"
+        case .espanso: return "import.preview.source.espanso"
+        }
+    }
+}
+
 /// §15: Snippet Import Preview Sheet.
 ///
 /// Previews incoming snippets before committing them to the library,
@@ -93,6 +103,18 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         )
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        let sourceBadge = PillBadgeView(
+            text: loc.s(preview.plan.kind.previewBadgeLocalizationKey),
+            tint: DevTypeTheme.textSecondary
+        )
+        sourceBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let subtitleRow = NSStackView(views: [countLabel, sourceBadge])
+        subtitleRow.orientation = .horizontal
+        subtitleRow.spacing = 8
+        subtitleRow.alignment = .centerY
+        subtitleRow.translatesAutoresizingMaskIntoConstraints = false
+
         // Stat Badges Row
         let newCount = preview.newCount
         let updateCount = preview.updateCount
@@ -162,7 +184,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         buttonsRow.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(header)
-        root.addSubview(countLabel)
+        root.addSubview(subtitleRow)
         root.addSubview(statsRow)
         root.addSubview(modeRow)
         root.addSubview(scroll)
@@ -172,10 +194,11 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
 
-            countLabel.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-            countLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            subtitleRow.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            subtitleRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            subtitleRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
 
-            statsRow.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 10),
+            statsRow.topAnchor.constraint(equalTo: subtitleRow.bottomAnchor, constant: 10),
             statsRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
 
             modeRow.leadingAnchor.constraint(greaterThanOrEqualTo: statsRow.trailingAnchor, constant: 12),

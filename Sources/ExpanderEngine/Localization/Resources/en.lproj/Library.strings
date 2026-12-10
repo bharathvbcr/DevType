@@ -381,6 +381,9 @@
 "import.preview.status.new" = "New";
 "import.preview.status.update" = "Update";
 "import.preview.status.conflict" = "Conflict";
+"import.preview.source.devType" = "DevType JSON";
+"import.preview.source.textExpander" = "TextExpander";
+"import.preview.source.espanso" = "Espanso";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";

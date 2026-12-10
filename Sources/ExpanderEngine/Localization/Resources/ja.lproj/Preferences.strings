@@ -43,7 +43,7 @@
 "prefs.snippets.library.move" = "ライブラリを移動…";
 "prefs.snippets.library.move.message" = "スニペットライブラリを保存するフォルダを選択してください。そこにコピーされ、以降その場所を使用します。";
 "prefs.snippets.library.link" = "既存のものにリンク…";
-"prefs.snippets.library.link.message" = "使用するライブラリファイルを選択してください。この Mac のスニペットを置き換えます（先にバックアップされます）。";
+"prefs.snippets.library.link.message" = "使用するライブラリファイルを選択してください。リンクすると現在のライブラリが置き換えられます（先にバックアップされます）。.json エクスポートを現在のライブラリにマージするには、代わりに「スニペットをインポート」を使用してください。";
 "prefs.snippets.library.stop" = "同期を停止";
 "prefs.snippets.library.stop.message" = "ライブラリはこの Mac にコピーし戻され、共有フォルダは使用されなくなります。共有コピーはそのまま残ります。";
 "prefs.snippets.library.done.title" = "ライブラリの場所を変更しました";

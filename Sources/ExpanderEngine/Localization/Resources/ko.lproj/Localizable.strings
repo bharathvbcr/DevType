@@ -49,7 +49,7 @@
 "alert.import.body" = "%3$@에서 %1$d개의 스니펫을 %2$d개 그룹으로 가져왔습니다.";
 "alert.import.failed.title" = "가져오기 실패";
 "alert.import.prompt" = "가져오기";
-"alert.import.message" = "TextExpander 설정 폴더 또는 Espanso 설정 폴더, match 디렉터리, 패키지, .yml 파일을 선택하세요";
+"alert.import.message" = "DevType JSON 파일(.json), TextExpander 설정 폴더 또는 Espanso 설정 폴더, match 디렉터리, 패키지, .yml 파일을 선택하세요";
 "alert.import.summary" = "추가 %d · 갱신 %d · 변경 없음 %d";
 "alert.import.inprogress.title" = "가져오기 이미 진행 중";
 "alert.import.inprogress.message" = "다른 가져오기가 이미 진행 중입니다. 완료될 때까지 기다려 주세요.";
@@ -58,8 +58,9 @@
 "alert.import.progress.committing.title" = "가져오기 저장 중";
 "alert.import.progress.committing.message" = "준비된 가져오기를 현재 스니펫 라이브러리에 적용하는 중입니다…";
 "alert.import.failed.unavailable" = "선택한 항목을 더 이상 사용할 수 없습니다. 다시 선택한 후 재시도하세요.";
-"alert.import.failed.unsupported" = "지원되는 스니펫 라이브러리로 인식되지 않았습니다. TextExpander 설정 폴더 또는 Espanso 폴더나 YAML 파일을 선택하세요.";
-"alert.import.failed.empty" = "가져올 수 있는 스니펫이 없습니다. 선택한 소스에 TextExpander 그룹 또는 정적 Espanso 매치가 있는지 확인하세요.";
+"alert.import.failed.unsupported" = "지원되는 스니펫 라이브러리로 인식되지 않았습니다. DevType JSON(.json) 파일, TextExpander 설정 폴더 또는 Espanso 폴더나 YAML 파일을 선택하세요.";
+"alert.import.failed.empty" = "가져올 수 있는 스니펫이 없습니다. 선택한 소스에 DevType JSON 스니펫, TextExpander 그룹 또는 정적 Espanso 매치가 있는지 확인하세요.";
+"alert.import.failed.schema" = "이 DevType JSON 파일은 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";
 "alert.import.failed.malformed" = "선택한 스니펫 데이터를 분석할 수 없습니다. 소스 파일을 수정하거나 다른 사본을 선택한 후 재시도하세요.";
 "alert.import.failed.access" = "선택한 항목을 읽을 수 없습니다. 접근 권한을 확인하거나 읽을 수 있는 사본을 선택한 후 재시도하세요.";
 "alert.import.failed.limit.files" = "안전하게 가져오기에는 파일이 너무 많습니다. 더 작은 내보내기를 선택하거나 여러 번으로 나누어 가져오세요.";
@@ -78,6 +79,7 @@
 "alert.import.note.appScope.other" = "매치 %d개의 앱 포함 또는 제외 범위를 유지했습니다.";
 "alert.import.note.uppercaseStyle.other" = "uppercase_style이 capitalize 또는 capitalize_words인 propagate_case 매치 %d개는 기본 대소문자 형태로 가져왔습니다.";
 "alert.import.note.unsupported.other" = "지원되지 않거나 불완전한 매치 %d개를 건너뛰었습니다.";
+"alert.import.note.secretsExcluded.other" = "비밀 항목 %d개는 가져오기에서 제외되었습니다. 비밀 항목은 비밀 복사에서 별도로 관리하세요.";
 "alert.import.saveFailed.title" = "가져오기가 저장되지 않음";
 "alert.import.saveFailed.remote" = "가져오기를 저장하기 전에 스니펫 라이브러리가 다른 곳에서 변경되었습니다. 라이브러리를 다시 불러와 변경 사항을 검토한 후 다시 가져오세요.";
 "alert.import.saveFailed.schema" = "이 스니펫 라이브러리는 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";

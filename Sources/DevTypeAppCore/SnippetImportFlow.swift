@@ -385,6 +385,7 @@ enum SnippetImportFlow {
             case .pathNotFound: return loc.s("alert.import.failed.unavailable")
             case .unrecognizedSource: return loc.s("alert.import.failed.unsupported")
             case .noImportableSnippets: return loc.s("alert.import.failed.empty")
+            case .newerSchemaVersion: return loc.s("alert.import.failed.schema")
             case .resourceLimitExceeded(.fileCount):
                 return loc.s("alert.import.failed.limit.files")
             case .resourceLimitExceeded(.aggregateBytes):
@@ -407,6 +408,12 @@ enum SnippetImportFlow {
             switch espansoError {
             case .pathNotFound: return loc.s("alert.import.failed.unavailable")
             case .noMatchFiles: return loc.s("alert.import.failed.empty")
+            case .parseFailed: return loc.s("alert.import.failed.malformed")
+            }
+        }
+        if let devTypeError = error as? DevTypeJSONImporter.ImportError {
+            switch devTypeError {
+            case .pathNotFound: return loc.s("alert.import.failed.unavailable")
             case .parseFailed: return loc.s("alert.import.failed.malformed")
             }
         }
@@ -456,6 +463,8 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.uppercaseStyle", count: count, count)
         case .unsupportedMatchSkipped(let count):
             return loc.p("alert.import.note.unsupported", count: count, count)
+        case .secretsExcluded(let count):
+            return loc.p("alert.import.note.secretsExcluded", count: count, count)
         }
     }
 

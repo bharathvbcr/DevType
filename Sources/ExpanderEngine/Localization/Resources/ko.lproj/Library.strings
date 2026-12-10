@@ -362,6 +362,9 @@
 "import.preview.status.new" = "신규";
 "import.preview.status.update" = "업데이트";
 "import.preview.status.conflict" = "충돌";
+"import.preview.source.devType" = "DevType JSON";
+"import.preview.source.textExpander" = "TextExpander";
+"import.preview.source.espanso" = "Espanso";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "기본";

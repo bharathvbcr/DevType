@@ -252,7 +252,8 @@ extension SnippetStore {
                 usageCount: localSnippet.usageCount,
                 tags: mergedTags,
                 includeApps: candidate.includeApps.isEmpty ? localSnippet.includeApps : candidate.includeApps,
-                excludeApps: candidate.excludeApps.isEmpty ? localSnippet.excludeApps : candidate.excludeApps
+                excludeApps: candidate.excludeApps.isEmpty ? localSnippet.excludeApps : candidate.excludeApps,
+                aiTransform: candidate.aiTransform.isEmpty ? localSnippet.aiTransform : candidate.aiTransform
             )
 
             let identical = localSnippet.title == merged.title
@@ -266,6 +267,7 @@ extension SnippetStore {
                 && localSnippet.tags == merged.tags
                 && localSnippet.includeApps == merged.includeApps
                 && localSnippet.excludeApps == merged.excludeApps
+                && localSnippet.aiTransform == merged.aiTransform
 
             if identical {
                 unchanged += 1

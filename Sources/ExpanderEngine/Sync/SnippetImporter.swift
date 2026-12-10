@@ -1,9 +1,9 @@
 import Foundation
 
 /// Unified snippet import: one entry point that auto-detects the source format
-/// (TextExpander settings bundle vs Espanso YAML/config) and delegates to the
-/// matching engine importer. The UI offers a single "Import Snippets…" action
-/// backed by this type.
+/// (DevType JSON, TextExpander settings bundle, or Espanso YAML/config) and
+/// delegates to the matching engine importer. The UI offers a single
+/// "Import Snippets…" action backed by this type.
 public enum SnippetImporter {
 
     /// Whole-operation limits. Per-file/per-field limits below can skip one bad
@@ -72,6 +72,7 @@ public enum SnippetImporter {
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case devType = "DevType"
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -89,6 +90,7 @@ public enum SnippetImporter {
         case appScopePreserved(Int)
         case uppercaseStyleNotAdapted(Int)
         case unsupportedMatchSkipped(Int)
+        case secretsExcluded(Int)
     }
 
     /// A detected on-disk location the user can import from.
@@ -188,6 +190,7 @@ public enum SnippetImporter {
         case pathNotFound(String)
         case unrecognizedSource(String)
         case noImportableSnippets(String)
+        case newerSchemaVersion(found: Int, supported: Int)
         case resourceLimitExceeded(ResourceLimit)
         case attachmentCommitFailed
         case libraryCommitFailed
@@ -196,9 +199,11 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings) or an Espanso config folder, match directory, package, or .yml file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType JSON file (.json), a TextExpander settings folder (.textexpandersettings), or an Espanso config folder, match directory, package, or .yml file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
+            case .newerSchemaVersion(let found, let supported):
+                return "This DevType library uses schema version \(found), which is newer than this version of DevType supports (version \(supported))."
             case .resourceLimitExceeded(.fileCount):
                 return "Import stopped because the selected library contains too many files."
             case .resourceLimitExceeded(.aggregateBytes):
@@ -384,7 +389,9 @@ public enum SnippetImporter {
         if !isDir.boolValue {
             try budget.registerFile(url)
             let ext = url.pathExtension.lowercased()
-            return (ext == "yml" || ext == "yaml") ? .espanso : nil
+            if ext == "yml" || ext == "yaml" { return .espanso }
+            if ext == "json" { return .devType }
+            return nil
         }
 
         let ext = url.pathExtension.lowercased()
@@ -447,7 +454,7 @@ public enum SnippetImporter {
         return plan
     }
 
-    /// Imports snippets from `url`, auto-detecting TextExpander vs Espanso.
+    /// Imports snippets from `url`, auto-detecting DevType JSON, TextExpander, or Espanso.
     public static func importFrom(
         _ url: URL,
         imageStore: ImageAttachmentStore = .shared,
@@ -551,6 +558,32 @@ public enum SnippetImporter {
                 notes: notes,
                 skippedOversized: result.skippedOversized
             ), result.stagedAttachments)
+
+        case .devType:
+            let result = try DevTypeJSONImporter.importFrom(
+                url,
+                imageStore: imageStore,
+                budget: budget
+            )
+            var notes: [ImportNote] = []
+            if result.skippedSecrets > 0 {
+                notes.append(.secretsExcluded(result.skippedSecrets))
+            }
+            if result.skippedImages > 0 {
+                notes.append(.imageMatchSkipped(result.skippedImages))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .devType,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: result.imageCount,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
         }
     }
 }
