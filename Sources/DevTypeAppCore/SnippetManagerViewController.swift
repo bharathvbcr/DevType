@@ -49,6 +49,15 @@ final class KeyCommandOutlineView: NSOutlineView {
 final class SnippetManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     /// Tests point the manager at a temporary library. Production leaves this nil.
     static var libraryOverride: SnippetStore?
+    /// Background queue for staging duplicated image attachments off the main thread
+    /// and outside `SnippetStore.rmwLock`.
+    nonisolated static let imageDuplicationQueue = DispatchQueue(
+        label: "devtype.manager.image-duplication",
+        qos: .userInitiated
+    )
+    /// Test seam: overrides `duplicateImageAttachment` so tests can verify off-main
+    /// and lock-free staging without touching global image storage.
+    var duplicateImageForTesting: ((String) throws -> String)?
     var library: SnippetStore { Self.libraryOverride ?? .shared }
     /// The store the group listener was registered on. `defer` in a test can clear
     /// `libraryOverride` before this controller deinits, and removal has to hit the same store.

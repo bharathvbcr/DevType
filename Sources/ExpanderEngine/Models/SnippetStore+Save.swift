@@ -89,9 +89,80 @@ extension SnippetStore {
         guard after != before else { return .unchanged(current: before) }
 
         let sanitized = Self.sanitizeGroups(after)
-        let outcome = saveGroupsSerialized(sanitized)
+        let outcome = commitGroupsInMemorySerialized(sanitized)
         guard outcome.didSave else { return .refused(outcome) }
         return .saved(before: before, after: sanitized)
+    }
+
+    /// Commits a logical mutation to in-memory state under `rmwLock` and schedules a
+    /// debounced background disk flush. Refuses immediately when a hard-fail or save-block
+    /// latch is active, or when secret protection preconditions fail.
+    func commitGroupsInMemorySerialized(_ sanitized: [SnippetGroup]) -> SaveOutcome {
+        if let hard = hardFailure() {
+            publishSaveFailure(hard)
+            return hard
+        }
+        if let blocked = blockedReason() {
+            publishSaveFailure(blocked)
+            return blocked
+        }
+
+        let liveSecretIDs = Set(
+            sanitized
+                .flatMap(\.snippets)
+                .filter(\.isSecret)
+                .map(\.id)
+        )
+        let secretCommitLease = secretPurgeEnabled
+            ? secretStore.tryProtectFromOrphanPurge(liveSecretIDs)
+            : nil
+        if secretPurgeEnabled, secretCommitLease == nil {
+            let failure = SaveOutcome.failed(
+                "A referenced secret is still being removed; retry after cleanup finishes."
+            )
+            publishSaveFailure(failure)
+            return failure
+        }
+        defer { secretCommitLease?.end() }
+
+        var newlyReferencedIDs: Set<UUID> = []
+        if secretPurgeEnabled {
+            guard let previouslyLiveSecretIDs = committedLiveSecretIDs() else {
+                let failure = SaveOutcome.failed("Secret state is unavailable; the library was not changed.")
+                publishSaveFailure(failure)
+                return failure
+            }
+            newlyReferencedIDs = liveSecretIDs.subtracting(previouslyLiveSecretIDs)
+            guard newlyReferencedIDs.allSatisfy({ secretStore.hasSecret(for: $0) }) else {
+                let failure = SaveOutcome.failed(
+                    "A newly referenced secret has no stored value; the library was not changed."
+                )
+                publishSaveFailure(failure)
+                return failure
+            }
+        }
+
+        noteSecretsIntroducedDuringHold(newlyReferencedIDs)
+
+        lock.lock()
+        _cachedGroups = sanitized
+        let snippetListeners = listeners
+        let groupListenersCopy = groupListeners
+        flushStateLock.lock()
+        pendingMutationGeneration &+= 1
+        scheduledFlushGeneration &+= 1
+        let flushToken = scheduledFlushGeneration
+        flushStateLock.unlock()
+        lock.unlock()
+
+        publishSaveFailure(nil)
+
+        let flat = sanitized.flatMap(\.snippets)
+        for listener in snippetListeners.values { listener(flat) }
+        for listener in groupListenersCopy.values { listener(sanitized) }
+
+        scheduleDebouncedFlush(for: flushToken)
+        return .saved
     }
 
     /// Replaces the whole library only when it is still exactly the state an earlier operation
@@ -131,6 +202,9 @@ extension SnippetStore {
         safetyKind: LibraryBackupStore.Kind?,
         bypassLatch: Bool
     ) -> DiskWrite {
+        diskWriteLock.lock()
+        defer { diskWriteLock.unlock() }
+
         let sanitized = Self.sanitizeGroups(groups)
         let liveSecretIDs = Set(
             sanitized
@@ -205,6 +279,7 @@ extension SnippetStore {
         _cachedGroups = sanitized
         let snippetListeners = listeners
         let groupListenersCopy = groupListeners
+        markDiskStateCleanLocked()
         lock.unlock()
 
         publishSaveFailure(nil)

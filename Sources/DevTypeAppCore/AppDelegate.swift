@@ -225,6 +225,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
         // and leave the snippet there in place of the user's clipboard.
         PasteboardBroker.shared.restorePendingClipboardForTermination()
+        _ = SnippetStore.shared.flushPendingWrites()
         SnippetStore.shared.flushUsageStats()
         EventTapEngine.shared.shutdownTapThread()
         if let accessibilityObserver {

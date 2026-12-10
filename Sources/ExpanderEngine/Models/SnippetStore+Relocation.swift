@@ -87,6 +87,7 @@ extension SnippetStore {
 
     @discardableResult
     private func relocate(to location: Location, backupURL: URL?, message: String? = nil) -> RelocationResult {
+        diskWriteLock.lock()
         watcher?.stop()
         let previousDirectory = fileURL.deletingLastPathComponent()
         let previousFile = fileURL
@@ -98,6 +99,7 @@ extension SnippetStore {
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
         lock.lock()
         _cachedGroups = nil
+        markDiskStateCleanLocked()
         lock.unlock()
         // §0.3: a relocation is a fresh start; do not carry a previous file's
         // read failure over to the new location.
@@ -106,6 +108,7 @@ extension SnippetStore {
         _saveBlocked = nil
         saveBlockLock.unlock()
         let groups = loadGroups()
+        diskWriteLock.unlock()
 
         // §3.7: images live beside the library. Move them so image snippets keep
         // working after the library moves to (or off) iCloud.

@@ -66,12 +66,22 @@ extension SnippetStore {
         let result: ImageCleanupResult
         if isReferenced {
             result = .retainedReferenced
-        } else if Self.currentDigest(at: fileURL) != lastKnownDigest() {
-            result = .deferredRemoteChange
-        } else if let blocked = blockedReason() {
-            result = blocked == .blockedByRemoteChange ? .deferredRemoteChange : .failed
         } else {
-            result = deleteImage(path) ? .removed : .failed
+            // Respect pending uncommitted writes: flush the dirty library to disk before
+            // deleting any unreferenced attachment so a failed flush or crash cannot leave
+            // the on-disk library referencing a deleted file.
+            if hasPendingUnflushedWrites {
+                _ = performDiskFlush()
+            }
+            if hasPendingUnflushedWrites {
+                result = blockedReason() == .blockedByRemoteChange ? .deferredRemoteChange : .failed
+            } else if Self.currentDigest(at: fileURL) != lastKnownDigest() {
+                result = .deferredRemoteChange
+            } else if let blocked = blockedReason() {
+                result = blocked == .blockedByRemoteChange ? .deferredRemoteChange : .failed
+            } else {
+                result = deleteImage(path) ? .removed : .failed
+            }
         }
         rmwLock.unlock()
 

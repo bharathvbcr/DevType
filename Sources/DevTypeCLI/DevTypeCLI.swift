@@ -780,7 +780,10 @@ private enum CLICommands {
             return true
         }
         switch result {
-        case .saved, .unchanged:
+        case .saved:
+            let flushed = opened.store.flushPendingWrites()
+            guard flushed.didSave else { throw saveFailure(flushed) }
+        case .unchanged:
             break
         case .rejected:
             throw rejected
@@ -882,7 +885,17 @@ private enum CLICommands {
             return true
         }
         switch result {
-        case .saved, .unchanged:
+        case .saved:
+            let flushed = opened.store.flushPendingWrites()
+            guard flushed.didSave else { throw saveFailure(flushed) }
+            let groups = opened.store.loadGroups()
+            let place = try CLISnippets.one(matching: editedID, in: groups)
+            let snippet = groups[place.group].snippets[place.snippet]
+            try session.succeed(
+                ["snippet": CLISnippets.object(snippet, group: groups[place.group])],
+                human: "updated \(snippet.triggerKeyword)"
+            )
+        case .unchanged:
             let groups = opened.store.loadGroups()
             let place = try CLISnippets.one(matching: editedID, in: groups)
             let snippet = groups[place.group].snippets[place.snippet]
@@ -933,7 +946,11 @@ private enum CLICommands {
             return true
         }
         switch result {
-        case .saved, .unchanged:
+        case .saved:
+            let flushed = opened.store.flushPendingWrites()
+            guard flushed.didSave else { throw saveFailure(flushed) }
+            try session.succeed(["removed": removedID], human: "removed \(removedID)")
+        case .unchanged:
             try session.succeed(["removed": removedID], human: "removed \(removedID)")
         case .rejected:
             throw CLIFailure.failed(reason, message)

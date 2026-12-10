@@ -27,6 +27,9 @@ extension SnippetStore {
     public func retryOrphanSecretCleanup() -> SecretStore.PurgeSummary {
         secretCleanupExecutionLock.lock()
         defer { secretCleanupExecutionLock.unlock() }
+        if hasPendingUnflushedWrites {
+            _ = flushPendingWrites()
+        }
         return purgeOrphanSecrets(keepingLatest: { [weak self] in
             self?.committedLiveSecretIDs()
         })
@@ -52,7 +55,8 @@ extension SnippetStore {
     public func loadCurrentSecrets() -> [SecretModel]? {
         guard rmwLock.try() else { return nil }
         defer { rmwLock.unlock() }
-        guard blockedReason() == nil, hardFailure() == nil,
+        guard !hasPendingUnflushedWrites,
+              blockedReason() == nil, hardFailure() == nil,
               case .sha = lastKnownDigest(),
               Self.currentDigest(at: fileURL) == lastKnownDigest() else { return nil }
         lock.lock()
@@ -152,6 +156,11 @@ extension SnippetStore {
     /// forced write without it.
     @discardableResult
     public func forceOverwriteLibrary(with groups: [SnippetGroup]) -> OverwriteResult {
+        rmwLock.lock()
+        defer { rmwLock.unlock() }
+        diskWriteLock.lock()
+        defer { diskWriteLock.unlock() }
+
         let sanitized = Self.sanitizeGroups(groups)
         let write = writeGroupsToDisk(sanitized, force: true, bypassHardFailure: true)
         guard write.outcome.didSave else {
@@ -166,6 +175,7 @@ extension SnippetStore {
         _cachedGroups = sanitized
         let snippetListeners = listeners
         let groupListenersCopy = groupListeners
+        markDiskStateCleanLocked()
         lock.unlock()
 
         publishSaveFailure(nil)

@@ -165,6 +165,7 @@ extension SnippetStore {
             return DiskWrite(outcome: .failed(error.localizedDescription), backupURL: nil)
         }
 
+        recordDiskWriteForTesting()
         let replaced = coordinatedReplace(
             at: fileURL,
             with: data,

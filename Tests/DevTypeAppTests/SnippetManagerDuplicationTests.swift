@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-import ExpanderEngine
+@testable import ExpanderEngine
 import SourceTreeTestSupport
 @testable import DevTypeAppCore
 
@@ -443,5 +443,72 @@ final class SnippetReorderEligibilityTests: XCTestCase {
             filterText: "   \n",
             filter: .all
         ))
+    }
+
+    func testBulkImageDuplicationStagesOffMainThreadAndOutsideRMWLock() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeBulkImageDup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = SnippetStore(
+            location: .init(
+                fileURL: dir.appendingPathComponent("snippets.json"),
+                expectsExistingLibrary: false
+            ),
+            watcherFactory: { _ in nil },
+            flushInterval: 600
+        )
+        let imageSnippet = SnippetModel(
+            title: "Diagram",
+            triggerKeyword: ":diag",
+            replacementText: "",
+            imagePath: "source.png"
+        )
+        XCTAssertEqual(
+            store.saveGroups([SnippetGroup(name: "General", snippets: [imageSnippet])]),
+            .saved
+        )
+
+        let previousOverride = SnippetManagerViewController.libraryOverride
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = previousOverride }
+
+        let controller = SnippetManagerViewController()
+        _ = controller.view
+
+        let stateLock = NSLock()
+        var ranOffMainThread = false
+        var ranOutsideRMWLock = false
+        controller.duplicateImageForTesting = { _ in
+            let isMain = Thread.isMainThread
+            // Proves image I/O runs outside `rmwLock`: a non-blocking try-lock succeeds
+            // because `rmwLock` is not held during staging.
+            let acquired = store.rmwLock.try()
+            if acquired { store.rmwLock.unlock() }
+            stateLock.lock()
+            ranOffMainThread = !isMain
+            ranOutsideRMWLock = acquired
+            stateLock.unlock()
+            return "copied-off-main.png"
+        }
+
+        let completed = expectation(description: "background image duplication finished")
+        controller.duplicateSnippets([imageSnippet], actionName: "Duplicate") {
+            completed.fulfill()
+        }
+        wait(for: [completed], timeout: 5.0)
+
+        stateLock.lock()
+        let observedOffMain = ranOffMainThread
+        let observedOutsideLock = ranOutsideRMWLock
+        stateLock.unlock()
+
+        XCTAssertTrue(observedOffMain, "Image duplication must stage copies off the main thread")
+        XCTAssertTrue(observedOutsideLock, "Image duplication must stage copies outside rmwLock")
+        let allSnippets = store.loadGroups().flatMap(\.snippets)
+        XCTAssertEqual(allSnippets.count, 2)
+        XCTAssertTrue(allSnippets.contains(where: { $0.imagePath == "copied-off-main.png" }))
     }
 }

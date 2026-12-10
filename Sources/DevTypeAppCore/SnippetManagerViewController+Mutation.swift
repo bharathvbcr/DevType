@@ -291,40 +291,132 @@ extension SnippetManagerViewController {
     @objc func duplicateSelectedSnippet() {
         let row = tableView.selectedRow
         guard row >= 0, row < snippets.count else { return }
-        let renderedSource = snippets[row]
-        var stagedImagePaths: [String] = []
-        var duplicationError: Error?
-        let result = library.mutateGroups { latest in
-            guard let target = SnippetDuplicationPlanner.validatedTargets(
-                for: [renderedSource],
-                in: latest
-            )?.first else { return false }
-            var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
-            do {
-                let copy = try planner.duplicate(target.snippet) { path in
-                    let copied = try self.duplicateImageAttachment(path)
+        duplicateSnippets([snippets[row]], actionName: loc.s("manager.undo.duplicate"))
+    }
+
+    /// Duplicates `selectedSnippets`, staging any image copies off the main thread and
+    /// outside `rmwLock` before applying the in-memory group mutation.
+    func duplicateSnippets(
+        _ selectedSnippets: [SnippetModel],
+        actionName: String,
+        completion: (() -> Void)? = nil
+    ) {
+        guard !selectedSnippets.isEmpty else {
+            completion?()
+            return
+        }
+
+        let imageSnippets = selectedSnippets.filter(\.isImageSnippet)
+        guard !imageSnippets.isEmpty else {
+            let result = applyDuplicationMutation(
+                selectedSnippets: selectedSnippets,
+                stagedPathsBySnippetID: [:],
+                in: library
+            )
+            finishMutation(result, actionName: actionName)
+            completion?()
+            return
+        }
+
+        let store = library
+        let stageImage: (String) throws -> String = duplicateImageForTesting ?? { path in
+            try Self.duplicateImageAttachment(path)
+        }
+
+        Self.imageDuplicationQueue.async { [weak self] in
+            var stagedImagePaths: [String] = []
+            var stagedPathsBySnippetID: [UUID: String] = [:]
+            var stagingError: Error?
+
+            for snippet in imageSnippets {
+                do {
+                    let copied = try stageImage(snippet.imagePath)
+                    guard !copied.isEmpty else {
+                        throw ImageAttachmentStore.StoreError.saveFailed(snippet.imagePath)
+                    }
                     stagedImagePaths.append(copied)
-                    return copied
+                    stagedPathsBySnippetID[snippet.id] = copied
+                } catch {
+                    stagingError = error
+                    break
                 }
-                latest[target.groupIndex].snippets.append(copy)
+            }
+
+            DispatchQueue.main.async {
+                guard let self else {
+                    for path in stagedImagePaths {
+                        _ = store.deleteImageIfUnreferenced(path) { candidate in
+                            if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) {
+                                return true
+                            }
+                            return false
+                        }
+                    }
+                    completion?()
+                    return
+                }
+
+                if let stagingError {
+                    self.finishFailedDuplication(stagingError, stagedImagePaths: stagedImagePaths)
+                    completion?()
+                    return
+                }
+
+                let result = self.applyDuplicationMutation(
+                    selectedSnippets: selectedSnippets,
+                    stagedPathsBySnippetID: stagedPathsBySnippetID,
+                    in: store
+                )
+                self.finishMutation(
+                    result,
+                    actionName: actionName,
+                    stagedImagePaths: stagedImagePaths
+                )
+                completion?()
+            }
+        }
+    }
+
+    private func applyDuplicationMutation(
+        selectedSnippets: [SnippetModel],
+        stagedPathsBySnippetID: [UUID: String],
+        in store: SnippetStore
+    ) -> SnippetStore.GroupMutationResult {
+        store.mutateGroups { latest in
+            guard let targets = SnippetDuplicationPlanner.validatedTargets(
+                for: selectedSnippets,
+                in: latest
+            ) else { return false }
+
+            var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
+            var duplicatesByGroupIndex: [Int: [SnippetModel]] = [:]
+            do {
+                for target in targets {
+                    let duplicate = try planner.duplicate(target.snippet) { _ in
+                        guard let copied = stagedPathsBySnippetID[target.snippet.id] else {
+                            throw ImageAttachmentStore.StoreError.saveFailed(target.snippet.imagePath)
+                        }
+                        return copied
+                    }
+                    duplicatesByGroupIndex[target.groupIndex, default: []].append(duplicate)
+                }
+                for groupIndex in latest.indices {
+                    latest[groupIndex].snippets.append(
+                        contentsOf: duplicatesByGroupIndex[groupIndex] ?? []
+                    )
+                }
                 return true
             } catch {
-                duplicationError = error
                 return false
             }
         }
-        if let duplicationError {
-            finishFailedDuplication(duplicationError, stagedImagePaths: stagedImagePaths)
-            return
-        }
-        finishMutation(
-            result,
-            actionName: loc.s("manager.undo.duplicate"),
-            stagedImagePaths: stagedImagePaths
-        )
     }
 
     func duplicateImageAttachment(_ path: String) throws -> String {
+        try Self.duplicateImageAttachment(path)
+    }
+
+    nonisolated static func duplicateImageAttachment(_ path: String) throws -> String {
         guard let sourceURL = ImageAttachmentStore.shared.resolvedURL(forImagePath: path) else {
             throw ImageAttachmentStore.StoreError.unreadableImage(path)
         }

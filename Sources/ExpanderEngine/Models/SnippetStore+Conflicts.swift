@@ -75,6 +75,9 @@ extension SnippetStore {
     }
 
     private func resolveConflictsSerialized(keeping choice: ConflictChoice) -> ConflictResolutionOutcome {
+        diskWriteLock.lock()
+        defer { diskWriteLock.unlock() }
+
         let local: Data?
         do {
             local = choice == .local ? try Self.encodeLibrary(Self.sanitizeGroups(loadGroups())) : nil
@@ -122,6 +125,7 @@ extension SnippetStore {
             lock.lock()
             _cachedGroups = document.transactionGroups
             _lastLoadIssue = remaining.isEmpty ? nil : .conflicted(path: fileURL.path, versionCount: remaining.count)
+            markDiskStateCleanLocked()
             lock.unlock()
             if let pending { return .adoptedCleanupPending(pending, recoveryURL: recoveryURL) }
             return .adopted(recoveryURL: recoveryURL)

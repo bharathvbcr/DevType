@@ -451,6 +451,9 @@ public final class SnippetStore {
     /// §2.5: watcher events are coalesced over this window before any disk work happens.
     public static let externalChangeDebounce: TimeInterval = 0.25
 
+    /// Routine in-memory mutations coalesce onto disk after this quiet window.
+    public static let defaultFlushInterval: TimeInterval = 0.25
+
     /// §0.3: bounded wait for `startDownloadingUbiquitousItem` to materialize the file.
     public static let ubiquitousDownloadTimeout: TimeInterval = 2.0
 
@@ -549,6 +552,19 @@ public final class SnippetStore {
     /// `importGroups`/`saveSnippets`/`saveGroups` would self-deadlock. Every
     /// current listener hops to main asynchronously first.
     let rmwLock = NSLock()
+
+    /// Serializes physical disk writes (`writeGroupsToDisk`, coordinated conflict adoption,
+    /// relocation) so the background flush worker and synchronous writers never race on disk.
+    /// Lock ordering: `rmwLock` < `diskWriteLock` < `lock` < {`flushStateLock`, `saveBlockLock`, `digestLock`}.
+    let diskWriteLock = NSLock()
+    let flushStateLock = NSLock()
+    let flushInterval: TimeInterval
+    let flushQueue = DispatchQueue(label: "devtype.store.flush", qos: .utility)
+    var pendingMutationGeneration: UInt64 = 0
+    var flushedGeneration: UInt64 = 0
+    var scheduledFlushGeneration: UInt64 = 0
+    var terminateObserver: NSObjectProtocol?
+    var diskWriteCountForTesting: Int = 0
 
     private let concurrencyProbeLock = NSLock()
     private var concurrencyProbe: ConcurrencyProbe?
@@ -687,8 +703,10 @@ public final class SnippetStore {
         secretPurgeEnabled: Bool = false,
         persistAbsentLibrarySeed: Bool = true,
         maintainsSecretCleanupHold: Bool? = nil,
-        secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory
+        secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory,
+        flushInterval: TimeInterval = SnippetStore.defaultFlushInterval
     ) {
+        self.flushInterval = max(0, flushInterval)
         self.secretStore = secretStore
         self.secretPurgeEnabled = secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:
@@ -741,9 +759,16 @@ public final class SnippetStore {
         if Self.isPotentiallyMaterializing(fileURL) {
             scheduleMaterializationReload()
         }
+
+        installTerminateHook()
     }
 
-    deinit { watcher?.stop() }
+    deinit {
+        if let terminateObserver {
+            NotificationCenter.default.removeObserver(terminateObserver)
+        }
+        watcher?.stop()
+    }
 
     func installConcurrencyProbeForTesting(_ probe: ConcurrencyProbe?) {
         concurrencyProbeLock.lock()

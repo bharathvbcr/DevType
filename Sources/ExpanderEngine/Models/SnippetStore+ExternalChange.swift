@@ -73,6 +73,26 @@ extension SnippetStore {
         invokeConcurrencyProbe(\.externalReloadWillAcquireMutationLock)
         rmwLock.lock()
         defer { rmwLock.unlock() }
+        diskWriteLock.lock()
+        defer { diskWriteLock.unlock() }
+
+        // Never silently overwrite uncommitted dirty in-memory mutations with an external reload.
+        // If disk actually diverged from our last persisted digest, latch `.blockedByRemoteChange`
+        // and leave both the dirty in-memory state and the external file intact for resolution.
+        if hasPendingUnflushedWrites {
+            if Self.currentDigest(at: fileURL) != lastKnownDigest() {
+                DevTypeLog.store.error(
+                    "[Store] External change detected while local edits are pending flush; blocking saves"
+                )
+                saveBlockLock.lock()
+                _saveBlocked = .blockedByRemoteChange
+                saveBlockLock.unlock()
+                DispatchQueue.main.async { [weak self] in
+                    self?.publishSaveFailure(.blockedByRemoteChange)
+                }
+            }
+            return
+        }
 
         let loaded = Self.loadFrom(
             Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),

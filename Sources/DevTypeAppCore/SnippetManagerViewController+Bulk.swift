@@ -88,45 +88,7 @@ extension SnippetManagerViewController {
         let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
         guard selectedSnippets.count == selectedRows.count else { return }
 
-        var stagedImagePaths: [String] = []
-        var duplicationError: Error?
-        let result = library.mutateGroups { latest in
-            guard let targets = SnippetDuplicationPlanner.validatedTargets(
-                for: selectedSnippets,
-                in: latest
-            ) else { return false }
-
-            var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
-            var duplicatesByGroupIndex: [Int: [SnippetModel]] = [:]
-            do {
-                for target in targets {
-                    let duplicate = try planner.duplicate(target.snippet) { path in
-                        let copied = try self.duplicateImageAttachment(path)
-                        stagedImagePaths.append(copied)
-                        return copied
-                    }
-                    duplicatesByGroupIndex[target.groupIndex, default: []].append(duplicate)
-                }
-                for groupIndex in latest.indices {
-                    latest[groupIndex].snippets.append(
-                        contentsOf: duplicatesByGroupIndex[groupIndex] ?? []
-                    )
-                }
-                return true
-            } catch {
-                duplicationError = error
-                return false
-            }
-        }
-        if let duplicationError {
-            finishFailedDuplication(duplicationError, stagedImagePaths: stagedImagePaths)
-            return
-        }
-        finishMutation(
-            result,
-            actionName: loc.s("manager.bulk.duplicate"),
-            stagedImagePaths: stagedImagePaths
-        )
+        duplicateSnippets(selectedSnippets, actionName: loc.s("manager.bulk.duplicate"))
     }
 
     @objc func bulkDeleteSelected() {

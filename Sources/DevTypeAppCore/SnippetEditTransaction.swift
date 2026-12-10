@@ -131,12 +131,23 @@ struct SnippetEditorPersistenceReceipt {
         let result = store.mutateGroups(mutation)
         switch result {
         case .saved(let before, let after):
+            let flushOutcome = store.flushPendingWrites()
+            guard flushOutcome.didSave else {
+                LibraryHealthMonitor.shared.refresh()
+                return .refused(flushOutcome)
+            }
             return Self(
-                outcome: .saved,
+                outcome: flushOutcome,
                 rollback: {
                     let rollbackResult = store.replaceGroups(ifCurrent: after, with: before)
                     switch rollbackResult {
-                    case .saved, .unchanged:
+                    case .saved:
+                        let rollbackFlush = store.flushPendingWrites()
+                        if !rollbackFlush.didSave {
+                            LibraryHealthMonitor.shared.refresh()
+                        }
+                        return rollbackFlush
+                    case .unchanged:
                         return .saved
                     case .rejected:
                         return .blockedByRemoteChange

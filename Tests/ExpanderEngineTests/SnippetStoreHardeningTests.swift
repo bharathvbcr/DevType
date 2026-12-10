@@ -195,7 +195,9 @@ final class SnippetStoreExternalReloadTests: XCTestCase {
         XCTAssertEqual(reloadAttempted.wait(timeout: .now() + 5), .success)
 
         // Before the fix reload advances the digest and adopts the external bytes while the
-        // mutation is paused. With the shared lock it cannot adopt until the mutation refuses.
+        // mutation is paused. With the shared lock it cannot run until the mutation finishes,
+        // and once the mutation commits in-memory dirty state, reload must detect the conflict
+        // instead of overwriting uncommitted edits or advancing `savedDigest`.
         XCTAssertEqual(
             reloadAdopted.wait(timeout: .now() + 0.2),
             .timedOut,
@@ -205,16 +207,29 @@ final class SnippetStoreExternalReloadTests: XCTestCase {
         wait(for: [mutationFinished], timeout: 8)
 
         let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline,
-              !store.loadGroups().contains(where: { $0.name == "External" }) {
+        while Date() < deadline, store.lastSaveFailure != .blockedByRemoteChange {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
 
         resultLock.lock()
         let result = mutationResult
         resultLock.unlock()
-        XCTAssertEqual(result, .refused(.blockedByRemoteChange))
-        XCTAssertEqual(store.loadGroups(), external)
+        guard case .saved = result else {
+            return XCTFail("Expected in-memory commit to accept local edit before flush, got \(String(describing: result))")
+        }
+        XCTAssertEqual(store.flushPendingWrites(), .blockedByRemoteChange)
+        XCTAssertEqual(store.lastSaveFailure, .blockedByRemoteChange)
+        XCTAssertEqual(
+            store.loadGroups().first?.snippets.first?.title,
+            "Stale local edit",
+            "External reload must not silently overwrite uncommitted dirty in-memory mutations"
+        )
+        let persisted = try SnippetStore.decodeDocument(from: Data(contentsOf: url)).transactionGroups
+        XCTAssertEqual(
+            persisted,
+            external,
+            "Deferred flush must preserve the external file on disk when a digest mismatch is detected"
+        )
     }
 
     /// Simulated external edit (another device / a hand edit): bytes change under the
