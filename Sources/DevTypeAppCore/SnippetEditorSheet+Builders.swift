@@ -94,21 +94,16 @@ extension SnippetEditorController {
 
     /// Preview strip that replaces the text editor while an image is attached.
     func makeImagePreviewBar() -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
+        let container = SurfaceView(
+            fillColor: DevTypeTheme.recessedWellBackground,
+            borderColor: DevTypeTheme.hairline,
+            borderWidth: 1,
+            cornerRadius: 10
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.cornerRadius = 10
-        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        container.layer?.borderWidth = 1
-        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         imagePreviewView.translatesAutoresizingMaskIntoConstraints = false
         imagePreviewView.imageScaling = .scaleProportionallyUpOrDown
-        imagePreviewView.wantsLayer = true
-        imagePreviewView.layer?.cornerRadius = 8
-        imagePreviewView.layer?.masksToBounds = true
-        imagePreviewView.layer?.borderWidth = 1
-        imagePreviewView.layer?.borderColor = DevTypeTheme.hairline.cgColor
         // §4: labelled in `updateImageUI()` once the file name is known.
         imagePreviewView.setAccessibilityRole(NSAccessibility.Role.image)
 
@@ -126,12 +121,11 @@ extension SnippetEditorController {
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         hintLabel.maximumNumberOfLines = 2
 
-        let removeButton = NSButton()
+        let removeButton = TintedSurfaceButton(
+            fillColor: DevTypeTheme.accent.withAlphaComponent(0.16),
+            cornerRadius: 6
+        )
         removeButton.translatesAutoresizingMaskIntoConstraints = false
-        removeButton.isBordered = false
-        removeButton.wantsLayer = true
-        removeButton.layer?.cornerRadius = 6
-        removeButton.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.16).cgColor
         removeButton.attributedTitle = NSAttributedString(
             string: loc.s("editor.image.remove"),
             attributes: [
@@ -176,13 +170,13 @@ extension SnippetEditorController {
     /// users to expect. The macro palette gets a real pill with its ⌘/ hint
     /// baked in instead of an 18pt ghost button hidden in the caption row.
     func makeEditorContainer() -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
+        let container = SurfaceView(
+            fillColor: DevTypeTheme.recessedWellBackground,
+            borderColor: DevTypeTheme.hairline,
+            borderWidth: 1,
+            cornerRadius: 10
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.cornerRadius = 10
-        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        container.layer?.borderWidth = 1
-        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

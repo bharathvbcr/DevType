@@ -98,9 +98,7 @@ final class PermissionRecoveryController: NSViewController {
     // MARK: - Layout
 
     override func loadView() {
-        let mainView = NSView()
-        mainView.wantsLayer = true
-        mainView.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let mainView = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         // Header + tab switcher stay pinned at the top; only the Status pane
         // scrolls. The Diagnostics pane owns the rest of the window so its log

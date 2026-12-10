@@ -72,9 +72,7 @@ private final class SnippetRowView: NSView {
         metricsStack.addArrangedSubview(triggerPill)
         metricsStack.addArrangedSubview(usageLabel)
 
-        let separator = NSView()
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+        let separator = SurfaceView(fillColor: DevTypeTheme.hairline)
         separator.translatesAutoresizingMaskIntoConstraints = false
 
         thumbnail.translatesAutoresizingMaskIntoConstraints = false
@@ -277,17 +275,14 @@ private final class SnippetRowView: NSView {
 /// Source-list style group row: tinted icon chip (custom symbol + group color),
 /// name, and snippet count. Disabled groups render dimmed.
 private final class GroupRowView: NSView {
-    private let iconChip = NSView()
+    private let iconChip = SurfaceView(borderWidth: 1, cornerRadius: 6)
     private let iconView = NSImageView()
     private let nameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12.5, .medium), color: DevTypeTheme.textPrimary)
     private let countLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5, .semibold), color: DevTypeTheme.textTertiary)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        iconChip.wantsLayer = true
         iconChip.translatesAutoresizingMaskIntoConstraints = false
-        iconChip.layer?.cornerRadius = 6
-        iconChip.layer?.borderWidth = 1
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -326,8 +321,8 @@ private final class GroupRowView: NSView {
     func configure(symbol: String, name: String, count: Int?, tint: NSColor, enabled: Bool) {
         let loc = LocalizationManager.shared
         let effective = enabled ? tint : DevTypeTheme.textTertiary
-        iconChip.layer?.backgroundColor = effective.withAlphaComponent(0.14).cgColor
-        iconChip.layer?.borderColor = effective.withAlphaComponent(0.32).cgColor
+        iconChip.fillColor = effective.withAlphaComponent(0.14)
+        iconChip.borderColor = effective.withAlphaComponent(0.32)
         iconView.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .semibold, color: effective)
         nameLabel.stringValue = name
         nameLabel.textColor = enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary

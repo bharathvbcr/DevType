@@ -170,20 +170,17 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     }()
 
     override func loadView() {
-        let mainView = NSView()
-        mainView.wantsLayer = true
-        mainView.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let mainView = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         // MARK: Header (below the 34pt traffic-light strip)
-        let logo = NSImageView()
+        let logo = BorderedImageView(
+            cornerRadius: 7,
+            borderColor: DevTypeTheme.accent.withAlphaComponent(0.4),
+            borderWidth: 1
+        )
         logo.translatesAutoresizingMaskIntoConstraints = false
         logo.image = DevTypeTheme.load3DLogoImage(size: NSSize(width: 28, height: 28))
         logo.imageScaling = .scaleProportionallyUpOrDown
-        logo.wantsLayer = true
-        logo.layer?.cornerRadius = 7
-        logo.layer?.masksToBounds = true
-        logo.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.4).cgColor
-        logo.layer?.borderWidth = 1
 
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("manager.title"),
@@ -256,12 +253,11 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         groupsCaption.translatesAutoresizingMaskIntoConstraints = false
         sidebarContent.addSubview(groupsCaption)
 
-        let addGroupCaptionButton = NSButton()
-        addGroupCaptionButton.isBordered = false
+        let addGroupCaptionButton = TintedSurfaceButton(
+            fillColor: DevTypeTheme.subtleControlFill,
+            cornerRadius: 4
+        )
         addGroupCaptionButton.title = ""
-        addGroupCaptionButton.wantsLayer = true
-        addGroupCaptionButton.layer?.cornerRadius = 4
-        addGroupCaptionButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.07).cgColor
         addGroupCaptionButton.image = DevTypeTheme.tintedSymbol("plus", size: 9, weight: .bold, color: DevTypeTheme.textSecondary)
         addGroupCaptionButton.imageScaling = .scaleProportionallyUpOrDown
         addGroupCaptionButton.imagePosition = .imageOnly

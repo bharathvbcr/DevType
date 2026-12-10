@@ -157,10 +157,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // §5.2: Differentiate Without Color / Reduce Motion / Reduce Transparency
-        // / Increase Contrast can all change while we run. Nothing in `Sources/`
-        // used to observe them at all.
+        // / Increase Contrast can all change while we run.
         accessibilityObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
             self?.refreshStatusItemUI()
+            DevTypeAccessibility.refreshDisplayOptions(in: NSApp?.windows ?? [])
         }
 
         PermissionCoordinator.shared.start(

@@ -53,6 +53,34 @@ enum DevTypeAccessibility {
         ) { _ in handler() }
     }
 
+    /// Walks all open windows to synchronize glass/material visibility with Reduce Transparency
+    /// and trigger immediate AppKit redraws for Increase Contrast / appearance changes.
+    static func refreshDisplayOptions(
+        in windows: [NSWindow],
+        reduceTransparency: Bool = DevTypeAccessibility.reduceTransparency
+    ) {
+        for window in windows {
+            if let contentView = window.contentView {
+                refreshDisplayOptions(in: contentView, reduceTransparency: reduceTransparency)
+            }
+            window.viewsNeedDisplay = true
+        }
+    }
+
+    private static func refreshDisplayOptions(in view: NSView, reduceTransparency: Bool) {
+        if let container = view as? GlassContainerView {
+            container.syncTransparency(reduceTransparency: reduceTransparency)
+        } else if let card = view as? GlassCardView {
+            card.syncTransparency(reduceTransparency: reduceTransparency)
+        } else if let effect = view as? NSVisualEffectView, effect.subviews.isEmpty {
+            effect.isHidden = reduceTransparency
+        }
+        view.needsDisplay = true
+        for subview in view.subviews {
+            refreshDisplayOptions(in: subview, reduceTransparency: reduceTransparency)
+        }
+    }
+
     // MARK: Dynamic VoiceOver Announcements (§5.1 / §16)
 
     /// Posts an accessibility announcement for VoiceOver users.

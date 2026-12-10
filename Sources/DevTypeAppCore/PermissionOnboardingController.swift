@@ -50,7 +50,7 @@ final class PermissionOnboardingController: NSViewController {
     )
     private var backButton: CapsuleButton?
     private var stepPill: PillBadgeView?
-    private var progressSegments: [NSView] = []
+    private var progressSegments: [SurfaceView] = []
 
     private var cdHash: String?
     private var cdHashLoadFinished = false
@@ -93,9 +93,7 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     override func loadView() {
-        let mainView = NSView()
-        mainView.wantsLayer = true
-        mainView.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let mainView = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         // MARK: Header + step indicator
         let header = DevTypeTheme.makeBrandHeader(
@@ -113,10 +111,10 @@ final class PermissionOnboardingController: NSViewController {
         mainView.addSubview(pill)
 
         progressSegments = (0..<Step.allCases.count).map { _ in
-            let segment = NSView()
-            segment.wantsLayer = true
-            segment.layer?.cornerRadius = 2
-            segment.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            let segment = SurfaceView(
+                fillColor: DevTypeTheme.subtleControlFill,
+                cornerRadius: 2
+            )
             segment.translatesAutoresizingMaskIntoConstraints = false
             return segment
         }
@@ -154,14 +152,14 @@ final class PermissionOnboardingController: NSViewController {
         statusLabel.textColor = DevTypeTheme.textSecondary
         statusLabel.preferredMaxLayoutWidth = 500
 
-        // Identity readout inside a dark inset block.
-        let identityBlock = NSView()
-        identityBlock.wantsLayer = true
+        // Identity readout inside a recessed inset block.
+        let identityBlock = SurfaceView(
+            fillColor: DevTypeTheme.recessedWellBackground,
+            borderColor: DevTypeTheme.hairline,
+            borderWidth: 1,
+            cornerRadius: 10
+        )
         identityBlock.translatesAutoresizingMaskIntoConstraints = false
-        identityBlock.layer?.cornerRadius = 10
-        identityBlock.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.26).cgColor
-        identityBlock.layer?.borderWidth = 1
-        identityBlock.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         identityLabel.font = DevTypeTheme.mono(10.5)
         identityLabel.textColor = DevTypeTheme.accentBright
@@ -401,11 +399,9 @@ final class PermissionOnboardingController: NSViewController {
         )
         for (index, segment) in progressSegments.enumerated() {
             // §5.3: dynamic overlay — the white track vanished in Light Mode.
-            segment.layer?.backgroundColor = (
-                index <= step.rawValue
-                    ? DevTypeTheme.accent
-                    : DevTypeTheme.contrastOverlay(0.14)
-            ).cgColor
+            segment.fillColor = index <= step.rawValue
+                ? DevTypeTheme.accent
+                : DevTypeTheme.contrastOverlay(0.14)
         }
     }
 

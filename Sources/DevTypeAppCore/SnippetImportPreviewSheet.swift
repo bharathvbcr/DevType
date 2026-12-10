@@ -75,9 +75,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     override func loadView() {
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         let header = DevTypeTheme.makeLabel(
             loc.s("import.preview.title"),

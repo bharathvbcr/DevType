@@ -23,6 +23,21 @@ extension NSAppearance {
         ]) else { return false }
         return darkNames.contains(match)
     }
+
+    /// True for macOS Increase Contrast appearances (Light or Dark).
+    var dtIsHighContrast: Bool {
+        let highContrastNames: [NSAppearance.Name] = [
+            NSAppearance.Name.accessibilityHighContrastAqua,
+            NSAppearance.Name.accessibilityHighContrastDarkAqua
+        ]
+        guard let match = bestMatch(from: [
+            NSAppearance.Name.aqua,
+            NSAppearance.Name.darkAqua,
+            NSAppearance.Name.accessibilityHighContrastAqua,
+            NSAppearance.Name.accessibilityHighContrastDarkAqua
+        ]) else { return false }
+        return highContrastNames.contains(match)
+    }
 }
 
 enum DevTypeTheme {
@@ -34,11 +49,13 @@ enum DevTypeTheme {
     // nothing. Each colour is now an `NSColor(name:dynamicProvider:)` that picks
     // a light or dark variant from the appearance in force.
     //
-    // Caveat worth knowing at call sites: `.cgColor` on a dynamic colour resolves
-    // against `NSAppearance.current` at *access* time, so a layer that caches a
-    // CGColor freezes at the appearance it was built under. Views that need to
-    // track live should draw with NSColor, or rebuild on
-    // `viewDidChangeEffectiveAppearance`.
+    // Standard UI surfaces must paint fills and strokes with `NSColor` inside
+    // `draw(_:)` (via `SurfaceView`, `BorderedImageView`, `TintedSurfaceButton`,
+    // or a custom `draw(_:)`) instead of caching `.cgColor` on `CALayer`
+    // properties, which freezes colors at initialization time. Only animated
+    // geometry/vector layers (such as `VoiceHUDPanel` and the blinking caret)
+    // should touch `CALayer` colors, refreshing them in
+    // `viewDidChangeEffectiveAppearance()`.
 
     /// Builds a two-variant dynamic colour.
     static func dynamic(_ name: String, light: NSColor, dark: NSColor) -> NSColor {
@@ -94,11 +111,45 @@ enum DevTypeTheme {
         light: NSColor(calibratedRed: 1.0, green: 0.995, blue: 0.99, alpha: 1.0),
         dark: NSColor(calibratedRed: 0.125, green: 0.067, blue: 0.055, alpha: 1.0)   // #20110E
     )
-    /// §5.2: Increase Contrast strengthens the rule instead of ignoring the setting.
-    static var hairline: NSColor {
-        DevTypeAccessibility.increaseContrast
-            ? contrastOverlay(0.34)
-            : contrastOverlay(0.10)
+    /// Recessed editor well / code preview surface (replaces hardcoded translucent black).
+    static let recessedWellBackground = dynamic(
+        "recessedWellBackground",
+        light: NSColor(calibratedRed: 0.955, green: 0.946, blue: 0.940, alpha: 1.0), // #F4F1F0
+        dark: NSColor(calibratedWhite: 0, alpha: 0.26)
+    )
+    /// Subtle neutral surface fill for unselected chips, icon cells, and tracks.
+    static let subtleControlFill = dynamic(
+        "subtleControlFill",
+        light: NSColor(calibratedWhite: 0, alpha: 0.06),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.06)
+    )
+    /// Hover state for subtle neutral controls and chips.
+    static let subtleControlHoverFill = dynamic(
+        "subtleControlHoverFill",
+        light: NSColor(calibratedWhite: 0, alpha: 0.10),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.10)
+    )
+    /// Border for subtle neutral controls; strengthens under Increase Contrast.
+    static let subtleControlBorder = NSColor(name: NSColor.Name("devtype.subtleControlBorder")) { appearance in
+        let highContrast = appearance.dtIsHighContrast || DevTypeAccessibility.increaseContrast
+        let alpha: CGFloat = highContrast ? 0.36 : 0.14
+        return appearance.dtIsDark
+            ? NSColor(calibratedWhite: 1, alpha: alpha)
+            : NSColor(calibratedWhite: 0, alpha: alpha)
+    }
+    /// High-contrast selection ring around color swatches (dark charcoal on light, bright white on dark).
+    static let swatchSelectionRing = dynamic(
+        "swatchSelectionRing",
+        light: NSColor(calibratedWhite: 0.10, alpha: 0.92),
+        dark: NSColor(calibratedWhite: 1.0, alpha: 0.92)
+    )
+    /// §5.2: Increase Contrast strengthens the rule dynamically at draw time.
+    static let hairline = NSColor(name: NSColor.Name("devtype.hairline")) { appearance in
+        let highContrast = appearance.dtIsHighContrast || DevTypeAccessibility.increaseContrast
+        let alpha: CGFloat = highContrast ? 0.34 : 0.10
+        return appearance.dtIsDark
+            ? NSColor(calibratedWhite: 1, alpha: alpha)
+            : NSColor(calibratedWhite: 0, alpha: alpha)
     }
 
     // §5.3: `textTertiary` was `white @ 0.40` over `#0E0706` ≈ 3:1 — below WCAG AA
@@ -157,7 +208,7 @@ enum DevTypeTheme {
     static let redGlow      = accent.withAlphaComponent(0.25)
     static let backgroundDark = windowBackground
     static let cardDark     = cardBackgroundSolid
-    static let cardBorder   = hairline
+    static var cardBorder: NSColor { hairline }
     static let textBright   = textPrimary
     static let textMuted    = textSecondary
     static let greenStatus  = statusGreen
@@ -623,9 +674,7 @@ enum DevTypeTheme {
     }
 
     static func makeHairline() -> NSView {
-        let line = NSView()
-        line.wantsLayer = true
-        line.layer?.backgroundColor = hairline.cgColor
+        let line = SurfaceView(fillColor: hairline)
         line.translatesAutoresizingMaskIntoConstraints = false
         line.heightAnchor.constraint(equalToConstant: 1).isActive = true
         return line
@@ -639,17 +688,16 @@ enum DevTypeTheme {
         container.spacing = 12
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let logoImageView = NSImageView()
+        let logoImageView = BorderedImageView(
+            cornerRadius: logoSize * 0.24,
+            borderColor: accent.withAlphaComponent(0.40),
+            borderWidth: 1
+        )
         logoImageView.translatesAutoresizingMaskIntoConstraints = false
         logoImageView.imageScaling = .scaleProportionallyUpOrDown
         if let logo = load3DLogoImage(size: NSSize(width: logoSize, height: logoSize)) {
             logoImageView.image = logo
         }
-        logoImageView.wantsLayer = true
-        logoImageView.layer?.cornerRadius = logoSize * 0.24
-        logoImageView.layer?.masksToBounds = true
-        logoImageView.layer?.borderColor = accent.withAlphaComponent(0.40).cgColor
-        logoImageView.layer?.borderWidth = 1
 
         NSLayoutConstraint.activate([
             logoImageView.widthAnchor.constraint(equalToConstant: logoSize),
@@ -672,11 +720,169 @@ enum DevTypeTheme {
     }
 }
 
+// MARK: - Draw-driven surface primitives
+
+/// Lightweight draw-driven surface container that paints a dynamic `NSColor`
+/// fill and optional rounded border inside `draw(_:)` instead of caching
+/// `.cgColor` on `CALayer`.
+class SurfaceView: NSView {
+    var fillColor: NSColor? {
+        didSet { needsDisplay = true }
+    }
+    var borderColor: NSColor? {
+        didSet { needsDisplay = true }
+    }
+    var borderWidth: CGFloat {
+        didSet { needsDisplay = true }
+    }
+    var cornerRadius: CGFloat {
+        didSet { needsDisplay = true }
+    }
+
+    init(
+        frame frameRect: NSRect = .zero,
+        fillColor: NSColor? = nil,
+        borderColor: NSColor? = nil,
+        borderWidth: CGFloat = 0,
+        cornerRadius: CGFloat = 0
+    ) {
+        self.fillColor = fillColor
+        self.borderColor = borderColor
+        self.borderWidth = borderWidth
+        self.cornerRadius = cornerRadius
+        super.init(frame: frameRect)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let inset = borderColor != nil && borderWidth > 0 ? borderWidth / 2 : 0
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        guard rect.width > 0, rect.height > 0 else { return }
+
+        let path: NSBezierPath
+        if cornerRadius > 0 {
+            let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
+            path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        } else {
+            path = NSBezierPath(rect: rect)
+        }
+
+        if let fillColor {
+            fillColor.setFill()
+            path.fill()
+        }
+        if let borderColor, borderWidth > 0 {
+            borderColor.setStroke()
+            path.lineWidth = borderWidth
+            path.stroke()
+        }
+    }
+}
+
+/// `NSImageView` with rounded clipping and a draw-driven border painted with
+/// `NSColor` in `draw(_:)`, avoiding cached `layer?.borderColor`.
+final class BorderedImageView: NSImageView {
+    var borderColor: NSColor? { didSet { needsDisplay = true } }
+    var borderWidth: CGFloat { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat {
+        didSet {
+            layer?.cornerRadius = cornerRadius
+            needsDisplay = true
+        }
+    }
+
+    init(cornerRadius: CGFloat = 0, borderColor: NSColor? = nil, borderWidth: CGFloat = 1) {
+        self.cornerRadius = cornerRadius
+        self.borderColor = borderColor
+        self.borderWidth = borderWidth
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let borderColor, borderWidth > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let inset = borderWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        borderColor.setStroke()
+        path.lineWidth = borderWidth
+        path.stroke()
+    }
+}
+
+/// Borderless `NSButton` that paints a dynamic rounded fill and optional
+/// stroke inside `draw(_:)` before delegating to `super.draw(_:)`.
+final class TintedSurfaceButton: NSButton {
+    var fillColor: NSColor? { didSet { needsDisplay = true } }
+    var borderColor: NSColor? { didSet { needsDisplay = true } }
+    var borderWidth: CGFloat { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat { didSet { needsDisplay = true } }
+
+    init(
+        fillColor: NSColor? = nil,
+        borderColor: NSColor? = nil,
+        borderWidth: CGFloat = 0,
+        cornerRadius: CGFloat = 6
+    ) {
+        self.fillColor = fillColor
+        self.borderColor = borderColor
+        self.borderWidth = borderWidth
+        self.cornerRadius = cornerRadius
+        super.init(frame: .zero)
+        isBordered = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if bounds.width > 0, bounds.height > 0 {
+            let inset = borderColor != nil && borderWidth > 0 ? borderWidth / 2 : 0
+            let rect = bounds.insetBy(dx: inset, dy: inset)
+            if rect.width > 0, rect.height > 0 {
+                let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
+                let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+                if let fillColor {
+                    fillColor.setFill()
+                    path.fill()
+                }
+                if let borderColor, borderWidth > 0 {
+                    borderColor.setStroke()
+                    path.lineWidth = borderWidth
+                    path.stroke()
+                }
+            }
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 // MARK: - Glass container (Liquid Glass on macOS 26+, material fallback below)
 
 /// A rounded glass surface. Add content to `contentView`.
 final class GlassContainerView: NSView {
     let contentView = NSView()
+    private let cornerRadius: CGFloat
+    private let showsBorder: Bool
+    private var effectView: NSVisualEffectView?
+    private var tintView: SurfaceView?
+    private var usesLiquidGlass = false
+    private var reduceTransparencyOverride: Bool?
+
+    private var isReducedTransparency: Bool {
+        reduceTransparencyOverride ?? DevTypeAccessibility.reduceTransparency
+    }
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.panel,
@@ -685,27 +891,16 @@ final class GlassContainerView: NSView {
         blending: NSVisualEffectView.BlendingMode = .behindWindow,
         showsBorder: Bool = true
     ) {
+        self.cornerRadius = cornerRadius
+        self.showsBorder = showsBorder
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
 
-        // §5.2: Reduce Transparency fallback. The whole theme is glass
-        // (NSGlassEffectView / NSVisualEffectView) with no opaque path — a user
-        // who turns the setting on previously got the blur anyway.
-        if DevTypeAccessibility.reduceTransparency {
-            layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-            contentView.frame = bounds
-            contentView.autoresizingMask = [.width, .height]
-            addSubview(contentView)
-            if showsBorder {
-                layer?.borderWidth = 1
-                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.45).cgColor
-            }
-            return
-        }
-
-        if #available(macOS 26.0, *), let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
+        if !DevTypeAccessibility.reduceTransparency,
+           #available(macOS 26.0, *),
+           let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
             let glass = glassClass.init(frame: bounds)
             // Each write goes through the exception-catching trampoline: the keys are
             // private API with no stability contract, and on a future macOS that
@@ -721,6 +916,7 @@ final class GlassContainerView: NSView {
                 && DTSetValueForKeyCatching(glass, tint, "tintColor")
                 && DTSetValueForKeyCatching(glass, contentView, "contentView")
             if configured {
+                usesLiquidGlass = true
                 glass.autoresizingMask = [.width, .height]
                 addSubview(glass)
                 contentView.frame = bounds
@@ -729,93 +925,152 @@ final class GlassContainerView: NSView {
             }
         }
 
-        let effect = NSVisualEffectView(frame: bounds)
+        let inset: CGFloat = showsBorder ? 1 : 0
+        let innerFrame = bounds.insetBy(dx: inset, dy: inset)
+        let innerRadius = max(0, cornerRadius - inset)
+
+        let effect = NSVisualEffectView(frame: innerFrame)
         effect.material = material
         effect.blendingMode = blending
         effect.state = .active
         effect.wantsLayer = true
+        effect.layer?.cornerRadius = innerRadius
+        effect.layer?.masksToBounds = true
         effect.autoresizingMask = [.width, .height]
+        effect.isHidden = isReducedTransparency
         addSubview(effect)
+        effectView = effect
 
-        let tintView = NSView(frame: bounds)
-        tintView.wantsLayer = true
-        tintView.layer?.backgroundColor = tint.cgColor
-        tintView.autoresizingMask = [.width, .height]
-        addSubview(tintView)
+        let tintOverlay = SurfaceView(frame: innerFrame, fillColor: tint, cornerRadius: innerRadius)
+        tintOverlay.autoresizingMask = [.width, .height]
+        tintOverlay.isHidden = isReducedTransparency
+        addSubview(tintOverlay)
+        tintView = tintOverlay
 
         contentView.frame = bounds
         contentView.autoresizingMask = [.width, .height]
         addSubview(contentView)
-
-        if showsBorder {
-            layer?.borderWidth = 1
-            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
-        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func syncTransparency(reduceTransparency: Bool = DevTypeAccessibility.reduceTransparency) {
+        reduceTransparencyOverride = reduceTransparency
+        effectView?.isHidden = reduceTransparency
+        tintView?.isHidden = reduceTransparency
+        tintView?.needsDisplay = true
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !usesLiquidGlass, bounds.width > 0, bounds.height > 0 else { return }
+        let inset: CGFloat = showsBorder ? 0.5 : 0
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+
+        if isReducedTransparency {
+            DevTypeTheme.cardBackgroundSolid.setFill()
+            path.fill()
+        }
+        if showsBorder {
+            let borderAlpha: CGFloat = isReducedTransparency ? 0.45 : 0.26
+            DevTypeTheme.accent.withAlphaComponent(borderAlpha).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
+    }
 }
 
-/// Rounded card used inside windows: dark frosted material + red tint + hairline.
+/// Rounded card used inside windows: frosted material + red tint + hairline.
 /// Fully constraint-driven so the card stretches correctly in Auto Layout chains.
 final class GlassCardView: NSView {
     let contentView = NSView()
+    private let cornerRadius: CGFloat
+    private let effectView = NSVisualEffectView()
+    private let tintView: SurfaceView
+    private var reduceTransparencyOverride: Bool?
+
+    private var isReducedTransparency: Bool {
+        reduceTransparencyOverride ?? DevTypeAccessibility.reduceTransparency
+    }
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.card,
         tint: NSColor = DevTypeTheme.accent.withAlphaComponent(0.07)
     ) {
+        self.cornerRadius = cornerRadius
+        self.tintView = SurfaceView(fillColor: tint, cornerRadius: max(0, cornerRadius - 1))
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
-        layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.hairline.cgColor
 
-        // §5.2: Reduce Transparency → solid card, no vibrancy layer at all.
-        if DevTypeAccessibility.reduceTransparency {
-            layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-            contentView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(contentView)
-            NSLayoutConstraint.activate([
-                contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                contentView.topAnchor.constraint(equalTo: topAnchor),
-                contentView.bottomAnchor.constraint(equalTo: bottomAnchor)
-            ])
-            return
-        }
+        effectView.material = .contentBackground
+        effectView.blendingMode = .withinWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = max(0, cornerRadius - 1)
+        effectView.layer?.masksToBounds = true
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.isHidden = isReducedTransparency
+        addSubview(effectView)
 
-        let effect = NSVisualEffectView()
-        effect.material = .contentBackground
-        effect.blendingMode = .withinWindow
-        effect.state = .active
-        effect.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(effect)
-
-        let tintView = NSView()
-        tintView.wantsLayer = true
-        tintView.layer?.backgroundColor = tint.cgColor
         tintView.translatesAutoresizingMaskIntoConstraints = false
+        tintView.isHidden = isReducedTransparency
         addSubview(tintView)
 
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
 
-        for view in [effect, tintView, contentView] {
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: trailingAnchor),
-                view.topAnchor.constraint(equalTo: topAnchor),
-                view.bottomAnchor.constraint(equalTo: bottomAnchor)
-            ])
-        }
+        NSLayoutConstraint.activate([
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+            effectView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+
+            tintView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            tintView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            tintView.topAnchor.constraint(equalTo: effectView.topAnchor),
+            tintView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func syncTransparency(reduceTransparency: Bool = DevTypeAccessibility.reduceTransparency) {
+        reduceTransparencyOverride = reduceTransparency
+        effectView.isHidden = reduceTransparency
+        tintView.isHidden = reduceTransparency
+        tintView.needsDisplay = true
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+
+        let fill = isReducedTransparency
+            ? DevTypeTheme.cardBackgroundSolid
+            : DevTypeTheme.cardBackground
+        fill.setFill()
+        path.fill()
+
+        DevTypeTheme.hairline.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
 }
 
 // MARK: - Capsule button
@@ -1364,7 +1619,7 @@ final class SplitCapsuleButton: NSView {
 /// Small rounded badge: tinted fill + optional status dot + label.
 final class PillBadgeView: NSView {
     private let label: NSTextField
-    private let dot = NSView()
+    private let dot = SurfaceView(cornerRadius: 3)
     private var tint: NSColor
     private let showsDot: Bool
 
@@ -1399,14 +1654,11 @@ final class PillBadgeView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func setup() {
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textColor = tint
-        dot.wantsLayer = true
         dot.translatesAutoresizingMaskIntoConstraints = false
-        dot.layer?.cornerRadius = 3
-        dot.layer?.backgroundColor = tint.cgColor
+        dot.fillColor = tint
         dot.isHidden = !showsDot
         addSubview(dot)
         addSubview(label)
@@ -1442,24 +1694,23 @@ final class PillBadgeView: NSView {
         applyTint()
     }
 
-    /// `NSView` has no intrinsic content size, so the old
-    /// `cornerRadius = intrinsicContentSize.height / 2` evaluated to `-0.5`,
-    /// which Core Animation clamps to 0 — a square badge. `layout()` corrected it
-    /// afterwards, but only when a layout pass actually ran, so a re-`configure`d
-    /// table cell whose geometry had not changed kept the squared-off radius.
-    /// That is why some trigger pills rendered as pills and others as rectangles.
-    private func updateCornerRadius() {
-        let height = bounds.height > 0 ? bounds.height : fittingSize.height
-        layer?.cornerRadius = max(0, height / 2)
+    private func applyTint() {
+        label.textColor = tint
+        dot.fillColor = tint
+        needsDisplay = true
     }
 
-    private func applyTint() {
-        updateCornerRadius()
-        layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
-        label.textColor = tint
-        dot.layer?.backgroundColor = tint.cgColor
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let radius = rect.height / 2
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        tint.withAlphaComponent(0.15).setFill()
+        path.fill()
+        tint.withAlphaComponent(0.40).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     func update(text: String, tint newTint: NSColor) {
@@ -1487,11 +1738,6 @@ final class PillBadgeView: NSView {
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
-    }
-
-    override func layout() {
-        super.layout()
-        updateCornerRadius()
     }
 }
 
@@ -1682,13 +1928,7 @@ final class KeyCapView: NSView {
         label.font = DevTypeTheme.font(10, .semibold)
         label.textColor = DevTypeTheme.textSecondary
         label.translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 5
-        // §5.3: dynamic overlays — the white fills disappeared in Light Mode.
-        layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
@@ -1699,6 +1939,19 @@ final class KeyCapView: NSView {
         // §5.1: key caps are decorative hints — the enclosing row speaks for them.
         dtApplyAccessibility(isElement: false)
         label.setAccessibilityElement(false)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+        DevTypeTheme.contrastOverlay(0.07).setFill()
+        path.fill()
+        let borderAlpha: CGFloat = DevTypeAccessibility.increaseContrast ? 0.38 : 0.20
+        DevTypeTheme.contrastOverlay(borderAlpha).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     var text: String {
@@ -1722,16 +1975,15 @@ final class IconBadgeView: NSView {
     private var symbolName: String
     private var tint: NSColor
     private let pointSize: CGFloat
+    private let cornerRadius: CGFloat
 
     init(symbol: String, tint: NSColor = DevTypeTheme.accent, size: CGFloat = 30, pointSize: CGFloat = 13) {
         self.symbolName = symbol
         self.tint = tint
         self.pointSize = pointSize
+        self.cornerRadius = size * 0.28
         super.init(frame: .zero)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = size * 0.28
-        applyTint()
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.imageScaling = .scaleProportionallyUpOrDown
         setSymbol(symbol, tint: tint)
@@ -1750,9 +2002,19 @@ final class IconBadgeView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func applyTint() {
-        layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = tint.withAlphaComponent(0.34).cgColor
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+        tint.withAlphaComponent(0.16).setFill()
+        path.fill()
+        tint.withAlphaComponent(0.34).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     func setSymbol(_ name: String, tint newTint: NSColor) {

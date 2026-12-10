@@ -135,9 +135,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         headerLabel.stringValue = loc.s("shortcuts.window.title")
         headerLabel.translatesAutoresizingMaskIntoConstraints = false

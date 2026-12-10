@@ -102,15 +102,11 @@ final class PreferencesViewController: NSViewController {
     // MARK: Layout
 
     override func loadView() {
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         // MARK: Sidebar — brand, nav rows, engine status.
-        let sidebar = NSView()
-        sidebar.wantsLayer = true
+        let sidebar = SurfaceView(fillColor: DevTypeTheme.cardBackground)
         sidebar.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
         let brand = DevTypeTheme.makeBrandHeader(
@@ -156,11 +152,9 @@ final class PreferencesViewController: NSViewController {
 
         // MARK: Content — section title + swappable pane host.
         // Vertical rule — `makeHairline()` carries a fixed 1pt *height*, so a
-        // plain layer-backed view is used for the vertical variant instead.
-        let separator = NSView()
-        separator.wantsLayer = true
+        // draw-driven SurfaceView is used for the vertical variant instead.
+        let separator = SurfaceView(fillColor: DevTypeTheme.hairline)
         separator.translatesAutoresizingMaskIntoConstraints = false
-        separator.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
         separator.widthAnchor.constraint(equalToConstant: 1).isActive = true
 
         let content = NSView()

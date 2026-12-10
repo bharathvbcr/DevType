@@ -52,9 +52,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         let header = DevTypeTheme.makeLabel(
             loc.s("conflict.resolver.title"),
@@ -379,16 +377,14 @@ private final class ConflictRowView: NSView {
             ? loc.s("conflict.resolver.noTrigger")
             : snippet.triggerKeyword
 
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 6
-        container.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.04).cgColor
-        container.layer?.borderWidth = 1
-        container.layer?.borderColor = (
-            item.isWinner
+        let container = SurfaceView(
+            fillColor: DevTypeTheme.subtleControlFill,
+            borderColor: item.isWinner
                 ? DevTypeTheme.accent.withAlphaComponent(0.4)
-                : NSColor.white.withAlphaComponent(0.08)
-        ).cgColor
+                : DevTypeTheme.subtleControlBorder,
+            borderWidth: 1,
+            cornerRadius: 6
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
         container.setAccessibilityElement(true)
         container.setAccessibilityRole(NSAccessibility.Role.group)

@@ -227,9 +227,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     )
 
     override func loadView() {
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         headerLabel.stringValue = loc.s("activity.title")
         headerLabel.translatesAutoresizingMaskIntoConstraints = false

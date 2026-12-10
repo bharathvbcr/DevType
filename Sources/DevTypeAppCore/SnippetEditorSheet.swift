@@ -163,7 +163,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// The attach-image button, disabled while Secret is on: a snippet cannot be both.
     weak var imageButton: NSButton?
     var imagePreviewBar: NSView!
-    let imagePreviewView = NSImageView()
+    let imagePreviewView = BorderedImageView(
+        cornerRadius: 8,
+        borderColor: DevTypeTheme.hairline,
+        borderWidth: 1
+    )
     let imageNameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.textSecondary)
     var saveButton: CapsuleButton?
     /// Inline live-validation readout next to the Trigger caption (✓ / conflict).

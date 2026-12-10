@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// Live simulation strip: [:trigger]▎ → expansion preview. The trigger chip and
 /// caret react to the trigger field; the preview renders macros in real time.
 final class ExpansionStageView: NSView {
-    private let chip = NSView()
+    private let chip = SurfaceView(borderWidth: 1, cornerRadius: 7)
     private let chipLabel: NSTextField
     private let caret = NSView()
     private let arrowView = NSImageView()
@@ -25,17 +25,9 @@ final class ExpansionStageView: NSView {
         chipLabel = DevTypeTheme.makeLabel(":trigger", font: DevTypeTheme.mono(12, .bold), color: DevTypeTheme.textTertiary)
         previewLabel = DevTypeTheme.makeLabel("—", font: DevTypeTheme.mono(11.5), color: DevTypeTheme.textTertiary)
         super.init(frame: frameRect)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 12
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
 
-        chip.wantsLayer = true
         chip.translatesAutoresizingMaskIntoConstraints = false
-        chip.layer?.cornerRadius = 7
-        chip.layer?.borderWidth = 1
         chipLabel.translatesAutoresizingMaskIntoConstraints = false
         chipLabel.lineBreakMode = .byTruncatingTail
         chipLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -109,17 +101,30 @@ final class ExpansionStageView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+        DevTypeTheme.recessedWellBackground.setFill()
+        path.fill()
+        DevTypeTheme.accent.withAlphaComponent(0.22).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        caret.layer?.backgroundColor = DevTypeTheme.accentBright.cgColor
+    }
+
     func updateTrigger(_ trigger: String) {
         let trimmed = trigger.trimmingCharacters(in: .whitespaces)
         let empty = trimmed.isEmpty
         chipLabel.stringValue = empty ? ":trigger" : trimmed
         chipLabel.textColor = empty ? DevTypeTheme.textTertiary : DevTypeTheme.accentBright
-        chip.layer?.backgroundColor = (
-            empty ? NSColor.white.withAlphaComponent(0.05) : DevTypeTheme.accent.withAlphaComponent(0.16)
-        ).cgColor
-        chip.layer?.borderColor = (
-            empty ? DevTypeTheme.hairline : DevTypeTheme.accent.withAlphaComponent(0.45)
-        ).cgColor
+        chip.fillColor = empty ? DevTypeTheme.subtleControlFill : DevTypeTheme.accent.withAlphaComponent(0.16)
+        chip.borderColor = empty ? DevTypeTheme.hairline : DevTypeTheme.accent.withAlphaComponent(0.45)
         currentTrigger = trimmed
         refreshAccessibility()
     }
@@ -152,8 +157,8 @@ final class ExpansionStageView: NSView {
             return
         }
         chipLabel.textColor = DevTypeTheme.accentBright
-        chip.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
-        chip.layer?.borderColor = DevTypeTheme.accentBright.withAlphaComponent(0.75).cgColor
+        chip.fillColor = DevTypeTheme.accent.withAlphaComponent(0.26)
+        chip.borderColor = DevTypeTheme.accentBright.withAlphaComponent(0.75)
         refreshAccessibility()
     }
 

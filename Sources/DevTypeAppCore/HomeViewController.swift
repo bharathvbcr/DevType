@@ -20,7 +20,12 @@ final class HomeViewController: NSViewController {
     private let scratchField = NSTextField()
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
-    private let warningBanner = NSView()
+    private let warningBanner = SurfaceView(
+        fillColor: DevTypeTheme.statusOrange.withAlphaComponent(0.12),
+        borderColor: DevTypeTheme.statusOrange.withAlphaComponent(0.3),
+        borderWidth: 1,
+        cornerRadius: 8
+    )
     private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
     private let searchShortcutPill = PillBadgeView(
         text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
@@ -189,11 +194,6 @@ final class HomeViewController: NSViewController {
     }
 
     private func setupWarningBanner() {
-        warningBanner.wantsLayer = true
-        warningBanner.layer?.cornerRadius = 8
-        warningBanner.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.12).cgColor
-        warningBanner.layer?.borderWidth = 1
-        warningBanner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.3).cgColor
         warningBanner.translatesAutoresizingMaskIntoConstraints = false
         warningBanner.isHidden = true
 

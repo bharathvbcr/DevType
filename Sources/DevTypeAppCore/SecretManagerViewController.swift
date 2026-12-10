@@ -108,9 +108,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 620, height: 470))
-        view.wantsLayer = true
-        view.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        view = SurfaceView(
+            frame: NSRect(x: 0, y: 0, width: 620, height: 470),
+            fillColor: DevTypeTheme.windowBackground
+        )
 
         let badge = IconBadgeView(symbol: "key.fill", tint: DevTypeTheme.accent, size: 34, pointSize: 15)
         let title = DevTypeTheme.makeLabel(loc.s("secrets.title"),

@@ -212,6 +212,7 @@ final class LibraryHealthBannerView: NSView {
     private let dismissButton: CapsuleButton
     private var onAction: (() -> Void)?
     private var onDismiss: (() -> Void)?
+    private var bannerTint: NSColor = DevTypeTheme.statusOrange
     /// Owned here so a hidden banner collapses to zero height instead of leaving
     /// a 40pt gap above the list (hidden views keep their constraints).
     private var heightConstraint: NSLayoutConstraint?
@@ -231,10 +232,7 @@ final class LibraryHealthBannerView: NSView {
             action: nil
         )
         super.init(frame: frameRect)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = DevTypeTheme.Radius.control
-        layer?.borderWidth = 1
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -279,6 +277,22 @@ final class LibraryHealthBannerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let path = NSBezierPath(
+            roundedRect: rect,
+            xRadius: DevTypeTheme.Radius.control,
+            yRadius: DevTypeTheme.Radius.control
+        )
+        bannerTint.withAlphaComponent(0.14).setFill()
+        path.fill()
+        bannerTint.withAlphaComponent(0.42).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+
     /// Applies a condition, or hides the banner when `condition` is nil.
     func apply(
         _ condition: LibraryCondition?,
@@ -298,8 +312,8 @@ final class LibraryHealthBannerView: NSView {
         setAccessibilityElement(true)
 
         let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
-        layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
-        layer?.borderColor = tint.withAlphaComponent(0.42).cgColor
+        bannerTint = tint
+        needsDisplay = true
         // §5.2: glyph + text, not colour alone.
         iconView.image = DevTypeTheme.tintedSymbol(
             "exclamationmark.triangle.fill",

@@ -88,6 +88,8 @@ enum GroupEditorSheet {
 /// `.radioButton` with a spoken symbol name and a selected / not-selected value.
 private final class IconChoiceButton: NSButton {
     let symbolName: String
+    private var isSelectedChoice = false
+    private var selectionTint: NSColor = DevTypeTheme.accent
 
     init(symbolName: String, target: AnyObject?, action: Selector?) {
         self.symbolName = symbolName
@@ -95,10 +97,7 @@ private final class IconChoiceButton: NSButton {
         self.target = target
         self.action = action
         isBordered = false
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 8
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
         image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
 
         // `DevTypeAccessibility.symbolDescription` already curates / humanizes
@@ -119,17 +118,39 @@ private final class IconChoiceButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func draw(_ dirtyRect: NSRect) {
+        if bounds.width > 0, bounds.height > 0 {
+            let inset: CGFloat = isSelectedChoice ? 0.75 : 0.5
+            let rect = bounds.insetBy(dx: inset, dy: inset)
+            if rect.width > 0, rect.height > 0 {
+                let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+                if isSelectedChoice {
+                    selectionTint.withAlphaComponent(0.22).setFill()
+                    path.fill()
+                    selectionTint.withAlphaComponent(0.75).setStroke()
+                    path.lineWidth = 1.5
+                    path.stroke()
+                } else {
+                    DevTypeTheme.subtleControlFill.setFill()
+                    path.fill()
+                    DevTypeTheme.subtleControlBorder.setStroke()
+                    path.lineWidth = 1
+                    path.stroke()
+                }
+            }
+        }
+        super.draw(dirtyRect)
+    }
+
     func setSelected(_ selected: Bool, tint: NSColor) {
+        isSelectedChoice = selected
+        selectionTint = tint
         if selected {
-            layer?.backgroundColor = tint.withAlphaComponent(0.22).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = tint.withAlphaComponent(0.65).cgColor
             image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .semibold, color: tint)
         } else {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
-            layer?.borderWidth = 0
             image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
         }
+        needsDisplay = true
         // §5.2: selection is conveyed by border + tint alone on screen; the AX
         // value gives it a text equivalent.
         setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
@@ -146,6 +167,7 @@ private final class IconChoiceButton: NSButton {
 /// name and a selected / not-selected value.
 private final class ColorSwatchButton: NSButton {
     let colorHex: String
+    private var isSelectedSwatch = false
 
     /// Localization keys for the palette in `DevTypeTheme.groupColorPalette`
     /// order. Keyed by hex so a palette reorder cannot silently mislabel them.
@@ -173,17 +195,7 @@ private final class ColorSwatchButton: NSButton {
         self.target = target
         self.action = action
         isBordered = false
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 10
-        if let color = DevTypeTheme.colorFromHex(colorHex) {
-            layer?.backgroundColor = color.cgColor
-        } else {
-            // "No color" swatch: hollow circle with a diagonal slash.
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderWidth = 1.5
-            layer?.borderColor = DevTypeTheme.textTertiary.cgColor
-        }
 
         let name = Self.spokenName(forHex: colorHex)
         toolTip = name
@@ -200,16 +212,50 @@ private final class ColorSwatchButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func setSelected(_ selected: Bool) {
-        if selected {
-            layer?.borderWidth = 2
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
-        } else if DevTypeTheme.colorFromHex(colorHex) != nil {
-            layer?.borderWidth = 0
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if let color = DevTypeTheme.colorFromHex(colorHex) {
+            if isSelectedSwatch {
+                let ringRect = bounds.insetBy(dx: 1, dy: 1)
+                let ringPath = NSBezierPath(ovalIn: ringRect)
+                DevTypeTheme.swatchSelectionRing.setStroke()
+                ringPath.lineWidth = 2
+                ringPath.stroke()
+
+                let fillRect = bounds.insetBy(dx: 3, dy: 3)
+                color.setFill()
+                NSBezierPath(ovalIn: fillRect).fill()
+            } else {
+                let circleRect = bounds.insetBy(dx: 0.75, dy: 0.75)
+                let circlePath = NSBezierPath(ovalIn: circleRect)
+                color.setFill()
+                circlePath.fill()
+                DevTypeTheme.contrastOverlay(0.22).setStroke()
+                circlePath.lineWidth = 1
+                circlePath.stroke()
+            }
         } else {
-            layer?.borderWidth = 1.5
-            layer?.borderColor = DevTypeTheme.textTertiary.cgColor
+            // "No color" swatch: hollow circle with a diagonal slash.
+            let lineWidth: CGFloat = isSelectedSwatch ? 2 : 1.5
+            let circleRect = bounds.insetBy(dx: lineWidth / 2 + 0.5, dy: lineWidth / 2 + 0.5)
+            let circlePath = NSBezierPath(ovalIn: circleRect)
+            let strokeColor = isSelectedSwatch ? DevTypeTheme.swatchSelectionRing : DevTypeTheme.textTertiary
+            strokeColor.setStroke()
+            circlePath.lineWidth = lineWidth
+            circlePath.stroke()
+
+            let slashInset: CGFloat = 5
+            let slash = NSBezierPath()
+            slash.move(to: NSPoint(x: bounds.minX + slashInset, y: bounds.maxY - slashInset))
+            slash.line(to: NSPoint(x: bounds.maxX - slashInset, y: bounds.minY + slashInset))
+            slash.lineWidth = 1.25
+            slash.stroke()
         }
+    }
+
+    func setSelected(_ selected: Bool) {
+        isSelectedSwatch = selected
+        needsDisplay = true
         setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
     }
 }

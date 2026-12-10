@@ -83,10 +83,11 @@ final class SecretEditorController: NSViewController {
     var secretValue: String { activeValueField.stringValue }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 390))
+        let root = SurfaceView(
+            frame: NSRect(x: 0, y: 0, width: 480, height: 390),
+            fillColor: DevTypeTheme.windowBackground
+        )
         view = root
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
 
         nameField.stringValue = draft.displayTitle
         nameField.identifier = .init("secret.name")

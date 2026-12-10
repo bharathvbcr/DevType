@@ -131,12 +131,7 @@ final class SnippetEditorGuideView: NSView {
         )
         super.init(frame: .zero)
 
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 10
-        layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -237,6 +232,18 @@ final class SnippetEditorGuideView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        DevTypeTheme.contrastOverlay(0.05).setFill()
+        path.fill()
+        DevTypeTheme.hairline.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+
     /// Horizontal inset of the rule sentence — the leading/trailing constants above.
     private static let horizontalInset: CGFloat = 12
 
@@ -278,14 +285,13 @@ final class SnippetEditorGuideView: NSView {
         target: AnyObject?,
         action: Selector?
     ) -> NSButton {
-        let button = NSButton()
+        let button = TintedSurfaceButton(
+            fillColor: DevTypeTheme.accent.withAlphaComponent(0.12),
+            borderColor: DevTypeTheme.accent.withAlphaComponent(0.30),
+            borderWidth: 1,
+            cornerRadius: 6
+        )
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.isBordered = false
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 6
-        button.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.12).cgColor
-        button.layer?.borderWidth = 1
-        button.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.30).cgColor
         if let symbol {
             button.image = DevTypeTheme.tintedSymbol(symbol, size: 9, weight: .bold, color: DevTypeTheme.accentBright)
             button.imagePosition = .imageLeading

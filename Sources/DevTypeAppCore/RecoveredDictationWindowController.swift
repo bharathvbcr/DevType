@@ -79,9 +79,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         )
 
         let controller = NSViewController()
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = SurfaceView(fillColor: DevTypeTheme.windowBackground)
 
         let header = DevTypeTheme.makeBrandHeader(
             title: LocalizationManager.shared.s("activity.recovery.title"),
@@ -131,10 +129,20 @@ final class RecoveredDictationWindowController: NSWindowController {
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
         scroll.documentView = textView
-        scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = DevTypeTheme.Radius.control
-        scroll.layer?.borderWidth = 1
-        scroll.layer?.borderColor = DevTypeTheme.hairline.cgColor
+
+        let scrollContainer = SurfaceView(
+            borderColor: DevTypeTheme.hairline,
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control
+        )
+        scrollContainer.translatesAutoresizingMaskIntoConstraints = false
+        scrollContainer.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: scrollContainer.topAnchor, constant: 1),
+            scroll.leadingAnchor.constraint(equalTo: scrollContainer.leadingAnchor, constant: 1),
+            scroll.trailingAnchor.constraint(equalTo: scrollContainer.trailingAnchor, constant: -1),
+            scroll.bottomAnchor.constraint(equalTo: scrollContainer.bottomAnchor, constant: -1)
+        ])
 
         let copy = CapsuleButton(
             title: LocalizationManager.shared.s("common.copy"),
@@ -163,7 +171,7 @@ final class RecoveredDictationWindowController: NSWindowController {
 
         root.addSubview(header)
         root.addSubview(guidance)
-        root.addSubview(scroll)
+        root.addSubview(scrollContainer)
         root.addSubview(buttons)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 42),
@@ -172,10 +180,10 @@ final class RecoveredDictationWindowController: NSWindowController {
             guidance.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
             guidance.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             guidance.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            scroll.topAnchor.constraint(equalTo: guidance.bottomAnchor, constant: 12),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -14),
+            scrollContainer.topAnchor.constraint(equalTo: guidance.bottomAnchor, constant: 12),
+            scrollContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            scrollContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            scrollContainer.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -14),
             buttons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
         ])
