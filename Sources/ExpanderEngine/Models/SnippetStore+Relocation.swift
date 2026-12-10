@@ -113,6 +113,10 @@ extension SnippetStore {
             fileURL,
             migratingFrom: previousDirectory.appendingPathComponent("Images", isDirectory: true)
         )
+        RichTextAttachmentStore.shared.adoptLibraryLocation(
+            fileURL,
+            migratingFrom: previousDirectory.appendingPathComponent("RichText", isDirectory: true)
+        )
 
         watcher = watcherFactory(fileURL)
         startWatching()

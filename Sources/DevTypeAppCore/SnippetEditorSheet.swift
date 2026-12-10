@@ -154,6 +154,18 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var plainChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field has the slot.
     weak var replacementScroll: NSScrollView?
+    /// Rich-document inspector bar shown at the top of `editorContainer` when `plainChip.isOn` is false.
+    var richTextInspectorBar: NSView?
+    var richTextInspectorHeightConstraint: NSLayoutConstraint?
+    var richTextInspectorRule: NSView?
+    var fontFamilyPopup: NSPopUpButton?
+    var fontSizePopup: NSPopUpButton?
+    var boldButton: NSButton?
+    var italicButton: NSButton?
+    var underlineButton: NSButton?
+    var textColorWell: NSColorWell?
+    var linkButton: NSButton?
+    var inlineImageButton: NSButton?
     let errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
     var editorContainer: NSView!
@@ -725,6 +737,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         lastTextLength = (replacementView.string as NSString).length
         stage.updateTrigger(triggerField.stringValue)
         applyGuideVisibility()
+        applyRichTextMode(isPlainText: plainChip.isOn, stripFormatting: false)
         updateImageUI()
         view = glass
     }
@@ -774,6 +787,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         return false
     }
 
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard notification.object as? NSTextView === replacementView else { return }
+        syncRichTextInspectorWithSelection()
+    }
+
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === triggerField else { return }
         triggerDidChange()
@@ -783,6 +801,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     @objc private func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()
         if sender === caseChip { propagateCaseChip.isHidden = caseChip.isOn }
+        if sender === plainChip {
+            applyRichTextMode(isPlainText: plainChip.isOn, stripFormatting: plainChip.isOn)
+        }
         // Case sensitivity changes what counts as a conflict, and Word Boundary
         // changes the firing rule the guide explains — both re-run live.
         if sender === caseChip || sender === boundaryChip || sender === enabledChip {

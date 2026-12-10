@@ -1,5 +1,6 @@
 // Adapted from SnipKey Kit (MIT) — Copyright 2026 SnipKey contributors
 
+import AppKit
 import Foundation
 
 /// Imports snippets from TextExpander 4/5 data folders
@@ -75,7 +76,10 @@ public enum TEImporter {
     public struct ImportResult {
         public var groups: [SnippetGroup]
         public var snippetCount: Int
+        /// Rich-text/picture snippets that lacked a decodable rich payload and were downgraded to plain text.
         public var richTextCount: Int
+        /// Rich-text/picture snippets preserved as sidecar `.rtfd` bundles in `RichTextAttachmentStore`.
+        public var preservedRichTextCount: Int = 0
         public var skippedEmptyAbbrev: Int
         public var sourcePath: String
         /// §3.8: groups that arrived disabled and were imported disabled rather than silently on.
@@ -87,6 +91,8 @@ public enum TEImporter {
         /// Items refused at the size boundary (`SnippetImportLimits`): whole group
         /// files over the byte cap and individual snippets with oversized bodies.
         public var skippedOversized: Int = 0
+        /// Validated in-memory `.rtfd` payloads awaiting promotion on confirm.
+        internal var stagedRichTextAttachments: [SnippetImporter.StagedRichTextAttachment] = []
     }
 
     public enum ImportError: LocalizedError {
@@ -145,14 +151,22 @@ public enum TEImporter {
 
     public static func importFolder(
         _ folder: URL,
+        richTextStore: RichTextAttachmentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> ImportResult {
-        try importFolder(folder, budget: SnippetImporter.ResourceBudget(limits: limits))
+        try importFolder(
+            folder,
+            richTextStore: richTextStore,
+            budget: SnippetImporter.ResourceBudget(limits: limits),
+            stageAttachments: false
+        )
     }
 
     internal static func importFolder(
         _ folder: URL,
-        budget: SnippetImporter.ResourceBudget
+        richTextStore: RichTextAttachmentStore = .shared,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool = false
     ) throws -> ImportResult {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
@@ -214,10 +228,12 @@ public enum TEImporter {
         var groups: [SnippetGroup] = []
         var snippetCount = 0
         var richTextCount = 0
+        var preservedRichTextCount = 0
         var scriptCount = 0
         var skippedEmpty = 0
         var disabledGroupCount = 0
         var wordBoundaryCount = 0
+        var stagedRichTextAttachments: [SnippetImporter.StagedRichTextAttachment] = []
 
         for candidate in bestByUUID.values {
             let plist = candidate.plist
@@ -257,10 +273,33 @@ public enum TEImporter {
                 let modified = raw["modificationDate"] as? Date ?? created
                 _ = (raw["uuidString"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
 
+                var isPlainText = snippetType.isPlainText
+                var richTextBundlePath = ""
+                var effectivePlainText = plainText
+
                 switch snippetType {
-                case .plainText: break
-                case .script, .appleScript: scriptCount += 1
-                case .richText, .picture: richTextCount += 1
+                case .plainText:
+                    break
+                case .script, .appleScript:
+                    scriptCount += 1
+                    isPlainText = true
+                case .richText, .picture:
+                    if let attributed = extractRichAttributedString(from: raw),
+                       let prepared = try? richTextStore.prepare(attributedString: attributed) {
+                        let token = "devtype-import-rtfd:\(UUID().uuidString)"
+                        stagedRichTextAttachments.append(
+                            SnippetImporter.StagedRichTextAttachment(token: token, richText: prepared)
+                        )
+                        richTextBundlePath = token
+                        isPlainText = false
+                        if effectivePlainText.isEmpty {
+                            effectivePlainText = RichTextAttachmentStore.plainTextFallback(from: attributed)
+                        }
+                        preservedRichTextCount += 1
+                    } else {
+                        richTextCount += 1
+                        isPlainText = true
+                    }
                 }
 
                 // Per-snippet override, when TextExpander wrote one; otherwise the group setting.
@@ -270,8 +309,12 @@ public enum TEImporter {
                 if snippetExpandAfter { wordBoundaryCount += 1 }
 
                 if SnippetImporter.SnippetImportLimits.isOversized(
-                    trigger: abbreviation, replacement: plainText
+                    trigger: abbreviation, replacement: effectivePlainText
                 ) {
+                    if !richTextBundlePath.isEmpty {
+                        stagedRichTextAttachments.removeAll { $0.token == richTextBundlePath }
+                        preservedRichTextCount = max(0, preservedRichTextCount - 1)
+                    }
                     skippedOversized += 1
                     continue
                 }
@@ -281,12 +324,13 @@ public enum TEImporter {
                     title: title,
                     label: label,
                     triggerKeyword: abbreviation,
-                    replacementText: plainText,
+                    replacementText: effectivePlainText,
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
                     isCaseSensitive: mode.isCaseSensitive,
                     requireWordBoundary: snippetExpandAfter,
-                    isPlainText: snippetType.isPlainText,
+                    isPlainText: isPlainText,
                     enabled: true,
+                    richTextBundlePath: richTextBundlePath,
                     createdAt: created,
                     updatedAt: modified
                 ))
@@ -296,17 +340,59 @@ public enum TEImporter {
         }
 
         groups.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        return ImportResult(
+        var result = ImportResult(
             groups: groups,
             snippetCount: snippetCount,
             richTextCount: richTextCount,
+            preservedRichTextCount: preservedRichTextCount,
             skippedEmptyAbbrev: skippedEmpty,
             sourcePath: folder.path,
             disabledGroupCount: disabledGroupCount,
             wordBoundaryCount: wordBoundaryCount,
             scriptCount: scriptCount,
-            skippedOversized: skippedOversized
+            skippedOversized: skippedOversized,
+            stagedRichTextAttachments: stagedRichTextAttachments
         )
+        if !stageAttachments && !result.stagedRichTextAttachments.isEmpty {
+            let promoted = try SnippetImporter.materializeRichTextAttachments(
+                in: result.groups,
+                attachments: result.stagedRichTextAttachments,
+                richTextStore: richTextStore
+            )
+            result.groups = promoted.groups
+            result.stagedRichTextAttachments = []
+        }
+        return result
+    }
+
+    // MARK: - Rich text payload decoding
+
+    private static let richDataKeys = ["rtfdData", "richText", "rtfData", "attributedStringData"]
+    private static let pictureDataKeys = ["pictureData", "imageData"]
+
+    private static func extractRichAttributedString(from raw: [String: Any]) -> NSAttributedString? {
+        for key in richDataKeys {
+            guard let data = raw[key] as? Data, !data.isEmpty else { continue }
+            if let attributed = NSAttributedString(rtfd: data, documentAttributes: nil) {
+                return attributed
+            }
+            if let attributed = NSAttributedString(rtf: data, documentAttributes: nil) {
+                return attributed
+            }
+            if let unarchived = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSAttributedString.self, from: data) {
+                return unarchived
+            }
+        }
+        for key in pictureDataKeys {
+            guard let data = raw[key] as? Data, !data.isEmpty,
+                  let image = NSImage(data: data) else { continue }
+            let wrapper = FileWrapper(regularFileWithContents: data)
+            wrapper.preferredFilename = "picture.png"
+            let attachment = NSTextAttachment(fileWrapper: wrapper)
+            attachment.image = image
+            return NSAttributedString(attachment: attachment)
+        }
+        return nil
     }
 
     /// Reads at most one byte beyond the per-file ceiling. A stat check alone is

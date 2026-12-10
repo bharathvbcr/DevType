@@ -116,15 +116,41 @@ extension EventTapEngine {
         let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
         let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "")
+        let loadedRichText: NSAttributedString? = snippet.isRichTextSnippet
+            ? RichTextAttachmentStore.shared.loadAttributedString(path: snippet.richTextBundlePath)
+            : nil
 
-        let firstPass = MacroRenderer.expand(
-            content: snippet.replacementText,
-            fillValues: [:],
-            lookup: lookup,
-            clipboardText: clipboardSnapshot,
-            context: renderContext,
-            caseShape: caseShape
-        )
+        let firstPass: MacroExpansionResult
+        let firstPassAttributed: NSAttributedString?
+        if let loadedRichText {
+            let rich = MacroRenderer.expand(
+                attributedContent: loadedRichText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: clipboardSnapshot,
+                context: renderContext,
+                caseShape: caseShape
+            )
+            firstPass = MacroExpansionResult(
+                text: rich.plainText,
+                cursorOffset: rich.cursorOffset,
+                trailingKeys: rich.trailingKeys,
+                fillFields: rich.fillFields,
+                needsFillIn: rich.needsFillIn,
+                failure: rich.failure
+            )
+            firstPassAttributed = rich.attributedText
+        } else {
+            firstPass = MacroRenderer.expand(
+                content: snippet.replacementText,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardText: clipboardSnapshot,
+                context: renderContext,
+                caseShape: caseShape
+            )
+            firstPassAttributed = nil
+        }
 
         if firstPass.needsFillIn {
             let fields = firstPass.fillFields
@@ -153,14 +179,37 @@ extension EventTapEngine {
                         }
                         // Double-arm quiescence on panel close (panel Return must not abort).
                         let postPanel = self.inputClock.arm()
-                        let resolved = MacroRenderer.expand(
-                            content: snippet.replacementText,
-                            fillValues: values,
-                            lookup: lookup,
-                            clipboardText: clipboardSnapshot,
-                            context: renderContext,
-                            caseShape: caseShape
-                        )
+                        let resolved: MacroExpansionResult
+                        let resolvedAttributed: NSAttributedString?
+                        if let loadedRichText {
+                            let rich = MacroRenderer.expand(
+                                attributedContent: loadedRichText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                            resolved = MacroExpansionResult(
+                                text: rich.plainText,
+                                cursorOffset: rich.cursorOffset,
+                                trailingKeys: rich.trailingKeys,
+                                fillFields: rich.fillFields,
+                                needsFillIn: rich.needsFillIn,
+                                failure: rich.failure
+                            )
+                            resolvedAttributed = rich.attributedText
+                        } else {
+                            resolved = MacroRenderer.expand(
+                                content: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                            resolvedAttributed = nil
+                        }
                         self.finishDeferredInject(
                             snippet: snippet,
                             triggerUTF16Length: triggerUTF16Length,
@@ -170,6 +219,7 @@ extension EventTapEngine {
                             eraseCountOverride: eraseCountOverride,
                             erasePlan: erasePlan,
                             resolved: resolved,
+                            resolvedAttributed: resolvedAttributed,
                             clipboardSnapshot: clipboardSnapshot,
                             quiescence: postPanel,
                             armedFocusPID: armedFocusPID,
@@ -190,6 +240,7 @@ extension EventTapEngine {
             eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan,
             resolved: firstPass,
+            resolvedAttributed: firstPassAttributed,
             clipboardSnapshot: clipboardSnapshot,
             quiescence: quiescence,
             armedFocusPID: armedFocusPID,
@@ -513,6 +564,7 @@ extension EventTapEngine {
         eraseCountOverride: Int?,
         erasePlan: ErasePlan,
         resolved: MacroExpansionResult,
+        resolvedAttributed: NSAttributedString? = nil,
         clipboardSnapshot: String?,
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
@@ -580,6 +632,22 @@ extension EventTapEngine {
 
         let lookup = matchSnapshot.nestedResolver.lookup
 
+        let finalAttributed: NSAttributedString?
+        if let resolvedAttributed {
+            if textSuffix.isEmpty {
+                finalAttributed = resolvedAttributed
+            } else {
+                let combined = NSMutableAttributedString(attributedString: resolvedAttributed)
+                let tailAttrs: [NSAttributedString.Key: Any] = resolvedAttributed.length > 0
+                    ? resolvedAttributed.attributes(at: resolvedAttributed.length - 1, effectiveRange: nil)
+                    : [:]
+                combined.append(NSAttributedString(string: textSuffix, attributes: tailAttrs))
+                finalAttributed = NSAttributedString(attributedString: combined)
+            }
+        } else {
+            finalAttributed = nil
+        }
+
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -591,6 +659,7 @@ extension EventTapEngine {
             eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan,
             preResolvedText: resolved.text + textSuffix,
+            preResolvedAttributedText: finalAttributed,
             preResolvedCursorOffset: resolved.cursorOffset,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,

@@ -184,6 +184,18 @@ extension SnippetEditorController {
         container.layer?.borderWidth = 1
         container.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
+        let initialPlainText = seed?.isPlainText ?? true
+        let inspector = makeRichTextInspectorBar()
+        richTextInspectorBar = inspector
+        let inspectorRule = DevTypeTheme.makeHairline()
+        richTextInspectorRule = inspectorRule
+        let inspectorHeight = inspector.heightAnchor.constraint(
+            equalToConstant: initialPlainText ? 0 : Self.richTextInspectorHeight
+        )
+        richTextInspectorHeightConstraint = inspectorHeight
+        inspector.isHidden = initialPlainText
+        inspectorRule.isHidden = initialPlainText
+
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
@@ -191,12 +203,22 @@ extension SnippetEditorController {
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
 
-        replacementView.isRichText = false
-        replacementView.font = DevTypeTheme.mono(12.5)
+        replacementView.isRichText = !initialPlainText
+        replacementView.importsGraphics = !initialPlainText
+        replacementView.allowsImageEditing = false
+        replacementView.usesFontPanel = true
+        replacementView.font = initialPlainText ? DevTypeTheme.mono(12.5) : DevTypeTheme.font(13)
         replacementView.textColor = DevTypeTheme.textPrimary
         replacementView.backgroundColor = .clear
         replacementView.insertionPointColor = DevTypeTheme.accentBright
-        replacementView.string = seed?.replacementText ?? ""
+        if !initialPlainText,
+           let bundlePath = seed?.richTextBundlePath,
+           !bundlePath.isEmpty,
+           let loaded = RichTextAttachmentStore.shared.loadAttributedString(path: bundlePath) {
+            replacementView.textStorage?.setAttributedString(loaded)
+        } else {
+            replacementView.string = seed?.replacementText ?? ""
+        }
         replacementView.delegate = self
         replacementView.textContainerInset = NSSize(width: 6, height: 6)
         replacementView.minSize = NSSize(width: 0, height: 0)
@@ -247,6 +269,8 @@ extension SnippetEditorController {
         charCountLabel.lineBreakMode = .byTruncatingTail
         charCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        container.addSubview(inspector)
+        container.addSubview(inspectorRule)
         container.addSubview(scroll)
         container.addSubview(toolbarRule)
         container.addSubview(macro)
@@ -254,7 +278,16 @@ extension SnippetEditorController {
         container.addSubview(charCountLabel)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            inspector.topAnchor.constraint(equalTo: container.topAnchor),
+            inspector.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
+            inspector.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+            inspectorHeight,
+
+            inspectorRule.topAnchor.constraint(equalTo: inspector.bottomAnchor),
+            inspectorRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            inspectorRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+
+            scroll.topAnchor.constraint(equalTo: inspectorRule.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),

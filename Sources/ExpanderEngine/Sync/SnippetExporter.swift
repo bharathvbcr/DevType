@@ -400,6 +400,11 @@ public enum SnippetExporter {
     ]
 
     /// RFC 4180 CSV: CRLF line endings, `"` doubled inside quoted fields.
+    ///
+    /// CSV is a single-file plain-text format, so rich-text snippets export their
+    /// plain-text `replacementText` fallback (with attachment object-replacement
+    /// placeholders stripped). Sidecar `.rtfd` packages and inline media assets
+    /// require bundle export rather than single-file CSV.
     public static func csv(from groups: [SnippetGroup], options: Options = .default) -> String {
         let formatter = ISO8601DateFormatter()
         var rows: [String] = [csvRow(csvColumns)]
@@ -407,12 +412,13 @@ public enum SnippetExporter {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
+                let plainReplacement = snippet.replacementText.replacingOccurrences(of: "\u{FFFC}", with: "")
                 rows.append(csvRow([
                     group.name,
                     snippet.triggerKeyword,
                     snippet.title,
                     snippet.label,
-                    snippet.replacementText,
+                    plainReplacement,
                     snippet.isCaseSensitive ? "true" : "false",
                     snippet.requireWordBoundary ? "true" : "false",
                     snippet.isPlainText ? "true" : "false",

@@ -377,3 +377,18 @@
 "manager.filter.unused" = "미사용";
 "library.health.conflictsNone" = "트리거 충돌이 없습니다.";
 "snippets.filter.empty" = "이 필터와 일치하는 스니펫이 없습니다.";
+
+/* Rich Text Editor Inspector */
+"editor.transaction.richTextStageFailed" = "리치 텍스트 문서 번들을 저장할 수 없습니다. 인라인 미디어가 10 MB 제한을 초과하지 않는지 확인하세요.";
+"editor.richText.fontFamily" = "글꼴 모음";
+"editor.richText.fontSize" = "글꼴 크기";
+"editor.richText.bold" = "굵게";
+"editor.richText.italic" = "기울임꼴";
+"editor.richText.underline" = "밑줄";
+"editor.richText.color" = "텍스트 색상";
+"editor.richText.link" = "링크 삽입";
+"editor.richText.link.title" = "링크 추가";
+"editor.richText.link.message" = "선택한 텍스트의 URL(http://, https:// 또는 mailto:)을 입력하세요.";
+"editor.richText.link.invalid" = "http://, https:// 또는 mailto:로 시작하는 유효한 URL을 입력하세요.";
+"editor.richText.inlineImage" = "인라인 이미지 삽입";
+"editor.richText.inlineImage.failed" = "선택한 이미지를 삽입할 수 없습니다. 파일이 10 MB 제한 이내의 유효한 이미지인지 확인하세요.";

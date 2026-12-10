@@ -29,12 +29,21 @@ extension SnippetEditorController {
         }
 
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replacement = replacementView.string
+        let isRichMode = !hasImage && !plainChip.isOn
+        let attributedSnapshot = isRichMode
+            ? NSAttributedString(attributedString: replacementView.attributedString())
+            : nil
+        let replacement = isRichMode
+            ? RichTextAttachmentStore.plainTextFallback(from: attributedSnapshot ?? NSAttributedString())
+            : replacementView.string
+        let isEmptyBody = isRichMode
+            ? (attributedSnapshot?.length ?? 0) == 0
+            : replacement.isEmpty
         // A cleared body used to resurrect the previous text on save — or plant a
         // "Hello World" placeholder into a brand-new snippet — silently undoing what
         // the user just deleted. Refuse the save instead. Attached images carry no body
         // by design, so they stay exempt.
-        if !hasImage, replacement.isEmpty {
+        if !hasImage, isEmptyBody {
             showError(loc.s("editor.error.emptyReplacement"))
             return
         }
@@ -78,10 +87,14 @@ extension SnippetEditorController {
             // A picked file is copied by `SnippetEditTransaction`; until the host library save
             // lands, the old stored attachment remains intact and this model carries no path.
             snippet.imagePath = pickedImageURL == nil ? attachedImagePath : ""
+            snippet.richTextBundlePath = ""
             snippet.replacementText = ""
         } else {
             snippet.imagePath = ""
             snippet.replacementText = replacement
+            if plainChip.isOn {
+                snippet.richTextBundlePath = ""
+            }
         }
 
         snippet.isCaseSensitive = caseSensitive
@@ -96,6 +109,7 @@ extension SnippetEditorController {
             snippet: snippet,
             existing: existing,
             pickedImageURL: pickedImageURL,
+            richTextAttributedString: attributedSnapshot,
             secretIntent: .remove,
             groupID: selectedGroupID,
             persist: persist
@@ -120,6 +134,8 @@ extension SnippetEditorController {
         switch failure {
         case .imageStaging:
             return loc.s("editor.transaction.imageStageFailed")
+        case .richTextStaging:
+            return loc.s("editor.transaction.richTextStageFailed")
         case .secretRead:
             return loc.s("editor.transaction.secretReadFailed")
         case .secretWrite:

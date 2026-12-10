@@ -229,6 +229,7 @@ public final class TextInjectionPipeline {
         eraseCountOverride: Int? = nil,
         erasePlan: ErasePlan? = nil,
         preResolvedText: String? = nil,
+        preResolvedAttributedText: NSAttributedString? = nil,
         preResolvedCursorOffset: Int? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
@@ -249,6 +250,7 @@ public final class TextInjectionPipeline {
             clipboardOverride: clipboardOverride, lastEventCharacterCount: lastEventCharacterCount,
             plan: plan, terminator: terminator, eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan, preResolvedText: preResolvedText,
+            preResolvedAttributedText: preResolvedAttributedText,
             preResolvedCursorOffset: preResolvedCursorOffset, trailingKeys: trailingKeys,
             snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
@@ -268,6 +270,7 @@ public final class TextInjectionPipeline {
         eraseCountOverride: Int? = nil,
         erasePlan: ErasePlan? = nil,
         preResolvedText: String? = nil,
+        preResolvedAttributedText: NSAttributedString? = nil,
         preResolvedCursorOffset: Int? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
@@ -322,6 +325,7 @@ public final class TextInjectionPipeline {
                 plan: plan,
                 swallowed: swallowed,
                 preResolvedText: preResolvedText,
+                preResolvedAttributedText: preResolvedAttributedText,
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup,
@@ -999,6 +1003,7 @@ public final class TextInjectionPipeline {
         let plan: InjectionPlan?
         let swallowed: SwallowedKey
         let preResolvedText: String?
+        let preResolvedAttributedText: NSAttributedString?
         let preResolvedCursorOffset: Int?
         let trailingKeys: [String]
         let snippetLookup: ((String) -> String?)?
@@ -1040,6 +1045,7 @@ public final class TextInjectionPipeline {
             InjectRequest(
                 snippet: snippet, erasePlan: erasePlan, clipboardOverride: clipboardOverride,
                 plan: plan, swallowed: swallowed, preResolvedText: preResolvedText,
+                preResolvedAttributedText: preResolvedAttributedText,
                 preResolvedCursorOffset: preResolvedCursorOffset, trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
@@ -1109,6 +1115,7 @@ public final class TextInjectionPipeline {
         var plan: InjectionPlan? { request.plan }
         var swallowed: SwallowedKey { request.swallowed }
         var preResolvedText: String? { request.preResolvedText }
+        var preResolvedAttributedText: NSAttributedString? { request.preResolvedAttributedText }
         var preResolvedCursorOffset: Int? { request.preResolvedCursorOffset }
         var trailingKeys: [String] { request.trailingKeys }
         var snippetLookup: ((String) -> String?)? { request.snippetLookup }
@@ -1272,6 +1279,7 @@ public final class TextInjectionPipeline {
                 clipboardOverride: request.clipboardOverride,
                 swallowed: swallowed,
                 preResolvedText: request.preResolvedText,
+                preResolvedAttributedText: request.preResolvedAttributedText,
                 trailingKeys: request.trailingKeys,
                 snippetLookup: request.snippetLookup,
                 focus: .resolved(element),
@@ -1677,6 +1685,26 @@ public final class TextInjectionPipeline {
                 completion: completion
             )
             return
+        }
+
+        if context.snippet.isRichTextSnippet,
+           let richPayload = resolveRichText(context: context, completion: completion) {
+            if richPayload.handledRefusal { return }
+            if let attributed = richPayload.attributedText {
+                performRichTextInject(
+                    attributedText: attributed,
+                    plainText: richPayload.plainText,
+                    cursorOffset: richPayload.cursorOffset,
+                    trailingKeys: richPayload.trailingKeys,
+                    context: context,
+                    focus: initialFocus,
+                    beforeMutation: canProceed,
+                    afterMutation: canProceedAfterMutation,
+                    duringPost: postingContinue,
+                    completion: completion
+                )
+                return
+            }
         }
 
         let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
@@ -2324,6 +2352,144 @@ public final class TextInjectionPipeline {
         return ResolvedText(text: textToInject, cursorOffset: cursorOffset, trailingKeys: keysToPress)
     }
 
+    /// Resolves rich-text `.rtfd` payloads when a snippet has a sidecar bundle.
+    /// Returns `nil` when the bundle is missing/unreadable so the caller can fall back to plain text.
+    private func resolveRichText(
+        context: InjectContext,
+        completion: @escaping InjectionCompletion
+    ) -> (attributedText: NSAttributedString?, plainText: String, cursorOffset: Int?, trailingKeys: [String], handledRefusal: Bool)? {
+        if let preResolved = context.preResolvedAttributedText {
+            let plain = context.preResolvedText ?? RichTextAttachmentStore.plainTextFallback(from: preResolved)
+            return (preResolved, plain, context.preResolvedCursorOffset, context.trailingKeys, false)
+        }
+        guard let loaded = RichTextAttachmentStore.shared.loadAttributedString(path: context.snippet.richTextBundlePath) else {
+            return nil
+        }
+        let lookup = context.snippetLookup ?? { _ in nil }
+        let expanded = MacroRenderer.expand(
+            attributedContent: loaded,
+            fillValues: [:],
+            lookup: lookup,
+            clipboardText: context.clipboardOverride
+        )
+        if let failure = expanded.failure {
+            refuseInject(failure.message, path: "macroPreparation", swallowed: context.swallowed, completion: completion)
+            return (nil, "", nil, [], true)
+        }
+        if expanded.needsFillIn {
+            refuseInject(
+                "Fill-in required — present FillInPanel before inject",
+                path: "fillInRequired",
+                swallowed: context.swallowed,
+                completion: completion
+            )
+            return (nil, "", nil, [], true)
+        }
+        return (expanded.attributedText, expanded.plainText, expanded.cursorOffset, expanded.trailingKeys, false)
+    }
+
+    /// Rich-text snippets bypass plain-text AX writes so formatting and inline images survive:
+    /// erase the trigger with HID backspaces, then paste `.rtfd`/`.rtf`/`.html`/`.string` via clipboard.
+    private func performRichTextInject(
+        attributedText: NSAttributedString,
+        plainText: String,
+        cursorOffset: Int?,
+        trailingKeys: [String],
+        context: InjectContext,
+        focus: FocusedElementSource,
+        beforeMutation canProceed: @escaping () -> Bool,
+        afterMutation canProceedAfterMutation: @escaping () -> Bool,
+        duringPost postingContinue: @escaping () -> Bool,
+        completion: @escaping InjectionCompletion
+    ) {
+        let swallowed = context.swallowed
+        guard environment.canPostEvents() else {
+            refuseInject(
+                "Rich-text expansion requires Post Events (clipboard paste)",
+                path: "richTextPaste",
+                swallowed: swallowed,
+                completion: completion
+            )
+            return
+        }
+        eraser.performGuardedErase(
+            plan: context.erasePlan,
+            focus: focus,
+            canProceed: canProceed,
+            postingContinue: postingContinue,
+            elementAfterContinue: { context.focusedElement }
+        ) { erased in
+            guard erased else {
+                self.refuseInject(
+                    "Trigger erase did not complete — field may hold a partial trigger",
+                    path: "eraseIncomplete",
+                    swallowed: swallowed,
+                    allowKeyReplay: canProceedAfterMutation(),
+                    refuseContext: .capture(
+                        reason: "Trigger erase did not complete",
+                        decision: context.gateDecision
+                    ),
+                    completion: completion
+                )
+                return
+            }
+            if !canProceedAfterMutation() {
+                switch self.adoptVouchedContinuation(
+                    context,
+                    rangeGate: .afterMutation,
+                    checkRange: false,
+                    continuation: .beforeInsertion
+                ) {
+                case .proceed, .retarget:
+                    break
+                case .refuse(let refusal):
+                    self.refuseInject(
+                        refusal.reason,
+                        path: refusal.path,
+                        swallowed: swallowed,
+                        allowKeyReplay: false,
+                        refuseContext: .capture(
+                            reason: refusal.reason,
+                            decision: context.gateDecision,
+                            targetMismatch: refusal.recordedMismatch
+                        ),
+                        completion: completion
+                    )
+                    return
+                }
+            }
+            let focus = FocusedElementSource.resolved(context.focusedElement)
+            let focusedRole = context.focusedRole
+            let pasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
+            self.clipboard.pasteViaClipboard(
+                text: plainText,
+                attributedText: attributedText,
+                expectedText: plainText.isEmpty ? nil : plainText,
+                baseline: pasteBaseline,
+                focus: focus,
+                bundleID: context.frontBundleID,
+                focusedRole: focusedRole,
+                followVouchedReplacement: { self.vouchedPasteTarget(context) },
+                publicationGate: context.request.publicationGate,
+                shouldContinue: canProceedAfterMutation
+            ) { result in
+                self.finishPasteDelivery(
+                    result: result,
+                    expectedText: plainText,
+                    undoText: plainText,
+                    baseline: pasteBaseline,
+                    context: context,
+                    focusedRole: focusedRole,
+                    path: "richTextPaste",
+                    cursorOffset: cursorOffset,
+                    totalUTF16Length: plainText.utf16.count,
+                    trailingKeys: trailingKeys,
+                    completion: completion
+                )
+            }
+        }
+    }
+
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
     /// paste the image through the clipboard.
     private func performImageInject(
@@ -2446,6 +2612,7 @@ public final class TextInjectionPipeline {
         clipboardOverride: String?,
         swallowed: SwallowedKey,
         preResolvedText: String?,
+        preResolvedAttributedText: NSAttributedString? = nil,
         trailingKeys: [String],
         snippetLookup: ((String) -> String?)?,
         focus: FocusedElementSource,
@@ -2466,33 +2633,62 @@ public final class TextInjectionPipeline {
 
         let clipboardArg = clipboardOverride
         let textToInject: String
+        let attributedToInject: NSAttributedString?
         let keysToPress: [String]
         if let preResolvedText {
             textToInject = preResolvedText
+            attributedToInject = preResolvedAttributedText
             keysToPress = trailingKeys
         } else {
             let lookup = snippetLookup ?? { _ in nil }
-            let expanded = MacroRenderer.expand(
-                content: snippet.replacementText,
-                fillValues: [:],
-                lookup: lookup,
-                clipboardText: clipboardArg
-            )
-            if let failure = expanded.failure {
-                refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
-                return
-            }
-            if expanded.needsFillIn {
-                refuseInject(
-                    "Fill-in required — present FillInPanel before inject",
-                    path: "secureClipboardPaste",
-                    swallowed: swallowed,
-                    completion: completion
+            if snippet.isRichTextSnippet,
+               let loadedRichText = RichTextAttachmentStore.shared.loadAttributedString(path: snippet.richTextBundlePath) {
+                let expanded = MacroRenderer.expand(
+                    attributedContent: loadedRichText,
+                    fillValues: [:],
+                    lookup: lookup,
+                    clipboardText: clipboardArg
                 )
-                return
+                if let failure = expanded.failure {
+                    refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
+                    return
+                }
+                if expanded.needsFillIn {
+                    refuseInject(
+                        "Fill-in required — present FillInPanel before inject",
+                        path: "secureClipboardPaste",
+                        swallowed: swallowed,
+                        completion: completion
+                    )
+                    return
+                }
+                textToInject = expanded.plainText
+                attributedToInject = expanded.attributedString
+                keysToPress = expanded.trailingKeys
+            } else {
+                let expanded = MacroRenderer.expand(
+                    content: snippet.replacementText,
+                    fillValues: [:],
+                    lookup: lookup,
+                    clipboardText: clipboardArg
+                )
+                if let failure = expanded.failure {
+                    refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
+                    return
+                }
+                if expanded.needsFillIn {
+                    refuseInject(
+                        "Fill-in required — present FillInPanel before inject",
+                        path: "secureClipboardPaste",
+                        swallowed: swallowed,
+                        completion: completion
+                    )
+                    return
+                }
+                textToInject = expanded.text
+                attributedToInject = nil
+                keysToPress = expanded.trailingKeys
             }
-            textToInject = expanded.text
-            keysToPress = expanded.trailingKeys
         }
 
         let underSecureInput = environment.secureInputActive()
@@ -2534,6 +2730,7 @@ public final class TextInjectionPipeline {
             : nil
         clipboard.pasteViaClipboard(
             text: textToInject,
+            attributedText: attributedToInject,
             expectedText: replaceBaseline == nil ? nil : textToInject,
             baseline: replaceBaseline,
             focus: focus,

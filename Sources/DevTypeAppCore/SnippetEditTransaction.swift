@@ -35,6 +35,8 @@ struct SnippetEditResourceAccess {
     var removeSecret: (UUID) -> Result<Void, SnippetEditResourceError>
     var protectSecretFromOrphanPurge: (UUID) -> SecretStore.OrphanPurgeLease?
     var performSecretTransaction: (_ body: () -> Void) -> Bool = { body in body(); return true }
+    var saveRichText: (NSAttributedString) -> Result<String, SnippetEditResourceError> = { _ in .failure(.unavailable) }
+    var deleteRichText: (String) -> Result<Void, SnippetEditResourceError> = { _ in .success(()) }
 
     static let live = using(secretStore: .shared)
 
@@ -85,7 +87,28 @@ struct SnippetEditResourceAccess {
             protectSecretFromOrphanPurge: { id in
                 secretStore.protectFromOrphanPurge(id)
             },
-            performSecretTransaction: secretStore.performExclusiveTransaction
+            performSecretTransaction: secretStore.performExclusiveTransaction,
+            saveRichText: { attributedString in
+                do {
+                    return .success(try RichTextAttachmentStore.shared.save(attributedString: attributedString))
+                } catch {
+                    return unavailable("rich text save", error)
+                }
+            },
+            deleteRichText: { path in
+                guard !path.isEmpty, !path.hasPrefix("/") else { return .success(()) }
+                guard let url = RichTextAttachmentStore.shared.resolvedURL(forBundlePath: path) else {
+                    return unavailable("rich text delete", CocoaError(.fileNoSuchFile))
+                }
+                do {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                    return .success(())
+                } catch {
+                    return unavailable("rich text delete", error)
+                }
+            }
         )
     }
 }
@@ -98,6 +121,7 @@ struct SnippetEditorPersistenceReceipt {
     let rollback: () -> SnippetStore.SaveOutcome
     let finalize: () -> Void
     let cleanupImage: (_ path: String, _ deleteImage: (String) -> Bool) -> SnippetStore.ImageCleanupResult
+    let cleanupRichText: (_ path: String, _ deleteRichText: (String) -> Bool) -> SnippetStore.ImageCleanupResult
 
     init(
         outcome: SnippetStore.SaveOutcome,
@@ -108,12 +132,19 @@ struct SnippetEditorPersistenceReceipt {
             _ deleteImage: (String) -> Bool
         ) -> SnippetStore.ImageCleanupResult = { path, deleteImage in
             deleteImage(path) ? .removed : .failed
+        },
+        cleanupRichText: @escaping (
+            _ path: String,
+            _ deleteRichText: (String) -> Bool
+        ) -> SnippetStore.ImageCleanupResult = { path, deleteRichText in
+            deleteRichText(path) ? .removed : .failed
         }
     ) {
         self.outcome = outcome
         self.rollback = rollback
         self.finalize = finalize
         self.cleanupImage = cleanupImage
+        self.cleanupRichText = cleanupRichText
     }
 
     static func refused(_ outcome: SnippetStore.SaveOutcome) -> Self {
@@ -148,6 +179,9 @@ struct SnippetEditorPersistenceReceipt {
                 finalize: { finalize(before, after) },
                 cleanupImage: { path, deleteImage in
                     store.deleteImageIfUnreferenced(path, deleteImage: deleteImage)
+                },
+                cleanupRichText: { path, deleteRichText in
+                    store.deleteRichTextBundleIfUnreferenced(path, deleteBundle: deleteRichText)
                 }
             )
 
@@ -170,6 +204,7 @@ struct SnippetEditorPersistenceReceipt {
 
 enum SnippetEditTransactionFailure: Equatable {
     case imageStaging
+    case richTextStaging
     case secretRead
     case secretWrite
     case persistence(SnippetStore.SaveOutcome)
@@ -229,6 +264,7 @@ final class SnippetEditTransaction {
         snippet originalCandidate: SnippetModel,
         existing: SnippetModel?,
         pickedImageURL: URL?,
+        richTextAttributedString: NSAttributedString? = nil,
         secretIntent: SnippetEditSecretIntent,
         groupID: UUID?,
         persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
@@ -256,18 +292,21 @@ final class SnippetEditTransaction {
             var outcome = SnippetEditTransactionOutcome.failed(.secretWrite)
             guard resources.performSecretTransaction({
                 outcome = saveExclusively(snippet: originalCandidate, existing: existing,
-                    pickedImageURL: pickedImageURL, secretIntent: secretIntent, groupID: groupID, persist: persist)
+                    pickedImageURL: pickedImageURL, richTextAttributedString: richTextAttributedString,
+                    secretIntent: secretIntent, groupID: groupID, persist: persist)
             }) else { return .failed(.secretWrite) }
             return outcome
         }
         return saveExclusively(snippet: originalCandidate, existing: existing,
-            pickedImageURL: pickedImageURL, secretIntent: secretIntent, groupID: groupID, persist: persist)
+            pickedImageURL: pickedImageURL, richTextAttributedString: richTextAttributedString,
+            secretIntent: secretIntent, groupID: groupID, persist: persist)
     }
 
     private func saveExclusively(
         snippet originalCandidate: SnippetModel,
         existing: SnippetModel?,
         pickedImageURL: URL?,
+        richTextAttributedString: NSAttributedString?,
         secretIntent: SnippetEditSecretIntent,
         groupID: UUID?,
         persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
@@ -283,9 +322,10 @@ final class SnippetEditTransaction {
         case .unchanged: willBeSecret = candidate.isSecret
         case .remove: willBeSecret = false
         }
-        // The model makes image+secret unrepresentable on disk. Refuse the inconsistent request
-        // before copying anything, so a future caller cannot turn that invariant into an orphan.
+        // The model makes image+secret and richText+secret unrepresentable on disk. Refuse the
+        // inconsistent request before writing anything, so a future caller cannot leave an orphan.
         if willBeSecret, pickedImageURL != nil { return .failed(.imageStaging) }
+        if willBeSecret, richTextAttributedString != nil { return .failed(.richTextStaging) }
 
         // A newly selected attachment is the only image mutation that must precede persistence:
         // the candidate needs its stable stored name. The old attachment remains untouched.
@@ -295,9 +335,26 @@ final class SnippetEditTransaction {
                 return .failed(.imageStaging)
             case .success(let storedPath):
                 candidate.imagePath = storedPath
+                candidate.richTextBundlePath = ""
                 candidate.replacementText = ""
                 staged.append(Compensation { [resources] in
                     resources.deleteImage(storedPath)
+                })
+            }
+        }
+
+        // Stage a new .rtfd bundle before persistence; rollback deletes it cleanly if
+        // persistence or commit cleanup fails.
+        if let richTextAttributedString {
+            switch resources.saveRichText(richTextAttributedString) {
+            case .failure:
+                return failAfterStaging(.richTextStaging, staged: staged)
+            case .success(let bundlePath):
+                candidate.richTextBundlePath = bundlePath
+                candidate.isPlainText = false
+                candidate.imagePath = ""
+                staged.append(Compensation { [resources] in
+                    resources.deleteRichText(bundlePath)
                 })
             }
         }
@@ -337,6 +394,7 @@ final class SnippetEditTransaction {
                 candidate.isSecret = true
                 candidate.replacementText = ""
                 candidate.imagePath = ""
+                candidate.richTextBundlePath = ""
             }
 
         case .remove:
@@ -355,6 +413,17 @@ final class SnippetEditTransaction {
            oldPath != candidate.imagePath {
             let cleanup = receipt.cleanupImage(oldPath) { [resources] path in
                 if case .success = resources.deleteImage(path) { return true }
+                return false
+            }
+            if cleanup == .failed || cleanup == .deferredRemoteChange {
+                cleanupFailed = true
+            }
+        }
+        if let oldRichPath = existing?.richTextBundlePath,
+           !oldRichPath.isEmpty,
+           oldRichPath != candidate.richTextBundlePath {
+            let cleanup = receipt.cleanupRichText(oldRichPath) { [resources] path in
+                if case .success = resources.deleteRichText(path) { return true }
                 return false
             }
             if cleanup == .failed || cleanup == .deferredRemoteChange {
@@ -507,9 +576,12 @@ enum SnippetLibraryEdit {
     /// not also need to recreate a deleted attachment or a prior Keychain value. Resource edits
     /// are already atomic, but cannot be represented honestly by that model-only undo stack.
     static func supportsModelOnlyUndo(existing: SnippetModel?, candidate: SnippetModel) -> Bool {
-        guard let existing else { return !candidate.isSecret && candidate.imagePath.isEmpty }
+        guard let existing else {
+            return !candidate.isSecret && candidate.imagePath.isEmpty && candidate.richTextBundlePath.isEmpty
+        }
         guard !existing.isSecret, !candidate.isSecret else { return false }
         return existing.imagePath == candidate.imagePath
+            && existing.richTextBundlePath == candidate.richTextBundlePath
     }
 
     static func applying(

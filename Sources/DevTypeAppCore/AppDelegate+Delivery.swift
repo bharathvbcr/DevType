@@ -150,6 +150,61 @@ extension AppDelegate {
         }
 
         let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
+        let loadedRichText: NSAttributedString? = snippet.isRichTextSnippet
+            ? RichTextAttachmentStore.shared.loadAttributedString(path: snippet.richTextBundlePath)
+            : nil
+
+        if let loadedRichText {
+            let rich = MacroRenderer.expand(
+                attributedContent: loadedRichText,
+                lookup: lookup,
+                clipboardText: clipboard,
+                context: renderContext
+            )
+            let resolved = MacroExpansionResult(
+                text: rich.plainText,
+                cursorOffset: rich.cursorOffset,
+                trailingKeys: rich.trailingKeys,
+                fillFields: rich.fillFields,
+                needsFillIn: rich.needsFillIn,
+                failure: rich.failure
+            )
+            if resolved.needsFillIn {
+                FillInPanel.present(title: snippet.displayTitle, fields: resolved.fillFields) { values in
+                    guard let values else { return }
+                    let filledRich = MacroRenderer.expand(
+                        attributedContent: loadedRichText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboard,
+                        context: renderContext
+                    )
+                    let filled = MacroExpansionResult(
+                        text: filledRich.plainText,
+                        cursorOffset: filledRich.cursorOffset,
+                        trailingKeys: filledRich.trailingKeys,
+                        fillFields: filledRich.fillFields,
+                        needsFillIn: filledRich.needsFillIn,
+                        failure: filledRich.failure
+                    )
+                    self.injectSearchExpansion(
+                        snippet: snippet,
+                        resolved: filled,
+                        resolvedAttributed: filledRich.attributedText,
+                        sourceApp: sourceApp
+                    )
+                }
+                return
+            }
+            injectSearchExpansion(
+                snippet: snippet,
+                resolved: resolved,
+                resolvedAttributed: rich.attributedText,
+                sourceApp: sourceApp
+            )
+            return
+        }
+
         let resolved = MacroRenderer.expand(
             content: snippet.replacementText,
             lookup: lookup,
@@ -176,6 +231,7 @@ extension AppDelegate {
     private func injectSearchExpansion(
         snippet: SnippetModel,
         resolved: MacroExpansionResult,
+        resolvedAttributed: NSAttributedString? = nil,
         sourceApp: NSRunningApplication?
     ) {
         if let failure = resolved.failure {
@@ -210,6 +266,7 @@ extension AppDelegate {
                 plan: plan,
                 eraseCountOverride: 0,
                 preResolvedText: resolved.text,
+                preResolvedAttributedText: resolvedAttributed,
                 preResolvedCursorOffset: resolved.cursorOffset,
                 trailingKeys: resolved.trailingKeys,
                 secureClipboardPaste: true,

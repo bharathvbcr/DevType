@@ -62,7 +62,8 @@ extension SnippetManagerViewController {
         let completion = SnippetManagerMutationCommitter.finish(
             result,
             stagedImagePaths: stagedImagePaths,
-            deleteImage: deleteManagedImage
+            deleteImage: deleteManagedImage,
+            deleteRichText: deleteManagedRichTextBundle
         )
 
         switch (result, completion) {
@@ -114,6 +115,14 @@ extension SnippetManagerViewController {
         if result == .removed {
             // A path can be reused by a later import; a stale decode must not outlive its file.
             SnippetThumbnailCache.shared.invalidate(path: path)
+        }
+        return result == .removed || result == .retainedReferenced
+    }
+
+    private func deleteManagedRichTextBundle(_ path: String) -> Bool {
+        let result = library.deleteRichTextBundleIfUnreferenced(path) { candidate in
+            if case .success = SnippetEditResourceAccess.live.deleteRichText(candidate) { return true }
+            return false
         }
         return result == .removed || result == .retainedReferenced
     }

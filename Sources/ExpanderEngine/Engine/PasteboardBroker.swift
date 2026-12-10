@@ -1092,8 +1092,51 @@ public final class PasteboardBroker {
     ///     the hold's answer, so a host that pastes late in that window reads the payload, not the
     ///     user's restored clipboard, and the caller's verdict is reached while the board is still
     ///     ours. Never past the payload's hard deadline (`answerHoldDeadline`).
+    /// Builds multi-representation pasteboard items (`.rtfd`, `.rtf`, `.html`, `.string`)
+    /// from an `NSAttributedString`, capping `.rtfd` size against
+    /// `RichTextAttachmentStore.maxRichTextBundleBytes` and stripping `\u{FFFC}`
+    /// attachment placeholders from the `.string` fallback.
+    public static func richTextRepresentations(
+        from attributedString: NSAttributedString
+    ) -> (items: [(NSPasteboard.PasteboardType, Data)], plainText: String, payloadBytes: Int) {
+        let fullRange = NSRange(location: 0, length: attributedString.length)
+        let cleanPlain = RichTextAttachmentStore.plainTextFallback(from: attributedString)
+        let maxBytes = RichTextAttachmentStore.maxRichTextBundleBytes
+
+        var items: [(NSPasteboard.PasteboardType, Data)] = []
+        var totalBytes = 0
+
+        if let rtfdData = attributedString.rtfd(
+            from: fullRange,
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+        ), rtfdData.count <= maxBytes {
+            items.append((.rtfd, rtfdData))
+            totalBytes += rtfdData.count
+        }
+        if let rtfData = attributedString.rtf(
+            from: fullRange,
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        ), rtfData.count <= maxBytes {
+            items.append((.rtf, rtfData))
+            totalBytes += rtfData.count
+        }
+        if let htmlData = try? attributedString.data(
+            from: fullRange,
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.html]
+        ), htmlData.count <= maxBytes {
+            items.append((.html, htmlData))
+            totalBytes += htmlData.count
+        }
+        let plainData = Data(cleanPlain.utf8)
+        items.append((.string, plainData))
+        totalBytes += plainData.count
+
+        return (items: items, plainText: cleanPlain, payloadBytes: totalBytes)
+    }
+
     func pasteViaClipboard(
         text: String,
+        attributedText: NSAttributedString? = nil,
         expectedText: String?,
         baseline: DeliveryVerifier.FocusedTextObservation?,
         focus: FocusedElementSource,
@@ -1150,7 +1193,7 @@ public final class PasteboardBroker {
         // moment it publishes, not at the moment it asked.
         if deferForPublicationGate(publicationGate, {
             self.pasteViaClipboard(
-                text: text, expectedText: expectedText, baseline: baseline, focus: focus,
+                text: text, attributedText: attributedText, expectedText: expectedText, baseline: baseline, focus: focus,
                 bundleID: bundleID, focusedRole: focusedRole,
                 leaveClipboardOnFailure: leaveClipboardOnFailure,
                 holdTimeoutOverride: holdTimeoutOverride,
@@ -1167,13 +1210,26 @@ public final class PasteboardBroker {
         }
 
         let pasteboard = environment.pasteboard()
-        guard let ticket = publishPayload(on: pasteboard, representations: [(.string, Data(text.utf8))]) else {
+        let representations: [(NSPasteboard.PasteboardType, Data)]
+        let payloadBytes: Int
+        if let attributedText {
+            let rich = Self.richTextRepresentations(from: attributedText)
+            representations = rich.items
+            payloadBytes = max(rich.payloadBytes, text.utf8.count)
+        } else {
+            representations = [(.string, Data(text.utf8))]
+            payloadBytes = text.utf8.count
+        }
+        guard let ticket = publishPayload(on: pasteboard, representations: representations) else {
             completion(.notPosted)
             return
         }
 
         let restoreDelayValue = holdTimeoutOverride
-            ?? restoreDelay(bundleID: bundleID, payloadBytes: text.utf8.count)
+            ?? (attributedText != nil
+                ? max(restoreDelay(bundleID: bundleID, payloadBytes: text.utf8.count),
+                      calculateImageRestoreDelay(payloadBytes: payloadBytes))
+                : restoreDelay(bundleID: bundleID, payloadBytes: text.utf8.count))
         let holdTimeoutValue = holdTimeoutOverride
             ?? max(timing.holdTimeout(bundleID: bundleID), restoreDelayValue)
         // §8.12: the board must stay readable for the *host*, which is a different and longer
@@ -1181,7 +1237,7 @@ public final class PasteboardBroker {
         // override (the 8 s secure-clipboard window) from being clamped down to the ceiling.
         let unverifiedHold = timing.unverifiedPayloadResidency(
             bundleID: bundleID,
-            payloadBytes: text.utf8.count,
+            payloadBytes: payloadBytes,
             atLeast: restoreDelayValue
         )
         // The ⌘V goes to whoever is frontmost when it is posted; resolving the pid here rather

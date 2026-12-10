@@ -247,6 +247,7 @@ extension SnippetStore {
                 isPlainText: candidate.isPlainText,
                 enabled: localSnippet.enabled,
                 imagePath: candidate.imagePath.isEmpty ? localSnippet.imagePath : candidate.imagePath,
+                richTextBundlePath: candidate.richTextBundlePath.isEmpty ? localSnippet.richTextBundlePath : candidate.richTextBundlePath,
                 createdAt: localSnippet.createdAt,
                 updatedAt: Date(),
                 usageCount: localSnippet.usageCount,
@@ -263,6 +264,7 @@ extension SnippetStore {
                 && localSnippet.requireWordBoundary == merged.requireWordBoundary
                 && localSnippet.isPlainText == merged.isPlainText
                 && localSnippet.imagePath == merged.imagePath
+                && localSnippet.richTextBundlePath == merged.richTextBundlePath
                 && localSnippet.tags == merged.tags
                 && localSnippet.includeApps == merged.includeApps
                 && localSnippet.excludeApps == merged.excludeApps

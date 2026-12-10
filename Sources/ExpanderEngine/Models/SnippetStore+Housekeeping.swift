@@ -89,4 +89,51 @@ extension SnippetStore {
         defer { rmwLock.unlock() }
         return ImageAttachmentStore.shared.collectOrphans(for: loadGroups(), dryRun: dryRun)
     }
+
+    // MARK: - Rich text housekeeping
+
+    /// Deletes one `.rtfd` bundle only if the latest committed library leaves it unreferenced.
+    /// Shares the store's whole-library RMW lock with `deleteImageIfUnreferenced`.
+    @discardableResult
+    public func deleteRichTextBundleIfUnreferenced(
+        _ path: String,
+        deleteBundle: (String) -> Bool
+    ) -> ImageCleanupResult {
+        guard !path.isEmpty else { return .failed }
+
+        invokeConcurrencyProbe(\.attachmentCleanupWillAcquireMutationLock)
+        rmwLock.lock()
+
+        lock.lock()
+        let current = _cachedGroups ?? loadGroupsUnlocked()
+        lock.unlock()
+
+        let isReferenced = current.lazy
+            .flatMap(\.snippets)
+            .contains(where: { $0.richTextBundlePath == path })
+        let result: ImageCleanupResult
+        if isReferenced {
+            result = .retainedReferenced
+        } else if Self.currentDigest(at: fileURL) != lastKnownDigest() {
+            result = .deferredRemoteChange
+        } else if let blocked = blockedReason() {
+            result = blocked == .blockedByRemoteChange ? .deferredRemoteChange : .failed
+        } else {
+            result = deleteBundle(path) ? .removed : .failed
+        }
+        rmwLock.unlock()
+
+        if result == .deferredRemoteChange {
+            externalChangeDetected()
+        }
+        return result
+    }
+
+    /// Deletes stored `.rtfd` bundles no live snippet references.
+    @discardableResult
+    public func collectOrphanedRichTextBundles(dryRun: Bool = false) -> [String] {
+        rmwLock.lock()
+        defer { rmwLock.unlock() }
+        return RichTextAttachmentStore.shared.collectOrphans(for: loadGroups(), dryRun: dryRun)
+    }
 }

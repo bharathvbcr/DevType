@@ -119,7 +119,9 @@ public enum SnippetImporter {
     public struct ImportPlan: Equatable {
         public let result: ImportResult
         private let stagedAttachments: [StagedAttachment]
+        private let stagedRichTextAttachments: [StagedRichTextAttachment]
         private let imageStore: ImageAttachmentStore
+        private let richTextStore: RichTextAttachmentStore
 
         public var kind: SourceKind { result.kind }
         public var groups: [SnippetGroup] { result.groups }
@@ -133,7 +135,9 @@ public enum SnippetImporter {
         fileprivate init(
             result: ImportResult,
             stagedAttachments: [StagedAttachment] = [],
-            imageStore: ImageAttachmentStore = .shared
+            stagedRichTextAttachments: [StagedRichTextAttachment] = [],
+            imageStore: ImageAttachmentStore = .shared,
+            richTextStore: RichTextAttachmentStore = .shared
         ) {
             // Groups are the payload commit actually consumes, so their count is
             // authoritative even if a future format adapter miscounts while
@@ -148,29 +152,63 @@ public enum SnippetImporter {
                 skippedOversized: result.skippedOversized
             )
             self.stagedAttachments = stagedAttachments
+            self.stagedRichTextAttachments = stagedRichTextAttachments
             self.imageStore = imageStore
+            self.richTextStore = richTextStore
         }
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
-            lhs.result == rhs.result && lhs.stagedAttachments == rhs.stagedAttachments
+            lhs.result == rhs.result
+                && lhs.stagedAttachments == rhs.stagedAttachments
+                && lhs.stagedRichTextAttachments == rhs.stagedRichTextAttachments
         }
 
         /// Promotes only after the user confirms. Every file written by this
         /// attempt is returned to the caller so a refused library save can undo
         /// the promotion without touching pre-existing attachments.
         internal func materializeAttachments() throws -> MaterializedImport {
-            guard !stagedAttachments.isEmpty else {
-                return MaterializedImport(result: result, writtenPaths: [], imageStore: imageStore)
+            guard !stagedAttachments.isEmpty || !stagedRichTextAttachments.isEmpty else {
+                return MaterializedImport(
+                    result: result,
+                    writtenPaths: [],
+                    writtenRichTextPaths: [],
+                    imageStore: imageStore,
+                    richTextStore: richTextStore
+                )
             }
-            let promoted = try SnippetImporter.materializeAttachments(
-                in: result.groups,
-                attachments: stagedAttachments,
-                imageStore: imageStore
-            )
+            var workingGroups = result.groups
+            var writtenImagePaths: [String] = []
+            if !stagedAttachments.isEmpty {
+                let promotedImages = try SnippetImporter.materializeAttachments(
+                    in: workingGroups,
+                    attachments: stagedAttachments,
+                    imageStore: imageStore
+                )
+                workingGroups = promotedImages.groups
+                writtenImagePaths = promotedImages.writtenPaths
+            }
+            var writtenRichTextPaths: [String] = []
+            if !stagedRichTextAttachments.isEmpty {
+                do {
+                    let promotedRichText = try SnippetImporter.materializeRichTextAttachments(
+                        in: workingGroups,
+                        attachments: stagedRichTextAttachments,
+                        richTextStore: richTextStore
+                    )
+                    workingGroups = promotedRichText.groups
+                    writtenRichTextPaths = promotedRichText.writtenPaths
+                } catch {
+                    if !writtenImagePaths.isEmpty {
+                        let cleanup = SnippetImporter.cleanupAttachments(writtenImagePaths, imageStore: imageStore)
+                        SnippetImporter.logIncompleteAttachmentCleanup(cleanup)
+                    }
+                    throw error
+                }
+            }
             let materializedResult = ImportResult(
                 kind: result.kind,
-                groups: promoted.groups,
-                snippetCount: promoted.groups.reduce(0) { $0 + $1.snippets.count },
+                groups: workingGroups,
+                snippetCount: workingGroups.reduce(0) { $0 + $1.snippets.count },
                 imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: result.notes,
@@ -178,8 +216,10 @@ public enum SnippetImporter {
             )
             return MaterializedImport(
                 result: materializedResult,
-                writtenPaths: promoted.writtenPaths,
-                imageStore: imageStore
+                writtenPaths: writtenImagePaths,
+                writtenRichTextPaths: writtenRichTextPaths,
+                imageStore: imageStore,
+                richTextStore: richTextStore
             )
         }
     }
@@ -218,25 +258,62 @@ public enum SnippetImporter {
         let image: ImageAttachmentStore.PreparedImage
     }
 
+    internal struct StagedRichTextAttachment: Equatable {
+        let token: String
+        let richText: RichTextAttachmentStore.PreparedRichText
+    }
+
     internal struct MaterializedImport {
         let result: ImportResult
         let writtenPaths: [String]
+        let writtenRichTextPaths: [String]
         let imageStore: ImageAttachmentStore
+        let richTextStore: RichTextAttachmentStore
+
+        init(
+            result: ImportResult,
+            writtenPaths: [String],
+            writtenRichTextPaths: [String] = [],
+            imageStore: ImageAttachmentStore,
+            richTextStore: RichTextAttachmentStore = .shared
+        ) {
+            self.result = result
+            self.writtenPaths = writtenPaths
+            self.writtenRichTextPaths = writtenRichTextPaths
+            self.imageStore = imageStore
+            self.richTextStore = richTextStore
+        }
 
         @discardableResult
         func rollbackAll() -> AttachmentCleanupSummary {
-            let summary = SnippetImporter.cleanupAttachments(writtenPaths, imageStore: imageStore)
-            SnippetImporter.logIncompleteAttachmentCleanup(summary)
-            return summary
+            let imageSummary = SnippetImporter.cleanupAttachments(writtenPaths, imageStore: imageStore)
+            let richSummary = SnippetImporter.cleanupRichTextAttachments(writtenRichTextPaths, richTextStore: richTextStore)
+            let combined = AttachmentCleanupSummary(
+                attempted: imageSummary.attempted + richSummary.attempted,
+                removed: imageSummary.removed + richSummary.removed,
+                failed: imageSummary.failed + richSummary.failed
+            )
+            SnippetImporter.logIncompleteAttachmentCleanup(combined)
+            return combined
         }
 
         @discardableResult
         func removeUnreferenced(from groups: [SnippetGroup]) -> AttachmentCleanupSummary {
-            let referenced = Set(groups.flatMap(\.snippets).map(\.imagePath))
-            let unreferenced = writtenPaths.filter { !referenced.contains($0) }
-            let summary = SnippetImporter.cleanupAttachments(unreferenced, imageStore: imageStore)
-            SnippetImporter.logIncompleteAttachmentCleanup(summary)
-            return summary
+            let referencedImages = Set(groups.flatMap(\.snippets).map(\.imagePath))
+            let unreferencedImages = writtenPaths.filter { !referencedImages.contains($0) }
+            let imageSummary = SnippetImporter.cleanupAttachments(unreferencedImages, imageStore: imageStore)
+
+            let referencedRichText = Set(groups.flatMap(\.snippets).map(\.richTextBundlePath))
+            let unreferencedRichText = writtenRichTextPaths.filter { !referencedRichText.contains($0) }
+            let richSummary = SnippetImporter.cleanupRichTextAttachments(unreferencedRichText, richTextStore: richTextStore)
+
+            let combined = AttachmentCleanupSummary(
+                attempted: imageSummary.attempted + richSummary.attempted,
+                removed: imageSummary.removed + richSummary.removed,
+                failed: imageSummary.failed + richSummary.failed
+            )
+            SnippetImporter.logIncompleteAttachmentCleanup(combined)
+            return combined
         }
     }
 
@@ -276,6 +353,56 @@ public enum SnippetImporter {
         DevTypeLog.store.error(
             "[Store] Import attachment cleanup incomplete attempted=\(summary.attempted, privacy: .public) removed=\(summary.removed, privacy: .public) failed=\(summary.failed, privacy: .public)"
         )
+    }
+
+    private static func cleanupRichTextAttachments(
+        _ paths: [String],
+        richTextStore: RichTextAttachmentStore
+    ) -> AttachmentCleanupSummary {
+        var removed = 0
+        var failed = 0
+        for path in paths {
+            switch richTextStore.deleteBundleReportingResult(path: path) {
+            case .removed: removed += 1
+            case .failed: failed += 1
+            }
+        }
+        return AttachmentCleanupSummary(
+            attempted: paths.count,
+            removed: removed,
+            failed: failed
+        )
+    }
+
+    internal static func materializeRichTextAttachments(
+        in sourceGroups: [SnippetGroup],
+        attachments: [StagedRichTextAttachment],
+        richTextStore: RichTextAttachmentStore
+    ) throws -> (groups: [SnippetGroup], writtenPaths: [String]) {
+        var namesByToken: [String: String] = [:]
+        var writtenPaths: [String] = []
+        do {
+            for attachment in attachments {
+                let storedName = try richTextStore.save(prepared: attachment.richText)
+                namesByToken[attachment.token] = storedName
+                writtenPaths.append(storedName)
+            }
+        } catch {
+            let cleanup = cleanupRichTextAttachments(writtenPaths, richTextStore: richTextStore)
+            logIncompleteAttachmentCleanup(cleanup)
+            throw ImportError.attachmentCommitFailed
+        }
+
+        var groups = sourceGroups
+        for groupIndex in groups.indices {
+            for snippetIndex in groups[groupIndex].snippets.indices {
+                let token = groups[groupIndex].snippets[snippetIndex].richTextBundlePath
+                if let storedName = namesByToken[token] {
+                    groups[groupIndex].snippets[snippetIndex].richTextBundlePath = storedName
+                }
+            }
+        }
+        return (groups, writtenPaths)
     }
 
     internal static func materializeAttachments(
@@ -427,19 +554,23 @@ public enum SnippetImporter {
     public static func prepareImport(
         from url: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextAttachmentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportPlan {
         let budget = ResourceBudget(limits: limits)
         let parsed = try parseImport(
             from: url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
             stageAttachments: true
         )
         let plan = ImportPlan(
             result: parsed.result,
             stagedAttachments: parsed.stagedAttachments,
-            imageStore: imageStore
+            stagedRichTextAttachments: parsed.stagedRichTextAttachments,
+            imageStore: imageStore,
+            richTextStore: richTextStore
         )
         guard plan.snippetCount > 0 else {
             throw ImportError.noImportableSnippets(parsed.result.sourcePath)
@@ -451,12 +582,14 @@ public enum SnippetImporter {
     public static func importFrom(
         _ url: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextAttachmentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportResult {
         let budget = ResourceBudget(limits: limits)
         return try parseImport(
             from: url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
             stageAttachments: false
         ).result
@@ -465,9 +598,14 @@ public enum SnippetImporter {
     private static func parseImport(
         from url: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextAttachmentStore,
         budget: ResourceBudget,
         stageAttachments: Bool
-    ) throws -> (result: ImportResult, stagedAttachments: [StagedAttachment]) {
+    ) throws -> (
+        result: ImportResult,
+        stagedAttachments: [StagedAttachment],
+        stagedRichTextAttachments: [StagedRichTextAttachment]
+    ) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else {
             throw ImportError.pathNotFound(url.path)
@@ -478,7 +616,12 @@ public enum SnippetImporter {
 
         switch kind {
         case .textExpander:
-            let result = try TEImporter.importFolder(url, budget: budget)
+            let result = try TEImporter.importFolder(
+                url,
+                richTextStore: richTextStore,
+                budget: budget,
+                stageAttachments: stageAttachments
+            )
             var notes: [ImportNote] = []
             if result.richTextCount > 0 {
                 notes.append(.richTextDowngraded(result.richTextCount))
@@ -507,12 +650,13 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: notes,
                 skippedOversized: result.skippedOversized
-            ), [])
+            ), [], result.stagedRichTextAttachments)
 
         case .espanso:
             let result = try EspansoImporter.importFrom(
                 url,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 budget: budget,
                 stageAttachments: stageAttachments
             )
@@ -550,7 +694,7 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: notes,
                 skippedOversized: result.skippedOversized
-            ), result.stagedAttachments)
+            ), result.stagedAttachments, result.stagedRichTextAttachments)
         }
     }
 }

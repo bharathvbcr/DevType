@@ -23,28 +23,44 @@ enum SnippetManagerMutationCommitter {
         let id: UUID
         let isSecret: Bool
         let imagePath: String
+        let richTextBundlePath: String
     }
 
     static func finish(
         _ result: SnippetStore.GroupMutationResult,
         stagedImagePaths: [String] = [],
-        deleteImage: (String) -> Bool
+        stagedRichTextPaths: [String] = [],
+        deleteImage: (String) -> Bool,
+        deleteRichText: (String) -> Bool = { _ in true }
     ) -> Outcome {
         switch result {
         case .unchanged:
-            return .unchanged(cleanupFailures: cleanup(stagedImagePaths, using: deleteImage))
+            return .unchanged(
+                cleanupFailures: cleanup(stagedImagePaths, using: deleteImage)
+                    + cleanup(stagedRichTextPaths, using: deleteRichText)
+            )
         case .rejected:
-            return .stale(cleanupFailures: cleanup(stagedImagePaths, using: deleteImage))
+            return .stale(
+                cleanupFailures: cleanup(stagedImagePaths, using: deleteImage)
+                    + cleanup(stagedRichTextPaths, using: deleteRichText)
+            )
         case .refused(let outcome):
             return .refused(
                 outcome,
                 cleanupFailures: cleanup(stagedImagePaths, using: deleteImage)
+                    + cleanup(stagedRichTextPaths, using: deleteRichText)
             )
         case .saved(let before, let after):
             let beforeImages = imagePaths(in: before)
             let afterImages = imagePaths(in: after)
             let removedImages = beforeImages.subtracting(afterImages).sorted()
+
+            let beforeRichText = richTextPaths(in: before)
+            let afterRichText = richTextPaths(in: after)
+            let removedRichText = beforeRichText.subtracting(afterRichText).sorted()
+
             let cleanupFailures = cleanup(removedImages, using: deleteImage)
+                + cleanup(removedRichText, using: deleteRichText)
             return .committed(
                 allowsModelOnlyUndo: resourceProjection(in: before) == resourceProjection(in: after),
                 cleanupFailures: cleanupFailures
@@ -54,21 +70,29 @@ enum SnippetManagerMutationCommitter {
 
     private static func resourceProjection(in groups: [SnippetGroup]) -> [ResourceIdentity] {
         groups.flatMap(\.snippets).compactMap { snippet in
-            guard snippet.isSecret || !snippet.imagePath.isEmpty else { return nil }
+            guard snippet.isSecret || !snippet.imagePath.isEmpty || !snippet.richTextBundlePath.isEmpty else {
+                return nil
+            }
             return ResourceIdentity(
                 id: snippet.id,
                 isSecret: snippet.isSecret,
-                imagePath: snippet.imagePath
+                imagePath: snippet.imagePath,
+                richTextBundlePath: snippet.richTextBundlePath
             )
         }.sorted { left, right in
             if left.id != right.id { return left.id.uuidString < right.id.uuidString }
             if left.isSecret != right.isSecret { return !left.isSecret && right.isSecret }
-            return left.imagePath < right.imagePath
+            if left.imagePath != right.imagePath { return left.imagePath < right.imagePath }
+            return left.richTextBundlePath < right.richTextBundlePath
         }
     }
 
     private static func imagePaths(in groups: [SnippetGroup]) -> Set<String> {
         Set(groups.flatMap(\.snippets).map(\.imagePath).filter { !$0.isEmpty })
+    }
+
+    private static func richTextPaths(in groups: [SnippetGroup]) -> Set<String> {
+        Set(groups.flatMap(\.snippets).map(\.richTextBundlePath).filter { !$0.isEmpty })
     }
 
     private static func cleanup(_ paths: [String], using deleteImage: (String) -> Bool) -> Int {

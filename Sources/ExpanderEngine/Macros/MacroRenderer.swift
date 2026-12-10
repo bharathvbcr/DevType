@@ -29,6 +29,34 @@ public struct MacroExpansionResult: Equatable {
     }
 }
 
+public struct RichMacroExpansionResult {
+    public let attributedText: NSAttributedString
+    public let plainText: String
+    public let cursorOffset: Int?
+    public let trailingKeys: [String]
+    public let fillFields: [FillField]
+    public let needsFillIn: Bool
+    public let failure: MacroRenderFailure?
+
+    public init(
+        attributedText: NSAttributedString,
+        plainText: String,
+        cursorOffset: Int?,
+        trailingKeys: [String],
+        fillFields: [FillField],
+        needsFillIn: Bool,
+        failure: MacroRenderFailure? = nil
+    ) {
+        self.attributedText = attributedText
+        self.plainText = plainText
+        self.cursorOffset = cursorOffset
+        self.trailingKeys = trailingKeys
+        self.fillFields = fillFields
+        self.needsFillIn = needsFillIn
+        self.failure = failure
+    }
+}
+
 /// Explicit lifetime for preparation, including time and clipboard snapshots. Create one per
 /// user expansion and retain it while a fill-in panel is open or a preparation is retried.
 public final class MacroRenderContext {
@@ -170,6 +198,139 @@ public enum MacroRenderer {
             fillFields: fields,
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure
+        )
+    }
+
+    /// Expands macros within `NSAttributedString` text runs while preserving
+    /// inline `NSTextAttachment` image objects and run formatting attributes.
+    ///
+    /// Text runs between attachments are expanded in sequence; any `NSTextAttachment`
+    /// run is copied verbatim into the output. The returned `plainText` strips
+    /// Unicode Object Replacement Characters (`U+FFFC`) for clean plain-text fallbacks.
+    public static func expand(
+        attributedContent: NSAttributedString,
+        fillValues: [Int: String] = [:],
+        lookup: @escaping (String) -> String? = { _ in nil },
+        clipboardText: String? = nil,
+        now: Date = Date(),
+        templateEngine: DynamicTemplateEngine = .shared,
+        environment: MacroEnvironment = .default,
+        context: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten
+    ) -> RichMacroExpansionResult {
+        let plainSource = RichTextAttachmentStore.plainTextFallback(from: attributedContent)
+        guard plainSource.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return RichMacroExpansionResult(
+                attributedText: NSAttributedString(),
+                plainText: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                fillFields: [],
+                needsFillIn: false,
+                failure: .sizeLimit
+            )
+        }
+
+        let sharedContext = context ?? MacroRenderContext(
+            clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
+            now: now,
+            environment: environment
+        )
+
+        // Probe fill-in fields across the combined plain text first so the caller
+        // can present a single FillInPanel with consistent field IDs.
+        let probe = expand(
+            content: plainSource,
+            fillValues: fillValues,
+            lookup: lookup,
+            clipboardText: sharedContext.clipboardText,
+            now: sharedContext.now,
+            templateEngine: templateEngine,
+            environment: sharedContext.environment,
+            context: sharedContext,
+            caseShape: caseShape
+        )
+        if let failure = probe.failure {
+            return RichMacroExpansionResult(
+                attributedText: NSAttributedString(),
+                plainText: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                fillFields: [],
+                needsFillIn: false,
+                failure: failure
+            )
+        }
+        if probe.needsFillIn && fillValues.isEmpty {
+            return RichMacroExpansionResult(
+                attributedText: NSAttributedString(),
+                plainText: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                fillFields: probe.fillFields,
+                needsFillIn: true,
+                failure: nil
+            )
+        }
+
+        let output = NSMutableAttributedString()
+        let fullRange = NSRange(location: 0, length: attributedContent.length)
+        let nsString = attributedContent.string as NSString
+        var cursorOffset: Int?
+        var trailingKeys: [String] = []
+        var runFailure: MacroRenderFailure?
+
+        attributedContent.enumerateAttributes(in: fullRange, options: []) { attrs, range, stop in
+            if attrs[.attachment] != nil {
+                output.append(attributedContent.attributedSubstring(from: range))
+                return
+            }
+            let runText = nsString.substring(with: range)
+            if runText.isEmpty { return }
+            let runResult = expand(
+                content: runText,
+                fillValues: fillValues,
+                lookup: lookup,
+                clipboardText: sharedContext.clipboardText,
+                now: sharedContext.now,
+                templateEngine: templateEngine,
+                environment: sharedContext.environment,
+                caseShape: caseShape
+            )
+            if let failure = runResult.failure {
+                runFailure = failure
+                stop.pointee = true
+                return
+            }
+            if cursorOffset == nil, let localCursor = runResult.cursorOffset {
+                let prefixPlain = RichTextAttachmentStore.plainTextFallback(from: output)
+                cursorOffset = prefixPlain.utf16.count + localCursor
+            }
+            trailingKeys.append(contentsOf: runResult.trailingKeys)
+            output.append(NSAttributedString(string: runResult.text, attributes: attrs))
+        }
+
+        if let runFailure {
+            return RichMacroExpansionResult(
+                attributedText: NSAttributedString(),
+                plainText: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                fillFields: probe.fillFields,
+                needsFillIn: probe.needsFillIn,
+                failure: runFailure
+            )
+        }
+
+        let finalPlain = RichTextAttachmentStore.plainTextFallback(from: output)
+        return RichMacroExpansionResult(
+            attributedText: NSAttributedString(attributedString: output),
+            plainText: finalPlain,
+            cursorOffset: cursorOffset,
+            trailingKeys: trailingKeys,
+            fillFields: probe.fillFields,
+            needsFillIn: probe.needsFillIn,
+            failure: nil
         )
     }
 

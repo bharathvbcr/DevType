@@ -17,6 +17,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
     public var imagePath: String
+    /// Package name of a sidecar `.rtfd` bundle inside `RichTextAttachmentStore` (empty = plain text).
+    public var richTextBundlePath: String
     public var createdAt: Date
     public var updatedAt: Date
     /// Legacy in-library usage counter. Live counts now live in `UsageStatsStore`
@@ -42,6 +44,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     /// True when this snippet pastes an image instead of text.
     public var isImageSnippet: Bool { !isSecret && !imagePath.isEmpty }
+
+    /// True when this snippet expands from a sidecar `.rtfd` rich-text bundle.
+    public var isRichTextSnippet: Bool { !isSecret && !isPlainText && !richTextBundlePath.isEmpty }
 
     /// May this snippet expand from a *typed* trigger?
     ///
@@ -69,6 +74,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isPlainText: Bool = true,
         enabled: Bool = true,
         imagePath: String = "",
+        richTextBundlePath: String = "",
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         usageCount: Int = 0,
@@ -89,6 +95,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.isPlainText = isPlainText
         self.enabled = enabled
         self.imagePath = imagePath
+        self.richTextBundlePath = richTextBundlePath
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.usageCount = usageCount
@@ -103,6 +110,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if isSecret {
             self.replacementText = ""
             self.imagePath = ""
+            self.richTextBundlePath = ""
             // No AI transform either. Nothing routes a secret to the model today, but the field
             // existing on a secret is an invitation for some future path to read it and send a
             // password off to be rewritten. Unrepresentable beats guarded-everywhere.
@@ -122,7 +130,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isCaseSensitive, requireWordBoundary, isPlainText, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
-        case imagePath, createdAt, updatedAt, usageCount
+        case imagePath, richTextBundlePath, createdAt, updatedAt, usageCount
         // §4.4: added in schema v2.1 — always decoded with `decodeIfPresent`.
         case tags, includeApps, excludeApps
         // On-device AI — absent in every pre-existing library file.
@@ -153,6 +161,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // an ambiguous state every consumer would resolve differently — the copy path reads the
         // keychain, `isImageSnippet` says to paste a file. Make it unrepresentable on disk.
         try c.encode(isSecret ? "" : imagePath, forKey: .imagePath)
+        try c.encode(isSecret ? "" : richTextBundlePath, forKey: .richTextBundlePath)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(usageCount, forKey: .usageCount)
@@ -176,6 +185,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
+        richTextBundlePath = try c.decodeIfPresent(String.self, forKey: .richTextBundlePath) ?? ""
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
         usageCount = try c.decodeIfPresent(Int.self, forKey: .usageCount) ?? 0
@@ -190,6 +200,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if isSecret {
             replacementText = ""
             imagePath = ""
+            richTextBundlePath = ""
             aiTransform = ""
         }
     }

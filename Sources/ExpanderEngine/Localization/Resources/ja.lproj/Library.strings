@@ -377,3 +377,18 @@
 "manager.filter.unused" = "未使用";
 "library.health.conflictsNone" = "トリガーの競合はありません。";
 "snippets.filter.empty" = "このフィルターに一致するスニペットはありません。";
+
+/* Rich Text Editor Inspector */
+"editor.transaction.richTextStageFailed" = "リッチテキストドキュメントバンドルを保存できませんでした。インラインメディアが10 MBの上限を超えていないか確認してください。";
+"editor.richText.fontFamily" = "フォントファミリー";
+"editor.richText.fontSize" = "フォントサイズ";
+"editor.richText.bold" = "太字";
+"editor.richText.italic" = "斜体";
+"editor.richText.underline" = "下線";
+"editor.richText.color" = "文字色";
+"editor.richText.link" = "リンクを挿入";
+"editor.richText.link.title" = "リンクを追加";
+"editor.richText.link.message" = "選択したテキストのURL（http://、https://、またはmailto:）を入力してください。";
+"editor.richText.link.invalid" = "http://、https://、またはmailto:で始まる有効なURLを入力してください。";
+"editor.richText.inlineImage" = "インライン画像を挿入";
+"editor.richText.inlineImage.failed" = "選択した画像を挿入できませんでした。ファイルが10 MB以内の有効な画像であることを確認してください。";

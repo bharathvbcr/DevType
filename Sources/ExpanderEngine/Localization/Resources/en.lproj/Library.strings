@@ -396,3 +396,18 @@
 "manager.filter.unused" = "Unused";
 "library.health.conflictsNone" = "No trigger conflicts.";
 "snippets.filter.empty" = "No snippets match this filter.";
+
+/* Rich Text Editor Inspector */
+"editor.transaction.richTextStageFailed" = "Could not save the rich-text document bundle. Check that inline media does not exceed the 10 MB limit.";
+"editor.richText.fontFamily" = "Font Family";
+"editor.richText.fontSize" = "Font Size";
+"editor.richText.bold" = "Bold";
+"editor.richText.italic" = "Italic";
+"editor.richText.underline" = "Underline";
+"editor.richText.color" = "Text Color";
+"editor.richText.link" = "Insert Link";
+"editor.richText.link.title" = "Add Link";
+"editor.richText.link.message" = "Enter a URL (http://, https://, or mailto:) for the selected text.";
+"editor.richText.link.invalid" = "Please enter a valid URL starting with http://, https://, or mailto:.";
+"editor.richText.inlineImage" = "Insert Inline Image";
+"editor.richText.inlineImage.failed" = "Could not insert the selected image. Check that the file is a valid image within the 10 MB limit.";

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Imports static Espanso matches (Tier A) into DevType snippet groups.
@@ -10,6 +11,8 @@ public enum EspansoImporter {
         public var snippetCount: Int
         /// Matches imported as image snippets (`image_path`).
         public var imageCount: Int
+        /// Matches imported as rich text (`html:` / `markdown:`) into `RichTextAttachmentStore`.
+        public var richTextCount: Int = 0
         public var skippedVars: Int
         public var skippedForm: Int
         public var skippedHtml: Int
@@ -39,6 +42,7 @@ public enum EspansoImporter {
         /// Validated in-memory payloads. Kept internal so callers can only
         /// receive persistent references after the canonical promotion step.
         internal var stagedAttachments: [SnippetImporter.StagedAttachment] = []
+        internal var stagedRichTextAttachments: [SnippetImporter.StagedRichTextAttachment] = []
 
         public var totalSkipped: Int {
             skippedVars + skippedForm + skippedHtml + skippedMarkdown
@@ -83,28 +87,42 @@ public enum EspansoImporter {
     public static func importFrom(
         _ url: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextAttachmentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> ImportResult {
         let budget = SnippetImporter.ResourceBudget(limits: limits)
         var result = try importFrom(
             url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
             stageAttachments: true
         )
-        let promoted = try SnippetImporter.materializeAttachments(
-            in: result.groups,
-            attachments: result.stagedAttachments,
-            imageStore: imageStore
-        )
-        result.groups = promoted.groups
-        result.stagedAttachments = []
+        if !result.stagedAttachments.isEmpty {
+            let promoted = try SnippetImporter.materializeAttachments(
+                in: result.groups,
+                attachments: result.stagedAttachments,
+                imageStore: imageStore
+            )
+            result.groups = promoted.groups
+            result.stagedAttachments = []
+        }
+        if !result.stagedRichTextAttachments.isEmpty {
+            let promotedRich = try SnippetImporter.materializeRichTextAttachments(
+                in: result.groups,
+                attachments: result.stagedRichTextAttachments,
+                richTextStore: richTextStore
+            )
+            result.groups = promotedRich.groups
+            result.stagedRichTextAttachments = []
+        }
         return result
     }
 
     internal static func importFrom(
         _ url: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextAttachmentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> ImportResult {
@@ -117,7 +135,8 @@ public enum EspansoImporter {
         var accumulator = Accumulator(
             sourcePath: url.path,
             budget: budget,
-            imageStore: imageStore
+            imageStore: imageStore,
+            richTextStore: richTextStore
         )
 
         if !isDir.boolValue {
@@ -151,14 +170,25 @@ public enum EspansoImporter {
         stageAttachments: Bool
     ) throws -> ImportResult {
         var result = accumulator.makeResult()
-        guard !stageAttachments, !result.stagedAttachments.isEmpty else { return result }
-        let promoted = try SnippetImporter.materializeAttachments(
-            in: result.groups,
-            attachments: result.stagedAttachments,
-            imageStore: accumulator.imageStore
-        )
-        result.groups = promoted.groups
-        result.stagedAttachments = []
+        guard !stageAttachments else { return result }
+        if !result.stagedAttachments.isEmpty {
+            let promoted = try SnippetImporter.materializeAttachments(
+                in: result.groups,
+                attachments: result.stagedAttachments,
+                imageStore: accumulator.imageStore
+            )
+            result.groups = promoted.groups
+            result.stagedAttachments = []
+        }
+        if !result.stagedRichTextAttachments.isEmpty {
+            let promotedRich = try SnippetImporter.materializeRichTextAttachments(
+                in: result.groups,
+                attachments: result.stagedRichTextAttachments,
+                richTextStore: accumulator.richTextStore
+            )
+            result.groups = promotedRich.groups
+            result.stagedRichTextAttachments = []
+        }
         return result
     }
 
@@ -354,12 +384,6 @@ public enum EspansoImporter {
             counters.skippedForm += 1
             return
         }
-        if match["html"] != nil {
-            // HTML is a rendered payload, not source text the user typed — importing the raw
-            // markup would inject angle brackets into plain-text fields.
-            counters.skippedHtml += 1
-            return
-        }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
             try appendImageSnippets(
                 from: match,
@@ -376,16 +400,48 @@ public enum EspansoImporter {
             return
         }
 
-        // §3.8: `markdown:` is source text the user typed, so import it verbatim as plain text
-        // (the same downgrade the TextExpander importer applies to rich text) instead of
-        // dropping the match entirely.
-        var importedMarkdown = false
+        var importedMarkdownAsPlain = false
+        var stagedRichText: (token: String, plainFallback: String)?
         let payload: String
         if let replace = match["replace"] as? String {
             payload = replace
+        } else if let html = match["html"] as? String {
+            if containsUnresolvableEspansoVariable(html) {
+                counters.skippedVars += 1
+                return
+            }
+            let normalizedHTML = html.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+            guard let attributed = attributedString(fromHTML: normalizedHTML),
+                  let prepared = try? counters.richTextStore.prepare(attributedString: attributed) else {
+                counters.skippedHtml += 1
+                return
+            }
+            let token = "devtype-import-rtfd:\(UUID().uuidString)"
+            counters.stagedRichTextAttachments.append(
+                SnippetImporter.StagedRichTextAttachment(token: token, richText: prepared)
+            )
+            let fallback = RichTextAttachmentStore.plainTextFallback(from: attributed)
+            stagedRichText = (token: token, plainFallback: fallback)
+            payload = fallback
         } else if let markdown = match["markdown"] as? String {
-            payload = markdown
-            importedMarkdown = true
+            if containsUnresolvableEspansoVariable(markdown) {
+                counters.skippedVars += 1
+                return
+            }
+            let normalizedMarkdown = markdown.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+            if let attributed = attributedString(fromMarkdown: normalizedMarkdown),
+               let prepared = try? counters.richTextStore.prepare(attributedString: attributed) {
+                let token = "devtype-import-rtfd:\(UUID().uuidString)"
+                counters.stagedRichTextAttachments.append(
+                    SnippetImporter.StagedRichTextAttachment(token: token, richText: prepared)
+                )
+                let fallback = RichTextAttachmentStore.plainTextFallback(from: attributed)
+                stagedRichText = (token: token, plainFallback: fallback)
+                payload = fallback
+            } else {
+                payload = markdown
+                importedMarkdownAsPlain = true
+            }
         } else {
             // No static payload (and not already counted above).
             if match["form"] == nil && match["html"] == nil
@@ -398,13 +454,16 @@ public enum EspansoImporter {
         // §3.8: the old rule rejected the match on **any** `{{`, including literal braces the
         // user wanted. Only an actual Espanso variable reference — `{{identifier}}` naming
         // something DevType cannot resolve — is a reason to skip.
-        if containsUnresolvableEspansoVariable(payload) {
+        if stagedRichText == nil && containsUnresolvableEspansoVariable(payload) {
             counters.skippedVars += 1
             return
         }
 
         let triggers = collectTriggers(from: match)
         if triggers.isEmpty {
+            if let stagedRichText {
+                counters.stagedRichTextAttachments.removeAll { $0.token == stagedRichText.token }
+            }
             counters.skippedEmptyTrigger += 1
             return
         }
@@ -431,7 +490,7 @@ public enum EspansoImporter {
         if !includeApps.isEmpty || !excludeApps.isEmpty { counters.appScopedCount += 1 }
         // §3.8: `search_terms:` are exactly DevType tags.
         let tags = stringList(match["search_terms"])
-        let replacement = payload.replacingOccurrences(of: "$|$", with: "{{cursor}}")
+        let replacement = stagedRichText?.plainFallback ?? payload.replacingOccurrences(of: "$|$", with: "{{cursor}}")
 
         var addedAny = false
         for trigger in triggers {
@@ -455,8 +514,9 @@ public enum EspansoImporter {
                 isCaseSensitive: false,
                 propagateCase: propagateCase,
                 requireWordBoundary: requireWordBoundary,
-                isPlainText: true,
+                isPlainText: stagedRichText == nil,
                 enabled: true,
+                richTextBundlePath: stagedRichText?.token ?? "",
                 tags: tags,
                 includeApps: includeApps,
                 excludeApps: excludeApps
@@ -464,9 +524,46 @@ public enum EspansoImporter {
             counters.snippetCount += 1
             addedAny = true
         }
-        if addedAny && importedMarkdown {
-            counters.markdownAsPlainCount += 1
+        if addedAny {
+            if stagedRichText != nil {
+                counters.richTextCount += 1
+            } else if importedMarkdownAsPlain {
+                counters.markdownAsPlainCount += 1
+            }
+        } else if let stagedRichText {
+            counters.stagedRichTextAttachments.removeAll { $0.token == stagedRichText.token }
         }
+    }
+
+    private static func attributedString(fromHTML html: String) -> NSAttributedString? {
+        guard let data = html.data(using: .utf8), !data.isEmpty else { return nil }
+        return try? NSAttributedString(
+            data: data,
+            options: [
+                .documentType: NSAttributedString.DocumentType.html,
+                .characterEncoding: String.Encoding.utf8.rawValue,
+            ],
+            documentAttributes: nil
+        )
+    }
+
+    private static func attributedString(fromMarkdown markdown: String) -> NSAttributedString? {
+        guard !markdown.isEmpty else { return nil }
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
+            return nil
+        }
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(parsed))
+        let fullRange = NSRange(location: 0, length: mutable.length)
+        let defaultFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        mutable.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
+            if value == nil {
+                mutable.addAttribute(.font, value: defaultFont, range: range)
+            }
+        }
+        return mutable
     }
 
     /// §3.8: Espanso variable syntax is `{{name}}` / `{{name.field}}` / `{{form.field}}`.
@@ -770,14 +867,17 @@ public enum EspansoImporter {
         var sourcePath: String
         let budget: SnippetImporter.ResourceBudget
         let imageStore: ImageAttachmentStore
+        let richTextStore: RichTextAttachmentStore
         var visited: Set<String> = []
         var pendingSnippets: [String: [SnippetModel]] = [:]
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
+        var stagedRichTextAttachments: [SnippetImporter.StagedRichTextAttachment] = []
         var stagedAttachmentBySource: [String: SnippetImporter.StagedAttachment] = [:]
         var inspectedPackageRoots: Set<String> = []
         var packageTitles: [String: String] = [:]
         var snippetCount = 0
         var imageCount = 0
+        var richTextCount = 0
         var skippedVars = 0
         var skippedForm = 0
         var skippedHtml = 0
@@ -814,6 +914,7 @@ public enum EspansoImporter {
                 groups: groups,
                 snippetCount: snippetCount,
                 imageCount: imageCount,
+                richTextCount: richTextCount,
                 skippedVars: skippedVars,
                 skippedForm: skippedForm,
                 skippedHtml: skippedHtml,
@@ -828,7 +929,8 @@ public enum EspansoImporter {
                 skippedOversized: skippedOversized,
                 skippedUnsafeImports: skippedUnsafeImports,
                 skippedParseFailed: skippedParseFailed,
-                stagedAttachments: stagedAttachments
+                stagedAttachments: stagedAttachments,
+                stagedRichTextAttachments: stagedRichTextAttachments
             )
         }
     }
