@@ -32,8 +32,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let sheetWindow = NSWindow(contentViewController: vc)
         sheetWindow.title = LocalizationManager.shared.s("import.preview.title")
         sheetWindow.styleMask = [.titled, .closable, .resizable]
-        sheetWindow.setContentSize(NSSize(width: 620, height: 480))
-        sheetWindow.minSize = NSSize(width: 520, height: 380)
+        sheetWindow.setContentSize(NSSize(width: 660, height: 540))
+        sheetWindow.minSize = NSSize(width: 540, height: 420)
         DevTypeTheme.styleWindow(sheetWindow, title: LocalizationManager.shared.s("import.preview.title"))
 
         if let window {
@@ -85,6 +85,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
+
+        let sourceBadge = PillBadgeView(
+            text: loc.s("import.preview.detected", preview.plan.kind.rawValue),
+            tint: DevTypeTheme.textSecondary,
+            font: DevTypeTheme.font(11, .medium)
+        )
+        sourceBadge.translatesAutoresizingMaskIntoConstraints = false
 
         let countLabel = DevTypeTheme.makeLabel(
             loc.s("import.preview.count", preview.plan.snippetCount, preview.plan.groupCount),
@@ -162,15 +169,20 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         buttonsRow.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(header)
+        root.addSubview(sourceBadge)
         root.addSubview(countLabel)
         root.addSubview(statsRow)
         root.addSubview(modeRow)
         root.addSubview(scroll)
         root.addSubview(buttonsRow)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+
+            sourceBadge.leadingAnchor.constraint(greaterThanOrEqualTo: header.trailingAnchor, constant: 12),
+            sourceBadge.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            sourceBadge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
 
             countLabel.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
             countLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -182,16 +194,81 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             modeRow.centerYAnchor.constraint(equalTo: statsRow.centerYAnchor),
 
-            scroll.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             scroll.bottomAnchor.constraint(equalTo: buttonsRow.topAnchor, constant: -12),
 
             buttonsRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             buttonsRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
-        ])
+        ]
+
+        if !preview.plan.notes.isEmpty {
+            let banner = makeWarningBanner(notes: preview.plan.notes)
+            root.addSubview(banner)
+            constraints.append(contentsOf: [
+                banner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 10),
+                banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                scroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
+            ])
+        } else {
+            constraints.append(
+                scroll.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         view = root
+    }
+
+    private func makeWarningBanner(notes: [SnippetImporter.ImportNote]) -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = DevTypeTheme.Radius.control
+        container.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.14).cgColor
+        container.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.32).cgColor
+        container.layer?.borderWidth = 1
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let iconView = NSImageView()
+        iconView.image = DevTypeTheme.symbol(
+            "exclamationmark.triangle.fill",
+            size: 13,
+            weight: .semibold,
+            color: DevTypeTheme.statusOrange
+        )
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let summaryText = notes
+            .map { SnippetImportFlow.localizedNote($0, loc: loc) }
+            .joined(separator: " ")
+        let label = NSTextField(wrappingLabelWithString: summaryText)
+        label.font = DevTypeTheme.font(11.5, .medium)
+        label.textColor = DevTypeTheme.textPrimary
+        label.maximumNumberOfLines = 3
+        label.lineBreakMode = .byWordWrapping
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        container.addSubview(iconView)
+        container.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            iconView.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            iconView.widthAnchor.constraint(equalToConstant: 15),
+            iconView.heightAnchor.constraint(equalToConstant: 15),
+
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 7),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -7)
+        ])
+
+        return container
     }
 
     @objc private func cancelTapped() {

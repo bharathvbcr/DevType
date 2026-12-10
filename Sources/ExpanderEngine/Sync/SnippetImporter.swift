@@ -72,6 +72,10 @@ public enum SnippetImporter {
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case devTypeJSON = "DevType JSON"
+        case raycastJSON = "Raycast JSON"
+        case csv = "CSV"
+        case alfred = "Alfred"
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -89,6 +93,9 @@ public enum SnippetImporter {
         case appScopePreserved(Int)
         case uppercaseStyleNotAdapted(Int)
         case unsupportedMatchSkipped(Int)
+        case secretSnippetSkipped(Int)
+        case externalImageCleared(Int)
+        case dynamicPlaceholderNotAdapted(Int)
     }
 
     /// A detected on-disk location the user can import from.
@@ -189,6 +196,9 @@ public enum SnippetImporter {
         case unrecognizedSource(String)
         case noImportableSnippets(String)
         case resourceLimitExceeded(ResourceLimit)
+        case unsupportedSchemaVersion(Int)
+        case malformedSource(String)
+        case unsafeArchiveEntry
         case attachmentCommitFailed
         case libraryCommitFailed
 
@@ -196,7 +206,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings) or an Espanso config folder, match directory, package, or .yml file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, or an Alfred .alfredsnippets archive."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -205,6 +215,12 @@ public enum SnippetImporter {
                 return "Import stopped because the selected library exceeds the total data limit."
             case .resourceLimitExceeded(.snippetCount):
                 return "Import stopped because the selected library contains too many snippets."
+            case .unsupportedSchemaVersion(let version):
+                return "Import stopped because schema version \(version) is newer than this version of DevType supports."
+            case .malformedSource(let p):
+                return "The selected snippet file could not be parsed: \(p)"
+            case .unsafeArchiveEntry:
+                return "Import stopped because the archive contains an unsafe entry path."
             case .attachmentCommitFailed:
                 return "The imported image attachments could not be saved."
             case .libraryCommitFailed:
@@ -357,6 +373,24 @@ public enum SnippetImporter {
             }
             snippetCount += count
         }
+
+        /// Registers an archive member or synthetic entry against `maxFileCount`.
+        func registerVirtualEntry(_ identifier: String) throws {
+            guard discoveredPaths.insert(identifier).inserted else { return }
+            guard discoveredPaths.count <= limits.maxFileCount else {
+                throw ImportError.resourceLimitExceeded(.fileCount)
+            }
+        }
+
+        /// Charges decompressed or streamed bytes that do not correspond to an on-disk URL.
+        func consumeAdditionalBytes(_ count: Int) throws {
+            guard count >= 0,
+                  aggregateBytes <= limits.maxAggregateBytes,
+                  count <= limits.maxAggregateBytes - aggregateBytes else {
+                throw ImportError.resourceLimitExceeded(.aggregateBytes)
+            }
+            aggregateBytes += count
+        }
     }
 
     // MARK: - Detection
@@ -384,7 +418,18 @@ public enum SnippetImporter {
         if !isDir.boolValue {
             try budget.registerFile(url)
             let ext = url.pathExtension.lowercased()
-            return (ext == "yml" || ext == "yaml") ? .espanso : nil
+            switch ext {
+            case "yml", "yaml":
+                return .espanso
+            case "csv":
+                return .csv
+            case "alfredsnippets":
+                return .alfred
+            case "json":
+                return try sniffJSONKind(at: url, budget: budget)
+            default:
+                return nil
+            }
         }
 
         let ext = url.pathExtension.lowercased()
@@ -417,6 +462,43 @@ public enum SnippetImporter {
         }
         if foundTextExpander { return .textExpander }
         return foundEspanso ? .espanso : nil
+    }
+
+    /// Bounded content sniffing for `.json` files to distinguish DevType libraries
+    /// (`SnippetDocument` object or legacy `[SnippetModel]` array) from Raycast snippet arrays.
+    private static func sniffJSONKind(at url: URL, budget: ResourceBudget) throws -> SourceKind? {
+        guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+            throw ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+        try budget.consumeBytes(data.count, from: url)
+
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw ImportError.malformedSource(url.path)
+        }
+
+        if let dict = parsed as? [String: Any] {
+            if dict["groups"] != nil || dict["snippets"] != nil || dict["schemaVersion"] != nil {
+                return .devTypeJSON
+            }
+            return nil
+        }
+
+        if let array = parsed as? [Any] {
+            for element in array {
+                guard let item = element as? [String: Any] else { continue }
+                if item["triggerKeyword"] != nil || item["replacementText"] != nil {
+                    return .devTypeJSON
+                }
+                if item["text"] != nil && (item["name"] != nil || item["keyword"] != nil) {
+                    return .raycastJSON
+                }
+            }
+        }
+
+        return nil
     }
 
     // MARK: - Import
@@ -551,6 +633,100 @@ public enum SnippetImporter {
                 notes: notes,
                 skippedOversized: result.skippedOversized
             ), result.stagedAttachments)
+
+        case .devTypeJSON:
+            let result = try DevTypeJSONImporter.importFile(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.skippedSecrets > 0 {
+                notes.append(.secretSnippetSkipped(result.skippedSecrets))
+            }
+            if result.clearedImagePaths > 0 {
+                notes.append(.externalImageCleared(result.clearedImagePaths))
+            }
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .devTypeJSON,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
+        case .raycastJSON:
+            let result = try RaycastJSONImporter.importFile(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.dynamicPlaceholderCount > 0 {
+                notes.append(.dynamicPlaceholderNotAdapted(result.dynamicPlaceholderCount))
+            }
+            if result.skippedEmptyKeyword > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyKeyword))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .raycastJSON,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
+        case .csv:
+            let result = try CSVImporter.importFile(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.clearedImagePaths > 0 {
+                notes.append(.externalImageCleared(result.clearedImagePaths))
+            }
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .csv,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
+
+        case .alfred:
+            let result = try AlfredImporter.importArchive(url, budget: budget)
+            var notes: [ImportNote] = []
+            if result.dynamicPlaceholderCount > 0 {
+                notes.append(.dynamicPlaceholderNotAdapted(result.dynamicPlaceholderCount))
+            }
+            if result.skippedEmptyKeyword > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyKeyword))
+            }
+            if result.skippedMalformedEntries > 0 {
+                notes.append(.unsupportedMatchSkipped(result.skippedMalformedEntries))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .alfred,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
         }
     }
 }

@@ -391,6 +391,10 @@ enum SnippetImportFlow {
                 return loc.s("alert.import.failed.limit.bytes")
             case .resourceLimitExceeded(.snippetCount):
                 return loc.s("alert.import.failed.limit.snippets")
+            case .unsupportedSchemaVersion:
+                return loc.s("alert.import.failed.schema")
+            case .malformedSource, .unsafeArchiveEntry:
+                return loc.s("alert.import.failed.malformed")
             case .attachmentCommitFailed:
                 return loc.s("alert.import.saveFailed.generic")
             case .libraryCommitFailed:
@@ -456,6 +460,12 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.uppercaseStyle", count: count, count)
         case .unsupportedMatchSkipped(let count):
             return loc.p("alert.import.note.unsupported", count: count, count)
+        case .secretSnippetSkipped(let count):
+            return loc.p("alert.import.note.secretSkipped", count: count, count)
+        case .externalImageCleared(let count):
+            return loc.p("alert.import.note.externalImageCleared", count: count, count)
+        case .dynamicPlaceholderNotAdapted(let count):
+            return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
         }
     }
 
