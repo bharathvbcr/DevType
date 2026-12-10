@@ -279,6 +279,21 @@ final class LibraryHealthBannerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var currentTint: NSColor?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTintAppearance()
+    }
+
+    private func applyTintAppearance() {
+        guard let tint = currentTint else { return }
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
+            layer?.borderColor = tint.withAlphaComponent(0.42).cgColor
+        }
+    }
+
     /// Applies a condition, or hides the banner when `condition` is nil.
     func apply(
         _ condition: LibraryCondition?,
@@ -286,6 +301,7 @@ final class LibraryHealthBannerView: NSView {
         onDismiss: @escaping () -> Void
     ) {
         guard let condition else {
+            currentTint = nil
             isHidden = true
             heightConstraint?.constant = 0
             setAccessibilityElement(false)
@@ -298,8 +314,8 @@ final class LibraryHealthBannerView: NSView {
         setAccessibilityElement(true)
 
         let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
-        layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
-        layer?.borderColor = tint.withAlphaComponent(0.42).cgColor
+        currentTint = tint
+        applyTintAppearance()
         // §5.2: glyph + text, not colour alone.
         iconView.image = DevTypeTheme.tintedSymbol(
             "exclamationmark.triangle.fill",

@@ -203,13 +203,14 @@ final class PermissionDiagnosticsController: NSViewController {
         filter.setAccessibilityLabel(loc.s("diagnostics.logs.filter"))
         logFilterField = filter
 
-        let previewBlock = NSView()
-        previewBlock.wantsLayer = true
+        let previewBlock = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackgroundStrong },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
         previewBlock.translatesAutoresizingMaskIntoConstraints = false
-        previewBlock.layer?.cornerRadius = 10
-        previewBlock.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.30).cgColor
-        previewBlock.layer?.borderWidth = 1
-        previewBlock.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let logScroll = NSScrollView()
         logScroll.translatesAutoresizingMaskIntoConstraints = false

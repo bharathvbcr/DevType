@@ -52,15 +52,15 @@ extension AppDelegate {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
         let wrapper = NSView(frame: NSRect(x: 0, y: 0, width: 252, height: 58))
 
-        let logo = NSImageView()
+        let logo = ThemedImageView(
+            border: { DevTypeTheme.accent.withAlphaComponent(0.40) },
+            borderWidth: 1,
+            cornerRadius: 8,
+            masksToBounds: true
+        )
         logo.translatesAutoresizingMaskIntoConstraints = false
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.image = DevTypeTheme.load3DLogoImage(size: NSSize(width: 34, height: 34))
-        logo.wantsLayer = true
-        logo.layer?.cornerRadius = 8
-        logo.layer?.masksToBounds = true
-        logo.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.40).cgColor
-        logo.layer?.borderWidth = 1
 
         let titleLabel = DevTypeTheme.makeLabel("DevType", font: DevTypeTheme.font(13.5, .bold), color: DevTypeTheme.textPrimary)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false

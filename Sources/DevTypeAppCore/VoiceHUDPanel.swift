@@ -639,7 +639,9 @@ final class LiquidGlassBlobHUDView: NSView {
         if DevTypeAccessibility.reduceTransparency {
             let solid = NSView()
             solid.wantsLayer = true
-            solid.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+            dtPerformWithEffectiveAppearance {
+                solid.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+            }
             solid.translatesAutoresizingMaskIntoConstraints = false
             addSubview(solid)
             contentHost.translatesAutoresizingMaskIntoConstraints = false
@@ -702,9 +704,11 @@ final class LiquidGlassBlobHUDView: NSView {
     private func installRim(on view: NSView) {
         rimLayer.fillColor = nil
         rimLayer.lineWidth = DevTypeAccessibility.increaseContrast ? 1.2 : 0.7
-        rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
-            DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
-        ).cgColor
+        dtPerformWithEffectiveAppearance {
+            rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
+                DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
+            ).cgColor
+        }
         view.wantsLayer = true
         view.layer?.addSublayer(rimLayer)
     }
@@ -790,10 +794,12 @@ final class LiquidGlassBlobHUDView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
-            DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
-        ).cgColor
-        solidBackground?.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+        dtPerformWithEffectiveAppearance {
+            rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
+                DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
+            ).cgColor
+            solidBackground?.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+        }
         updateBlobPath()
     }
 

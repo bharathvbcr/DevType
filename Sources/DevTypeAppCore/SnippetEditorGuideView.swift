@@ -114,6 +114,7 @@ final class SnippetEditorGuideView: NSView {
 
     private let ruleLabel: NSTextField
     private var starterButtons: [NSButton] = []
+    private var displayOptionsObserver: NSObjectProtocol?
 
     init(
         loc: LocalizationManager,
@@ -134,9 +135,11 @@ final class SnippetEditorGuideView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 10
-        layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
         layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.hairline.cgColor
+        applyThemeColors()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.applyThemeColors()
+        }
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -270,6 +273,24 @@ final class SnippetEditorGuideView: NSView {
         onStarter(SnippetStarterTemplate.all[sender.tag])
     }
 
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeColors()
+    }
+
+    private func applyThemeColors() {
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
+            layer?.borderColor = DevTypeTheme.hairline.cgColor
+        }
+    }
+
     /// Small ghost capsule shared by the dismiss and starter affordances.
     /// Matches the "+ Macros" / "Image…" buttons already in the editor.
     static func makeGhostButton(
@@ -278,14 +299,14 @@ final class SnippetEditorGuideView: NSView {
         target: AnyObject?,
         action: Selector?
     ) -> NSButton {
-        let button = NSButton()
+        let button = ThemedButton(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.12) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.30) },
+            borderWidth: 1,
+            cornerRadius: 6
+        )
         button.translatesAutoresizingMaskIntoConstraints = false
         button.isBordered = false
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 6
-        button.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.12).cgColor
-        button.layer?.borderWidth = 1
-        button.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.30).cgColor
         if let symbol {
             button.image = DevTypeTheme.tintedSymbol(symbol, size: 9, weight: .bold, color: DevTypeTheme.accentBright)
             button.imagePosition = .imageLeading

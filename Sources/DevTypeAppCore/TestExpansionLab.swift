@@ -147,9 +147,10 @@ private final class LabSession: NSObject {
         DevTypeTheme.styleWindow(panel, title: loc.s("window.lab"))
         self.panel = panel
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 490))
-        container.wantsLayer = true
-        container.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let container = ThemedSurfaceView(
+            frame: NSRect(x: 0, y: 0, width: 560, height: 490),
+            background: { DevTypeTheme.windowBackground }
+        )
 
         let badge = IconBadgeView(symbol: "bolt.fill", tint: DevTypeTheme.accent, size: 30, pointSize: 13)
         badge.translatesAutoresizingMaskIntoConstraints = false
@@ -160,13 +161,14 @@ private final class LabSession: NSObject {
         caption.translatesAutoresizingMaskIntoConstraints = false
         caption.preferredMaxLayoutWidth = 460
 
-        let editorBlock = NSView()
-        editorBlock.wantsLayer = true
+        let editorBlock = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackgroundStrong },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
         editorBlock.translatesAutoresizingMaskIntoConstraints = false
-        editorBlock.layer?.cornerRadius = 8
-        editorBlock.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
-        editorBlock.layer?.borderWidth = 1
-        editorBlock.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -306,12 +308,12 @@ private final class LabSession: NSObject {
     }
 
     private func makeAuditCard(editable: Bool) -> NSView {
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-        card.layer?.cornerRadius = 8
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
+        let card = ThemedSurfaceView(
+            background: { DevTypeTheme.cardBackground },
+            border: { NSColor.separatorColor },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
 
         let headerLabel = DevTypeTheme.makeLabel(
             loc.s("lab.audit.title"),
