@@ -17,7 +17,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 ### Requirements
 
 - **macOS 14.0 (Sonoma)** or later (macOS 26+ required for on-device Apple Foundation Models support).
-- **Full Xcode** with a Swift 5.9+ toolchain; use an SDK containing Foundation Models for the macOS 26 AI paths. The test wrapper selects full Xcode when available.
+- **Full Xcode 16 or newer (Swift 6+)** is required for Apple's built-in `swift format` (`./Scripts/ci-swift-lint.sh`); use an SDK containing Foundation Models for the macOS 26 AI paths. The test and lint wrappers select full Xcode when available.
 - Standard macOS developer utilities: `plutil`, `codesign`, `security`.
 
 ### 1. Clone the Repository
@@ -108,6 +108,11 @@ When writing code for DevType, please keep the following core principles in mind
 - Use `DevTypeSafety`'s `@try/@catch` trampolines for risky AX and pasteboard calls.
 - Always provide graceful fallbacks (e.g. falling back from AX text replacement to HID keystroke paste).
 
+### 4. Swift Formatting & Linting
+- DevType enforces Apple's built-in `swift format` (Xcode 16+ / Swift 6+) using the root `.swift-format` configuration (4-space indentation, 120-character line length, built-in lint rules).
+- Run `./Scripts/ci-swift-lint.sh --fix` to auto-format Swift files in place and verify lint rules before committing. Objective-C targets (`DevTypeSafety`, `TestWindowShield`, `DevTypeSafetyOrderFrontTests`) and `.strings` resources are excluded.
+- Use `./Scripts/ci-swift-lint.sh --changed-only` to check only Swift files changed relative to `origin/main` (or pass `--base <ref>`).
+
 ---
 
 ## 🧪 Testing & Verification
@@ -117,6 +122,15 @@ Every fix and feature must be accompanied by comprehensive unit tests.
 ### Running Tests Locally
 
 ```bash
+# Run Swift lint and format checks (strict mode, matches CI)
+./Scripts/ci-swift-lint.sh
+
+# Auto-format Swift files in place, then re-run strict lint
+./Scripts/ci-swift-lint.sh --fix
+
+# Run repository hygiene checks (shell syntax, plists, fixtures, localization)
+./Scripts/ci-hygiene.sh
+
 # Run all unit tests
 ./Scripts/test.sh
 
@@ -129,7 +143,7 @@ Every fix and feature must be accompanied by comprehensive unit tests.
 # Command-line library and expansion tests
 ./Scripts/test.sh --filter DevTypeCLITests
 
-# Run full local validation suite
+# Run full local validation suite (hygiene, Swift lint & format, tests, builds, packaging)
 ./Scripts/ci-local.sh
 ```
 
@@ -150,6 +164,7 @@ git checkout -b feature/my-new-feature
 
 ### Step 2: Make Changes & Test Thoroughly
 - Implement your changes following project conventions.
+- Format and lint Swift changes: `./Scripts/ci-swift-lint.sh --fix` (or `./Scripts/ci-swift-lint.sh` to check without modifying files).
 - Add or update relevant tests.
 - Verify everything passes: `./Scripts/ci-local.sh`.
 

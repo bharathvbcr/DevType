@@ -118,12 +118,21 @@ jobs:
 
   lint:
     name: Repo hygiene
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          swift --version
+          swift format --version
+
       - name: Hygiene
         run: ./Scripts/ci-hygiene.sh
+
+      - name: Swift lint & format
+        run: ./Scripts/ci-swift-lint.sh

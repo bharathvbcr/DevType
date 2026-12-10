@@ -32,6 +32,7 @@ devcouncil spec validate --all --strict
 
 echo "==> 1. Linting & Repo Hygiene"
 "${ROOT}/Scripts/ci-hygiene.sh"
+"${ROOT}/Scripts/ci-swift-lint.sh"
 
 echo "==> 2. Running SwiftPM Unit Tests"
 # Debug timings are not the gate. Step 2b is the release ceiling, and only when
