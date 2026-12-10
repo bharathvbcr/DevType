@@ -377,3 +377,8 @@
 "manager.filter.unused" = "未使用";
 "library.health.conflictsNone" = "トリガーの競合はありません。";
 "snippets.filter.empty" = "このフィルターに一致するスニペットはありません。";
+
+/* Snippet Editor Speech Audition */
+"editor.listen" = "聴く";
+"editor.listen.stop" = "停止";
+"editor.listen.help" = "スニペットのテキストを音声でプレビュー";

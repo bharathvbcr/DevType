@@ -218,3 +218,9 @@
 "shortcuts.key.clickHUD" = "HUD 클릭";
 "shortcuts.note.dynamicMacro" = "동적 매크로 삽입";
 "shortcuts.resetDefaults" = "기본값으로 초기화";
+
+/* Speech Triggers */
+"palette.speech.speak" = "선택 항목 말하기";
+"palette.speech.speak.detail" = "선택한 텍스트를 음성으로 읽기";
+"palette.speech.stop" = "말하기 중지";
+"palette.speech.stop.detail" = "음성 읽기를 즉시 중지";

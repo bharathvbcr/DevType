@@ -244,3 +244,7 @@
 "lab.secure.inactive" = "非アクティブ";
 "lab.status.editable" = "編集可能";
 "lab.status.selected" = "選択済み";
+
+/* Speech Triggers */
+"menu.speakSelection" = "選択テキストを読み上げ";
+"home.hotkeys.speakSelection" = "選択テキストを読み上げ";

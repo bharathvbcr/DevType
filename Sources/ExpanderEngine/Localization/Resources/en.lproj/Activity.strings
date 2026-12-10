@@ -253,3 +253,7 @@
 "lab.secure.inactive" = "Inactive";
 "lab.status.editable" = "Editable";
 "lab.status.selected" = "Selected";
+
+/* Speech Triggers */
+"menu.speakSelection" = "Speak Selection";
+"home.hotkeys.speakSelection" = "Speak Selection";

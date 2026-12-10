@@ -17,6 +17,10 @@ public final class SelectionMonitor {
     /// Prefs key owned by the AI tab (`devtype.ai.*`). Default off.
     public static let featureEnabledDefaultsKey = "devtype.ai.enabled"
 
+    /// Prefs key governing background selection caching for speech triggers. Default on so
+    /// speech triggers keep working even when AI is disabled.
+    public static let speechTriggersEnabledDefaultsKey = "devtype.speech.triggersEnabled"
+
     /// How long a cached selection remains usable for the typed path.
     /// Long enough to type a short trigger; single-use + same-element carry the safety.
     public static let defaultTTL: TimeInterval = 6.0
@@ -197,15 +201,38 @@ public final class SelectionMonitor {
 
     // MARK: - Feature gate
 
+    /// Whether speech triggers keep the background selection cache active. Defaults to `true`
+    /// when unset so speech triggers work independently of `devtype.ai.enabled`.
+    public var isSpeechTriggersEnabled: Bool {
+        get {
+            guard defaults.object(forKey: Self.speechTriggersEnabledDefaultsKey) != nil else {
+                return true
+            }
+            return defaults.bool(forKey: Self.speechTriggersEnabledDefaultsKey)
+        }
+        set {
+            defaults.set(newValue, forKey: Self.speechTriggersEnabledDefaultsKey)
+            syncWithPreferences()
+        }
+    }
+
+    /// True whenever either AI or speech triggers require background selection caching.
     public var isFeatureEnabled: Bool {
-        get { defaults.bool(forKey: Self.featureEnabledDefaultsKey) }
+        get {
+            defaults.bool(forKey: Self.featureEnabledDefaultsKey) || isSpeechTriggersEnabled
+        }
         set {
             defaults.set(newValue, forKey: Self.featureEnabledDefaultsKey)
-            if newValue {
-                start()
-            } else {
-                stop()
-            }
+            syncWithPreferences()
+        }
+    }
+
+    /// Starts or stops the background observer based on the combined AI and speech-trigger gates.
+    public func syncWithPreferences() {
+        if isFeatureEnabled {
+            start()
+        } else {
+            stop()
         }
     }
 

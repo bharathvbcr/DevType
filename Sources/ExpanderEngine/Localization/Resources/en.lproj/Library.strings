@@ -396,3 +396,8 @@
 "manager.filter.unused" = "Unused";
 "library.health.conflictsNone" = "No trigger conflicts.";
 "snippets.filter.empty" = "No snippets match this filter.";
+
+/* Snippet Editor Speech Audition */
+"editor.listen" = "Listen";
+"editor.listen.stop" = "Stop";
+"editor.listen.help" = "Preview snippet text aloud";

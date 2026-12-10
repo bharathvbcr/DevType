@@ -218,3 +218,9 @@
 "shortcuts.key.clickHUD" = "HUDをクリック";
 "shortcuts.note.dynamicMacro" = "動的マクロを挿入";
 "shortcuts.resetDefaults" = "デフォルトに戻す";
+
+/* Speech Triggers */
+"palette.speech.speak" = "選択テキストを読み上げ";
+"palette.speech.speak.detail" = "選択したテキストを音声で読み上げる";
+"palette.speech.stop" = "読み上げを停止";
+"palette.speech.stop.detail" = "現在の音声読み上げをすぐに停止";

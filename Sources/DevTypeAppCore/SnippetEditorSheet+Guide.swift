@@ -66,10 +66,12 @@ extension SnippetEditorController {
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
+            updateListenButtonState()
             return
         }
         let source = replacementView.string
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
+        updateListenButtonState()
 
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
