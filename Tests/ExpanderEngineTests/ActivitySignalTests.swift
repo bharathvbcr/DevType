@@ -262,4 +262,54 @@ final class ActivitySignalTests: XCTestCase {
 
         XCTAssertEqual(published, [.aiFailed])
     }
+
+    func testMidSessionAndLaunchVoiceRecoveryDeduplicateWithoutPersistingTranscriptText() throws {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("activity.json")
+        let store = ActivityHistoryStore(fileURL: url)
+
+        let sessionID = VoiceSessionID(
+            rawValue: UUID(uuidString: "8B5A12D0-3C7E-4B11-9F42-0E5B6C1A2D3E")!
+        )
+        let recordedAt = Date(timeIntervalSince1970: 1_700_001_234)
+        let transcriptSentinel = "Let's ship the updated onboarding flow before Friday's release cut"
+        let signal = ActivitySignal.voiceRecovery(
+            sessionID: sessionID,
+            characterCount: transcriptSentinel.count,
+            recordedAt: recordedAt
+        )
+
+        let midSessionEvent = ActivityHistoryStore.ActivityEvent(
+            timestamp: recordedAt,
+            signal: signal,
+            localization: loc
+        )
+        XCTAssertEqual(store.recordBatch([midSessionEvent]), .persisted)
+        let persistedID = try XCTUnwrap(store.recentEvents().first?.id)
+
+        // Simulate subsequent launch recovery scanning the same undelivered session on disk.
+        let launchEvent = ActivityHistoryStore.ActivityEvent(
+            timestamp: recordedAt,
+            signal: signal,
+            localization: loc
+        )
+        XCTAssertEqual(store.recordBatch([launchEvent]), .persisted)
+
+        let events = store.recentEvents()
+        XCTAssertEqual(events.count, 1, "Mid-session and launch recovery must deduplicate on voice-recovery-<sessionID>")
+        let event = try XCTUnwrap(events.first)
+        XCTAssertEqual(event.id, persistedID, "Deduplication must preserve the existing activity event ID")
+        XCTAssertEqual(event.action, .reviewRecoveredVoice)
+        XCTAssertEqual(event.referenceID, sessionID.description)
+
+        let encoded = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(encoded.contains(sessionID.description))
+        XCTAssertTrue(encoded.contains("voiceRecovery"))
+        XCTAssertFalse(
+            encoded.contains(transcriptSentinel),
+            "Transcript text must never be persisted into activity.json"
+        )
+    }
 }

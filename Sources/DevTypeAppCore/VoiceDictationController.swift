@@ -681,12 +681,19 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
     }
 
+    /// Mid-session target-lease expiry is surfaced through `.voiceRecovery` (with a direct
+    /// Review action) rather than a duplicate `.voiceTerminal` row that routes to Voice Preferences.
+    static func shouldPublishTerminalDiagnostic(_ diagnostic: VoiceTerminalDiagnostic) -> Bool {
+        !(diagnostic.stage == .delivery && diagnostic.code == .failure(.targetLeaseExpired))
+    }
+
     private func installCallbacks() async {
         await VoiceSessionCoordinator.shared.setOnPhaseChangeWithGeneration {
             [weak self] phase, generation in
             self?.handlePhase(phase, attempt: generation.rawValue)
         }
         await VoiceSessionCoordinator.shared.setOnTerminalDiagnostic { diagnostic in
+            guard Self.shouldPublishTerminalDiagnostic(diagnostic) else { return }
             ActivityHistoryStore.publish(.voiceTerminal(diagnostic))
         }
         await VoiceSessionCoordinator.shared.setOnAudioLevel { level in
@@ -726,6 +733,11 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
         guard let modelName else { return }
 
+        if case .completed(.savedButNotInserted) = phase {
+            surfaceMidSessionRecovery(attempt: attempt)
+            return
+        }
+
         DispatchQueue.main.async {
             guard self.lock.withLock({ self.lifecycle.isLatestAttempt(attempt) }) else { return }
             switch phase {
@@ -751,9 +763,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                         self.showCorrectionDiff(for: text, attempt: attempt)
                     }
                 case .savedButNotInserted:
-                    VoiceHUDPanel.shared.updateState(
-                        .error(message: LocalizationManager.shared.s("voice.error.targetChanged"))
-                    )
+                    break
                 case .copiedToClipboard(let count):
                     VoiceHUDPanel.shared.updateState(.success(
                         text: LocalizationManager.shared.s("voice.result.copiedCharacters", count)
@@ -772,6 +782,70 @@ public final class VoiceDictationController: @unchecked Sendable {
 
             case .recoverable:
                 break
+            }
+        }
+    }
+
+    /// Surfaces a mid-session `.savedButNotInserted` transcript immediately in Activity Center
+    /// and the Voice HUD so the user can copy or review it without restarting the app.
+    private func surfaceMidSessionRecovery(attempt: UInt64) {
+        let generation = SessionGeneration(rawValue: attempt)
+        Task { [weak self] in
+            guard let self else { return }
+            let resolved: (sessionID: VoiceSessionID, createdAt: Date, text: String)?
+            if let active = await VoiceSessionCoordinator.shared.recoverableSession(for: generation) {
+                resolved = active
+            } else if let disk = VoiceRecoveryService.shared.recoverableUndelivered().first {
+                resolved = (
+                    sessionID: disk.id,
+                    createdAt: disk.snapshot.createdAt,
+                    text: VoiceRecoveryService.recoveredText(disk)
+                )
+            } else {
+                resolved = nil
+            }
+
+            await MainActor.run {
+                let message = LocalizationManager.shared.s("voice.error.targetChanged")
+                guard let recovered = resolved else {
+                    self.lock.withLock {
+                        guard self.lifecycle.isLatestAttempt(attempt) else { return }
+                        VoiceHUDPanel.shared.updateState(.error(message: message))
+                    }
+                    return
+                }
+
+                let trimmed = recovered.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    self.lock.withLock {
+                        guard self.lifecycle.isLatestAttempt(attempt) else { return }
+                        VoiceHUDPanel.shared.updateState(.error(message: message))
+                    }
+                    return
+                }
+
+                let event = ActivityHistoryStore.ActivityEvent(
+                    timestamp: recovered.createdAt,
+                    signal: .voiceRecovery(
+                        sessionID: recovered.sessionID,
+                        characterCount: trimmed.count,
+                        recordedAt: recovered.createdAt
+                    )
+                )
+                _ = ActivityHistoryStore.shared.recordBatch([event])
+                let activityEventID = ActivityHistoryStore.shared.recentEvents()
+                    .first(where: { $0.referenceID == recovered.sessionID.description })?.id
+                    ?? event.id
+
+                self.lock.withLock {
+                    guard self.lifecycle.isLatestAttempt(attempt) else { return }
+                    VoiceHUDPanel.shared.updateState(.savedForRecovery(
+                        message: message,
+                        transcript: trimmed,
+                        sessionID: recovered.sessionID,
+                        activityEventID: activityEventID
+                    ))
+                }
             }
         }
     }

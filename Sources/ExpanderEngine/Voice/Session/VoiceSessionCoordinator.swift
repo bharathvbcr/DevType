@@ -192,6 +192,21 @@ public actor VoiceSessionCoordinator {
         return (raw.text, final.text)
     }
 
+    /// Generation-scoped recovery metadata for a session whose transcript was retained on disk.
+    /// Prefers `finalTranscript` and falls back to `rawTranscript`, trimmed of surrounding
+    /// whitespace, only when `activeState` still belongs to `generation`.
+    public func recoverableSession(
+        for generation: SessionGeneration
+    ) -> (sessionID: VoiceSessionID, createdAt: Date, text: String)? {
+        guard let state = activeState,
+              state.snapshot.generation == generation else { return nil }
+        let final = state.finalTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = !final.isEmpty
+            ? final
+            : (state.rawTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        return (state.snapshot.sessionID, state.snapshot.createdAt, text)
+    }
+
     public func startSession(
         snapshot: VoiceSessionSnapshot,
         mode: DictationMode = .hold,

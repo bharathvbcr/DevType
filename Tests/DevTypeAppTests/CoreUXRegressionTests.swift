@@ -208,4 +208,132 @@ final class CoreUXRegressionTests: XCTestCase {
         XCTAssertTrue(hud.isVisible, "Pinning during the fade must invalidate its pending orderOut")
         XCTAssertEqual(hud.alphaValue, 1, accuracy: 0.001)
     }
+
+    func testVoiceHUDSavedForRecoveryEnablesCopyWithoutLiveStreaming() throws {
+        _ = NSApplication.shared
+        var copied: String?
+        let hud = VoiceHUDPanel(clipboardWriter: {
+            copied = $0
+            return true
+        })
+        defer {
+            ToastPanel.dismiss()
+            hud.hide()
+        }
+        let transcript = String(repeating: "Recovered mid-session dictation ", count: 5) + "end"
+        let sessionID = VoiceSessionID()
+        let eventID = UUID()
+        let buttons = descendants(of: try XCTUnwrap(hud.contentView)).compactMap { $0 as? NSButton }
+        let copy = try XCTUnwrap(buttons.first { $0.action == NSSelectorFromString("copyTranscript") })
+        let review = try XCTUnwrap(buttons.first {
+            $0.action == NSSelectorFromString("reviewRecoveredDictation")
+        })
+
+        XCTAssertFalse(copy.isEnabled)
+        XCTAssertTrue(review.isHidden)
+
+        hud.updateState(.savedForRecovery(
+            message: LocalizationManager.shared.s("voice.error.targetChanged"),
+            transcript: transcript,
+            sessionID: sessionID,
+            activityEventID: eventID
+        ))
+
+        XCTAssertTrue(copy.isEnabled, "Copy must enable immediately for savedForRecovery even without prior live streaming")
+        XCTAssertFalse(review.isHidden, "Inline Review button must appear for savedForRecovery")
+        XCTAssertEqual(review.accessibilityRole(), .button)
+
+        copy.performClick(nil)
+        XCTAssertEqual(copied, transcript, "Copy must preserve the full canonical transcript behind the preview")
+    }
+
+    func testVoiceHUDSavedForRecoveryReviewButtonRoutesAndHides() throws {
+        _ = NSApplication.shared
+        var reviewed: (referenceID: String, activityEventID: UUID)?
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            recoveryReviewer: { referenceID, activityEventID in
+                reviewed = (referenceID, activityEventID)
+            }
+        )
+        defer { hud.hide() }
+        let sessionID = VoiceSessionID()
+        let eventID = UUID()
+        let review = try XCTUnwrap(descendants(of: try XCTUnwrap(hud.contentView))
+            .compactMap { $0 as? NSButton }
+            .first { $0.action == NSSelectorFromString("reviewRecoveredDictation") })
+
+        hud.updateState(.savedForRecovery(
+            message: LocalizationManager.shared.s("voice.error.targetChanged"),
+            transcript: "Let's ship the updated onboarding flow.",
+            sessionID: sessionID,
+            activityEventID: eventID
+        ))
+        XCTAssertTrue(hud.isVisible)
+
+        review.performClick(nil)
+
+        XCTAssertEqual(reviewed?.referenceID, sessionID.description)
+        XCTAssertEqual(reviewed?.activityEventID, eventID)
+        XCTAssertFalse(hud.isVisible, "Clicking Review must dismiss the transient Voice HUD")
+    }
+
+    func testVoiceHUDSavedForRecoveryUsesRecoveryHoldDuration() throws {
+        _ = NSApplication.shared
+        XCTAssertEqual(VoiceHUDPresentationTiming.defaultRecoveryHoldDuration, 8.0, accuracy: 0.001)
+        XCTAssertEqual(VoiceHUDPresentationTiming.recoveryHoldDuration, 8.0, accuracy: 0.001)
+
+        VoiceHUDPresentationTiming.errorHoldDuration = 0.05
+        VoiceHUDPresentationTiming.recoveryHoldDuration = 0.45
+        VoiceHUDPresentationTiming.fadeOutDuration = 0.05
+        defer {
+            VoiceHUDPresentationTiming.resetToDefaults()
+        }
+
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        hud.updateState(.savedForRecovery(
+            message: LocalizationManager.shared.s("voice.error.targetChanged"),
+            transcript: "Saved transcript waiting for user action",
+            sessionID: VoiceSessionID(),
+            activityEventID: UUID()
+        ))
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(
+            hud.isVisible,
+            "savedForRecovery must stay visible past errorHoldDuration so the user can click Copy or Review"
+        )
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.50))
+        XCTAssertFalse(hud.isVisible, "savedForRecovery must auto-dismiss after recoveryHoldDuration")
+
+        VoiceHUDPresentationTiming.resetToDefaults()
+        XCTAssertEqual(VoiceHUDPresentationTiming.recoveryHoldDuration, 8.0, accuracy: 0.001)
+    }
+
+    func testTargetLeaseExpiredDeliveryDiagnosticIsSuppressedFromVoiceTerminal() {
+        let targetLeaseExpired = VoiceTerminalDiagnostic.deliveryFailure(
+            code: .targetLeaseExpired,
+            recoverability: .userActionRequired
+        )
+        let secureInput = VoiceTerminalDiagnostic.deliveryFailure(
+            code: .secureInputActive,
+            recoverability: .userActionRequired
+        )
+        let micDenied = VoiceTerminalDiagnostic.preflightFailure(
+            code: .microphonePermissionDenied,
+            stage: .audioCapture,
+            provider: .audioCapture,
+            locality: .onDevice
+        )
+
+        XCTAssertFalse(
+            VoiceDictationController.shouldPublishTerminalDiagnostic(targetLeaseExpired),
+            "targetLeaseExpired delivery failures must surface as .voiceRecovery instead of a duplicate .voiceTerminal row"
+        )
+        XCTAssertTrue(VoiceDictationController.shouldPublishTerminalDiagnostic(secureInput))
+        XCTAssertTrue(VoiceDictationController.shouldPublishTerminalDiagnostic(micDenied))
+    }
 }

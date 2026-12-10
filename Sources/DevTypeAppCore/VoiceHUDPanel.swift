@@ -9,6 +9,12 @@ public enum VoiceHUDState: Equatable, Sendable {
     case streaming(transcript: String, modelName: String)
     case transcribing(modelName: String)
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
+    case savedForRecovery(
+        message: String,
+        transcript: String,
+        sessionID: VoiceSessionID,
+        activityEventID: UUID
+    )
     case error(message: String)
 }
 
@@ -28,9 +34,11 @@ public final class VoiceHUDPanel: NSPanel {
     private let timerLabel: NSTextField
     private let transcriptLabel: NSTextField
     private let clipboardWriter: (String) -> Bool
+    private let recoveryReviewer: (String, UUID) -> Void
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
     private var canonicalTranscript = ""
+    private var recoveryTarget: (sessionID: VoiceSessionID, activityEventID: UUID)?
     private var dismissWorkItem: DispatchWorkItem?
     private var dismissGeneration: UInt64 = 0
     /// Non-nil only while the HUD represents a terminal state eligible for auto-dismiss.
@@ -52,6 +60,7 @@ public final class VoiceHUDPanel: NSPanel {
     private var pinBtn: NSButton!
     private var compactBtn: NSButton!
     private var copyBtn: NSButton!
+    private var reviewBtn: NSButton!
     private var cancelBtn: NSButton!
 
     private static let baseWidth: CGFloat = 340
@@ -60,14 +69,31 @@ public final class VoiceHUDPanel: NSPanel {
     private static let maxHeight: CGFloat = 188
 
     public convenience init() {
-        self.init(clipboardWriter: { text in
-            PasteboardBroker.shared.writeUserClipboardString(text)
-        })
+        self.init(
+            clipboardWriter: { text in
+                PasteboardBroker.shared.writeUserClipboardString(text)
+            },
+            recoveryReviewer: { referenceID, activityEventID in
+                RecoveredDictationWindowController.show(
+                    referenceID: referenceID,
+                    activityEventID: activityEventID
+                )
+            }
+        )
     }
 
-    init(clipboardWriter: @escaping (String) -> Bool) {
+    init(
+        clipboardWriter: @escaping (String) -> Bool,
+        recoveryReviewer: @escaping (String, UUID) -> Void = { referenceID, activityEventID in
+            RecoveredDictationWindowController.show(
+                referenceID: referenceID,
+                activityEventID: activityEventID
+            )
+        }
+    ) {
         let loc = LocalizationManager.shared
         self.clipboardWriter = clipboardWriter
+        self.recoveryReviewer = recoveryReviewer
         self.stateLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.status.listening"),
             font: DevTypeTheme.font(11, .medium),
@@ -157,6 +183,14 @@ public final class VoiceHUDPanel: NSPanel {
         compactBtn.toolTip = loc.s("voice.hud.compact")
         compactBtn.setAccessibilityLabel(loc.s("voice.hud.compact"))
 
+        reviewBtn = HUDReviewPillButton(
+            title: loc.s("voice.hud.review"),
+            target: self,
+            action: #selector(reviewRecoveredDictation)
+        )
+        reviewBtn.toolTip = loc.s("voice.hud.review")
+        reviewBtn.isHidden = true
+
         copyBtn = makeHeaderButton(symbol: "doc.on.doc", action: #selector(copyTranscript))
         copyBtn.toolTip = loc.s("voice.hud.copy")
         copyBtn.setAccessibilityLabel(loc.s("voice.hud.copy"))
@@ -171,6 +205,7 @@ public final class VoiceHUDPanel: NSPanel {
         headerStack.addArrangedSubview(timerLabel)
         headerStack.addArrangedSubview(spacer)
         headerStack.addArrangedSubview(fluidWaveView)
+        headerStack.addArrangedSubview(reviewBtn)
         headerStack.addArrangedSubview(copyBtn)
         headerStack.addArrangedSubview(compactBtn)
         headerStack.addArrangedSubview(pinBtn)
@@ -253,6 +288,12 @@ public final class VoiceHUDPanel: NSPanel {
         }
     }
 
+    @objc private func reviewRecoveredDictation() {
+        guard let target = recoveryTarget else { return }
+        recoveryReviewer(target.sessionID.description, target.activityEventID)
+        hide()
+    }
+
     @objc private func cancelRecording() {
         stopTimer()
         VoiceDictationController.shared.cancelDictation()
@@ -287,6 +328,9 @@ public final class VoiceHUDPanel: NSPanel {
     public func updateState(_ state: VoiceHUDState) {
         cancelAutoDismiss()
         terminalDismissDelay = nil
+        recoveryTarget = nil
+        reviewBtn.isHidden = true
+        fluidWaveView.isHidden = false
         let loc = LocalizationManager.shared
 
         switch state {
@@ -361,6 +405,41 @@ public final class VoiceHUDPanel: NSPanel {
             blobContainer.setActive(false)
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
+            showOnScreen()
+
+        case .savedForRecovery(let message, let transcript, let sessionID, let activityEventID):
+            canonicalTranscript = transcript
+            recoveryTarget = (sessionID, activityEventID)
+            terminalDismissDelay = VoiceHUDPresentationTiming.recoveryHoldDuration
+            stopTimer()
+            updateStatus(loc.s("voice.hud.status.savedForRecovery"), color: DevTypeTheme.statusOrange)
+            let reviewTitle = loc.s("voice.hud.review")
+            reviewBtn.title = reviewTitle
+            reviewBtn.toolTip = reviewTitle
+            reviewBtn.setAccessibilityLabel(reviewTitle)
+            reviewBtn.isHidden = false
+            fluidWaveView.isHidden = true
+            let preview = transcript.count > 100 ? String(transcript.prefix(97)) + "…" : transcript
+            let attrStr = NSMutableAttributedString(
+                string: message + "\n",
+                attributes: [
+                    .font: DevTypeTheme.font(11.5, .regular),
+                    .foregroundColor: DevTypeTheme.textSecondary
+                ]
+            )
+            attrStr.append(NSAttributedString(
+                string: preview,
+                attributes: [
+                    .font: DevTypeTheme.font(14.5, .regular),
+                    .foregroundColor: DevTypeTheme.textPrimary
+                ]
+            ))
+            transcriptLabel.attributedStringValue = attrStr
+            fluidWaveView.isTranscribing = false
+            updateAudioLevel(0)
+            blobContainer.setActive(false)
+            scheduleSize(forText: isCompactMode ? "" : "\(message)\n\(preview)")
+            updateAccessibility(status: stateLabel.stringValue, transcript: "\(message)\n\(transcript)")
             showOnScreen()
 
         case .error(let message):
@@ -593,11 +672,73 @@ public final class VoiceHUDPanel: NSPanel {
     public func hide() {
         cancelAutoDismiss()
         terminalDismissDelay = nil
+        recoveryTarget = nil
+        reviewBtn.isHidden = true
+        fluidWaveView.isHidden = false
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         stopTimer()
         pauseAnimation()
         orderOut(nil)
+    }
+}
+
+/// Compact pill button used in the Voice HUD header for inline recovery review.
+private final class HUDReviewPillButton: NSButton {
+    override var title: String {
+        didSet {
+            setAccessibilityLabel(title)
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    init(title: String, target: AnyObject?, action: Selector?) {
+        super.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        focusRingType = .none
+        font = DevTypeTheme.font(10.5, .medium)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let textSize = (title as NSString).size(withAttributes: [
+            .font: font ?? DevTypeTheme.font(10.5, .medium)
+        ])
+        return NSSize(width: max(46, ceil(textSize.width) + 16), height: 20)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let insetBounds = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let radius = insetBounds.height / 2
+        let path = NSBezierPath(roundedRect: insetBounds, xRadius: radius, yRadius: radius)
+        let highlighted = cell?.isHighlighted == true && isEnabled
+        DevTypeTheme.contrastOverlay(highlighted ? 0.20 : 0.12).setFill()
+        path.fill()
+        DevTypeTheme.hairline.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font ?? DevTypeTheme.font(10.5, .medium),
+            .foregroundColor: DevTypeTheme.textPrimary
+        ]
+        let textSize = (title as NSString).size(withAttributes: attrs)
+        let textOrigin = NSPoint(
+            x: (bounds.width - textSize.width) / 2,
+            y: (bounds.height - textSize.height) / 2
+        )
+        (title as NSString).draw(at: textOrigin, withAttributes: attrs)
     }
 }
 

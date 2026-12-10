@@ -64,6 +64,7 @@
 "voice.hud.status.inserted" = "Inserted";
 "voice.hud.failed" = "Failed";
 "voice.hud.status.failed" = "Failed";
+"voice.hud.status.savedForRecovery" = "Saved · Not Inserted";
 "voice.hud.ax" = "Smart Dictation status";
 "voice.hud.ax.title" = "Voice Dictation";
 
@@ -72,6 +73,7 @@
 "voice.hud.unpin" = "Unpin HUD";
 "voice.hud.copy" = "Copy Transcript";
 "voice.hud.copied" = "Copied!";
+"voice.hud.review" = "Review";
 "voice.hud.cancel" = "Cancel Dictation";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";

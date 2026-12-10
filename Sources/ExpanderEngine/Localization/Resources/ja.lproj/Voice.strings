@@ -64,6 +64,7 @@
 "voice.hud.status.inserted" = "挿入完了";
 "voice.hud.failed" = "失敗";
 "voice.hud.status.failed" = "失敗";
+"voice.hud.status.savedForRecovery" = "保存済み · 未挿入";
 "voice.hud.ax" = "スマート音声入力の状態";
 "voice.hud.ax.title" = "音声入力";
 
@@ -72,6 +73,7 @@
 "voice.hud.unpin" = "HUDのピン留めを解除";
 "voice.hud.copy" = "文字起こしをコピー";
 "voice.hud.copied" = "コピーしました!";
+"voice.hud.review" = "確認";
 "voice.hud.cancel" = "音声入力をキャンセル";
 "voice.hud.compact" = "コンパクトモード";
 "voice.hud.expand" = "HUD を展開";
