@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -385,9 +386,67 @@ public final class ImageAttachmentStore {
         return resolvedDirectory().appendingPathComponent(Self.rejectedPathPlaceholder)
     }
 
+    /// Loads an image from a file URL through the bounded descriptor, byte-cap,
+    /// and ImageIO metadata-validation path. Returns `nil` for symlinks,
+    /// non-regular files (e.g. FIFOs, directories, devices), payloads above
+    /// `maxImportedImageBytes`, or images failing metadata bounds.
+    public func loadImage(at url: URL) -> NSImage? {
+        Self.loadBoundedImage(at: url)
+    }
+
     public func loadImage(path: String) -> NSImage? {
         guard !path.isEmpty, let url = resolvedURL(forImagePath: path) else { return nil }
-        return NSImage(contentsOf: url)
+        return Self.loadBoundedImage(at: url)
+    }
+
+    /// Opens `url` without following symlinks or blocking on special files,
+    /// checks `fstat` for a regular file within `maxImportedImageBytes`, reads
+    /// at most `maxImportedImageBytes + 1` bytes, validates ImageIO metadata,
+    /// and decodes via AppKit only after all bounds succeed.
+    internal static func loadBoundedImage(
+        at url: URL,
+        inspectMetadata: (Data, String) throws -> Void = defaultInspectMetadata,
+        decode: (Data) -> NSImage? = defaultDecodeImage
+    ) -> NSImage? {
+        guard url.isFileURL else { return nil }
+        let maxBytes = maxImportedImageBytes
+        guard maxBytes >= 0 else { return nil }
+
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size >= 0,
+              info.st_size <= Int64(maxBytes) else {
+            return nil
+        }
+
+        let readLimit = maxBytes == Int.max ? Int.max : maxBytes + 1
+        var data = Data()
+        do {
+            while data.count <= maxBytes {
+                let remaining = readLimit - data.count
+                guard remaining > 0 else { break }
+                let count = min(65_536, remaining)
+                guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else { break }
+                data.append(chunk)
+            }
+        } catch {
+            return nil
+        }
+
+        guard data.count <= maxBytes else { return nil }
+        do {
+            try inspectMetadata(data, url.path)
+        } catch {
+            return nil
+        }
+        return decode(data)
     }
 
     public func deleteImage(path: String) {
