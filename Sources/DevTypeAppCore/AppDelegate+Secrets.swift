@@ -99,8 +99,15 @@ extension AppDelegate {
     /// Copy palette narrowed to secrets, for libraries with more of them than a submenu can hold.
     @objc func openSecretSearch(_ sender: Any?) {
         InlineSearchPanel.open(mode: .copySecrets) { [weak self] pick, _, _ in
-            guard let self, case .snippet(let snippet) = pick else { return }
-            self.copyToClipboard(snippet)
+            guard let self, case .snippet(let snippet, let action) = pick else { return }
+            switch action {
+            case .expand, .copy:
+                self.copyToClipboard(snippet)
+            case .edit:
+                self.editSnippetFromPalette(snippet)
+            case .duplicate:
+                self.duplicateSnippetFromPalette(snippet)
+            }
         }
     }
 
@@ -158,8 +165,15 @@ extension AppDelegate {
         InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, _, _ in
             guard let self else { return }
             switch pick {
-            case .snippet(let snippet):
-                self.copyToClipboard(snippet)
+            case .snippet(let snippet, let action):
+                switch action {
+                case .expand, .copy:
+                    self.copyToClipboard(snippet)
+                case .edit:
+                    self.editSnippetFromPalette(snippet)
+                case .duplicate:
+                    self.duplicateSnippetFromPalette(snippet)
+                }
             case .command(let command, let insertText):
                 // Date / clipboard tools resolve to literal text; copying that is the same
                 // gesture. Anything else (AI, navigation) has no clipboard meaning — ignore it
@@ -270,6 +284,7 @@ extension AppDelegate {
 
     func copyToClipboard(_ snippet: SnippetModel) {
         let clipboard = NSPasteboard.general.string(forType: .string)
+        let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
         // Secrets are excluded from nested `{{snippet:…}}` lookups: resolving one here would
         // paste a password into whatever document the outer snippet lands in, with no explicit
         // gesture naming it.
@@ -280,9 +295,24 @@ extension AppDelegate {
             snippet,
             clipboardText: clipboard,
             lookup: lookup,
+            context: renderContext,
             loc: loc
         ) { [weak self] result in
             guard let self else { return }
+            if case .failure(.needsFillIn(let fields)) = result {
+                FillInPanel.present(title: snippet.displayTitle, fields: fields) { [weak self] values in
+                    guard let self, let values else { return }
+                    let filled = SecretMenuFlow.resolveForCopy(
+                        snippet,
+                        clipboardText: clipboard,
+                        lookup: lookup,
+                        fillValues: values,
+                        context: renderContext
+                    )
+                    self.applyCopyResult(filled, for: snippet)
+                }
+                return
+            }
             self.applyCopyResult(result, for: snippet)
         }
     }
@@ -357,6 +387,9 @@ extension AppDelegate {
                 symbol: "exclamationmark.triangle.fill",
                 preempt: true
             )
+
+        case .failure(.needsFillIn):
+            break
 
         case .failure(.migrationRequired(let pendingCount)):
             offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in

@@ -204,8 +204,8 @@ extension AppDelegate {
         InlineSearchPanel.toggle { [weak self] pick, sourceApp, selection in
             guard let self else { return }
             switch pick {
-            case .snippet(let snippet):
-                self.expandFromSearch(snippet, sourceApp: sourceApp)
+            case .snippet(let snippet, let action):
+                self.handleSnippetPalettePick(snippet, action: action, sourceApp: sourceApp)
             case .command(let command, let insertText):
                 self.handlePaletteCommand(
                     command,
@@ -214,6 +214,132 @@ extension AppDelegate {
                     selection: selection
                 )
             }
+        }
+    }
+
+    func handleSnippetPalettePick(
+        _ snippet: SnippetModel,
+        action: InlineSearchPanel.SnippetAction,
+        sourceApp: NSRunningApplication?
+    ) {
+        switch action {
+        case .expand:
+            expandFromSearch(snippet, sourceApp: sourceApp)
+        case .copy:
+            copyToClipboard(snippet)
+        case .edit:
+            editSnippetFromPalette(snippet)
+        case .duplicate:
+            duplicateSnippetFromPalette(snippet)
+        }
+    }
+
+    func editSnippetFromPalette(_ snippet: SnippetModel) {
+        let store = SnippetStore.shared
+        let groups = store.loadGroups()
+        let currentGroupID = groups.first(where: { group in
+            group.snippets.contains(where: { $0.id == snippet.id })
+        })?.id ?? groups.first?.id
+
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: snippet,
+            draft: nil,
+            groups: groups,
+            currentGroupID: currentGroupID,
+            loc: loc,
+            completion: { edited, chosenGroupID in
+                .mutating(
+                    store: store,
+                    mutation: { latest in
+                        guard latest.flatMap(\.snippets).first(where: { $0.id == snippet.id }) == snippet else {
+                            return false
+                        }
+                        guard let after = SnippetLibraryEdit.applying(
+                            snippet: edited,
+                            existingID: snippet.id,
+                            chosenGroupID: chosenGroupID,
+                            fallbackGroupID: currentGroupID ?? latest.first?.id,
+                            to: latest
+                        ) else { return false }
+                        latest = after
+                        return true
+                    },
+                    finalize: { _, _ in }
+                )
+            }
+        )
+    }
+
+    func duplicateSnippetFromPalette(_ snippet: SnippetModel) {
+        let store = SnippetStore.shared
+        var stagedImagePaths: [String] = []
+        var duplicationError: Error?
+        var duplicatedSnippet: SnippetModel?
+        let result = store.mutateGroups { latest in
+            guard let target = SnippetDuplicationPlanner.validatedTargets(
+                for: [snippet],
+                in: latest
+            )?.first else { return false }
+            var planner = SnippetDuplicationPlanner(existing: latest.flatMap(\.snippets))
+            do {
+                let copy = try planner.duplicate(target.snippet) { path in
+                    guard let sourceURL = ImageAttachmentStore.shared.resolvedURL(forImagePath: path) else {
+                        throw ImageAttachmentStore.StoreError.unreadableImage(path)
+                    }
+                    let copied = try ImageAttachmentStore.shared.importImage(from: sourceURL)
+                    stagedImagePaths.append(copied)
+                    return copied
+                }
+                latest[target.groupIndex].snippets.append(copy)
+                duplicatedSnippet = copy
+                return true
+            } catch {
+                duplicationError = error
+                return false
+            }
+        }
+        if let duplicationError {
+            for path in stagedImagePaths {
+                _ = store.deleteImageIfUnreferenced(path) { candidate in
+                    if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) { return true }
+                    return false
+                }
+            }
+            DevTypeAlert.warn(
+                title: loc.s("manager.duplicate"),
+                message: duplicationError.localizedDescription
+            )
+            return
+        }
+        let completion = SnippetManagerMutationCommitter.finish(
+            result,
+            stagedImagePaths: stagedImagePaths,
+            deleteImage: { path in
+                let deleteResult = store.deleteImageIfUnreferenced(path) { candidate in
+                    if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) { return true }
+                    return false
+                }
+                if deleteResult == .removed {
+                    SnippetThumbnailCache.shared.invalidate(path: path)
+                }
+                return deleteResult == .removed || deleteResult == .retainedReferenced
+            }
+        )
+        switch (result, completion) {
+        case (.saved, .committed):
+            let title = duplicatedSnippet?.displayTitle ?? snippet.displayTitle
+            ToastPanel.show(loc.s("palette.snippet.duplicated", title), symbol: "plus.square.on.square")
+        case (.refused, _):
+            LibraryHealthMonitor.shared.refresh()
+        case (.rejected, _), (.unchanged, _):
+            ToastPanel.show(
+                loc.s("manager.action.stale.message"),
+                symbol: "exclamationmark.triangle.fill",
+                preempt: true
+            )
+        default:
+            break
         }
     }
 }

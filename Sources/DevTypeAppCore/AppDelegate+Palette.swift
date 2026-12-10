@@ -97,6 +97,18 @@ extension AppDelegate {
                 let draft = SnippetManagerViewController.SelectionSnippetDraft
                     .make(fromCapturedText: selection.result?.text)
                 presentNewSnippet(draft: draft)
+            case .createSnippetFromClipboard:
+                let clipboardText = NSPasteboard.general.string(forType: .string)
+                guard let draft = SnippetManagerViewController.SelectionSnippetDraft
+                    .make(fromCapturedText: clipboardText) else {
+                    DevTypeAlert.info(
+                        title: loc.s("palette.command.createSnippetFromClipboard"),
+                        message: loc.s("palette.tool.clipboard.empty")
+                    )
+                    sourceApp?.activate()
+                    return
+                }
+                presentNewSnippet(draft: draft)
             case .toggleExpansion:
                 toggleEngine(NSMenuItem())
             case .importLibrary:

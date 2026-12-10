@@ -60,11 +60,38 @@ enum InlineSearchPanel {
         var copiesSelection: Bool { self != .insert }
     }
 
+    /// Action to perform on a picked snippet row.
+    enum SnippetAction: Equatable {
+        case expand
+        case copy
+        case edit
+        case duplicate
+    }
+
     /// Result of committing a palette row.
     enum Pick {
-        case snippet(SnippetModel)
+        case snippet(SnippetModel, action: SnippetAction = .expand)
         /// `insertText` is non-empty for date/clipboard inserts; empty for AI / navigate.
         case command(PaletteCommand, insertText: String)
+    }
+
+    /// Maps secondary modifier shortcuts (`⌘↩`, `⌘E`, `⌘D`) to snippet actions.
+    static func snippetShortcutAction(
+        keyCode: Int,
+        modifiers: NSEvent.ModifierFlags
+    ) -> SnippetAction? {
+        let clean = modifiers.intersection(.deviceIndependentFlagsMask)
+        guard clean == .command else { return nil }
+        switch keyCode {
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            return .copy
+        case kVK_ANSI_E:
+            return .edit
+        case kVK_ANSI_D:
+            return .duplicate
+        default:
+            return nil
+        }
     }
 
     private static var panel: NSPanel?
@@ -495,7 +522,7 @@ private final class SearchHitCellView: NSView {
 
 // MARK: - Controller
 
-private final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+private final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -530,7 +557,10 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
     private let searchField = NSTextField()
     private let tableView = NSTableView()
+    private let rowContextMenu = NSMenu()
     private let countLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+    private var commandFooterViews: [NSView] = []
+    private var snippetFooterViews: [NSView] = []
     private let emptyState = NSView()
     private var scrollView = NSScrollView()
 
@@ -613,6 +643,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         tableView.target = self
         tableView.action = mode.copiesSelection ? #selector(commitClickedRow) : nil
         tableView.doubleAction = #selector(commitClickedRow)
+        rowContextMenu.delegate = self
+        tableView.menu = rowContextMenu
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row")))
         tableView.setAccessibilityLabel(loc.s("ax.searchResults"))
         searchField.setAccessibilityLabel(loc.s("search.placeholder"))
@@ -632,11 +664,28 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         let expandLabel = DevTypeTheme.makeLabel(loc.s(mode.copiesSelection ? "search.hint.copy" : "search.hint.expand"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
         let jumpCap = KeyCapView("⌘1–9")
         let jumpLabel = DevTypeTheme.makeLabel(loc.s("search.hint.jump"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+        let copyCap = KeyCapView("⌘↩")
+        let copyLabel = DevTypeTheme.makeLabel(loc.s("search.hint.copy"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+        let editCap = KeyCapView("⌘E")
+        let editLabel = DevTypeTheme.makeLabel(loc.s("search.hint.edit"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+        let duplicateCap = KeyCapView("⌘D")
+        let duplicateLabel = DevTypeTheme.makeLabel(loc.s("search.hint.duplicate"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
         countLabel.translatesAutoresizingMaskIntoConstraints = false
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let footerStack = NSStackView(views: [
+        commandFooterViews = [navigateCap, navigateLabel, jumpCap, jumpLabel]
+        snippetFooterViews = (mode.copiesSelection ? [] : [copyCap, copyLabel]) + [
+            editCap, editLabel, duplicateCap, duplicateLabel
+        ]
+        var footerViews: [NSView] = [
             navigateCap, navigateLabel, expandCap, expandLabel, jumpCap, jumpLabel
-        ])
+        ]
+        footerViews.append(contentsOf: snippetFooterViews)
+        for hintView in snippetFooterViews {
+            hintView.isHidden = true
+        }
+
+        let footerStack = NSStackView(views: footerViews)
         footerStack.orientation = .horizontal
         footerStack.alignment = .centerY
         footerStack.spacing = 6
@@ -672,6 +721,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             footerDivider.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -8),
 
             footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            footerStack.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -12),
             footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
 
             countLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -937,6 +987,22 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             emptySubtitleLabel?.stringValue = loc.s("search.empty.subtitle")
         }
         countLabel.stringValue = loc.s("search.count", selectableCount, totalSnippets)
+        updateFooterHints()
+    }
+
+    private func updateFooterHints() {
+        let isSnippetSelected: Bool
+        if rows.indices.contains(selection), case .snippet = rows[selection] {
+            isSnippetSelected = true
+        } else {
+            isSnippetSelected = false
+        }
+        for hintView in commandFooterViews {
+            hintView.isHidden = isSnippetSelected
+        }
+        for hintView in snippetFooterViews {
+            hintView.isHidden = !isSnippetSelected
+        }
     }
 
     /// Prefer range reloads over full `reloadData` once the catalogue is large (D3).
@@ -970,18 +1036,35 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
                 ) {
                     self.selection = next
                     PaletteSelection.apply(next, to: self.tableView, count: self.rows.count, scroll: true)
+                    self.updateFooterHints()
                 }
                 return nil
             case kVK_Escape:
                 self.cancel()
                 return nil
             case kVK_Return, kVK_ANSI_KeypadEnter:
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if modifiers.isEmpty {
                     self.expandSelected()
+                    return nil
+                }
+                if let action = InlineSearchPanel.snippetShortcutAction(
+                    keyCode: Int(event.keyCode),
+                    modifiers: modifiers
+                ), let pick = self.snippetPick(at: self.selection, action: action) {
+                    self.commit(pick)
                     return nil
                 }
                 return event
             default:
+                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if let action = InlineSearchPanel.snippetShortcutAction(
+                    keyCode: Int(event.keyCode),
+                    modifiers: modifiers
+                ), let pick = self.snippetPick(at: self.selection, action: action) {
+                    self.commit(pick)
+                    return nil
+                }
                 if event.modifierFlags.contains(.command),
                    let digit = Self.digitKeyCodes[Int(event.keyCode)] {
                     if let pick = self.pickAtJumpIndex(digit - 1) {
@@ -1019,10 +1102,99 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         case .command(let hit):
             return .command(hit.command, insertText: hit.insertText)
         case .snippet(let hit):
-            return .snippet(hit.snippet)
+            return .snippet(hit.snippet, action: mode.copiesSelection ? .copy : .expand)
         case .header:
             return nil
         }
+    }
+
+    private func snippetPick(
+        at index: Int,
+        action: InlineSearchPanel.SnippetAction
+    ) -> InlineSearchPanel.Pick? {
+        guard rows.indices.contains(index), case .snippet(let hit) = rows[index] else { return nil }
+        return .snippet(hit.snippet, action: action)
+    }
+
+    // MARK: Context menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = tableView.clickedRow
+        guard rows.indices.contains(row), case .snippet = rows[row] else { return }
+
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        selection = row
+        updateFooterHints()
+
+        let primaryItem = NSMenuItem(
+            title: loc.s(mode.copiesSelection ? "search.hint.copy" : "search.hint.expand"),
+            action: #selector(contextRunClickedSnippet(_:)),
+            keyEquivalent: "\r"
+        )
+        primaryItem.keyEquivalentModifierMask = []
+        primaryItem.target = self
+        primaryItem.tag = row
+        primaryItem.image = DevTypeTheme.menuIcon(mode.copiesSelection ? "doc.on.doc" : "play.fill")
+        menu.addItem(primaryItem)
+
+        if !mode.copiesSelection {
+            let copyItem = NSMenuItem(
+                title: loc.s("search.hint.copy"),
+                action: #selector(contextCopyClickedSnippet(_:)),
+                keyEquivalent: "\r"
+            )
+            copyItem.keyEquivalentModifierMask = [.command]
+            copyItem.target = self
+            copyItem.tag = row
+            copyItem.image = DevTypeTheme.menuIcon("doc.on.doc")
+            menu.addItem(copyItem)
+        }
+
+        menu.addItem(.separator())
+
+        let editItem = NSMenuItem(
+            title: loc.s("search.hint.edit"),
+            action: #selector(contextEditClickedSnippet(_:)),
+            keyEquivalent: "e"
+        )
+        editItem.keyEquivalentModifierMask = [.command]
+        editItem.target = self
+        editItem.tag = row
+        editItem.image = DevTypeTheme.menuIcon("pencil")
+        menu.addItem(editItem)
+
+        let duplicateItem = NSMenuItem(
+            title: loc.s("search.hint.duplicate"),
+            action: #selector(contextDuplicateClickedSnippet(_:)),
+            keyEquivalent: "d"
+        )
+        duplicateItem.keyEquivalentModifierMask = [.command]
+        duplicateItem.target = self
+        duplicateItem.tag = row
+        duplicateItem.image = DevTypeTheme.menuIcon("plus.square.on.square")
+        menu.addItem(duplicateItem)
+    }
+
+    @objc private func contextRunClickedSnippet(_ sender: NSMenuItem) {
+        let action: InlineSearchPanel.SnippetAction = mode.copiesSelection ? .copy : .expand
+        guard let pick = snippetPick(at: sender.tag, action: action) else { return }
+        commit(pick)
+    }
+
+    @objc private func contextCopyClickedSnippet(_ sender: NSMenuItem) {
+        guard let pick = snippetPick(at: sender.tag, action: .copy) else { return }
+        commit(pick)
+    }
+
+    @objc private func contextEditClickedSnippet(_ sender: NSMenuItem) {
+        guard let pick = snippetPick(at: sender.tag, action: .edit) else { return }
+        commit(pick)
+    }
+
+    @objc private func contextDuplicateClickedSnippet(_ sender: NSMenuItem) {
+        guard let pick = snippetPick(at: sender.tag, action: .duplicate) else { return }
+        commit(pick)
     }
 
     @objc private func expandSelected() {
@@ -1142,5 +1314,6 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         if row >= 0, rows.indices.contains(row), rows[row].isSelectable {
             selection = row
         }
+        updateFooterHints()
     }
 }

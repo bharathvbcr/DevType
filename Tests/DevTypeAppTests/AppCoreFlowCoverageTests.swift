@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import LocalAuthentication
 import XCTest
@@ -216,6 +217,56 @@ final class AppCoreFlowCoverageTests: XCTestCase {
         default:
             XCTFail("Unexpected result: \(secretResult)")
         }
+    }
+
+    func testSecretMenuFlowResolveForCopyFillIn() throws {
+        let fillInSnippet = SnippetModel(
+            title: "Bug Report",
+            triggerKeyword: ";bug",
+            replacementText: "Steps to reproduce: %filltext:name=Steps%"
+        )
+
+        let initial = SecretMenuFlow.resolveForCopy(fillInSnippet)
+        guard case .failure(.needsFillIn(let fields)) = initial else {
+            return XCTFail("Expected needsFillIn failure, got \(initial)")
+        }
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertEqual(fields.first?.name, "Steps")
+
+        let fieldID = try XCTUnwrap(fields.first?.id)
+        let filled = SecretMenuFlow.resolveForCopy(
+            fillInSnippet,
+            fillValues: [fieldID: "Click copy"]
+        )
+        XCTAssertEqual(filled, .success("Steps to reproduce: Click copy"))
+    }
+
+    func testInlineSearchPanelSnippetShortcutMapping() {
+        XCTAssertEqual(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_Return, modifiers: .command),
+            .copy
+        )
+        XCTAssertEqual(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_ANSI_KeypadEnter, modifiers: .command),
+            .copy
+        )
+        XCTAssertEqual(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_ANSI_E, modifiers: .command),
+            .edit
+        )
+        XCTAssertEqual(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_ANSI_D, modifiers: .command),
+            .duplicate
+        )
+        XCTAssertNil(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_Return, modifiers: [])
+        )
+        XCTAssertNil(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_ANSI_E, modifiers: [.command, .shift])
+        )
+        XCTAssertNil(
+            InlineSearchPanel.snippetShortcutAction(keyCode: kVK_ANSI_K, modifiers: .command)
+        )
     }
 
     func testSecretMenuFlowResolveWithBiometrics() throws {

@@ -136,7 +136,7 @@ final class SecretSearchWindowTests: XCTestCase {
         var picked: UUID?
         var copied = false
         InlineSearchPanel.open(store: fixture.store, mode: .copySecrets) { pick, _, _ in
-            guard case .snippet(let snippet) = pick else { return XCTFail("Unexpected command") }
+            guard case .snippet(let snippet, _) = pick else { return XCTFail("Unexpected command") }
             picked = snippet.id
             SecretMenuFlow.resolve(snippet, secretStore: fixture.values, libraryStore: fixture.store, gate: gate, preferenceEnabled: true) { result in
                 guard case .success(let value) = result else { return XCTFail("Expected authorized copy") }
@@ -177,7 +177,7 @@ final class SecretSearchWindowTests: XCTestCase {
             let clipboard = SecretClipboard()
             var failure: SecretMenuFlow.ResolveFailure?
             InlineSearchPanel.open(store: fixture.store, mode: .copySecrets) { pick, _, _ in
-                guard case .snippet(let snippet) = pick else { return XCTFail("Unexpected command") }
+                guard case .snippet(let snippet, _) = pick else { return XCTFail("Unexpected command") }
                 SecretMenuFlow.resolve(snippet, secretStore: fixture.values, libraryStore: fixture.store, gate: gate, preferenceEnabled: true) { result in
                     switch result {
                     case .success(let text):
@@ -275,7 +275,7 @@ final class SecretSearchWindowTests: XCTestCase {
         for jump in [false, true] {
             var picked: UUID?
             InlineSearchPanel.open(store: fixture.store, mode: .copySecrets) { pick, _, _ in
-                guard case .snippet(let snippet) = pick else { return XCTFail("Unexpected command") }
+                guard case .snippet(let snippet, _) = pick else { return XCTFail("Unexpected command") }
                 picked = snippet.id
             }
             let panel = try searchPanel(placeholder: LocalizationManager.shared.s("menu.searchSecrets.placeholder"))
@@ -353,7 +353,7 @@ final class SecretSearchWindowTests: XCTestCase {
         var selected: UUID?
         for _ in 0..<5 {
             InlineSearchPanel.open(store: store, mode: .copySecrets) { pick, _, _ in
-                guard case .snippet(let snippet) = pick else { return XCTFail("Secret search returned a command") }
+                guard case .snippet(let snippet, _) = pick else { return XCTFail("Secret search returned a command") }
                 selected = snippet.id
             }
             // While the new open's selection read is in flight the old panel is already gone and

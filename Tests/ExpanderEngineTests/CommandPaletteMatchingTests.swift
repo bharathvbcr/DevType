@@ -609,4 +609,23 @@ final class CommandPaletteMatchingTests: XCTestCase {
         XCTAssertEqual(store.totalUsage(), 0)
         XCTAssertTrue(store.topCommandIDs(limit: 5).isEmpty)
     }
+
+    func testCreateSnippetFromClipboardCommandDiscovery() {
+        CommandPaletteCatalog.invalidateCache()
+        let hits = CommandPaletteCatalog.matchCommands(
+            query: "clipnew",
+            loc: .shared,
+            commandUsageBoost: { _ in 0 }
+        )
+        XCTAssertEqual(hits.first?.command.id, "nav.createSnippetFromClipboard")
+        XCTAssertEqual(hits.first?.command.action, .navigate(.createSnippetFromClipboard))
+
+        let aliasHits = CommandPaletteCatalog.matchCommands(
+            query: "create snippet from clipboard",
+            loc: .shared,
+            commandUsageBoost: { _ in 0 }
+        )
+        XCTAssertEqual(aliasHits.first?.command.id, "nav.createSnippetFromClipboard")
+        CommandPaletteCatalog.invalidateCache()
+    }
 }

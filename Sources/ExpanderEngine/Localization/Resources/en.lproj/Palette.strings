@@ -6,6 +6,8 @@
 "search.hint.navigate" = "Navigate";
 "search.hint.expand" = "Run";
 "search.hint.copy" = "Copy";
+"search.hint.edit" = "Edit";
+"search.hint.duplicate" = "Duplicate";
 "search.hint.jump" = "Jump";
 "search.hint.close" = "Close";
 "search.count" = "%d of %d";
@@ -197,6 +199,9 @@
 /* Command Palette & Shortcuts */
 "palette.command.openManager" = "Open Snippet Manager";
 "palette.command.createSnippet" = "Create Snippet";
+"palette.command.createSnippetFromClipboard" = "Create Snippet from Clipboard";
+"palette.command.createSnippetFromClipboard.detail" = "Save current clipboard text as a new snippet";
+"palette.snippet.duplicated" = "Duplicated “%@”";
 "palette.command.openPrefs" = "Open Preferences";
 "palette.command.openVoicePrefs" = "Open Voice Settings";
 "palette.command.openRecovery" = "Open Permission Recovery";
