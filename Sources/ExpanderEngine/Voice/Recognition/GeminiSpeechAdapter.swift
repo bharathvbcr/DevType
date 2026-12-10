@@ -347,9 +347,15 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
     /// Builds the steering prompt from the session snapshot's vocabulary and tone, so
     /// custom terminology and per-app tone actually reach the model.
     private func steeringPrompt(for request: SpeechRequest) -> String {
-        let vocabulary = Dictionary(
-            uniqueKeysWithValues: request.vocabulary.terms.map { ($0, $0) }
-        )
+        let vocabulary: [String: String]
+        if !request.vocabulary.replacements.isEmpty {
+            vocabulary = request.vocabulary.replacements
+        } else {
+            vocabulary = Dictionary(
+                request.vocabulary.terms.map { ($0, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
         return TranscriptionSteeringPrompt.build(
             vocabulary: vocabulary,
             tone: .neutral,

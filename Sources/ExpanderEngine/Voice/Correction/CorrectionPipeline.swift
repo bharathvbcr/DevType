@@ -32,6 +32,7 @@ public enum CorrectionPipeline {
             locale: Locale(identifier: rawTranscript.localeIdentifier),
             policy: policy,
             protectedSpans: spans,
+            vocabulary: vocabulary,
             deadline: deadline,
             privacyRoute: privacyRoute
         )

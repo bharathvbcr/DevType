@@ -52,8 +52,36 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
             modelVersion: "whisper-local",
             privacyRoute: .localNetworkOnly,
             supportsStreaming: false,
-            supportsContextualStrings: false
+            supportsContextualStrings: true
         )
+    }
+
+    static let maximumPromptCharacters = 500
+
+    static func vocabularyPrompt(
+        from terms: [String],
+        maximumCharacters: Int = maximumPromptCharacters
+    ) -> String? {
+        guard maximumCharacters > 0 else { return nil }
+        var seen = Set<String>()
+        var included: [String] = []
+        var currentLength = 0
+
+        for rawTerm in terms {
+            let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty, seen.insert(term).inserted else { continue }
+            let separatorLength = included.isEmpty ? 0 : 2
+            if currentLength + separatorLength + term.count > maximumCharacters {
+                if included.isEmpty {
+                    included.append(String(term.prefix(maximumCharacters)))
+                }
+                break
+            }
+            included.append(term)
+            currentLength += separatorLength + term.count
+        }
+
+        return included.isEmpty ? nil : included.joined(separator: ", ")
     }
 
     /// Saved spelling after it has been accepted as loopback, then the bound address of a
@@ -144,6 +172,9 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
                     field("temperature", "0.0")
                     if !request.locale.identifier.isEmpty {
                         field("language", String(request.locale.identifier.prefix(2)))
+                    }
+                    if let prompt = Self.vocabularyPrompt(from: request.vocabulary.terms) {
+                        field("prompt", prompt)
                     }
 
                     body.append("--\(boundary)--\r\n".data(using: .utf8)!)
