@@ -210,6 +210,42 @@ public final class TextInjectionPipeline {
     /// Where a refused replace's already-generated payload is kept. Returns whether it was kept.
     private let keepRefusedReplacement: (String) -> Bool
 
+    /// How a delimiter that triggered an expansion should be handled after the expansion text is
+    /// prepared. Pure so unit tests can verify every branch without a live event tap or field.
+    public enum KeptDelimiterAction: Equatable, Sendable {
+        /// Do not re-insert the delimiter (`.immediate`, `.abandonDelimiter`, or empty terminator).
+        case none
+        /// Append the printable delimiter directly to the expansion text so delivery and single-step
+        /// undo remain atomic.
+        case appendText(String)
+        /// Replay the swallowed delimiter key after delivery (used for Return, Tab, or when a
+        /// mid-text `{{cursor}}` offset repositions the caret before the end of the text).
+        case replaySwallowedKey
+
+        public static func plan(
+            mode: ExpansionDelimiterMode,
+            terminator: String,
+            swallowed: SwallowedKey,
+            cursorOffset: Int?,
+            totalUTF16Length: Int
+        ) -> KeptDelimiterAction {
+            guard mode == .keepDelimiter, !terminator.isEmpty else {
+                return .none
+            }
+            let isControlTerminator = terminator.contains("\n")
+                || terminator.contains("\r")
+                || terminator.contains("\t")
+            let hasMidTextCursor = cursorOffset.map { $0 < totalUTF16Length } ?? false
+            if !isControlTerminator && !hasMidTextCursor {
+                return .appendText(terminator)
+            }
+            if swallowed.hasPayload {
+                return .replaySwallowedKey
+            }
+            return isControlTerminator ? .none : .appendText(terminator)
+        }
+    }
+
     // MARK: - Entry points
 
     /// Async inject on a dedicated queue. Calls `completion` with the terminal outcome only after
@@ -242,6 +278,9 @@ public final class TextInjectionPipeline {
         /// the caret. The selection is confirmed (or put back) on the live field before anything
         /// is posted, and the delivery is refused rather than pasted beside the original.
         replacingSelection: SelectionReplacement? = nil,
+        /// When true, the expansion succeeded under `.keepDelimiter` with a control delimiter
+        /// (Return/Tab) or mid-text cursor offset, so `swallowed` must be replayed after delivery.
+        replayKeptDelimiter: Bool = false,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -253,6 +292,7 @@ public final class TextInjectionPipeline {
             snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
             replacingSelection: replacingSelection,
+            replayKeptDelimiter: replayKeptDelimiter,
             completion: completion
         )
     }
@@ -277,6 +317,7 @@ public final class TextInjectionPipeline {
         targetFocus: FocusedElementSource = .live,
         purpose: InjectionPurpose = .expansion,
         replacingSelection: SelectionReplacement? = nil,
+        replayKeptDelimiter: Bool = false,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -328,7 +369,8 @@ public final class TextInjectionPipeline {
                 secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched,
                 operation: operation, inputRevision: revision, target: target, purpose: purpose,
-                replacing: replacingSelection, replacesSelection: replacingSelection != nil
+                replacing: replacingSelection, replacesSelection: replacingSelection != nil,
+                replayKeptDelimiter: replayKeptDelimiter
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -1019,6 +1061,9 @@ public final class TextInjectionPipeline {
         /// not borrow the typed-expansion retarget: the payload is an already-generated result,
         /// and a replaced AX node is not evidence the selection is still the one that was read.
         let replacesSelection: Bool
+        /// True when a kept delimiter (Return, Tab, or mid-text cursor offset) should be replayed
+        /// via `reinjectSwallowedKey` once delivery succeeds.
+        let replayKeptDelimiter: Bool
         /// `.waivedBeforeErase` once `BoardHoldOff` spent its budget with a previous payload still
         /// unread: this inject publishes over it rather than wait again after the erase.
         var publicationGate: PasteboardBroker.PublicationGate = .wait
@@ -1045,6 +1090,7 @@ public final class TextInjectionPipeline {
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
                 inputRevision: inputRevision, target: newTarget, purpose: purpose,
                 replacing: newReplacing, replacesSelection: replacesSelection,
+                replayKeptDelimiter: replayKeptDelimiter,
                 publicationGate: publicationGate
             )
         }
@@ -1118,6 +1164,7 @@ public final class TextInjectionPipeline {
         var target: PasteboardBroker.PasteTarget { adopted.target }
         var purpose: InjectionPurpose { request.purpose }
         var replacesSelection: Bool { request.replacesSelection }
+        var replayKeptDelimiter: Bool { request.replayKeptDelimiter }
         var frontBundle: String { frontBundleID ?? "nil" }
     }
 
@@ -3058,12 +3105,15 @@ public final class TextInjectionPipeline {
             )
             return
         }
+        if context.replayKeptDelimiter, case .expansion = context.purpose {
+            _ = reinjectSwallowedKey(context.swallowed)
+        }
         PermissionCoordinator.shared.recordInjectOutcome(
             outcome,
             refuseContext: nil,
             path: context.purpose.deliveryPath(path)
         )
-        if undoable, case .expansion = context.purpose {
+        if undoable, !context.replayKeptDelimiter, case .expansion = context.purpose {
             rememberExpansion(context: context, injectedText: injectedText)
         }
         completion(outcome)

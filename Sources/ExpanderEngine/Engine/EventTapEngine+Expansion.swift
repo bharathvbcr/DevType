@@ -579,6 +579,26 @@ extension EventTapEngine {
         }
 
         let lookup = matchSnapshot.nestedResolver.lookup
+        let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
+            mode: snippet.resolvedDelimiterMode,
+            terminator: terminator,
+            swallowed: swallowed,
+            cursorOffset: resolved.cursorOffset,
+            totalUTF16Length: resolved.text.utf16.count
+        )
+        let injectedText: String
+        let replayKeptDelimiter: Bool
+        switch keptDelimiterAction {
+        case .none:
+            injectedText = resolved.text + textSuffix
+            replayKeptDelimiter = false
+        case .appendText(let kept):
+            injectedText = resolved.text + kept + textSuffix
+            replayKeptDelimiter = false
+        case .replaySwallowedKey:
+            injectedText = resolved.text + textSuffix
+            replayKeptDelimiter = true
+        }
 
         pipeline.inject(
             snippet: snippet,
@@ -590,11 +610,12 @@ extension EventTapEngine {
             terminator: terminator,
             eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan,
-            preResolvedText: resolved.text + textSuffix,
+            preResolvedText: injectedText,
             preResolvedCursorOffset: resolved.cursorOffset,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
-            targetFocus: gateFocus.map { .resolved($0) } ?? .live
+            targetFocus: gateFocus.map { .resolved($0) } ?? .live,
+            replayKeptDelimiter: replayKeptDelimiter
         ) { [weak self] outcome in
             if outcome.isConfirmedSuccess {
                 DispatchQueue.main.async {

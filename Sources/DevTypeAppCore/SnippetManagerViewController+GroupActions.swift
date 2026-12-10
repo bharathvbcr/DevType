@@ -23,6 +23,7 @@ extension SnippetManagerViewController {
                     colorHex: draft.colorHex,
                     includeApps: draft.scope.includeApps,
                     excludeApps: draft.scope.excludeApps,
+                    expansionPolicy: draft.expansionPolicy,
                     snippets: []
                 )
                 self.mutateValidated(
@@ -68,6 +69,7 @@ extension SnippetManagerViewController {
                     groups[index].enabled = draft.enabled
                     groups[index].includeApps = draft.scope.includeApps
                     groups[index].excludeApps = draft.scope.excludeApps
+                    groups[index].expansionPolicy = draft.expansionPolicy
                     return true
                 }
             }

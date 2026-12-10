@@ -1,5 +1,175 @@
 import Foundation
 
+// MARK: - Expansion policy
+
+/// How a snippet or group decides when a trigger fires and what happens to the trailing delimiter.
+public enum ExpansionDelimiterMode: String, Codable, Hashable, CaseIterable, Sendable {
+    /// Fire the moment the final character of the trigger is typed (no delimiter required).
+    case immediate
+    /// Wait for a delimiter from the group's `DelimiterSet`, then keep (re-insert) it after expansion.
+    case keepDelimiter
+    /// Wait for a delimiter from the group's `DelimiterSet` and discard (swallow) it.
+    case abandonDelimiter
+
+    /// True when the trigger must be followed by a delimiter before firing.
+    public var requiresDelimiter: Bool { self != .immediate }
+
+    /// True when the triggering delimiter must be preserved after the replacement is injected.
+    public var keepsDelimiter: Bool { self == .keepDelimiter }
+}
+
+/// Characters that qualify as a trailing delimiter when `ExpansionDelimiterMode.requiresDelimiter` is true.
+public enum DelimiterSet: Hashable, Sendable {
+    /// Any non-word character (`!AbbreviationMatcher.isWordCharacter`).
+    case allNonWord
+    /// Whitespace and line-break characters only (Space, Tab, Return/Enter).
+    /// Prevents `.` or `/` in code paths and method chains from triggering expansion.
+    case whitespaceOnly
+    /// Explicit set of delimiter characters supplied by the user.
+    case custom(String)
+
+    public func contains(_ character: Character) -> Bool {
+        switch self {
+        case .allNonWord:
+            return !AbbreviationMatcher.isWordCharacter(character)
+        case .whitespaceOnly:
+            return Self.isWhitespaceDelimiter(character)
+        case .custom(let characters):
+            return characters.contains(character)
+        }
+    }
+
+    public static func isWhitespaceDelimiter(_ character: Character) -> Bool {
+        character == " " || character == "\t" || character == "\n" || character == "\r"
+            || character.isWhitespace || character.isNewline
+    }
+}
+
+extension DelimiterSet: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case characters
+    }
+
+    private enum Kind: String, Codable {
+        case allNonWord
+        case whitespaceOnly
+        case custom
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .allNonWord:
+            try c.encode(Kind.allNonWord, forKey: .kind)
+        case .whitespaceOnly:
+            try c.encode(Kind.whitespaceOnly, forKey: .kind)
+        case .custom(let characters):
+            try c.encode(Kind.custom, forKey: .kind)
+            try c.encode(characters, forKey: .characters)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .allNonWord
+        switch kind {
+        case .allNonWord:
+            self = .allNonWord
+        case .whitespaceOnly:
+            self = .whitespaceOnly
+        case .custom:
+            let characters = try c.decodeIfPresent(String.self, forKey: .characters) ?? ""
+            self = .custom(characters)
+        }
+    }
+}
+
+/// Precompiled, allocation-free lookup table for `DelimiterSet`, built once inside
+/// `SnippetMatchSnapshot` / `AbbreviationMatcher` so the CGEventTap hot path never allocates.
+public struct CompiledDelimiterSet: Equatable, Sendable {
+    private enum Storage: Equatable, Sendable {
+        case allNonWord
+        case whitespaceOnly
+        case custom(asciiLow: UInt64, asciiHigh: UInt64, nonASCII: Set<Character>)
+    }
+
+    private let storage: Storage
+
+    public init(_ set: DelimiterSet) {
+        switch set {
+        case .allNonWord:
+            self.storage = .allNonWord
+        case .whitespaceOnly:
+            self.storage = .whitespaceOnly
+        case .custom(let characters):
+            var low: UInt64 = 0
+            var high: UInt64 = 0
+            var nonASCII: Set<Character> = []
+            for character in characters {
+                if let ascii = character.asciiValue {
+                    if ascii < 64 {
+                        low |= (UInt64(1) &<< UInt64(ascii))
+                    } else {
+                        high |= (UInt64(1) &<< UInt64(ascii - 64))
+                    }
+                } else {
+                    nonASCII.insert(character)
+                }
+            }
+            self.storage = .custom(asciiLow: low, asciiHigh: high, nonASCII: nonASCII)
+        }
+    }
+
+    public func contains(_ character: Character) -> Bool {
+        switch storage {
+        case .allNonWord:
+            return !AbbreviationMatcher.isWordCharacter(character)
+        case .whitespaceOnly:
+            return DelimiterSet.isWhitespaceDelimiter(character)
+        case .custom(let low, let high, let nonASCII):
+            if let ascii = character.asciiValue {
+                if ascii < 64 {
+                    return (low & (UInt64(1) &<< UInt64(ascii))) != 0
+                } else {
+                    return (high & (UInt64(1) &<< UInt64(ascii - 64))) != 0
+                }
+            }
+            return nonASCII.contains(character)
+        }
+    }
+}
+
+/// Group-level default expansion mode and delimiter character set.
+public struct ExpansionPolicy: Codable, Hashable, Sendable {
+    public var delimiterMode: ExpansionDelimiterMode
+    public var delimiterSet: DelimiterSet
+
+    public static let `default` = ExpansionPolicy(
+        delimiterMode: .abandonDelimiter,
+        delimiterSet: .allNonWord
+    )
+
+    public init(
+        delimiterMode: ExpansionDelimiterMode = .abandonDelimiter,
+        delimiterSet: DelimiterSet = .allNonWord
+    ) {
+        self.delimiterMode = delimiterMode
+        self.delimiterSet = delimiterSet
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case delimiterMode
+        case delimiterSet
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        delimiterMode = try c.decodeIfPresent(ExpansionDelimiterMode.self, forKey: .delimiterMode) ?? .abandonDelimiter
+        delimiterSet = try c.decodeIfPresent(DelimiterSet.self, forKey: .delimiterSet) ?? .allNonWord
+    }
+}
+
 public struct SnippetModel: Codable, Identifiable, Hashable {
     public let id: UUID
     public var title: String
@@ -12,7 +182,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// `SIG`). Only honoured while `isCaseSensitive` is false — see `TriggerCaseShape`. Applies to
     /// the template text alone, never to fill-in values, clipboard contents or generated values.
     public var propagateCase: Bool
+    /// Legacy word-boundary flag, retained and written on encode for downgrade compatibility.
     public var requireWordBoundary: Bool
+    /// Per-snippet delimiter mode override. `nil` inherits the parent group's `ExpansionPolicy`.
+    public var delimiterModeOverride: ExpansionDelimiterMode?
+    /// Transient group policy folded by `SnippetStore.expandableSnippets(in:)`. Never persisted
+    /// and excluded from `Equatable`/`Hashable` so stored-model equality is unaffected by folding.
+    public var foldedExpansionPolicy: ExpansionPolicy?
     public var isPlainText: Bool
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
@@ -57,6 +233,34 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// What the UI may show in place of the value. Never the value itself.
     public var maskedReplacement: String { String(repeating: "•", count: 12) }
 
+    /// Legacy fallback when neither a per-snippet override nor a group `ExpansionPolicy` is present:
+    /// punctuation-started triggers fire immediately; bare-word triggers honor `requireWordBoundary`.
+    public var legacyDefaultDelimiterMode: ExpansionDelimiterMode {
+        let isPunctuationStarted = triggerKeyword.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
+        if isPunctuationStarted { return .immediate }
+        return requireWordBoundary ? .abandonDelimiter : .immediate
+    }
+
+    /// Effective delimiter mode used by `AbbreviationMatcher`, `TriggerPrefixIndex`, and
+    /// `TextInjectionPipeline`. Precedence: per-snippet override > folded group policy > legacy default.
+    public var resolvedDelimiterMode: ExpansionDelimiterMode {
+        if let override = delimiterModeOverride { return override }
+        if let folded = foldedExpansionPolicy { return folded.delimiterMode }
+        return legacyDefaultDelimiterMode
+    }
+
+    /// Effective delimiter mode when evaluated inside a specific `SnippetGroup` (before folding).
+    public func resolvedDelimiterMode(in group: SnippetGroup?) -> ExpansionDelimiterMode {
+        if let override = delimiterModeOverride { return override }
+        if let policy = group?.expansionPolicy { return policy.delimiterMode }
+        return legacyDefaultDelimiterMode
+    }
+
+    /// Effective delimiter character set inherited from the parent group (default `.allNonWord`).
+    public var resolvedDelimiterSet: DelimiterSet {
+        foldedExpansionPolicy?.delimiterSet ?? .allNonWord
+    }
+
     public init(
         id: UUID = UUID(),
         title: String,
@@ -66,6 +270,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isCaseSensitive: Bool = false,
         propagateCase: Bool = false,
         requireWordBoundary: Bool = true,
+        delimiterModeOverride: ExpansionDelimiterMode? = nil,
         isPlainText: Bool = true,
         enabled: Bool = true,
         imagePath: String = "",
@@ -85,7 +290,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
-        self.requireWordBoundary = requireWordBoundary
+        self.delimiterModeOverride = delimiterModeOverride
+        self.requireWordBoundary = delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary
+        self.foldedExpansionPolicy = nil
         self.isPlainText = isPlainText
         self.enabled = enabled
         self.imagePath = imagePath
@@ -110,6 +317,52 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         }
     }
 
+    public static func == (lhs: SnippetModel, rhs: SnippetModel) -> Bool {
+        lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.label == rhs.label
+            && lhs.triggerKeyword == rhs.triggerKeyword
+            && lhs.replacementText == rhs.replacementText
+            && lhs.isCaseSensitive == rhs.isCaseSensitive
+            && lhs.propagateCase == rhs.propagateCase
+            && lhs.requireWordBoundary == rhs.requireWordBoundary
+            && lhs.delimiterModeOverride == rhs.delimiterModeOverride
+            && lhs.isPlainText == rhs.isPlainText
+            && lhs.enabled == rhs.enabled
+            && lhs.imagePath == rhs.imagePath
+            && lhs.createdAt == rhs.createdAt
+            && lhs.updatedAt == rhs.updatedAt
+            && lhs.usageCount == rhs.usageCount
+            && lhs.tags == rhs.tags
+            && lhs.includeApps == rhs.includeApps
+            && lhs.excludeApps == rhs.excludeApps
+            && lhs.aiTransform == rhs.aiTransform
+            && lhs.isSecret == rhs.isSecret
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(title)
+        hasher.combine(label)
+        hasher.combine(triggerKeyword)
+        hasher.combine(replacementText)
+        hasher.combine(isCaseSensitive)
+        hasher.combine(propagateCase)
+        hasher.combine(requireWordBoundary)
+        hasher.combine(delimiterModeOverride)
+        hasher.combine(isPlainText)
+        hasher.combine(enabled)
+        hasher.combine(imagePath)
+        hasher.combine(createdAt)
+        hasher.combine(updatedAt)
+        hasher.combine(usageCount)
+        hasher.combine(tags)
+        hasher.combine(includeApps)
+        hasher.combine(excludeApps)
+        hasher.combine(aiTransform)
+        hasher.combine(isSecret)
+    }
+
     /// Display title for lists: label if present, else title, else trigger.
     public var displayTitle: String {
         if !label.isEmpty { return label }
@@ -119,7 +372,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, label, triggerKeyword, replacementText
-        case isCaseSensitive, requireWordBoundary, isPlainText, enabled
+        case isCaseSensitive, requireWordBoundary, delimiterModeOverride, isPlainText, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
         case imagePath, createdAt, updatedAt, usageCount
@@ -146,7 +399,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(isSecret ? "" : replacementText, forKey: .replacementText)
         try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
         try c.encode(propagateCase, forKey: .propagateCase)
-        try c.encode(requireWordBoundary, forKey: .requireWordBoundary)
+        // Always write legacy `requireWordBoundary` for downgrade compatibility.
+        try c.encode(delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary, forKey: .requireWordBoundary)
+        try c.encodeIfPresent(delimiterModeOverride, forKey: .delimiterModeOverride)
         try c.encode(isPlainText, forKey: .isPlainText)
         try c.encode(enabled, forKey: .enabled)
         // Same reasoning as `replacementText`: a snippet that is both a secret and an image is
@@ -172,7 +427,11 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         replacementText = try c.decode(String.self, forKey: .replacementText)
         isCaseSensitive = try c.decodeIfPresent(Bool.self, forKey: .isCaseSensitive) ?? false
         propagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
-        requireWordBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
+        let decodedOverride = try c.decodeIfPresent(ExpansionDelimiterMode.self, forKey: .delimiterModeOverride)
+        let decodedBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
+        delimiterModeOverride = decodedOverride
+        requireWordBoundary = decodedOverride?.requiresDelimiter ?? decodedBoundary
+        foldedExpansionPolicy = nil
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
@@ -258,7 +517,16 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Bundle IDs every snippet in this group is suppressed in. Unions with each snippet's own
     /// `excludeApps`; blocking is subtractive, so a union needs no tie-break.
     public var excludeApps: [String]
+    /// Group-level default expansion mode and delimiter character set.
+    /// `nil` preserves legacy per-snippet `requireWordBoundary` / punctuation-instant rules until
+    /// configured on the group.
+    public var expansionPolicy: ExpansionPolicy?
     public var snippets: [SnippetModel]
+
+    /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
+    public var effectiveExpansionPolicy: ExpansionPolicy {
+        expansionPolicy ?? .default
+    }
 
     public init(
         id: UUID = UUID(),
@@ -268,6 +536,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         colorHex: String = "",
         includeApps: [String] = [],
         excludeApps: [String] = [],
+        expansionPolicy: ExpansionPolicy? = nil,
         snippets: [SnippetModel] = []
     ) {
         self.id = id
@@ -277,11 +546,12 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.colorHex = colorHex
         self.includeApps = includeApps
         self.excludeApps = excludeApps
+        self.expansionPolicy = expansionPolicy
         self.snippets = snippets
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, symbol, colorHex, includeApps, excludeApps, snippets
+        case id, name, enabled, symbol, colorHex, includeApps, excludeApps, expansionPolicy, snippets
     }
 
     public init(from decoder: Decoder) throws {
@@ -293,6 +563,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? ""
         includeApps = try c.decodeIfPresent([String].self, forKey: .includeApps) ?? []
         excludeApps = try c.decodeIfPresent([String].self, forKey: .excludeApps) ?? []
+        expansionPolicy = try c.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
     }
 }

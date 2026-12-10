@@ -244,6 +244,7 @@ extension SnippetStore {
                 isCaseSensitive: candidate.isCaseSensitive,
                 propagateCase: candidate.propagateCase,
                 requireWordBoundary: candidate.requireWordBoundary,
+                delimiterModeOverride: candidate.delimiterModeOverride,
                 isPlainText: candidate.isPlainText,
                 enabled: localSnippet.enabled,
                 imagePath: candidate.imagePath.isEmpty ? localSnippet.imagePath : candidate.imagePath,
@@ -261,6 +262,7 @@ extension SnippetStore {
                 && localSnippet.isCaseSensitive == merged.isCaseSensitive
                 && localSnippet.propagateCase == merged.propagateCase
                 && localSnippet.requireWordBoundary == merged.requireWordBoundary
+                && localSnippet.delimiterModeOverride == merged.delimiterModeOverride
                 && localSnippet.isPlainText == merged.isPlainText
                 && localSnippet.imagePath == merged.imagePath
                 && localSnippet.tags == merged.tags

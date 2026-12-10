@@ -439,6 +439,8 @@ enum SnippetTriggerAuthoringValidator {
         trigger: String,
         caseSensitive: Bool,
         requireWordBoundary: Bool,
+        delimiterModeOverride: ExpansionDelimiterMode? = nil,
+        groupID: UUID? = nil,
         enabled: Bool = true,
         excludingID: UUID?,
         groups: [SnippetGroup],
@@ -451,12 +453,14 @@ enum SnippetTriggerAuthoringValidator {
             replacementText: "Editor draft",
             isCaseSensitive: caseSensitive,
             requireWordBoundary: requireWordBoundary,
+            delimiterModeOverride: delimiterModeOverride,
             enabled: enabled
         )
         return conflict(
             for: candidate,
             excludingID: excludingID,
             groups: groups,
+            groupID: groupID,
             detectionEnabled: detectionEnabled
         )
     }
@@ -465,6 +469,7 @@ enum SnippetTriggerAuthoringValidator {
         for candidate: SnippetModel,
         excludingID: UUID?,
         groups: [SnippetGroup],
+        groupID: UUID? = nil,
         detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
     ) -> SnippetStore.TriggerConflict? {
         guard detectionEnabled, candidate.isTypedTriggerExpandable else { return nil }
@@ -477,7 +482,11 @@ enum SnippetTriggerAuthoringValidator {
             return copy
         }
         if probe.isEmpty { probe = [SnippetGroup(name: SnippetDocument.defaultGroupName)] }
-        probe[0].snippets.append(candidate)
+        if let groupID, let targetIndex = probe.firstIndex(where: { $0.id == groupID }) {
+            probe[targetIndex].snippets.append(candidate)
+        } else {
+            probe[0].snippets.append(candidate)
+        }
 
         func priority(_ kind: SnippetStore.TriggerConflict.Kind) -> Int {
             switch kind {

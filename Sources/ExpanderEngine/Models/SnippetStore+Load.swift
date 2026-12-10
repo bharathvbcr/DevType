@@ -85,8 +85,21 @@ extension SnippetStore {
                 var copy = snippet
                 if !group.enabled { copy.enabled = false }
                 foldGroupScope(of: group, into: &copy)
+                foldGroupPolicy(of: group, into: &copy)
                 return copy
             }
+        }
+    }
+
+    /// Folds the parent group's `ExpansionPolicy` into the runtime copy of each snippet.
+    ///
+    /// A snippet's own `delimiterModeOverride` still takes precedence over `policy.delimiterMode`,
+    /// while `policy.delimiterSet` always applies when the resolved mode requires a delimiter.
+    private static func foldGroupPolicy(of group: SnippetGroup, into snippet: inout SnippetModel) {
+        guard let policy = group.expansionPolicy else { return }
+        snippet.foldedExpansionPolicy = policy
+        if snippet.delimiterModeOverride == nil {
+            snippet.requireWordBoundary = policy.delimiterMode.requiresDelimiter
         }
     }
 
