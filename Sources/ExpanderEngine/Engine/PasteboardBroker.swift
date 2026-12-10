@@ -1106,6 +1106,7 @@ public final class PasteboardBroker {
         followVouchedReplacement: (() -> PasteTarget?)? = nil,
         publicationGate: PublicationGate = .wait,
         residencyAfterHold: TimeInterval = 0,
+        additionalRepresentations: [(NSPasteboard.PasteboardType, Data)] = [],
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (PasteDeliveryResult) -> Void
     ) {
@@ -1159,6 +1160,7 @@ public final class PasteboardBroker {
                 followVouchedReplacement: followVouchedReplacement,
                 publicationGate: publicationGate,
                 residencyAfterHold: residencyAfterHold,
+                additionalRepresentations: additionalRepresentations,
                 shouldContinue: shouldContinue,
                 completion: completion
             )
@@ -1167,13 +1169,22 @@ public final class PasteboardBroker {
         }
 
         let pasteboard = environment.pasteboard()
-        guard let ticket = publishPayload(on: pasteboard, representations: [(.string, Data(text.utf8))]) else {
+        let representations: [(NSPasteboard.PasteboardType, Data)]
+        if additionalRepresentations.isEmpty {
+            representations = [(.string, Data(text.utf8))]
+        } else {
+            var reps = additionalRepresentations.filter { $0.0 != .string }
+            reps.append((.string, Data(text.utf8)))
+            representations = reps
+        }
+        guard let ticket = publishPayload(on: pasteboard, representations: representations) else {
             completion(.notPosted)
             return
         }
 
+        let payloadBytes = representations.reduce(0) { $0 + $1.1.count }
         let restoreDelayValue = holdTimeoutOverride
-            ?? restoreDelay(bundleID: bundleID, payloadBytes: text.utf8.count)
+            ?? restoreDelay(bundleID: bundleID, payloadBytes: payloadBytes)
         let holdTimeoutValue = holdTimeoutOverride
             ?? max(timing.holdTimeout(bundleID: bundleID), restoreDelayValue)
         // §8.12: the board must stay readable for the *host*, which is a different and longer
@@ -1181,7 +1192,7 @@ public final class PasteboardBroker {
         // override (the 8 s secure-clipboard window) from being clamped down to the ceiling.
         let unverifiedHold = timing.unverifiedPayloadResidency(
             bundleID: bundleID,
-            payloadBytes: text.utf8.count,
+            payloadBytes: payloadBytes,
             atLeast: restoreDelayValue
         )
         // The ⌘V goes to whoever is frontmost when it is posted; resolving the pid here rather

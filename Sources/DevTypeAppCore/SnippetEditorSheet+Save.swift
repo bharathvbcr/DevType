@@ -88,6 +88,7 @@ extension SnippetEditorController {
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
         snippet.requireWordBoundary = boundaryChip.isOn
         snippet.isPlainText = plainChip.isOn
+        snippet.contentFormat = plainChip.isOn ? nil : .markdown
         snippet.enabled = enabledChip.isOn
         snippet.aiTransform = selectedAITransform
 

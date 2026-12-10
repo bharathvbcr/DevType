@@ -592,6 +592,7 @@ extension EventTapEngine {
             erasePlan: erasePlan,
             preResolvedText: resolved.text + textSuffix,
             preResolvedCursorOffset: resolved.cursorOffset,
+            preResolvedLiteralRanges: resolved.literalRanges,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live

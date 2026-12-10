@@ -211,6 +211,7 @@ extension AppDelegate {
                 eraseCountOverride: 0,
                 preResolvedText: resolved.text,
                 preResolvedCursorOffset: resolved.cursorOffset,
+                preResolvedLiteralRanges: resolved.literalRanges,
                 trailingKeys: resolved.trailingKeys,
                 secureClipboardPaste: true,
                 shouldContinue: shouldContinue,

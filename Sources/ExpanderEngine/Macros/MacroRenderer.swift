@@ -11,6 +11,10 @@ public struct MacroExpansionResult: Equatable {
     public let fillFields: [FillField]
     public let needsFillIn: Bool
     public let failure: MacroRenderFailure?
+    /// UTF-16 ranges in `text` produced by substituted macro outputs (fill-ins, clipboard, dates,
+    /// generated values). Used by `MarkdownRichTextCompiler` to escape Markdown metacharacters
+    /// only inside substituted values so they never break surrounding template formatting.
+    public let literalRanges: [NSRange]
 
     public init(
         text: String,
@@ -18,7 +22,8 @@ public struct MacroExpansionResult: Equatable {
         trailingKeys: [String],
         fillFields: [FillField],
         needsFillIn: Bool,
-        failure: MacroRenderFailure? = nil
+        failure: MacroRenderFailure? = nil,
+        literalRanges: [NSRange] = []
     ) {
         self.text = text
         self.cursorOffset = cursorOffset
@@ -26,6 +31,7 @@ public struct MacroExpansionResult: Equatable {
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
         self.failure = failure
+        self.literalRanges = literalRanges
     }
 }
 
@@ -169,7 +175,8 @@ public enum MacroRenderer {
             trailingKeys: document.failure == nil ? teResult.trailingKeys : [],
             fillFields: fields,
             needsFillIn: needsFillIn,
-            failure: mustacheResult.failure
+            failure: mustacheResult.failure,
+            literalRanges: document.failure == nil ? document.literals : []
         )
     }
 

@@ -247,17 +247,45 @@ extension SnippetEditorController {
         charCountLabel.lineBreakMode = .byTruncatingTail
         charCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let mdBar = makeMarkdownToolbar()
+        let mdRule = DevTypeTheme.makeHairline()
+        mdRule.isHidden = true
+        markdownBar = mdBar
+        markdownBarRule = mdRule
+        let mdHeight = mdBar.heightAnchor.constraint(equalToConstant: 0)
+        markdownBarHeightConstraint = mdHeight
+
+        let previewScroll = makeMarkdownPreviewScroll()
+        markdownPreviewScroll = previewScroll
+
+        container.addSubview(mdBar)
+        container.addSubview(mdRule)
         container.addSubview(scroll)
+        container.addSubview(previewScroll)
         container.addSubview(toolbarRule)
         container.addSubview(macro)
         container.addSubview(image)
         container.addSubview(charCountLabel)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            mdBar.topAnchor.constraint(equalTo: container.topAnchor),
+            mdBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            mdBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            mdHeight,
+
+            mdRule.topAnchor.constraint(equalTo: mdBar.bottomAnchor),
+            mdRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            mdRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+
+            scroll.topAnchor.constraint(equalTo: mdRule.bottomAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),
+
+            previewScroll.topAnchor.constraint(equalTo: scroll.topAnchor),
+            previewScroll.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            previewScroll.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            previewScroll.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
 
             toolbarRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             toolbarRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),

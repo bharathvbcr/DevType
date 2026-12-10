@@ -245,8 +245,9 @@ public enum TEImporter {
                     skippedEmpty += 1
                     continue
                 }
-                // Rich text and scripts have no DevType equivalent; TextExpander keeps a plain
-                // rendering alongside, so fall back through the alternatives it writes.
+                // TextExpander richText snippets carry RTF payloads alongside plainText; convert
+                // RTF to Markdown best-effort and fall back to plainText when RTF is absent or
+                // unreadable.
                 let plainText = (raw["plainText"] as? String)
                     ?? (raw["stringValue"] as? String)
                     ?? ""
@@ -257,10 +258,37 @@ public enum TEImporter {
                 let modified = raw["modificationDate"] as? Date ?? created
                 _ = (raw["uuidString"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
 
+                let replacementText: String
+                let isPlainText: Bool
+                let contentFormat: SnippetModel.ContentFormat?
+
                 switch snippetType {
-                case .plainText: break
-                case .script, .appleScript: scriptCount += 1
-                case .richText, .picture: richTextCount += 1
+                case .plainText:
+                    replacementText = plainText
+                    isPlainText = true
+                    contentFormat = nil
+                case .script, .appleScript:
+                    scriptCount += 1
+                    replacementText = plainText
+                    isPlainText = true
+                    contentFormat = nil
+                case .richText:
+                    richTextCount += 1
+                    let rtfData = (raw["richText"] as? Data) ?? (raw["rtfData"] as? Data)
+                    if let rtfData, let markdown = MarkdownImportConverter.rtfToMarkdown(rtfData) {
+                        replacementText = markdown
+                        isPlainText = false
+                        contentFormat = .markdown
+                    } else {
+                        replacementText = plainText
+                        isPlainText = false
+                        contentFormat = .markdown
+                    }
+                case .picture:
+                    richTextCount += 1
+                    replacementText = plainText
+                    isPlainText = false
+                    contentFormat = nil
                 }
 
                 // Per-snippet override, when TextExpander wrote one; otherwise the group setting.
@@ -270,7 +298,7 @@ public enum TEImporter {
                 if snippetExpandAfter { wordBoundaryCount += 1 }
 
                 if SnippetImporter.SnippetImportLimits.isOversized(
-                    trigger: abbreviation, replacement: plainText
+                    trigger: abbreviation, replacement: replacementText
                 ) {
                     skippedOversized += 1
                     continue
@@ -281,11 +309,12 @@ public enum TEImporter {
                     title: title,
                     label: label,
                     triggerKeyword: abbreviation,
-                    replacementText: plainText,
+                    replacementText: replacementText,
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
                     isCaseSensitive: mode.isCaseSensitive,
                     requireWordBoundary: snippetExpandAfter,
-                    isPlainText: snippetType.isPlainText,
+                    isPlainText: isPlainText,
+                    contentFormat: contentFormat,
                     enabled: true,
                     createdAt: created,
                     updatedAt: modified
