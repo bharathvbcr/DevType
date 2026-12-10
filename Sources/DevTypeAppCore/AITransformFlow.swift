@@ -150,8 +150,9 @@ enum AITransformFlow {
 
     /// Shared transform entry: resolves output mode, then direct-inject or preview panel.
     ///
-    /// `replacing` travels with the result rather than being looked up at delivery: delivery
-    /// reactivates the source app, which resigns DevType, which clears `AIUndoStore`.
+    /// `replacing` travels with the result rather than being looked up at delivery: the
+    /// capture-time selection metadata belongs to this specific transform rather than to
+    /// `AIUndoStore`'s single-slot undo buffer (which is scoped to the source app and TTL).
     static func run(
         input: String,
         kind: AITransformKind,
@@ -219,7 +220,7 @@ enum AITransformFlow {
                     sourceApp?.activate()
                     return
                 }
-                AIUndoStore.stash(input)
+                AIUndoStore.stash(input, sourcePID: sourceApp?.processIdentifier)
                 onInject(text, sourceApp)
             case .failure(let error):
                 if case .discarded = error { return }
@@ -254,7 +255,7 @@ enum AITransformFlow {
                         sourceApp?.activate()
                         return
                     }
-                    AIUndoStore.stash(input)
+                    AIUndoStore.stash(input, sourcePID: sourceApp?.processIdentifier)
                     onInject(text, sourceApp)
                 case .failure(let error):
                     if case .discarded = error { return }

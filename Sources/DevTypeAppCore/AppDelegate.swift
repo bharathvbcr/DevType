@@ -20,6 +20,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusToggleMenuItem: NSMenuItem?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
+    /// Shown only while `AIUndoStore.hasUndo` is true.
+    var undoAIMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
@@ -243,6 +245,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate {
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
     func rebuildMenuForTesting() { rebuildMenu() }
+    func updateDynamicMenuItemsForTesting() { updateDynamicMenuItems() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
 }

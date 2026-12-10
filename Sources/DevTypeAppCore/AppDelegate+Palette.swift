@@ -72,11 +72,7 @@ extension AppDelegate {
             sourceApp?.activate()
 
         case .undoAI:
-            guard let original = AIUndoStore.consume() else {
-                sourceApp?.activate()
-                return
-            }
-            injectPaletteText(original, sourceApp: sourceApp)
+            performUndoLastAI(sourceApp: sourceApp)
 
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
@@ -326,6 +322,16 @@ extension AppDelegate {
                 }
             )
         }
+    }
+
+    func performUndoLastAI(sourceApp: NSRunningApplication?) {
+        guard let original = AIUndoStore.consume() else {
+            refreshStatusItemUI()
+            sourceApp?.activate()
+            return
+        }
+        refreshStatusItemUI()
+        injectPaletteText(original, sourceApp: sourceApp)
     }
 
     func presentAIPalette() {

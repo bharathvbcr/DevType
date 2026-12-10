@@ -153,6 +153,15 @@ extension AppDelegate {
         )
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
+
+        let undoAIItem = item(
+            loc.s("palette.ai.undo"),
+            "arrow.uturn.backward.circle",
+            #selector(undoLastAI(_:))
+        )
+        undoAIItem.isHidden = !AIUndoStore.hasUndo
+        menu.addItem(undoAIItem)
+        undoAIMenuItem = undoAIItem
         // The two secure-field routes. Neither needs a keystroke DevType has to observe: the menu
         // is driven by the mouse, the clipboard write is an API call, and the ⌘V is the user's own
         // key going to their own app. That is the whole reason these exist — inside a password
@@ -304,6 +313,7 @@ extension AppDelegate {
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
+        undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
 
         rebuildSecretsMenu()
         rebuildRecentMenu()
@@ -398,6 +408,7 @@ extension AppDelegate {
             }
         }()
         restartEngineMenuItem?.isHidden = !offersEngineRestart
+        undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
             display: display,
             snapshot: snapshot,
@@ -463,6 +474,10 @@ extension AppDelegate {
             }
         }
         refreshStatusItemUI()
+    }
+
+    @objc func undoLastAI(_ sender: Any?) {
+        performUndoLastAI(sourceApp: NSWorkspace.shared.frontmostApplication)
     }
 
     /// One-click recovery after a refused/failed expansion: full stop (tap + run-loop source
