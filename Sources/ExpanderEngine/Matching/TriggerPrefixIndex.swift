@@ -43,8 +43,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
             let key = snippet.isCaseSensitive
                 ? snippet.triggerKeyword
                 : snippet.triggerKeyword.lowercased()
-            let punctuationStarted = key.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
-            entries.append((key, punctuationStarted || !snippet.requireWordBoundary))
+            entries.append((key, snippet.delimiterMode == .immediate))
             keys.append(key)
             longest = max(longest, key.count)
         }

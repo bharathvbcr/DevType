@@ -176,6 +176,11 @@
 "editor.propagateCase" = "트리거 대소문자 따르기";
 "editor.wordBoundary" = "단어 경계";
 "editor.wordBoundary.inert" = "이 트리거에는 적용되지 않습니다 — “%@”(으)로 시작하므로 입력하는 즉시 실행됩니다. 접두사가 이미 경계 역할을 합니다.";
+"editor.delimiterMode" = "구분자 모드";
+"editor.delimiterMode.immediate" = "즉시";
+"editor.delimiterMode.keepDelimiter" = "구분자 유지";
+"editor.delimiterMode.abandonDelimiter" = "구분자 버림";
+"editor.stage.delimiterKey" = "스페이스";
 "editor.save" = "스니펫 저장";
 "editor.error.emptyTrigger" = "저장하려면 트리거를 입력하세요.";
 "editor.error.emptyReplacement" = "이 스니펫이 확장될 텍스트를 입력하세요.";
@@ -183,7 +188,7 @@
 "editor.error.conflict" = "“%@”이(가) 기존 트리거 “%@”와(과) 충돌합니다.";
 "editor.error.conflict.duplicate" = "“%@”은(는) 이미 사용 중입니다. 고유한 트리거를 선택하세요.";
 "editor.error.conflict.caseShadow" = "대소문자를 무시하면 “%@”이(가) 기존 트리거와 겹칩니다. 트리거를 변경하거나 서로 다른 정확한 대소문자 표기를 사용하세요.";
-"editor.error.conflict.prefixShadow" = "“%@”이(가) “%@” 입력이 끝나기 전에 실행됩니다. 접두 트리거를 피하거나, 단어로 시작하는 짧은 트리거에서 단어 경계를 켜세요.";
+"editor.error.conflict.prefixShadow" = "“%@”이(가) “%@” 입력이 끝나기 전에 실행됩니다. 접두 트리거를 피하거나, 짧은 트리거의 구분자 모드를 “구분자 유지” 또는 “구분자 버림”으로 설정하세요.";
 "editor.transaction.imageStageFailed" = "이미지를 준비하지 못했습니다. 아무것도 저장되지 않았습니다.";
 "editor.transaction.secretReadFailed" = "기존 키체인 값을 읽지 못해 아무것도 변경되지 않았습니다.";
 "editor.transaction.secretWriteFailed" = "키체인 값을 저장하지 못했습니다. 라이브러리는 변경되지 않았습니다.";
@@ -202,7 +207,9 @@
 "guide.trigger.empty" = "트리거를 입력하세요. “;” 또는 “:” 같은 문장 부호로 시작하면 입력을 마치는 즉시 확장됩니다.";
 "guide.trigger.punctuation" = "“%@”을(를) 입력하는 즉시 확장됩니다.";
 "guide.trigger.word" = "“%@”을(를) 입력한 뒤 공백, 문장 부호, Return 또는 Tab을 누르면 확장됩니다.";
-"guide.trigger.wordInstant" = "“%@” 입력을 마치는 즉시 확장됩니다 — 단어 경계가 꺼져 있어 단어 중간에서도 실행됩니다.";
+"guide.trigger.keepDelimiter" = "“%@”을(를) 입력한 뒤 공백, 문장 부호, Return 또는 Tab을 누르면 확장되며 구분자를 유지합니다.";
+"guide.trigger.abandonDelimiter" = "“%@”을(를) 입력한 뒤 공백, 문장 부호, Return 또는 Tab을 누르면 확장되며 구분자를 버립니다.";
+"guide.trigger.wordInstant" = "“%@” 입력을 마치는 즉시 확장됩니다 — 구분자 모드가 “즉시”이므로 단어 중간에서도 실행됩니다.";
 "guide.starters" = "예제로 시작하기";
 "guide.starter.signature" = "서명";
 "guide.starter.date" = "날짜 메모";
@@ -240,6 +247,10 @@
 "editor.caseSensitive.help" = "켜면 트리거를 정확히 이 대소문자 그대로 입력해야 합니다.";
 "editor.propagateCase.help" = "켜면 트리거를 첫 글자만 대문자로 또는 모두 대문자로 입력할 때 확장 결과도 같은 형태가 됩니다. 채우기 값과 클립보드 텍스트는 원래 대소문자를 유지합니다.";
 "editor.wordBoundary.help" = "켜면 일반 단어 트리거는 공백, 문장 부호, Return, Tab 뒤에만 실행됩니다. 끄면 마지막 글자를 입력하는 즉시 확장됩니다. 문장 부호로 시작하는 트리거는 항상 즉시 실행됩니다.";
+"editor.delimiterMode.help" = "트리거를 즉시 확장할지, 공백·문장 부호·Return·Tab을 기다린 뒤 구분자를 유지할지 또는 버릴지 선택합니다.";
+"editor.delimiterMode.immediate.help" = "트리거 입력을 마치는 즉시 확장됩니다.";
+"editor.delimiterMode.keepDelimiter.help" = "공백, 문장 부호, Return 또는 Tab을 기다린 뒤 확장하고 구분자를 유지합니다.";
+"editor.delimiterMode.abandonDelimiter.help" = "공백, 문장 부호, Return 또는 Tab을 기다린 뒤 확장하고 구분자를 버립니다.";
 "editor.plainText.help" = "서식을 제거하고 일반 텍스트로 삽입합니다.";
 "editor.hint.save" = "⌘↩ 저장";
 "editor.hint.macros" = "⌘⇧/ 매크로";

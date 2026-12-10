@@ -176,6 +176,11 @@
 "editor.propagateCase" = "トリガーの大文字小文字に合わせる";
 "editor.wordBoundary" = "単語境界";
 "editor.wordBoundary.inert" = "このトリガーでは使用されません — 「%@」で始まるため、入力した瞬間に実行されます。接頭辞がすでに境界として機能します。";
+"editor.delimiterMode" = "区切り文字モード";
+"editor.delimiterMode.immediate" = "即時";
+"editor.delimiterMode.keepDelimiter" = "区切り文字を保持";
+"editor.delimiterMode.abandonDelimiter" = "区切り文字を破棄";
+"editor.stage.delimiterKey" = "スペース";
 "editor.save" = "スニペットを保存";
 "editor.error.emptyTrigger" = "保存するにはトリガーを入力してください。";
 "editor.error.emptyReplacement" = "このスニペットが展開されるテキストを入力してください。";
@@ -183,7 +188,7 @@
 "editor.error.conflict" = "「%@」は既存のトリガー「%@」と競合しています。";
 "editor.error.conflict.duplicate" = "「%@」はすでに使用されています。一意のトリガーを選んでください。";
 "editor.error.conflict.caseShadow" = "大文字小文字を無視すると「%@」が既存のトリガーと重なります。トリガーを変更するか、異なる正確な大文字小文字表記を使用してください。";
-"editor.error.conflict.prefixShadow" = "「%@」が「%@」の入力完了前に実行されます。接頭辞トリガーを避けるか、単語で始まる短いトリガーで単語境界を有効にしてください。";
+"editor.error.conflict.prefixShadow" = "「%@」が「%@」の入力完了前に実行されます。接頭辞トリガーを避けるか、短いトリガーの区切り文字モードを「区切り文字を保持」または「区切り文字を破棄」に設定してください。";
 "editor.transaction.imageStageFailed" = "画像を準備できませんでした。何も保存されていません。";
 "editor.transaction.secretReadFailed" = "既存のキーチェーン値を読み取れなかったため、何も変更されていません。";
 "editor.transaction.secretWriteFailed" = "キーチェーン値を保存できませんでした。ライブラリは変更されていません。";
@@ -202,7 +207,9 @@
 "guide.trigger.empty" = "トリガーを入力してください。「;」や「:」などの記号で始めると、入力し終えた瞬間に展開されます。";
 "guide.trigger.punctuation" = "「%@」と入力した瞬間に展開されます。";
 "guide.trigger.word" = "「%@」を入力し、続けてスペース・記号・Return・Tab を押すと展開されます。";
-"guide.trigger.wordInstant" = "「%@」を入力し終えた瞬間に展開されます — 単語境界がオフなので、単語の途中でも動作します。";
+"guide.trigger.keepDelimiter" = "「%@」を入力し、続けてスペース・記号・Return・Tab を押すと展開され、区切り文字も残ります。";
+"guide.trigger.abandonDelimiter" = "「%@」を入力し、続けてスペース・記号・Return・Tab を押すと展開され、区切り文字は破棄されます。";
+"guide.trigger.wordInstant" = "「%@」を入力し終えた瞬間に展開されます — 区切り文字モードが「即時」のため、単語の途中でも動作します。";
 "guide.starters" = "サンプルから始める";
 "guide.starter.signature" = "署名";
 "guide.starter.date" = "日付メモ";
@@ -240,6 +247,10 @@
 "editor.caseSensitive.help" = "オンにすると、この大文字小文字のとおりに入力する必要があります。";
 "editor.propagateCase.help" = "オンにすると、トリガーを先頭だけ大文字、またはすべて大文字で入力したとき、展開結果も同じ形になります。入力欄の値とクリップボードのテキストは元の大文字小文字のままです。";
 "editor.wordBoundary.help" = "オンにすると、通常の単語トリガーはスペース・記号・Return・Tab の後だけで動作します。オフにすると最後の文字を入力した瞬間に展開されます。記号で始まるトリガーは常に即座に展開されます。";
+"editor.delimiterMode.help" = "トリガーを即時展開するか、スペース・記号・Return・Tab を待って区切り文字を保持または破棄するかを選択します。";
+"editor.delimiterMode.immediate.help" = "トリガーを入力し終えた瞬間に展開されます。";
+"editor.delimiterMode.keepDelimiter.help" = "スペース・記号・Return・Tab を待って展開し、区切り文字を残します。";
+"editor.delimiterMode.abandonDelimiter.help" = "スペース・記号・Return・Tab を待って展開し、区切り文字を破棄します。";
 "editor.plainText.help" = "書式を取り除き、プレーンテキストとして挿入します。";
 "editor.hint.save" = "⌘↩ で保存";
 "editor.hint.macros" = "⌘⇧/ でマクロ";

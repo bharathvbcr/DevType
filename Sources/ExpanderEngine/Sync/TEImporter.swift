@@ -54,14 +54,24 @@ public enum TEImporter {
     public enum TEExpandAfterMode: Int, Equatable {
         /// Fire as soon as the abbreviation is complete (TextExpander default).
         case anyCharacter = 0
-        /// Require a delimiter after the abbreviation.
+        /// Require a delimiter after the abbreviation and keep the delimiter.
         case delimiter = 1
+        /// Require a delimiter after the abbreviation and abandon (discard) the delimiter.
+        case abandonDelimiter = 2
 
         public init(rawPlistValue: Int) {
             self = TEExpandAfterMode(rawValue: rawPlistValue) ?? .anyCharacter
         }
 
-        public var requiresWordBoundary: Bool { self == .delimiter }
+        public var requiresWordBoundary: Bool { self != .anyCharacter }
+
+        public var delimiterMode: ExpansionDelimiterMode {
+            switch self {
+            case .anyCharacter: return .immediate
+            case .delimiter: return .keepDelimiter
+            case .abandonDelimiter: return .abandonDelimiter
+            }
+        }
     }
 
     /// Keys TextExpander has used across versions for the group-level delimiter setting.
@@ -229,11 +239,10 @@ public enum TEImporter {
             let isGroupEnabled = groupEnabled(in: plist)
             if !isGroupEnabled { disabledGroupCount += 1 }
 
-            // §3.8: group-level "Expand Abbreviations" drives DevType's word-boundary flag.
-            let expandAfter = TEExpandAfterMode(
+            // §3.8: group-level "Expand Abbreviations" drives DevType's delimiter mode.
+            let groupExpandAfter = TEExpandAfterMode(
                 rawPlistValue: intValue(in: plist, keys: expandAfterKeys) ?? TEExpandAfterMode.anyCharacter.rawValue
             )
-            let requireWordBoundary = expandAfter.requiresWordBoundary
 
             var snippets: [SnippetModel] = []
             let rawSnippetEntries = plist["snippetPlists"] as? [Any] ?? []
@@ -265,9 +274,9 @@ public enum TEImporter {
 
                 // Per-snippet override, when TextExpander wrote one; otherwise the group setting.
                 let snippetExpandAfter = intValue(in: raw, keys: expandAfterKeys)
-                    .map { TEExpandAfterMode(rawPlistValue: $0).requiresWordBoundary }
-                    ?? requireWordBoundary
-                if snippetExpandAfter { wordBoundaryCount += 1 }
+                    .map { TEExpandAfterMode(rawPlistValue: $0) }
+                    ?? groupExpandAfter
+                if snippetExpandAfter.requiresWordBoundary { wordBoundaryCount += 1 }
 
                 if SnippetImporter.SnippetImportLimits.isOversized(
                     trigger: abbreviation, replacement: plainText
@@ -284,7 +293,7 @@ public enum TEImporter {
                     replacementText: plainText,
                     // §3.8: was `mode == 0` with no explanation — see `TEAbbreviationMode`.
                     isCaseSensitive: mode.isCaseSensitive,
-                    requireWordBoundary: snippetExpandAfter,
+                    delimiterMode: snippetExpandAfter.delimiterMode,
                     isPlainText: snippetType.isPlainText,
                     enabled: true,
                     createdAt: created,

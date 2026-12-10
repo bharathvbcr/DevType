@@ -143,8 +143,9 @@ public final class EraseExecutor {
     }
 
     /// Erase planning for AbbreviationMatcher results under DevType swallow.
-    /// Bare-word terminator is swallowed and must **not** be re-appended (unlike SnipKey listenOnly).
-    /// When `terminator` is non-empty, only the trigger remains in the field → erase trigger UTF-16.
+    /// When `terminator` is non-empty, the terminator key was swallowed by the event tap and only
+    /// the trigger remains in the field → erase trigger UTF-16. Whether the terminator is replayed
+    /// after expansion is controlled by `SnippetModel.delimiterMode` (`DelimiterReplayPlan`).
     ///
     /// Count-only; prefer `ErasePlan.forMatch` which additionally carries the grapheme count used by
     /// the HID backspace path and the expected text used by the precondition guard.

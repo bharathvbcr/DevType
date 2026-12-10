@@ -225,7 +225,7 @@ public enum SnippetExporter {
         if !label.isEmpty, label != snippet.triggerKeyword {
             pairs.append((Node("label"), Node(label)))
         }
-        if snippet.requireWordBoundary {
+        if snippet.delimiterMode.requiresDelimiter {
             pairs.append((Node("word"), Node("true", Tag(.bool))))
         }
         if !snippet.tags.isEmpty {

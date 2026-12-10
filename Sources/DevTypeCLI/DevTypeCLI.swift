@@ -498,6 +498,7 @@ private enum CLISnippets {
             "caseSensitive": snippet.isCaseSensitive,
             "propagateCase": snippet.propagateCase,
             "wordBoundary": snippet.requireWordBoundary,
+            "delimiterMode": snippet.delimiterMode.rawValue,
             "plainText": snippet.isPlainText,
             "createdAt": CLIJSON.iso(snippet.createdAt),
             "updatedAt": CLIJSON.iso(snippet.updatedAt),

@@ -410,11 +410,11 @@ public enum EspansoImporter {
         }
 
         let label = (match["label"] as? String) ?? ""
-        // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
+        // §3.8: `word` / `left_word` / `right_word` → `.keepDelimiter` (Espanso preserves the delimiter).
         let word = boolValue(match["word"])
         let leftWord = boolValue(match["left_word"])
         let rightWord = boolValue(match["right_word"])
-        let requireWordBoundary = word || leftWord || rightWord
+        let delimiterMode: ExpansionDelimiterMode = (word || leftWord || rightWord) ? .keepDelimiter : .immediate
         // §3.8 / enhancement plan 1.4: `propagate_case` implies case-insensitive matching and maps
         // onto `SnippetModel.propagateCase`, whose shapes are Espanso's under its default
         // `uppercase_style: uppercase`. The two other styles change how a one-letter or Capitalized
@@ -454,7 +454,7 @@ public enum EspansoImporter {
                 replacementText: replacement,
                 isCaseSensitive: false,
                 propagateCase: propagateCase,
-                requireWordBoundary: requireWordBoundary,
+                delimiterMode: delimiterMode,
                 isPlainText: true,
                 enabled: true,
                 tags: tags,
@@ -585,7 +585,7 @@ public enum EspansoImporter {
         let word = boolValue(match["word"])
         let leftWord = boolValue(match["left_word"])
         let rightWord = boolValue(match["right_word"])
-        let requireWordBoundary = word || leftWord || rightWord
+        let delimiterMode: ExpansionDelimiterMode = (word || leftWord || rightWord) ? .keepDelimiter : .immediate
         // §3.8: same metadata translation as the text path.
         let includeApps = stringList(match["apps"])
         let excludeApps = stringList(match["exclude_apps"])
@@ -600,7 +600,7 @@ public enum EspansoImporter {
                 triggerKeyword: trimmed,
                 replacementText: "",
                 isCaseSensitive: false,
-                requireWordBoundary: requireWordBoundary,
+                delimiterMode: delimiterMode,
                 isPlainText: true,
                 enabled: true,
                 imagePath: staged.token,

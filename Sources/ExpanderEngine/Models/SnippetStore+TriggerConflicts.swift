@@ -183,13 +183,12 @@ extension SnippetStore {
                 // while the same duplicate/case/empty warning immediately returned.
                 guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                 let trigger = snippet.triggerKeyword
-                let punctuationStarted = trigger.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
                 let entry = Entry(
                     id: snippet.id,
                     groupName: group.name,
                     trigger: trigger,
                     caseSensitive: snippet.isCaseSensitive,
-                    firesWithoutTerminator: punctuationStarted || !snippet.requireWordBoundary
+                    firesWithoutTerminator: snippet.delimiterMode == .immediate
                 )
                 if trigger.isEmpty {
                     empties.append(entry)

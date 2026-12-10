@@ -145,9 +145,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let aiTransformPopup = NSPopUpButton()
     let replacementView = NSTextView()
     let stage = ExpansionStageView()
+    let delimiterModeControl = NSSegmentedControl()
+    /// True once the user explicitly clicks a Delimiter Mode segment (or when editing an existing
+    /// snippet / template draft). Until then, typing a trigger auto-selects the natural default.
+    var userSelectedDelimiterMode = false
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
-    var boundaryChip: ToggleChip!
     /// Enhancement plan 1.4. Shown only while Case Sensitive is off: a case-sensitive trigger
     /// matches one spelling, so how it was typed carries no request for the output.
     var propagateCaseChip: ToggleChip!
@@ -244,6 +247,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.onDismiss = onDismiss
         self.initialGroupID = currentGroupID ?? groups.first?.id
         self.attachedImagePath = (existing ?? draft)?.imagePath ?? ""
+        self.userSelectedDelimiterMode = (existing != nil || draft != nil)
         // §1: never shown when editing an existing snippet, and the dismissal is
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
@@ -388,6 +392,32 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         root.addSubview(aiCaption)
         root.addSubview(aiTransformPopup)
 
+        // Delimiter Mode three-state segmented control
+        let delimiterModeCaption = caption(loc.s("editor.delimiterMode"))
+        root.addSubview(delimiterModeCaption)
+
+        delimiterModeControl.translatesAutoresizingMaskIntoConstraints = false
+        delimiterModeControl.segmentCount = 3
+        delimiterModeControl.trackingMode = .selectOne
+        delimiterModeControl.segmentDistribution = .fillEqually
+        delimiterModeControl.segmentStyle = .rounded
+        delimiterModeControl.controlSize = .regular
+        delimiterModeControl.selectedSegmentBezelColor = DevTypeTheme.accent.withAlphaComponent(0.35)
+        delimiterModeControl.setLabel(loc.s("editor.delimiterMode.immediate"), forSegment: 0)
+        delimiterModeControl.setLabel(loc.s("editor.delimiterMode.keepDelimiter"), forSegment: 1)
+        delimiterModeControl.setLabel(loc.s("editor.delimiterMode.abandonDelimiter"), forSegment: 2)
+        delimiterModeControl.setToolTip(loc.s("editor.delimiterMode.immediate.help"), forSegment: 0)
+        delimiterModeControl.setToolTip(loc.s("editor.delimiterMode.keepDelimiter.help"), forSegment: 1)
+        delimiterModeControl.setToolTip(loc.s("editor.delimiterMode.abandonDelimiter.help"), forSegment: 2)
+        delimiterModeControl.target = self
+        delimiterModeControl.action = #selector(delimiterModeChanged(_:))
+        delimiterModeControl.setAccessibilityLabel(loc.s("editor.delimiterMode"))
+        delimiterModeControl.setAccessibilityHelp(loc.s("editor.delimiterMode.help"))
+        selectDelimiterMode(
+            seed?.delimiterMode ?? ExpansionDelimiterMode.defaultFor(trigger: seed?.triggerKeyword ?? "")
+        )
+        root.addSubview(delimiterModeControl)
+
         // Behavior toggle chips
         let behaviorCaption = caption(loc.s("editor.behavior"))
         root.addSubview(behaviorCaption)
@@ -413,21 +443,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             target: self, action: #selector(chipTapped(_:))
         )
         propagateCaseChip.isHidden = caseChip.isOn
-        boundaryChip = ToggleChip(
-            title: loc.s("editor.wordBoundary"), symbol: "paragraphsign",
-            isOn: seed?.requireWordBoundary ?? true,
-            // §1: this is the toggle that changes the trigger rule the guide
-            // explains, so its help text spells that rule out in full.
-            help: loc.s("editor.wordBoundary.help"),
-            target: self, action: #selector(chipTapped(_:))
-        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             isOn: seed?.isPlainText ?? true,
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, boundaryChip, plainChip])
+        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, plainChip])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
@@ -674,9 +696,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
             // Bottom half, anchored UP from the footer: the composer's bottom
             // edge is whatever is left over.
-            editorContainer.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -12),
+            editorContainer.bottomAnchor.constraint(equalTo: delimiterModeCaption.topAnchor, constant: -10),
+            delimiterModeCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
+            delimiterModeCaption.bottomAnchor.constraint(equalTo: delimiterModeControl.topAnchor, constant: -5),
+            delimiterModeControl.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            delimiterModeControl.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+            delimiterModeControl.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -10),
             behaviorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
-            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -9),
+            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -7),
             chipsScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             // The trailing edge is the whole point: without it the row had nothing telling it
             // where the panel ends, so it overflowed instead of scrolling.
@@ -713,11 +740,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         triggerField.nextKeyView = groupPopup
         groupPopup.nextKeyView = aiTransformPopup
         aiTransformPopup.nextKeyView = replacementView
-        replacementView.nextKeyView = enabledChip
+        replacementView.nextKeyView = delimiterModeControl
+        delimiterModeControl.nextKeyView = enabledChip
         enabledChip.nextKeyView = caseChip
         caseChip.nextKeyView = propagateCaseChip
-        propagateCaseChip.nextKeyView = boundaryChip
-        boundaryChip.nextKeyView = plainChip
+        propagateCaseChip.nextKeyView = plainChip
         plainChip.nextKeyView = cancelButton
         cancelButton.nextKeyView = saveButton
         saveButton.nextKeyView = titleField
@@ -780,12 +807,32 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
     // MARK: Actions
 
+    var selectedDelimiterMode: ExpansionDelimiterMode {
+        switch delimiterModeControl.selectedSegment {
+        case 0: return .immediate
+        case 2: return .abandonDelimiter
+        default: return .keepDelimiter
+        }
+    }
+
+    func selectDelimiterMode(_ mode: ExpansionDelimiterMode) {
+        switch mode {
+        case .immediate: delimiterModeControl.selectedSegment = 0
+        case .keepDelimiter: delimiterModeControl.selectedSegment = 1
+        case .abandonDelimiter: delimiterModeControl.selectedSegment = 2
+        }
+    }
+
+    @objc private func delimiterModeChanged(_ sender: NSSegmentedControl) {
+        userSelectedDelimiterMode = true
+        triggerDidChange()
+    }
+
     @objc private func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()
         if sender === caseChip { propagateCaseChip.isHidden = caseChip.isOn }
-        // Case sensitivity changes what counts as a conflict, and Word Boundary
-        // changes the firing rule the guide explains — both re-run live.
-        if sender === caseChip || sender === boundaryChip || sender === enabledChip {
+        // Case sensitivity and enablement change what counts as a conflict — re-run live.
+        if sender === caseChip || sender === enabledChip {
             triggerDidChange()
         }
     }

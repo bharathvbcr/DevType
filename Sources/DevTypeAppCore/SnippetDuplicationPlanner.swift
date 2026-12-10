@@ -71,7 +71,7 @@ struct SnippetDuplicationPlanner {
             replacementText: isSecretDraft ? "" : source.replacementText,
             isCaseSensitive: source.isCaseSensitive,
             propagateCase: source.propagateCase,
-            requireWordBoundary: source.requireWordBoundary,
+            delimiterMode: source.delimiterMode,
             isPlainText: source.isPlainText,
             enabled: isSecretDraft ? false : source.enabled,
             imagePath: imagePath,

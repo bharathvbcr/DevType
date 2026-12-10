@@ -47,6 +47,7 @@ extension SnippetEditorController {
             }
             return
         }
+        userSelectedDelimiterMode = false
         triggerField.stringValue = starter.trigger
         if titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             titleField.stringValue = loc.s(starter.titleKey)

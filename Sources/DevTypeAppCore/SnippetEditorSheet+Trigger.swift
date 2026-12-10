@@ -5,18 +5,16 @@ import UniformTypeIdentifiers
 extension SnippetEditorController {
 
     /// §1 / §3: one entry point for everything that reacts to the trigger — the
-    /// hero chip, the guide's live rule sentence, and validation.
+    /// hero chip, delimiter mode auto-default, the guide's live rule sentence, and validation.
     func triggerDidChange() {
         let raw = triggerField.stringValue
+        if !userSelectedDelimiterMode {
+            selectDelimiterMode(ExpansionDelimiterMode.defaultFor(trigger: raw))
+        }
+        let mode = selectedDelimiterMode
         stage.updateTrigger(raw)
-        // Rule (1): a punctuation-started trigger fires the moment it is typed and never
-        // consults `requireWordBoundary`, so the chip must not present itself as live.
-        let firstChar = raw.trimmingCharacters(in: .whitespacesAndNewlines).first
-        let firesInstantly = firstChar.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
-        boundaryChip?.inertReason = firesInstantly
-            ? loc.s("editor.wordBoundary.inert", String(firstChar ?? " "))
-            : nil
-        guideView?.update(trigger: raw, requireWordBoundary: boundaryChip?.isOn ?? true)
+        stage.updateDelimiterMode(mode)
+        guideView?.update(trigger: raw, delimiterMode: mode)
         validateTriggerLive()
     }
 
@@ -48,10 +46,11 @@ extension SnippetEditorController {
             setTriggerRule(message, isError: true)
             return
         }
+        let mode = selectedDelimiterMode
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trigger,
             caseSensitive: caseChip?.isOn ?? false,
-            requireWordBoundary: boundaryChip?.isOn ?? true,
+            delimiterMode: mode,
             enabled: enabledChip?.isOn ?? true,
             excludingID: existing?.id,
             groups: groups
@@ -76,7 +75,7 @@ extension SnippetEditorController {
             setTriggerRule(
                 TriggerRuleDescription.text(
                     for: trigger,
-                    requireWordBoundary: boundaryChip?.isOn ?? true,
+                    delimiterMode: mode,
                     loc: loc
                 ),
                 isError: false

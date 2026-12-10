@@ -1,5 +1,33 @@
 import Foundation
 
+/// Per-snippet rule for when a trigger fires and what happens to the trailing delimiter keystroke.
+public enum ExpansionDelimiterMode: String, Codable, CaseIterable, Hashable, Sendable {
+    /// Fire immediately on the final character of the trigger; no trailing delimiter required.
+    case immediate
+    /// Require a delimiter (space, punctuation, Return, or Tab) and keep it after expansion.
+    case keepDelimiter
+    /// Require a delimiter and discard (swallow) it after expansion.
+    case abandonDelimiter
+
+    /// True when the matcher must wait for a trailing non-word delimiter before firing.
+    public var requiresDelimiter: Bool {
+        self != .immediate
+    }
+
+    /// True when the swallowed delimiter must be re-inserted after expansion.
+    public var keepsDelimiter: Bool {
+        self == .keepDelimiter
+    }
+
+    /// Default delimiter mode for a newly authored snippet based on its trigger.
+    /// Bare-word triggers default to `.keepDelimiter`; punctuation-started triggers default to `.immediate`.
+    public static func defaultFor(trigger: String) -> ExpansionDelimiterMode {
+        let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return .keepDelimiter }
+        return AbbreviationMatcher.isWordCharacter(first) ? .keepDelimiter : .immediate
+    }
+}
+
 public struct SnippetModel: Codable, Identifiable, Hashable {
     public let id: UUID
     public var title: String
@@ -12,7 +40,22 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// `SIG`). Only honoured while `isCaseSensitive` is false — see `TriggerCaseShape`. Applies to
     /// the template text alone, never to fill-in values, clipboard contents or generated values.
     public var propagateCase: Bool
-    public var requireWordBoundary: Bool
+    /// Three-state delimiter behavior (`.immediate`, `.keepDelimiter`, `.abandonDelimiter`).
+    public var delimiterMode: ExpansionDelimiterMode
+    /// Legacy boolean view of `delimiterMode.requiresDelimiter`, retained for API and schema
+    /// backward compatibility.
+    public var requireWordBoundary: Bool {
+        get { delimiterMode.requiresDelimiter }
+        set {
+            if newValue {
+                if delimiterMode == .immediate {
+                    delimiterMode = .keepDelimiter
+                }
+            } else {
+                delimiterMode = .immediate
+            }
+        }
+    }
     public var isPlainText: Bool
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
@@ -66,6 +109,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isCaseSensitive: Bool = false,
         propagateCase: Bool = false,
         requireWordBoundary: Bool = true,
+        delimiterMode: ExpansionDelimiterMode? = nil,
         isPlainText: Bool = true,
         enabled: Bool = true,
         imagePath: String = "",
@@ -85,7 +129,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
-        self.requireWordBoundary = requireWordBoundary
+        if let delimiterMode {
+            self.delimiterMode = delimiterMode
+        } else {
+            let startsWithPunctuation = triggerKeyword.first
+                .map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
+            if startsWithPunctuation {
+                self.delimiterMode = .immediate
+            } else {
+                self.delimiterMode = requireWordBoundary ? .keepDelimiter : .immediate
+            }
+        }
         self.isPlainText = isPlainText
         self.enabled = enabled
         self.imagePath = imagePath
@@ -119,7 +173,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, label, triggerKeyword, replacementText
-        case isCaseSensitive, requireWordBoundary, isPlainText, enabled
+        case isCaseSensitive, requireWordBoundary, delimiterMode, isPlainText, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
         case imagePath, createdAt, updatedAt, usageCount
@@ -147,6 +201,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
         try c.encode(propagateCase, forKey: .propagateCase)
         try c.encode(requireWordBoundary, forKey: .requireWordBoundary)
+        try c.encode(delimiterMode, forKey: .delimiterMode)
         try c.encode(isPlainText, forKey: .isPlainText)
         try c.encode(enabled, forKey: .enabled)
         // Same reasoning as `replacementText`: a snippet that is both a secret and an image is
@@ -172,7 +227,21 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         replacementText = try c.decode(String.self, forKey: .replacementText)
         isCaseSensitive = try c.decodeIfPresent(Bool.self, forKey: .isCaseSensitive) ?? false
         propagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
-        requireWordBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
+        let legacyBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
+        if let decodedMode = try c.decodeIfPresent(ExpansionDelimiterMode.self, forKey: .delimiterMode) {
+            delimiterMode = decodedMode
+        } else {
+            // Backward-compatible migration for legacy libraries written before `delimiterMode`:
+            // punctuation-started triggers always fired immediately, and bare-word triggers with
+            // `requireWordBoundary: true` discarded the delimiter (`.abandonDelimiter`).
+            let startsWithPunctuation = triggerKeyword.first
+                .map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
+            if startsWithPunctuation {
+                delimiterMode = .immediate
+            } else {
+                delimiterMode = legacyBoundary ? .abandonDelimiter : .immediate
+            }
+        }
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""

@@ -177,6 +177,11 @@
 "editor.propagateCase" = "Match Trigger Case";
 "editor.wordBoundary" = "Word Boundary";
 "editor.wordBoundary.inert" = "Not used for this trigger — it starts with “%@”, so it fires the moment you type it. The prefix already acts as the boundary.";
+"editor.delimiterMode" = "Delimiter Mode";
+"editor.delimiterMode.immediate" = "Immediately";
+"editor.delimiterMode.keepDelimiter" = "Keep Delimiter";
+"editor.delimiterMode.abandonDelimiter" = "Abandon Delimiter";
+"editor.stage.delimiterKey" = "Space";
 "editor.save" = "Save Snippet";
 "editor.error.emptyTrigger" = "Enter a trigger to save this snippet.";
 "editor.error.emptyReplacement" = "Enter the text this snippet expands to.";
@@ -184,7 +189,7 @@
 "editor.error.conflict" = "“%@” conflicts with existing trigger “%@”.";
 "editor.error.conflict.duplicate" = "“%@” is already in use. Choose a unique trigger.";
 "editor.error.conflict.caseShadow" = "“%@” overlaps an existing trigger when case is ignored. Change the trigger or use distinct exact-case spellings.";
-"editor.error.conflict.prefixShadow" = "“%@” fires before “%@” can finish. Avoid prefix triggers, or use a word-started shorter trigger with Word Boundary enabled.";
+"editor.error.conflict.prefixShadow" = "“%@” fires before “%@” can finish. Avoid prefix triggers, or set Delimiter Mode to Keep Delimiter or Abandon Delimiter on the shorter trigger.";
 "editor.transaction.imageStageFailed" = "Could not stage the image. Nothing was saved.";
 "editor.transaction.secretReadFailed" = "The existing Keychain value could not be read, so nothing was changed.";
 "editor.transaction.secretWriteFailed" = "The Keychain value could not be saved. The library was not changed.";
@@ -211,7 +216,9 @@
 "guide.trigger.empty" = "Type a trigger. Starting it with a punctuation mark like “;” or “:” makes it expand the moment you finish typing it.";
 "guide.trigger.punctuation" = "Expands as soon as you type “%@”.";
 "guide.trigger.word" = "Expands after you type “%@” then a space, punctuation, Return or Tab.";
-"guide.trigger.wordInstant" = "Expands the moment you finish typing “%@” — Word Boundary is off, so it also fires inside longer words.";
+"guide.trigger.keepDelimiter" = "Expands after you type “%@” then Space, punctuation, Return, or Tab — keeping the delimiter.";
+"guide.trigger.abandonDelimiter" = "Expands after you type “%@” then Space, punctuation, Return, or Tab — discarding the delimiter.";
+"guide.trigger.wordInstant" = "Expands the moment you finish typing “%@” — Delimiter Mode is Immediately, so it also fires inside longer words.";
 "guide.starters" = "Start from an example";
 "guide.starter.signature" = "Signature";
 "guide.starter.date" = "Dated note";
@@ -251,6 +258,10 @@
 "editor.caseSensitive.help" = "When on, the trigger must be typed with exactly this capitalisation.";
 "editor.propagateCase.help" = "When on, typing the trigger Capitalized or in ALL CAPS shapes the expansion the same way. Fill-in values and clipboard text keep their own case.";
 "editor.wordBoundary.help" = "When on, a bare-word trigger only fires after a space, punctuation, Return or Tab. Turn it off to expand the moment the last character is typed. Punctuation-leading triggers always fire instantly.";
+"editor.delimiterMode.help" = "Choose whether this trigger expands immediately, or waits for Space, punctuation, Return, or Tab and keeps or abandons the delimiter.";
+"editor.delimiterMode.immediate.help" = "Expands as soon as you finish typing the trigger.";
+"editor.delimiterMode.keepDelimiter.help" = "Waits for Space, punctuation, Return, or Tab, then keeps the delimiter after the expansion.";
+"editor.delimiterMode.abandonDelimiter.help" = "Waits for Space, punctuation, Return, or Tab, then discards the delimiter after expanding.";
 "editor.plainText.help" = "Strips styling so the snippet is inserted as plain text.";
 "editor.hint.save" = "⌘↩ to save";
 "editor.hint.macros" = "⌘⇧/ for macros";

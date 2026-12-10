@@ -321,6 +321,7 @@ public final class TextInjectionPipeline {
                 clipboardOverride: clipboardOverride,
                 plan: plan,
                 swallowed: swallowed,
+                terminator: terminator,
                 preResolvedText: preResolvedText,
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 trailingKeys: trailingKeys,
@@ -998,6 +999,7 @@ public final class TextInjectionPipeline {
         let clipboardOverride: String?
         let plan: InjectionPlan?
         let swallowed: SwallowedKey
+        let terminator: String
         let preResolvedText: String?
         let preResolvedCursorOffset: Int?
         let trailingKeys: [String]
@@ -1039,7 +1041,7 @@ public final class TextInjectionPipeline {
         private func copy(target newTarget: PasteboardBroker.PasteTarget, replacing newReplacing: SelectionReplacement?) -> InjectRequest {
             InjectRequest(
                 snippet: snippet, erasePlan: erasePlan, clipboardOverride: clipboardOverride,
-                plan: plan, swallowed: swallowed, preResolvedText: preResolvedText,
+                plan: plan, swallowed: swallowed, terminator: terminator, preResolvedText: preResolvedText,
                 preResolvedCursorOffset: preResolvedCursorOffset, trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
@@ -1108,6 +1110,7 @@ public final class TextInjectionPipeline {
         var clipboardOverride: String? { request.clipboardOverride }
         var plan: InjectionPlan? { request.plan }
         var swallowed: SwallowedKey { request.swallowed }
+        var terminator: String { request.terminator }
         var preResolvedText: String? { request.preResolvedText }
         var preResolvedCursorOffset: Int? { request.preResolvedCursorOffset }
         var trailingKeys: [String] { request.trailingKeys }
@@ -1819,6 +1822,11 @@ public final class TextInjectionPipeline {
                         focus: focus,
                         shouldContinue: canProceed
                     ) {
+                        self.replayKeptDelimiterIfNeeded(
+                            context: context,
+                            replayKeptDelimiter: resolved.replayKeptDelimiter,
+                            canProceed: canProceed
+                        )
                         self.finishSucceeded(
                             outcome: .degradedAXOnly,
                             path: "axOnlyRange",
@@ -1878,6 +1886,11 @@ public final class TextInjectionPipeline {
                 shouldContinue: canProceed
             ) {
                 self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceed)
+                self.replayKeptDelimiterIfNeeded(
+                    context: context,
+                    replayKeptDelimiter: resolved.replayKeptDelimiter,
+                    canProceed: canProceed
+                )
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: "axRange",
@@ -2047,6 +2060,11 @@ public final class TextInjectionPipeline {
                 shellLike: shellLike
             ) {
             case .nothing:
+                self.replayKeptDelimiterIfNeeded(
+                    context: context,
+                    replayKeptDelimiter: resolved.replayKeptDelimiter,
+                    canProceed: canProceedAfterMutation
+                )
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: "eraseOnly",
@@ -2076,6 +2094,11 @@ public final class TextInjectionPipeline {
                             shouldContinue: canProceedAfterMutation
                         ) {
                             self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
+                            self.replayKeptDelimiterIfNeeded(
+                                context: context,
+                                replayKeptDelimiter: resolved.replayKeptDelimiter,
+                                canProceed: canProceedAfterMutation
+                            )
                             self.finishSucceeded(
                                 outcome: .postedUnverified,
                                 path: "unicodeInsert",
@@ -2141,6 +2164,11 @@ public final class TextInjectionPipeline {
                     shouldContinue: canProceedAfterMutation
                 ) {
                     self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
+                    self.replayKeptDelimiterIfNeeded(
+                        context: context,
+                        replayKeptDelimiter: resolved.replayKeptDelimiter,
+                        canProceed: canProceedAfterMutation
+                    )
                     self.finishSucceeded(
                         outcome: .succeeded,
                         path: "axDirect",
@@ -2187,6 +2215,7 @@ public final class TextInjectionPipeline {
                     cursorOffset: cursorOffset,
                     totalUTF16Length: totalUTF16,
                     trailingKeys: keysToPress,
+                    replayKeptDelimiter: resolved.replayKeptDelimiter,
                     completion: completion
                 )
             }
@@ -2254,17 +2283,19 @@ public final class TextInjectionPipeline {
     }
 
     /// The text one inject delivers, resolved once: the caller's pre-resolved text or the
-    /// rendered macros, the caret offset, and the `%key:` trailing keys.
+    /// rendered macros, the caret offset, the `%key:` trailing keys, and whether the swallowed
+    /// delimiter must be replayed after delivery.
     private struct ResolvedText {
         let text: String
         let cursorOffset: Int?
         let trailingKeys: [String]
+        let replayKeptDelimiter: Bool
 
         var totalUTF16: Int { text.utf16.count }
 
         /// §3.1: whether the delivered end state supports an undo point at all.
         var undoable: Bool {
-            ExpansionUndoPolicy.undoPointAllowed(
+            !replayKeptDelimiter && ExpansionUndoPolicy.undoPointAllowed(
                 trailingKeys: trailingKeys, cursorOffset: cursorOffset, totalUTF16: totalUTF16
             )
         }
@@ -2280,8 +2311,8 @@ public final class TextInjectionPipeline {
         let swallowed = context.swallowed
         // Snapshot clipboard before any paste mutate when macros need it.
         let clipboardArg = context.clipboardOverride
-        let cursorOffset: Int?
-        let textToInject: String
+        var cursorOffset: Int?
+        var textToInject: String
         let keysToPress: [String]
         if let preResolvedText = context.preResolvedText {
             textToInject = preResolvedText
@@ -2321,7 +2352,46 @@ public final class TextInjectionPipeline {
             )
             return nil
         }
-        return ResolvedText(text: textToInject, cursorOffset: cursorOffset, trailingKeys: keysToPress)
+
+        let replayPlan = DelimiterReplayPlan.plan(
+            delimiterMode: context.snippet.delimiterMode,
+            terminator: context.terminator,
+            swallowed: swallowed,
+            textUTF16Length: textToInject.utf16.count,
+            cursorOffset: cursorOffset,
+            trailingKeys: keysToPress
+        )
+        let replayKeptDelimiter: Bool
+        switch replayPlan {
+        case .none:
+            replayKeptDelimiter = false
+        case .appendToText(let suffix):
+            textToInject += suffix
+            // Printable delimiter appended without an active cursor move: clear any end-of-text
+            // cursorOffset so undo and cursor placement see the caret at the new end of text.
+            cursorOffset = nil
+            replayKeptDelimiter = false
+        case .replaySwallowedKey:
+            replayKeptDelimiter = true
+        }
+        return ResolvedText(
+            text: textToInject,
+            cursorOffset: cursorOffset,
+            trailingKeys: keysToPress,
+            replayKeptDelimiter: replayKeptDelimiter
+        )
+    }
+
+    /// Replays a kept delimiter via the swallowed-key HID path after a successful delivery.
+    /// Goes through `reinjectSwallowedKey` so `ExpansionLedger.consumeTerminator` ensures the
+    /// key is posted at most once across refuse, hold-surrender, and post-expansion replay.
+    private func replayKeptDelimiterIfNeeded(
+        context: InjectContext,
+        replayKeptDelimiter: Bool,
+        canProceed: () -> Bool
+    ) {
+        guard replayKeptDelimiter, canProceed() else { return }
+        _ = reinjectSwallowedKey(context.swallowed)
     }
 
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
@@ -2414,11 +2484,30 @@ public final class TextInjectionPipeline {
                 }
                 // §3.4: the image path now reports what it actually observed instead of
                 // "posted, therefore succeeded".
+                let replayKeptDelimiter = DelimiterReplayPlan.plan(
+                    delimiterMode: context.snippet.delimiterMode,
+                    terminator: context.terminator,
+                    swallowed: context.swallowed,
+                    textUTF16Length: 0,
+                    cursorOffset: nil,
+                    trailingKeys: [],
+                    isImageSnippet: true
+                ) == .replaySwallowedKey
                 let outcome: PermissionCoordinator.InjectOutcome
                 switch result {
                 case .delivered:
+                    self.replayKeptDelimiterIfNeeded(
+                        context: context,
+                        replayKeptDelimiter: replayKeptDelimiter,
+                        canProceed: canProceedAfterMutation
+                    )
                     outcome = .succeeded
                 case .unavailable:
+                    self.replayKeptDelimiterIfNeeded(
+                        context: context,
+                        replayKeptDelimiter: replayKeptDelimiter,
+                        canProceed: canProceedAfterMutation
+                    )
                     outcome = .postedUnverified
                 case .notPosted, .failed:
                     outcome = .failedSilent
@@ -2732,6 +2821,7 @@ public final class TextInjectionPipeline {
         cursorOffset: Int?,
         totalUTF16Length: Int,
         trailingKeys: [String] = [],
+        replayKeptDelimiter: Bool = false,
         completion: @escaping InjectionCompletion
     ) {
         // The plain check first, then the vouched replacement: a paste that never went out (⌘V
@@ -2773,12 +2863,17 @@ public final class TextInjectionPipeline {
                 shouldContinue: { self.canContinue(context) }
             ) {
                 self.hid.postTrailingKeys(trailingKeys, shouldContinue: { self.canContinue(context) })
+                self.replayKeptDelimiterIfNeeded(
+                    context: context,
+                    replayKeptDelimiter: replayKeptDelimiter,
+                    canProceed: { self.canContinue(context) }
+                )
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: path,
                     context: context,
                     injectedText: undoText,
-                    undoable: ExpansionUndoPolicy.undoPointAllowed(
+                    undoable: !replayKeptDelimiter && ExpansionUndoPolicy.undoPointAllowed(
                         trailingKeys: trailingKeys,
                         cursorOffset: cursorOffset,
                         totalUTF16: totalUTF16Length
@@ -2793,12 +2888,17 @@ public final class TextInjectionPipeline {
             // Trailing keys / cursor placement were not applied on this branch, but the snippet
             // *requested* them — judge undoability by the request, conservatively, so the two
             // branches cannot disagree about whether an undo point exists.
+            replayKeptDelimiterIfNeeded(
+                context: context,
+                replayKeptDelimiter: replayKeptDelimiter,
+                canProceed: { self.canContinue(context) }
+            )
             finishSucceeded(
                 outcome: .postedUnverified,
                 path: path,
                 context: context,
                 injectedText: undoText,
-                undoable: ExpansionUndoPolicy.undoPointAllowed(
+                undoable: !replayKeptDelimiter && ExpansionUndoPolicy.undoPointAllowed(
                     trailingKeys: trailingKeys,
                     cursorOffset: cursorOffset,
                     totalUTF16: totalUTF16Length

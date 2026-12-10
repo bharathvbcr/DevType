@@ -438,6 +438,32 @@ enum SnippetTriggerAuthoringValidator {
     static func conflict(
         trigger: String,
         caseSensitive: Bool,
+        delimiterMode: ExpansionDelimiterMode,
+        enabled: Bool = true,
+        excludingID: UUID?,
+        groups: [SnippetGroup],
+        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
+    ) -> SnippetStore.TriggerConflict? {
+        let candidate = SnippetModel(
+            id: excludingID ?? UUID(),
+            title: "Editor draft",
+            triggerKeyword: trigger,
+            replacementText: "Editor draft",
+            isCaseSensitive: caseSensitive,
+            delimiterMode: delimiterMode,
+            enabled: enabled
+        )
+        return conflict(
+            for: candidate,
+            excludingID: excludingID,
+            groups: groups,
+            detectionEnabled: detectionEnabled
+        )
+    }
+
+    static func conflict(
+        trigger: String,
+        caseSensitive: Bool,
         requireWordBoundary: Bool,
         enabled: Bool = true,
         excludingID: UUID?,

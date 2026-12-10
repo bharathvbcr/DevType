@@ -22,10 +22,33 @@ import ExpanderEngine
 
 /// Describes what will actually happen with a given trigger.
 ///
-/// Mirrors the three firing rules in `AbbreviationMatcher.match(characters:)`:
-/// (1) non-word first character → immediate, (2) `requireWordBoundary == false`
-/// → immediate suffix match, (3) otherwise `<boundary><trigger><terminator>`.
+/// Mirrors the firing rules in `AbbreviationMatcher.match(characters:)`:
+/// (1) `delimiterMode == .immediate` → fires as soon as the trigger completes,
+/// (2) `delimiterMode == .keepDelimiter` → waits for a delimiter and replays it after expanding,
+/// (3) `delimiterMode == .abandonDelimiter` → waits for a delimiter and discards it.
 enum TriggerRuleDescription {
+
+    static func text(
+        for trigger: String,
+        delimiterMode: ExpansionDelimiterMode,
+        loc: LocalizationManager
+    ) -> String {
+        let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else {
+            return loc.s("guide.trigger.empty")
+        }
+        switch delimiterMode {
+        case .immediate:
+            if !AbbreviationMatcher.isWordCharacter(first) {
+                return loc.s("guide.trigger.punctuation", trimmed)
+            }
+            return loc.s("guide.trigger.wordInstant", trimmed)
+        case .keepDelimiter:
+            return loc.s("guide.trigger.keepDelimiter", trimmed)
+        case .abandonDelimiter:
+            return loc.s("guide.trigger.abandonDelimiter", trimmed)
+        }
+    }
 
     static func text(
         for trigger: String,
@@ -33,15 +56,10 @@ enum TriggerRuleDescription {
         loc: LocalizationManager
     ) -> String {
         let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = trimmed.first else {
-            return loc.s("guide.trigger.empty")
-        }
-        // Rule (1): the matcher checks `!isWordCharacter(chars[start])`.
-        if !AbbreviationMatcher.isWordCharacter(first) {
-            return loc.s("guide.trigger.punctuation", trimmed)
-        }
-        // Rule (3) vs rule (2).
-        return loc.s(requireWordBoundary ? "guide.trigger.word" : "guide.trigger.wordInstant", trimmed)
+        let mode: ExpansionDelimiterMode = requireWordBoundary
+            ? ExpansionDelimiterMode.defaultFor(trigger: trimmed)
+            : .immediate
+        return text(for: trigger, delimiterMode: mode, loc: loc)
     }
 }
 
@@ -231,7 +249,7 @@ final class SnippetEditorGuideView: NSView {
         setAccessibilityRole(NSAccessibility.Role.group)
         setAccessibilityLabel(loc.s("ax.editor.guide"))
 
-        update(trigger: "", requireWordBoundary: true)
+        update(trigger: "", delimiterMode: .keepDelimiter)
     }
 
     @available(*, unavailable)
@@ -253,14 +271,21 @@ final class SnippetEditorGuideView: NSView {
     }
 
     /// Re-renders the trigger rule for whatever the user has typed so far.
-    func update(trigger: String, requireWordBoundary: Bool) {
+    func update(trigger: String, delimiterMode: ExpansionDelimiterMode) {
         let text = TriggerRuleDescription.text(
             for: trigger,
-            requireWordBoundary: requireWordBoundary,
+            delimiterMode: delimiterMode,
             loc: loc
         )
         ruleLabel.stringValue = text
         ruleLabel.setAccessibilityValue(text)
+    }
+
+    func update(trigger: String, requireWordBoundary: Bool) {
+        let mode: ExpansionDelimiterMode = requireWordBoundary
+            ? ExpansionDelimiterMode.defaultFor(trigger: trigger)
+            : .immediate
+        update(trigger: trigger, delimiterMode: mode)
     }
 
     @objc private func dismissTapped() { onDismiss() }
