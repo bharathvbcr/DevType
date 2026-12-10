@@ -72,6 +72,9 @@
 "voice.hud.unpin" = "Unpin HUD";
 "voice.hud.copy" = "Copy Transcript";
 "voice.hud.copied" = "Copied!";
+"voice.hud.review" = "Review";
+"voice.hud.recoverySavedNotice" = "Your %d-character transcript was saved to Recent Activity.";
+"voice.hud.recoveryHoldCaption" = "Stays open for %ds";
 "voice.hud.cancel" = "Cancel Dictation";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";

@@ -134,7 +134,8 @@ final class LiquidBlobGeometryTests: XCTestCase {
         XCTAssertEqual(VoiceHUDPresentationTiming.fadeInDuration, 0.14)
         XCTAssertEqual(VoiceHUDPresentationTiming.fadeOutDuration, 0.14)
         XCTAssertEqual(VoiceHUDPresentationTiming.successHoldDuration, 0.75)
-        XCTAssertEqual(VoiceHUDPresentationTiming.errorHoldDuration, 2.0)
+        XCTAssertEqual(VoiceHUDPresentationTiming.errorHoldDuration, 4.0)
+        XCTAssertEqual(VoiceHUDPresentationTiming.recoveryHoldDuration, 10.0)
         XCTAssertLessThanOrEqual(
             VoiceHUDPresentationTiming.fadeOutDuration,
             VoiceHUDPresentationTiming.fadeInDuration,
@@ -144,6 +145,11 @@ final class LiquidBlobGeometryTests: XCTestCase {
             VoiceHUDPresentationTiming.successHoldDuration,
             VoiceHUDPresentationTiming.errorHoldDuration,
             "Errors need more reading time than successful insertions"
+        )
+        XCTAssertLessThan(
+            VoiceHUDPresentationTiming.errorHoldDuration,
+            VoiceHUDPresentationTiming.recoveryHoldDuration,
+            "Recoverable dictations need more time than plain errors so users can copy or review"
         )
     }
 

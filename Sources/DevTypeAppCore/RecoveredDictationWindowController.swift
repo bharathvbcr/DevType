@@ -34,7 +34,15 @@ struct RecoveredDictationPresentation: Equatable {
 final class RecoveredDictationWindowController: NSWindowController {
     private static var controllers: [String: RecoveredDictationWindowController] = [:]
 
-    static func show(referenceID: String, activityEventID: UUID) {
+    static func show(sessionID: VoiceSessionID) {
+        let referenceID = sessionID.description
+        let matchingEventID = ActivityHistoryStore.shared
+            .recentEvents()
+            .first(where: { $0.referenceID == referenceID })?.id
+        show(referenceID: referenceID, activityEventID: matchingEventID)
+    }
+
+    static func show(referenceID: String, activityEventID: UUID?) {
         if let existing = controllers[referenceID] {
             WindowOrdering.makeKeyAndOrderFront(existing.window, context: "RecoveredDictation")
             NSApp.activate(ignoringOtherApps: true)
@@ -44,7 +52,11 @@ final class RecoveredDictationWindowController: NSWindowController {
         guard let session = VoiceRecoveryService.shared
             .recoverableUndelivered()
             .first(where: { $0.id.description == referenceID }) else {
-            _ = ActivityHistoryStore.shared.remove(id: activityEventID)
+            if let eventID = activityEventID
+                ?? ActivityHistoryStore.shared.recentEvents()
+                    .first(where: { $0.referenceID == referenceID })?.id {
+                _ = ActivityHistoryStore.shared.remove(id: eventID)
+            }
             DevTypeAlert.info(
                 title: LocalizationManager.shared.s("activity.recovery.unavailable.title"),
                 message: LocalizationManager.shared.s("activity.recovery.unavailable.message")
@@ -62,13 +74,13 @@ final class RecoveredDictationWindowController: NSWindowController {
     }
 
     private let session: RecoverableVoiceSession
-    private let activityEventID: UUID
+    private let activityEventID: UUID?
     private let text: String
     private let loc = LocalizationManager.shared
 
     /// Internal so the AppKit contract can be exercised without scanning or mutating the real
     /// recovery directory. Production construction remains centralized in `show`.
-    init(session: RecoverableVoiceSession, activityEventID: UUID) {
+    init(session: RecoverableVoiceSession, activityEventID: UUID?) {
         self.session = session
         self.activityEventID = activityEventID
         self.text = VoiceRecoveryService.recoveredText(session)
@@ -243,7 +255,11 @@ final class RecoveredDictationWindowController: NSWindowController {
                 )
                 return
             }
-            _ = ActivityHistoryStore.shared.remove(id: self.activityEventID)
+            if let eventID = self.activityEventID
+                ?? ActivityHistoryStore.shared.recentEvents()
+                    .first(where: { $0.referenceID == self.session.id.description })?.id {
+                _ = ActivityHistoryStore.shared.remove(id: eventID)
+            }
             self.close()
         }
     }

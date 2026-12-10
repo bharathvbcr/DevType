@@ -72,6 +72,9 @@
 "voice.hud.unpin" = "HUDのピン留めを解除";
 "voice.hud.copy" = "文字起こしをコピー";
 "voice.hud.copied" = "コピーしました!";
+"voice.hud.review" = "確認";
+"voice.hud.recoverySavedNotice" = "%d文字の文字起こしが最近のアクティビティに保存されました。";
+"voice.hud.recoveryHoldCaption" = "%d秒間表示";
 "voice.hud.cancel" = "音声入力をキャンセル";
 "voice.hud.compact" = "コンパクトモード";
 "voice.hud.expand" = "HUD を展開";

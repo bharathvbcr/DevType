@@ -10,6 +10,7 @@ public enum VoiceHUDState: Equatable, Sendable {
     case transcribing(modelName: String)
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
     case error(message: String)
+    case recoverableError(message: String, transcript: String?, sessionID: VoiceSessionID?)
 }
 
 /// Floating dictation HUD: Liquid Glass on macOS 26+, material fallback below.
@@ -27,10 +28,18 @@ public final class VoiceHUDPanel: NSPanel {
     private let stateLabel: NSTextField
     private let timerLabel: NSTextField
     private let transcriptLabel: NSTextField
+    private let recoverySubtitleLabel: NSTextField
+    private let recoveryDivider = VoiceHUDHairlineView()
+    private let recoveryBarStack = NSStackView()
+    private let recoveryHoldCaptionLabel: NSTextField
     private let clipboardWriter: (String) -> Bool
+    private let reviewHandler: (VoiceSessionID) -> Void
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
     private var canonicalTranscript = ""
+    private var recoverableSessionID: VoiceSessionID?
+    private var isRecoverableErrorPresented = false
+    private var hasRecoverySubtitle = false
     private var dismissWorkItem: DispatchWorkItem?
     private var dismissGeneration: UInt64 = 0
     /// Non-nil only while the HUD represents a terminal state eligible for auto-dismiss.
@@ -53,11 +62,17 @@ public final class VoiceHUDPanel: NSPanel {
     private var compactBtn: NSButton!
     private var copyBtn: NSButton!
     private var cancelBtn: NSButton!
+    private var recoveryCopyBtn: CapsuleButton!
+    private var recoveryReviewBtn: CapsuleButton!
 
     private static let baseWidth: CGFloat = 340
     private static let baseHeight: CGFloat = 68
     private static let maxWidth: CGFloat = 520
     private static let maxHeight: CGFloat = 188
+    private static let recoveryBaseWidth: CGFloat = 440
+    private static let recoveryMaxHeight: CGFloat = 220
+    private static let recoveryBarChromeHeight: CGFloat = 46
+    private static let recoverySubtitleChromeHeight: CGFloat = 20
 
     public convenience init() {
         self.init(clipboardWriter: { text in
@@ -65,9 +80,15 @@ public final class VoiceHUDPanel: NSPanel {
         })
     }
 
-    init(clipboardWriter: @escaping (String) -> Bool) {
+    init(
+        clipboardWriter: @escaping (String) -> Bool,
+        reviewHandler: @escaping (VoiceSessionID) -> Void = { sessionID in
+            RecoveredDictationWindowController.show(sessionID: sessionID)
+        }
+    ) {
         let loc = LocalizationManager.shared
         self.clipboardWriter = clipboardWriter
+        self.reviewHandler = reviewHandler
         self.stateLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.status.listening"),
             font: DevTypeTheme.font(11, .medium),
@@ -92,6 +113,27 @@ public final class VoiceHUDPanel: NSPanel {
         self.transcriptLabel.maximumNumberOfLines = 5
         self.transcriptLabel.cell?.wraps = true
         self.transcriptLabel.cell?.lineBreakMode = .byWordWrapping
+
+        self.recoverySubtitleLabel = DevTypeTheme.makeLabel(
+            "",
+            font: DevTypeTheme.font(12, .regular),
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        self.recoverySubtitleLabel.maximumNumberOfLines = 2
+        self.recoverySubtitleLabel.cell?.wraps = true
+        self.recoverySubtitleLabel.cell?.lineBreakMode = .byWordWrapping
+        self.recoverySubtitleLabel.isHidden = true
+
+        self.recoveryHoldCaptionLabel = DevTypeTheme.makeLabel(
+            "",
+            font: DevTypeTheme.font(11, .medium),
+            color: DevTypeTheme.textTertiary
+        )
+        self.recoveryHoldCaptionLabel.maximumNumberOfLines = 1
+        self.recoveryHoldCaptionLabel.setContentHuggingPriority(.required, for: .horizontal)
+        self.recoveryHoldCaptionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         self.blobContainer = LiquidGlassBlobHUDView()
 
         let micIcon = DevTypeTheme.tintedSymbol(
@@ -183,8 +225,53 @@ public final class VoiceHUDPanel: NSPanel {
         fluidWaveView.widthAnchor.constraint(equalToConstant: 38).isActive = true
         fluidWaveView.heightAnchor.constraint(equalToConstant: 14).isActive = true
 
+        recoverySubtitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        recoverySubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        recoveryDivider.translatesAutoresizingMaskIntoConstraints = false
+        recoveryDivider.isHidden = true
+
+        recoveryCopyBtn = CapsuleButton(
+            title: loc.s("voice.hud.copy"),
+            symbol: "doc.on.doc",
+            style: .primary,
+            target: self,
+            action: #selector(copyRecoveryTranscript)
+        )
+        recoveryCopyBtn.toolTip = loc.s("voice.hud.copy")
+        recoveryCopyBtn.isEnabled = false
+
+        recoveryReviewBtn = CapsuleButton(
+            title: loc.s("voice.hud.review"),
+            symbol: "doc.text",
+            style: .secondary,
+            target: self,
+            action: #selector(reviewRecoveredTranscript)
+        )
+        recoveryReviewBtn.toolTip = loc.s("voice.hud.review")
+        recoveryReviewBtn.isEnabled = false
+
+        let recoverySpacer = NSView()
+        recoverySpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        recoverySpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+
+        recoveryBarStack.orientation = .horizontal
+        recoveryBarStack.alignment = .centerY
+        recoveryBarStack.spacing = 8
+        recoveryBarStack.translatesAutoresizingMaskIntoConstraints = false
+        recoveryBarStack.isHidden = true
+        recoveryBarStack.addArrangedSubview(recoveryCopyBtn)
+        recoveryBarStack.addArrangedSubview(recoveryReviewBtn)
+        recoveryBarStack.addArrangedSubview(recoverySpacer)
+        recoveryBarStack.addArrangedSubview(recoveryHoldCaptionLabel)
+
         rootStack.addArrangedSubview(headerStack)
         rootStack.addArrangedSubview(transcriptLabel)
+        rootStack.addArrangedSubview(recoverySubtitleLabel)
+        rootStack.addArrangedSubview(recoveryDivider)
+        rootStack.addArrangedSubview(recoveryBarStack)
+        rootStack.setCustomSpacing(8, after: recoverySubtitleLabel)
+        rootStack.setCustomSpacing(8, after: recoveryDivider)
 
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: blobContainer.contentHost.topAnchor, constant: 10),
@@ -192,7 +279,11 @@ public final class VoiceHUDPanel: NSPanel {
             rootStack.trailingAnchor.constraint(equalTo: blobContainer.contentHost.trailingAnchor, constant: -16),
             rootStack.bottomAnchor.constraint(equalTo: blobContainer.contentHost.bottomAnchor, constant: -10),
             headerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            transcriptLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
+            transcriptLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            recoverySubtitleLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            recoveryDivider.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            recoveryDivider.heightAnchor.constraint(equalToConstant: 1),
+            recoveryBarStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
     }
 
@@ -227,12 +318,14 @@ public final class VoiceHUDPanel: NSPanel {
         } else if let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
+        recoveryHoldCaptionLabel.isHidden = isPinned
         DevTypeAccessibility.announce(pinTitle)
     }
 
     @objc private func toggleCompact() {
         isCompactMode.toggle()
         transcriptLabel.isHidden = isCompactMode
+        updateRecoveryChromeVisibility()
         compactBtn.image = DevTypeTheme.tintedSymbol(isCompactMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical", size: 10.5, weight: .medium, color: DevTypeTheme.textSecondary)
         let actionTitle = LocalizationManager.shared.s(
             isCompactMode ? "voice.hud.expand" : "voice.hud.compact"
@@ -240,6 +333,7 @@ public final class VoiceHUDPanel: NSPanel {
         compactBtn.toolTip = actionTitle
         compactBtn.setAccessibilityLabel(actionTitle)
         DevTypeAccessibility.announce(actionTitle)
+        hudStreamingMemory = nil
         scheduleSize(forText: isCompactMode ? "" : transcriptLabel.stringValue)
     }
 
@@ -251,6 +345,25 @@ public final class VoiceHUDPanel: NSPanel {
         } else {
             ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
         }
+    }
+
+    @objc private func copyRecoveryTranscript() {
+        guard !canonicalTranscript.isEmpty else { return }
+        let loc = LocalizationManager.shared
+        if clipboardWriter(canonicalTranscript) {
+            ToastPanel.show(loc.s("voice.hud.copied"), symbol: "doc.on.doc.fill")
+            if !isPinned {
+                hide()
+            }
+        } else {
+            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+        }
+    }
+
+    @objc private func reviewRecoveredTranscript() {
+        guard let sessionID = recoverableSessionID else { return }
+        reviewHandler(sessionID)
+        hide()
     }
 
     @objc private func cancelRecording() {
@@ -291,6 +404,7 @@ public final class VoiceHUDPanel: NSPanel {
 
         switch state {
         case .listening(let modelName):
+            clearRecoveryPresentation()
             canonicalTranscript = ""
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
@@ -304,6 +418,7 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .streaming(let transcript, let modelName):
+            clearRecoveryPresentation()
             canonicalTranscript = transcript
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
@@ -317,6 +432,7 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .transcribing(let modelName):
+            clearRecoveryPresentation()
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
             fluidWaveView.isTranscribing = true
@@ -327,6 +443,7 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .success(let text, let diffSegments):
+            clearRecoveryPresentation()
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
             stopTimer()
@@ -364,6 +481,7 @@ public final class VoiceHUDPanel: NSPanel {
             showOnScreen()
 
         case .error(let message):
+            clearRecoveryPresentation()
             terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
@@ -375,12 +493,72 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : message)
             updateAccessibility(status: stateLabel.stringValue, transcript: message)
             showOnScreen()
+
+        case .recoverableError(let message, let transcript, let sessionID):
+            if let transcript {
+                canonicalTranscript = transcript
+            }
+            recoverableSessionID = sessionID
+            isRecoverableErrorPresented = true
+            hasRecoverySubtitle = !canonicalTranscript.isEmpty
+            terminalDismissDelay = VoiceHUDPresentationTiming.recoveryHoldDuration
+            stopTimer()
+            updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
+            transcriptLabel.stringValue = message
+            transcriptLabel.textColor = DevTypeTheme.textPrimary
+            if hasRecoverySubtitle {
+                recoverySubtitleLabel.stringValue = loc.s(
+                    "voice.hud.recoverySavedNotice",
+                    canonicalTranscript.count
+                )
+            } else {
+                recoverySubtitleLabel.stringValue = ""
+            }
+            recoveryCopyBtn.title = loc.s("voice.hud.copy")
+            recoveryCopyBtn.toolTip = loc.s("voice.hud.copy")
+            recoveryCopyBtn.isEnabled = !canonicalTranscript.isEmpty
+            recoveryReviewBtn.title = loc.s("voice.hud.review")
+            recoveryReviewBtn.toolTip = loc.s("voice.hud.review")
+            recoveryReviewBtn.isEnabled = sessionID != nil
+            recoveryReviewBtn.isHidden = sessionID == nil
+            let holdSeconds = max(1, Int(VoiceHUDPresentationTiming.recoveryHoldDuration.rounded()))
+            recoveryHoldCaptionLabel.stringValue = loc.s("voice.hud.recoveryHoldCaption", holdSeconds)
+            updateRecoveryChromeVisibility()
+            fluidWaveView.isTranscribing = false
+            updateAudioLevel(0)
+            blobContainer.setActive(false)
+            hudStreamingMemory = nil
+            scheduleSize(forText: isCompactMode ? "" : message)
+            updateAccessibility(status: stateLabel.stringValue, transcript: message)
+            showOnScreen()
         }
 
         copyBtn.isEnabled = !canonicalTranscript.isEmpty
         if !isPinned, let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
+    }
+
+    private func clearRecoveryPresentation() {
+        let wasRecoverable = isRecoverableErrorPresented
+        isRecoverableErrorPresented = false
+        hasRecoverySubtitle = false
+        recoverableSessionID = nil
+        recoveryCopyBtn.isEnabled = false
+        recoveryReviewBtn.isEnabled = false
+        recoverySubtitleLabel.stringValue = ""
+        updateRecoveryChromeVisibility()
+        if wasRecoverable {
+            hudStreamingMemory = nil
+        }
+    }
+
+    private func updateRecoveryChromeVisibility() {
+        let showBar = isRecoverableErrorPresented && !isCompactMode
+        recoverySubtitleLabel.isHidden = !(showBar && hasRecoverySubtitle)
+        recoveryDivider.isHidden = !showBar
+        recoveryBarStack.isHidden = !showBar
+        recoveryHoldCaptionLabel.isHidden = isPinned
     }
 
     private func updateStatus(_ text: String, color: NSColor) {
@@ -409,12 +587,30 @@ public final class VoiceHUDPanel: NSPanel {
     // MARK: - Dynamic Liquid Blob Expansion
 
     private func measuredSize(forText text: String) -> CGSize {
-        LiquidBlobGeometry.streamingHUDSize(
+        let isRecoveryExpanded = isRecoverableErrorPresented && !isCompactMode
+        let chromeHeight: CGFloat
+        let baseSize: CGSize
+        let maximumSize: CGSize
+        if isRecoveryExpanded {
+            let extraHeight = Self.recoveryBarChromeHeight
+                + (hasRecoverySubtitle ? Self.recoverySubtitleChromeHeight : 0)
+            chromeHeight = LiquidBlobGeometry.defaultChromeHeight + extraHeight
+            baseSize = CGSize(
+                width: Self.recoveryBaseWidth,
+                height: Self.baseHeight + extraHeight
+            )
+            maximumSize = CGSize(width: Self.maxWidth, height: Self.recoveryMaxHeight)
+        } else {
+            chromeHeight = LiquidBlobGeometry.defaultChromeHeight
+            baseSize = CGSize(width: Self.baseWidth, height: Self.baseHeight)
+            maximumSize = CGSize(width: Self.maxWidth, height: Self.maxHeight)
+        }
+        return LiquidBlobGeometry.streamingHUDSize(
             forText: text,
             font: DevTypeTheme.font(14.5, .regular),
-            chromeHeight: LiquidBlobGeometry.defaultChromeHeight,
-            base: CGSize(width: Self.baseWidth, height: Self.baseHeight),
-            maximum: CGSize(width: Self.maxWidth, height: Self.maxHeight),
+            chromeHeight: chromeHeight,
+            base: baseSize,
+            maximum: maximumSize,
             memory: &hudStreamingMemory
         ).size
     }
@@ -593,11 +789,21 @@ public final class VoiceHUDPanel: NSPanel {
     public func hide() {
         cancelAutoDismiss()
         terminalDismissDelay = nil
+        clearRecoveryPresentation()
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         stopTimer()
         pauseAnimation()
         orderOut(nil)
+    }
+}
+
+/// 1pt hairline divider that resolves `DevTypeTheme.hairline` dynamically per appearance and
+/// Increase Contrast setting rather than freezing a `CGColor` at construction time.
+private final class VoiceHUDHairlineView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        DevTypeTheme.hairline.setFill()
+        bounds.fill()
     }
 }
 

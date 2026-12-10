@@ -145,16 +145,34 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertFalse(message.contains("ai.error."), "raw key rendered: \(message)")
     }
 
-    /// The voice HUD shows the specific line only for a system deferral; everything else
-    /// keeps its short generic failure.
-    func testVoiceHUDNamesASystemDeferralAndKeepsTheGenericLineOtherwise() {
+    /// The voice HUD surfaces specific localized copy for actionable AI errors and keeps the
+    /// short generic line for non-actionable or transient internal failures.
+    func testVoiceHUDNamesActionableAIErrorsAndKeepsTheGenericLineOtherwise() {
         let loc = LocalizationManager.shared
-        XCTAssertEqual(
-            VoiceDictationController.aiFailureMessage(.deferredBySystem, loc: loc),
-            AITransformFlow.localizedError(.deferredBySystem, loc: loc)
-        )
-        for other: AITransformError in [.rateLimited, .guardrailViolation, .unknown("x"), .busy] {
-            XCTAssertEqual(VoiceDictationController.aiFailureMessage(other, loc: loc), loc.s("voice.ai.failed"))
+        let actionable: [AITransformError] = [
+            .inputTooLarge(estimatedTokens: 5000, contextSize: 4096),
+            .rateLimited,
+            .unavailable(.modelNotReady),
+            .unsupportedLanguageOrLocale,
+            .exceededContextWindowSize,
+            .assetsUnavailable,
+            .guardrailViolation,
+            .refusal,
+            .deferredBySystem
+        ]
+        for error in actionable {
+            XCTAssertEqual(
+                VoiceDictationController.aiFailureMessage(error, loc: loc),
+                AITransformFlow.localizedError(error, loc: loc),
+                "Expected actionable error \(error) to use localized copy"
+            )
+        }
+        for other: AITransformError in [.unknown("x"), .busy, .decodingFailure] {
+            XCTAssertEqual(
+                VoiceDictationController.aiFailureMessage(other, loc: loc),
+                loc.s("voice.ai.failed"),
+                "Expected non-actionable error \(other) to use generic voice AI failure copy"
+            )
         }
     }
 

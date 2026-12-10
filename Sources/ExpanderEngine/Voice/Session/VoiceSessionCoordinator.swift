@@ -6,6 +6,28 @@ enum LiveRecognitionFailureDisposition: Equatable, Sendable {
     case failSession
 }
 
+/// Generation-scoped summary of a session whose transcript was persisted on disk but not
+/// inserted into the target app. Carries the full transcript in-memory for immediate HUD
+/// recovery; callers must never persist `transcript` into `ActivityHistoryStore`.
+public struct RecoverableSessionSummary: Equatable, Sendable {
+    public let sessionID: VoiceSessionID
+    public let recordedAt: Date
+    public let characterCount: Int
+    public let transcript: String
+
+    public init(
+        sessionID: VoiceSessionID,
+        recordedAt: Date,
+        characterCount: Int,
+        transcript: String
+    ) {
+        self.sessionID = sessionID
+        self.recordedAt = recordedAt
+        self.characterCount = characterCount
+        self.transcript = transcript
+    }
+}
+
 public actor VoiceSessionCoordinator {
     public static let shared = VoiceSessionCoordinator()
     /// A forgotten hands-free session must not consume disk forever. Reaching this finite budget
@@ -149,6 +171,12 @@ public actor VoiceSessionCoordinator {
         taskBag = bag
     }
 
+    /// Test seam: install an active session state so generation-checked queries can be verified
+    /// without running a live microphone capture.
+    func installActiveStateForTesting(_ state: VoiceSessionState?) {
+        activeState = state
+    }
+
     // Actor-isolated setters — callbacks are stored state and cannot be assigned
     // from outside the actor.
     public func setOnPhaseChange(_ handler: (@Sendable (SessionPhase) -> Void)?) {
@@ -190,6 +218,28 @@ public actor VoiceSessionCoordinator {
               let raw = state.rawTranscript,
               let final = state.finalTranscript else { return nil }
         return (raw.text, final.text)
+    }
+
+    /// Generation-checked summary for a saved, undelivered session so the UI can publish a live
+    /// recovery activity signal and expose inline Copy / Review controls without reading a newer
+    /// session's state across an actor hop.
+    public func recoverableSessionSummary(
+        for generation: SessionGeneration
+    ) -> RecoverableSessionSummary? {
+        guard let state = activeState,
+              state.snapshot.generation == generation else { return nil }
+        let finalText = state.finalTranscript?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawText = state.rawTranscript?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let transcript = finalText.isEmpty ? rawText : finalText
+        guard !transcript.isEmpty else { return nil }
+        return RecoverableSessionSummary(
+            sessionID: state.snapshot.sessionID,
+            recordedAt: state.snapshot.createdAt,
+            characterCount: transcript.count,
+            transcript: transcript
+        )
     }
 
     public func startSession(

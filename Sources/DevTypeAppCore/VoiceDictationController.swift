@@ -204,6 +204,29 @@ struct VoiceCorrectionDiffRequest: Sendable {
     }
 }
 
+/// Generation-scoped coordinator lookup for a `.savedButNotInserted` terminal phase.
+/// Publishes a live `.voiceRecovery` activity signal immediately so the transcript appears in
+/// Recent Activity without waiting for an app relaunch, while rejecting stale attempts before
+/// mutating the Voice HUD.
+struct VoiceRecoverableSessionRequest: Sendable {
+    let attempt: VoiceDictationLifecycle.Attempt
+
+    var generation: SessionGeneration { SessionGeneration(rawValue: attempt) }
+
+    func resolveAndPublish(
+        summaryLookup: @escaping @Sendable (SessionGeneration) async -> RecoverableSessionSummary?,
+        publishSignal: @escaping @Sendable (ActivitySignal) -> Void
+    ) async -> RecoverableSessionSummary? {
+        guard let summary = await summaryLookup(generation) else { return nil }
+        publishSignal(.voiceRecovery(
+            sessionID: summary.sessionID,
+            characterCount: summary.characterCount,
+            recordedAt: summary.recordedAt
+        ))
+        return summary
+    }
+}
+
 /// App-layer glue for voice dictation.
 ///
 /// All session logic lives in `VoiceSessionCoordinator` (engine side): the reducer owns
@@ -751,9 +774,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                         self.showCorrectionDiff(for: text, attempt: attempt)
                     }
                 case .savedButNotInserted:
-                    VoiceHUDPanel.shared.updateState(
-                        .error(message: LocalizationManager.shared.s("voice.error.targetChanged"))
-                    )
+                    self.presentRecoverableDictation(attempt: attempt)
                 case .copiedToClipboard(let count):
                     VoiceHUDPanel.shared.updateState(.success(
                         text: LocalizationManager.shared.s("voice.result.copiedCharacters", count)
@@ -804,6 +825,39 @@ public final class VoiceDictationController: @unchecked Sendable {
                     VoiceHUDPanel.shared.updateState(
                         .success(text: request.finalText, diffSegments: segments)
                     )
+                }
+            }
+        }
+    }
+
+    /// Resolves the saved session summary for `attempt`, publishes a live `.voiceRecovery`
+    /// signal to `ActivityHistoryStore` (deduplicated by `voice-recovery-<sessionID>`), and
+    /// transitions the Voice HUD into `.recoverableError` if `attempt` is still the latest.
+    private func presentRecoverableDictation(attempt: UInt64) {
+        let request = VoiceRecoverableSessionRequest(attempt: attempt)
+        Task { [weak self] in
+            let summary = await request.resolveAndPublish(
+                summaryLookup: { generation in
+                    await VoiceSessionCoordinator.shared.recoverableSessionSummary(for: generation)
+                },
+                publishSignal: { signal in
+                    ActivityHistoryStore.publish(signal)
+                }
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.lock.withLock {
+                    guard self.lifecycle.isLatestAttempt(attempt) else { return }
+                    let message = LocalizationManager.shared.s("voice.error.targetChanged")
+                    if let summary {
+                        VoiceHUDPanel.shared.updateState(.recoverableError(
+                            message: message,
+                            transcript: summary.transcript,
+                            sessionID: summary.sessionID
+                        ))
+                    } else {
+                        VoiceHUDPanel.shared.updateState(.error(message: message))
+                    }
                 }
             }
         }
@@ -964,15 +1018,23 @@ public final class VoiceDictationController: @unchecked Sendable {
         restore(fallback, to: destination)
     }
 
-    /// The HUD keeps its short generic line for failures the speaker cannot act on. A system
-    /// deferral is the exception: the model is fine and only freeing memory helps, which
-    /// "The AI action failed" gives no hint of.
+    /// Delegates actionable AI transform failures to `AITransformFlow.localizedError(_:loc:)`
+    /// so the Voice HUD surfaces specific localized guidance instead of collapsing into a
+    /// generic failure line. Internal/non-actionable failures keep the short generic message.
     static func aiFailureMessage(
         _ error: AITransformError,
         loc: LocalizationManager = .shared
     ) -> String {
         switch error {
-        case .deferredBySystem:
+        case .inputTooLarge,
+             .rateLimited,
+             .unavailable,
+             .unsupportedLanguageOrLocale,
+             .exceededContextWindowSize,
+             .assetsUnavailable,
+             .guardrailViolation,
+             .refusal,
+             .deferredBySystem:
             return AITransformFlow.localizedError(error, loc: loc)
         default:
             return loc.s("voice.ai.failed")
