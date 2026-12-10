@@ -9,7 +9,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
 
         XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: url)"))
-        XCTAssertTrue(source.contains("store.commitImport(preview.plan, mode: mode)"))
+        XCTAssertTrue(source.contains("store.commitImport(selectedPlan, mode: mode)"))
         XCTAssertFalse(
             source.contains("store.importSnippets(from: url, mode: mode)"),
             "The confirmation callback must commit the already-previewed value plan, never re-read its URL."
@@ -57,6 +57,10 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             EspansoImporter.ImportError.pathNotFound(privateDetail),
             EspansoImporter.ImportError.noMatchFiles(privateDetail),
             EspansoImporter.ImportError.parseFailed(privateDetail, privateDetail),
+            DevTypeJSONImporter.ImportError.fileNotFound(privateDetail),
+            DevTypeJSONImporter.ImportError.oversizedFile(privateDetail),
+            DevTypeJSONImporter.ImportError.newerSchemaVersion(99),
+            DevTypeJSONImporter.ImportError.parseFailed(privateDetail),
             CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: privateDetail])
         ]
 
@@ -98,7 +102,9 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .imageMatchImported(4),
             .imageMatchSkipped(5),
             .appScopePreserved(6),
-            .unsupportedMatchSkipped(7)
+            .unsupportedMatchSkipped(7),
+            .secretsExcluded(8),
+            .missingImageSkipped(9)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -115,6 +121,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[3].contains("5"))
             XCTAssertTrue(rendered[4].contains("6"))
             XCTAssertTrue(rendered[5].contains("7"))
+            XCTAssertTrue(rendered[6].contains("8"))
+            XCTAssertTrue(rendered[7].contains("9"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
@@ -133,6 +141,78 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             source.contains("private func buildPreviewItems()"),
             "The UI must not maintain a second trigger-collision implementation."
         )
+    }
+
+    func testPreviewStateRecomputesCountsGroupStatesAndFilteredPlanLive() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewState-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let newSnippet = SnippetModel(title: "Brand New", triggerKeyword: ":new", replacementText: "new")
+        let updateSnippet = SnippetModel(title: "Updated", triggerKeyword: ":same", replacementText: "updated")
+        let conflictSnippet = SnippetModel(title: "Conflict", triggerKeyword: ":case", replacementText: "folded")
+        let secondGroupSnippet = SnippetModel(title: "Extra", triggerKeyword: ":extra", replacementText: "extra")
+
+        let sourceURL = directory.appendingPathComponent("preview.json")
+        try SnippetStore.exportLibraryData(groups: [
+            SnippetGroup(name: "Engineering", snippets: [newSnippet, updateSnippet, conflictSnippet]),
+            SnippetGroup(name: "Personal", snippets: [secondGroupSnippet])
+        ]).write(to: sourceURL, options: .atomic)
+
+        let plan = try SnippetImporter.prepareImport(from: sourceURL)
+        try FileManager.default.removeItem(at: sourceURL)
+
+        let existing = [
+            SnippetGroup(name: "Engineering", snippets: [
+                SnippetModel(title: "Old", triggerKeyword: ":same", replacementText: "old"),
+                SnippetModel(title: "Old Case", triggerKeyword: ":CASE", replacementText: "old case")
+            ])
+        ]
+        let initialPreview = SnippetStore.previewImport(plan, against: existing)
+        var state = SnippetImportPreviewState(preview: initialPreview, existingGroups: existing)
+
+        XCTAssertEqual(state.totalSnippetCount, 4)
+        XCTAssertEqual(state.selectedSnippetCount, 4)
+        XCTAssertEqual(state.selectedGroupCount, 2)
+        XCTAssertTrue(state.canConfirm)
+        XCTAssertEqual(state.groupSelectionState(at: 0), .all)
+        XCTAssertEqual(state.groupSelectionState(at: 1), .all)
+        XCTAssertEqual(state.activePreview.newCount, 2)
+        XCTAssertEqual(state.activePreview.updateCount, 1)
+        XCTAssertEqual(state.activePreview.conflictCount, 1)
+
+        // Uncheck one snippet in group 0 -> partial group state and updated counts.
+        state.toggleSnippet(conflictSnippet.id)
+        XCTAssertEqual(state.groupSelectionState(at: 0), .partial)
+        XCTAssertEqual(state.selectedCount(inGroupAt: 0), 2)
+        XCTAssertEqual(state.selectedSnippetCount, 3)
+        XCTAssertEqual(state.activePreview.conflictCount, 0)
+        XCTAssertEqual(state.activePreview.updateCount, 1)
+        XCTAssertEqual(state.activePreview.newCount, 2)
+
+        // Toggle group 0 from partial -> selects all in group 0.
+        state.toggleGroup(at: 0)
+        XCTAssertEqual(state.groupSelectionState(at: 0), .all)
+        XCTAssertEqual(state.selectedSnippetCount, 4)
+
+        // Toggle group 0 from all -> deselects all in group 0.
+        state.toggleGroup(at: 0)
+        XCTAssertEqual(state.groupSelectionState(at: 0), .none)
+        XCTAssertEqual(state.selectedSnippetCount, 1)
+        XCTAssertEqual(state.selectedGroupCount, 1)
+        XCTAssertEqual(state.filteredPlan().groups.map(\.name), ["Personal"])
+
+        // Deselect all -> cannot confirm.
+        state.deselectAll()
+        XCTAssertEqual(state.selectedSnippetCount, 0)
+        XCTAssertFalse(state.canConfirm)
+        XCTAssertEqual(state.groupSelectionState(at: 1), .none)
+
+        // Select all -> restored.
+        state.selectAll()
+        XCTAssertEqual(state.selectedSnippetCount, 4)
+        XCTAssertTrue(state.canConfirm)
     }
 
     func testTagSuggestionsMergeOntoLatestLibraryWithoutRevertingConcurrentEdits() {

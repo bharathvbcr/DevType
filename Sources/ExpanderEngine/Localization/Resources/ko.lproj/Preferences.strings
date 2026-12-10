@@ -43,7 +43,7 @@
 "prefs.snippets.library.move" = "라이브러리 이동…";
 "prefs.snippets.library.move.message" = "스니펫 라이브러리를 보관할 폴더를 선택하세요. 해당 위치로 복사되어 이후 그 위치를 사용합니다.";
 "prefs.snippets.library.link" = "기존 항목 연결…";
-"prefs.snippets.library.link.message" = "사용할 라이브러리 파일을 선택하세요. 이 Mac의 스니펫을 대체하며, 먼저 백업됩니다.";
+"prefs.snippets.library.link.message" = "활성 라이브러리로 사용할 파일을 선택하세요. 이 Mac의 스니펫을 대체하며 먼저 백업됩니다. JSON 파일에서 스니펫을 병합하려면 스니펫 가져오기를 사용하세요.";
 "prefs.snippets.library.stop" = "동기화 중지";
 "prefs.snippets.library.stop.message" = "라이브러리가 이 Mac으로 다시 복사되고 공유 폴더는 더 이상 사용되지 않습니다. 공유 복사본은 그대로 남습니다.";
 "prefs.snippets.library.done.title" = "라이브러리 위치 변경됨";

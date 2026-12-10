@@ -45,7 +45,7 @@
 "prefs.snippets.library.move" = "Move Library…";
 "prefs.snippets.library.move.message" = "Choose a folder to keep the snippet library in. It will be copied there and used from then on.";
 "prefs.snippets.library.link" = "Link to Existing…";
-"prefs.snippets.library.link.message" = "Choose a library file to use. It replaces the snippets on this Mac, which are backed up first.";
+"prefs.snippets.library.link.message" = "Choose a library file to use as your active library. This replaces the snippets on this Mac (backed up first). To merge snippets from a JSON file instead, use Import Snippets.";
 "prefs.snippets.library.stop" = "Stop Syncing";
 "prefs.snippets.library.stop.message" = "The library is copied back to this Mac and the shared folder is no longer used. The shared copy is left in place.";
 "prefs.snippets.library.done.title" = "Library Location Changed";

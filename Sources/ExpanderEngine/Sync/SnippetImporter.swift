@@ -72,6 +72,7 @@ public enum SnippetImporter {
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case devType = "DevType"
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -89,6 +90,8 @@ public enum SnippetImporter {
         case appScopePreserved(Int)
         case uppercaseStyleNotAdapted(Int)
         case unsupportedMatchSkipped(Int)
+        case secretsExcluded(Int)
+        case missingImageSkipped(Int)
     }
 
     /// A detected on-disk location the user can import from.
@@ -155,6 +158,43 @@ public enum SnippetImporter {
             lhs.result == rhs.result && lhs.stagedAttachments == rhs.stagedAttachments
         }
 
+        /// Produces an immutable sub-plan containing only the snippets whose IDs
+        /// are in `selectedSnippetIDs`, dropping groups left empty and retaining
+        /// only staged attachments still referenced by the selected snippets.
+        /// Never re-reads the source file on disk.
+        public func filtered(selectedSnippetIDs: Set<UUID>) -> ImportPlan {
+            let filteredGroups: [SnippetGroup] = result.groups.compactMap { group in
+                var copy = group
+                copy.snippets = group.snippets.filter { selectedSnippetIDs.contains($0.id) }
+                return copy.snippets.isEmpty ? nil : copy
+            }
+            let referencedTokens = Set(
+                filteredGroups
+                    .flatMap(\.snippets)
+                    .map(\.imagePath)
+                    .filter { !$0.isEmpty }
+            )
+            let filteredAttachments = stagedAttachments.filter { referencedTokens.contains($0.token) }
+            let filteredImageCount = filteredGroups
+                .flatMap(\.snippets)
+                .filter(\.isImageSnippet)
+                .count
+            let filteredResult = ImportResult(
+                kind: result.kind,
+                groups: filteredGroups,
+                snippetCount: filteredGroups.reduce(0) { $0 + $1.snippets.count },
+                imageCount: filteredImageCount,
+                sourcePath: result.sourcePath,
+                notes: result.notes,
+                skippedOversized: result.skippedOversized
+            )
+            return ImportPlan(
+                result: filteredResult,
+                stagedAttachments: filteredAttachments,
+                imageStore: imageStore
+            )
+        }
+
         /// Promotes only after the user confirms. Every file written by this
         /// attempt is returned to the caller so a refused library save can undo
         /// the promotion without touching pre-existing attachments.
@@ -196,7 +236,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings) or an Espanso config folder, match directory, package, or .yml file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType JSON export (.json), a TextExpander settings folder (.textexpandersettings), or an Espanso config folder, match directory, package, or .yml file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -384,7 +424,13 @@ public enum SnippetImporter {
         if !isDir.boolValue {
             try budget.registerFile(url)
             let ext = url.pathExtension.lowercased()
-            return (ext == "yml" || ext == "yaml") ? .espanso : nil
+            if ext == "yml" || ext == "yaml" {
+                return .espanso
+            }
+            if ext == "json" {
+                return .devType
+            }
+            return nil
         }
 
         let ext = url.pathExtension.lowercased()
@@ -551,6 +597,35 @@ public enum SnippetImporter {
                 notes: notes,
                 skippedOversized: result.skippedOversized
             ), result.stagedAttachments)
+
+        case .devType:
+            let result = try DevTypeJSONImporter.importFrom(
+                url,
+                imageStore: imageStore,
+                budget: budget
+            )
+            var notes: [ImportNote] = []
+            if result.excludedSecretCount > 0 {
+                notes.append(.secretsExcluded(result.excludedSecretCount))
+            }
+            if result.skippedMissingImage > 0 {
+                notes.append(.missingImageSkipped(result.skippedMissingImage))
+            }
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .devType,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: result.imageCount,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                skippedOversized: result.skippedOversized
+            ), [])
         }
     }
 }

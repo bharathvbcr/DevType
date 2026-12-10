@@ -47,7 +47,7 @@
 "alert.import.body" = "%3$@ から %1$d 件のスニペットを %2$d グループにインポートしました。";
 "alert.import.failed.title" = "インポートに失敗しました";
 "alert.import.prompt" = "インポート";
-"alert.import.message" = "TextExpander の設定フォルダ、または Espanso の設定フォルダ・match ディレクトリ・パッケージ・.yml ファイルを選択してください";
+"alert.import.message" = "DevType JSON エクスポート（.json）、TextExpander の設定フォルダ、または Espanso の設定フォルダ・match ディレクトリ・パッケージ・.yml ファイルを選択してください";
 "alert.import.summary" = "追加 %d · 更新 %d · 変更なし %d";
 "alert.import.inprogress.title" = "インポート実行中";
 "alert.import.inprogress.message" = "別のインポートがすでに実行中です。完了までお待ちください。";
@@ -56,9 +56,10 @@
 "alert.import.progress.committing.title" = "インポートを保存中";
 "alert.import.progress.committing.message" = "準備済みのインポートを現在のスニペットライブラリに適用しています…";
 "alert.import.failed.unavailable" = "選択した項目は利用できなくなりました。もう一度選択して再試行してください。";
-"alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。TextExpander の設定フォルダ、または Espanso のフォルダか YAML ファイルを選択してください。";
-"alert.import.failed.empty" = "インポートできるスニペットが見つかりませんでした。選択したソースに TextExpander グループまたは静的 Espanso マッチが含まれているか確認してください。";
+"alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。DevType JSON ファイル、TextExpander の設定フォルダ、または Espanso のフォルダか YAML ファイルを選択してください。";
+"alert.import.failed.empty" = "インポートできるスニペットが見つかりませんでした。選択したソースに DevType スニペット、TextExpander グループ、または静的 Espanso マッチが含まれているか確認してください。";
 "alert.import.failed.malformed" = "選択したスニペットデータを解析できませんでした。ソースファイルを修復するか別のコピーを選択して、再試行してください。";
+"alert.import.failed.newerSchema" = "この DevType JSON ファイルは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";
 "alert.import.failed.access" = "選択した項目を読み込めませんでした。アクセス権を確認するか、読み込み可能なコピーを選択して再試行してください。";
 "alert.import.failed.limit.files" = "安全にインポートできるファイル数を超えています。小さいエクスポートを選ぶか、複数回に分けてください。";
 "alert.import.failed.limit.bytes" = "安全にインポートできるデータ量を超えています。小さいエクスポートを選ぶか、複数回に分けてください。";
@@ -76,6 +77,8 @@
 "alert.import.note.appScope.other" = "%d 件のマッチでアプリの包含または除外範囲を保持しました。";
 "alert.import.note.uppercaseStyle.other" = "%d 件の propagate_case マッチは uppercase_style が capitalize または capitalize_words のため、既定の大文字小文字の形で読み込みました。";
 "alert.import.note.unsupported.other" = "%d 件の非対応または不完全なマッチをスキップしました。";
+"alert.import.note.secretsExcluded.other" = "このバックアップ内のシークレット %d 件は除外されており、インポートされません。";
+"alert.import.note.missingImageSkipped.other" = "ローカル画像ファイルが見つからなかったため、画像スニペット %d 件をスキップしました。";
 "alert.import.saveFailed.title" = "インポートは保存されませんでした";
 "alert.import.saveFailed.remote" = "インポートを保存する前に、別の場所でスニペットライブラリが変更されました。ライブラリを再読み込みして変更を確認し、もう一度インポートしてください。";
 "alert.import.saveFailed.schema" = "このスニペットライブラリは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";

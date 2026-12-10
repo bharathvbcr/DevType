@@ -381,6 +381,18 @@
 "import.preview.status.new" = "New";
 "import.preview.status.update" = "Update";
 "import.preview.status.conflict" = "Conflict";
+"import.preview.source.devType" = "DevType JSON";
+"import.preview.source.espanso" = "Espanso";
+"import.preview.source.textExpander" = "TextExpander";
+"import.preview.selectionSummary" = "%1$d of %2$d snippets selected across %3$d groups.";
+"import.preview.selectAll" = "Select All";
+"import.preview.deselectAll" = "Deselect All";
+"import.preview.groups" = "Groups";
+"import.preview.footerHint" = "Unchecked items will not be imported.";
+"import.preview.confirmCount.one" = "Import %d Snippet";
+"import.preview.confirmCount.other" = "Import %d Snippets";
+"import.preview.ax.group" = "%1$@, %2$d of %3$d snippets selected";
+"import.preview.ax.snippet" = "%1$@, trigger %2$@, group %3$@, %4$@";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";

@@ -180,17 +180,19 @@ enum SnippetImportFlow {
             window: window
         )
 
-        // Parse once, preview that value, then commit the chosen mode.
+        // Parse once, preview that value, then commit the selected sub-plan and chosen mode.
         DispatchQueue.global(qos: .userInitiated).async { [store] in
             do {
                 let plan = try SnippetImporter.prepareImport(from: url)
-                let preview = store.previewImport(plan)
+                let existingGroups = store.loadGroups()
+                let preview = SnippetStore.previewImport(plan, against: existingGroups)
                 DispatchQueue.main.async {
                     parsingProgress.dismiss()
                     SnippetImportPreviewSheet.present(
                         from: window,
-                        preview: preview
-                    ) { mode in
+                        preview: preview,
+                        existingGroups: existingGroups
+                    ) { selectedPlan, mode in
                         let committingProgress = DevTypeProgressPresentation.present(
                             title: loc.s("alert.import.progress.committing.title"),
                             message: loc.s("alert.import.progress.committing.message"),
@@ -201,7 +203,7 @@ enum SnippetImportFlow {
                                 (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
                                 Error
                             >
-                            outcome = .success(store.commitImport(preview.plan, mode: mode))
+                            outcome = .success(store.commitImport(selectedPlan, mode: mode))
                             DispatchQueue.main.async {
                                 committingProgress.dismiss()
                                 operationGate.finish()
@@ -410,6 +412,14 @@ enum SnippetImportFlow {
             case .parseFailed: return loc.s("alert.import.failed.malformed")
             }
         }
+        if let devTypeError = error as? DevTypeJSONImporter.ImportError {
+            switch devTypeError {
+            case .fileNotFound: return loc.s("alert.import.failed.unavailable")
+            case .oversizedFile: return loc.s("alert.import.failed.limit.bytes")
+            case .newerSchemaVersion: return loc.s("alert.import.failed.newerSchema")
+            case .parseFailed: return loc.s("alert.import.failed.malformed")
+            }
+        }
 
         let cocoaError = error as NSError
         if cocoaError.domain == NSCocoaErrorDomain {
@@ -456,6 +466,10 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.uppercaseStyle", count: count, count)
         case .unsupportedMatchSkipped(let count):
             return loc.p("alert.import.note.unsupported", count: count, count)
+        case .secretsExcluded(let count):
+            return loc.p("alert.import.note.secretsExcluded", count: count, count)
+        case .missingImageSkipped(let count):
+            return loc.p("alert.import.note.missingImageSkipped", count: count, count)
         }
     }
 
