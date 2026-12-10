@@ -1,10 +1,54 @@
+import AppKit
 import Foundation
 import ExpanderEngine
+
+/// Stable, hashable identity key for one rendered conflict snippet occurrence.
+struct ConflictSnippetTargetKey: Equatable, Hashable {
+    let groupID: UUID
+    let snippetID: UUID
+    let occurrence: Int
+
+    init(groupID: UUID, snippetID: UUID, occurrence: Int) {
+        self.groupID = groupID
+        self.snippetID = snippetID
+        self.occurrence = occurrence
+    }
+
+    init(target: SnippetStore.TriggerConflictTarget) {
+        self.groupID = target.groupID
+        self.snippetID = target.snippetID
+        self.occurrence = target.occurrence
+    }
+}
+
+/// Flattened table row for the embedded Conflict Resolution Mode inside Snippet Manager.
+///
+/// Header rows are non-selectable group cards showing the conflict rule and affected count;
+/// item rows map 1:1 to conflicting snippets so multi-selection and bulk actions continue
+/// to operate on individual snippets.
+enum ConflictTableRow: Equatable {
+    case header(ConflictResolverSnapshot.Row)
+    case item(ConflictResolverSnapshot.Row, ConflictResolverSnapshot.Item)
+
+    var snippet: SnippetModel? {
+        switch self {
+        case .header: return nil
+        case .item(_, let item): return item.snippet
+        }
+    }
+
+    var item: ConflictResolverSnapshot.Item? {
+        switch self {
+        case .header: return nil
+        case .item(_, let item): return item
+        }
+    }
+}
 
 /// One immutable projection of the library for the conflict resolver.
 ///
 /// Detection, row contents, group labels, winner markings, and counts are all derived from the
-/// same `groups` value. Keeping this separate from AppKit prevents the sheet from combining a
+/// same `groups` value. Keeping this separate from AppKit prevents the view from combining a
 /// conflict scan from one disk read with snippet details from another.
 struct ConflictResolverSnapshot: Equatable {
     enum EmptyState: Equatable {
@@ -18,6 +62,10 @@ struct ConflictResolverSnapshot: Equatable {
         let groupName: String
         let target: SnippetStore.TriggerConflictTarget
         let isWinner: Bool
+
+        var targetKey: ConflictSnippetTargetKey {
+            ConflictSnippetTargetKey(target: target)
+        }
     }
 
     struct Row: Equatable {
@@ -30,7 +78,16 @@ struct ConflictResolverSnapshot: Equatable {
     let detectionEnabled: Bool
     let rows: [Row]
 
-    init(groups: [SnippetGroup], detectionEnabled: Bool) {
+    private init(detectionEnabled: Bool, rows: [Row]) {
+        self.detectionEnabled = detectionEnabled
+        self.rows = rows
+    }
+
+    init(
+        groups: [SnippetGroup],
+        detectionEnabled: Bool,
+        conflicts precomputedConflicts: [SnippetStore.TriggerConflict]? = nil
+    ) {
         self.detectionEnabled = detectionEnabled
         guard detectionEnabled else {
             rows = []
@@ -64,7 +121,8 @@ struct ConflictResolverSnapshot: Equatable {
             }
         }
 
-        rows = SnippetStore.triggerConflicts(in: groups).map { conflict in
+        let detected = precomputedConflicts ?? SnippetStore.triggerConflicts(in: groups)
+        rows = detected.map { conflict in
             var occurrenceByID: [UUID: Int] = [:]
             let items = conflict.snippetIDs.enumerated().compactMap { position, id -> Item? in
                 let occurrence = occurrenceByID[id, default: 0]
@@ -93,10 +151,41 @@ struct ConflictResolverSnapshot: Equatable {
         }
     }
 
+    /// Narrows the snapshot to conflict groups that involve at least one snippet in the selected
+    /// sidebar group and/or matching the active search query, while retaining all participants of
+    /// each matched conflict group so both sides of a collision remain visible.
+    func filtered(
+        groupID: UUID?,
+        matchingSnippetIDs: Set<UUID>?
+    ) -> ConflictResolverSnapshot {
+        guard groupID != nil || matchingSnippetIDs != nil else { return self }
+        let matchedRows = rows.filter { row in
+            row.items.contains { item in
+                let matchesGroup = groupID == nil || item.groupID == groupID
+                let matchesQuery = matchingSnippetIDs == nil
+                    || matchingSnippetIDs!.contains(item.snippet.id)
+                return matchesGroup && matchesQuery
+            }
+        }
+        return ConflictResolverSnapshot(detectionEnabled: detectionEnabled, rows: matchedRows)
+    }
+
+    /// Flattened header + item rows for rendering grouped conflicts in `NSTableView`.
+    var tableRows: [ConflictTableRow] {
+        var result: [ConflictTableRow] = []
+        for row in rows {
+            result.append(.header(row))
+            for item in row.items {
+                result.append(.item(row, item))
+            }
+        }
+        return result
+    }
+
     var conflictCount: Int { rows.count }
 
     /// Counts unique library entries, not row appearances. A snippet can participate in both a
-    /// duplicate and case-shadow row, and must not inflate the sheet summary.
+    /// duplicate and case-shadow row, and must not inflate the summary.
     var affectedSnippetCount: Int {
         Set(rows.flatMap { row in
             row.items.map {
@@ -129,6 +218,27 @@ struct ConflictResolverSnapshot: Equatable {
     }
 }
 
+/// Exact action identity retained by each conflict row control. `NSButton.tag` is an `Int`;
+/// narrowing a UUID to `hashValue` permits collisions and randomized values. Keeping the rendered
+/// occurrence target makes the action lossless and independently retained from the button's weak
+/// target reference.
+final class ConflictSnippetActionTarget: NSObject {
+    let conflictTarget: SnippetStore.TriggerConflictTarget
+    private let handler: (SnippetStore.TriggerConflictTarget) -> Void
+
+    init(
+        target: SnippetStore.TriggerConflictTarget,
+        handler: @escaping (SnippetStore.TriggerConflictTarget) -> Void
+    ) {
+        self.conflictTarget = target
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: NSButton) {
+        handler(conflictTarget)
+    }
+}
+
 /// Explicit row geometry shared by the table delegate and row contents. Every additional snippet
 /// adds one full summary height plus spacing; the enclosing table scroll view handles large rows.
 enum ConflictResolverLayout {
@@ -136,6 +246,8 @@ enum ConflictResolverLayout {
     static let snippetRowHeight: CGFloat = 86
     static let snippetSpacing: CGFloat = 8
     static let headerRowHeight: CGFloat = 24
+    static let embeddedHeaderHeight: CGFloat = 40
+    static let embeddedItemHeight: CGFloat = 104
     /// Card exterior (8) + content top/bottom (18) + header-to-list gap (8) + header (24).
     private static let rowChromeHeight: CGFloat = 58
 

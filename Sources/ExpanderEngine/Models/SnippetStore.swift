@@ -252,6 +252,7 @@ public final class SnippetStore {
     /// toggle. The resolver can be stale by the time the user clicks; `disable` still converges
     /// on the requested state if another surface already disabled the snippet.
     public enum TriggerConflictResolutionAction: Equatable {
+        case renameTrigger(String)
         case disable
         case delete
     }

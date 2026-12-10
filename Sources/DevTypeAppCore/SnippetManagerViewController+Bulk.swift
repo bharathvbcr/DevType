@@ -7,14 +7,18 @@ extension SnippetManagerViewController {
 
     @objc func selectAllSnippets() {
         flushPendingFilter()
-        tableView.selectAll(nil)
+        if isConflictResolutionMode {
+            let itemRows = IndexSet(conflictRows.indices.filter { conflictRows[$0].snippet != nil })
+            tableView.selectRowIndexes(itemRows, byExtendingSelection: false)
+        } else {
+            tableView.selectAll(nil)
+        }
     }
 
     @objc func bulkEnableSelected() {
         flushPendingFilter()
-        let selectedRows = tableView.selectedRowIndexes
-        guard !selectedRows.isEmpty else { return }
-        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
+        guard !selectedIDs.isEmpty else { return }
         mutate(loc.s("manager.bulk.enable")) { groups in
             for gi in groups.indices {
                 for si in groups[gi].snippets.indices {
@@ -28,9 +32,8 @@ extension SnippetManagerViewController {
 
     @objc func bulkDisableSelected() {
         flushPendingFilter()
-        let selectedRows = tableView.selectedRowIndexes
-        guard !selectedRows.isEmpty else { return }
-        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
+        guard !selectedIDs.isEmpty else { return }
         mutate(loc.s("manager.bulk.disable")) { groups in
             for gi in groups.indices {
                 for si in groups[gi].snippets.indices {
@@ -66,8 +69,8 @@ extension SnippetManagerViewController {
 
     @objc private func confirmBulkMove(_ sender: NSMenuItem) {
         guard let destID = sender.representedObject as? UUID else { return }
-        let selectedRows = tableView.selectedRowIndexes
-        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
+        guard !selectedIDs.isEmpty else { return }
 
         mutate(loc.s("manager.bulk.moveToGroup")) { groups in
             guard let destGI = groups.firstIndex(where: { $0.id == destID }) else { return }
@@ -83,10 +86,8 @@ extension SnippetManagerViewController {
 
     @objc func bulkDuplicateSelected() {
         flushPendingFilter()
-        let selectedRows = tableView.selectedRowIndexes
-        guard !selectedRows.isEmpty else { return }
-        let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
-        guard selectedSnippets.count == selectedRows.count else { return }
+        let selectedSnippets = selectedSnippetsForAction()
+        guard !selectedSnippets.isEmpty else { return }
 
         var stagedImagePaths: [String] = []
         var duplicationError: Error?
@@ -131,9 +132,8 @@ extension SnippetManagerViewController {
 
     @objc func bulkDeleteSelected() {
         flushPendingFilter()
-        let selectedRows = tableView.selectedRowIndexes
-        guard !selectedRows.isEmpty else { return }
-        let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
+        let selectedSnippets = selectedSnippetsForAction()
+        guard !selectedSnippets.isEmpty else { return }
         let selectedIDs = Set(selectedSnippets.map(\.id))
         guard selectedIDs.count == selectedSnippets.count else {
             DevTypeAlert.warn(
@@ -170,9 +170,7 @@ extension SnippetManagerViewController {
 
     @objc func bulkExportSelected() {
         flushPendingFilter()
-        let selectedRows = tableView.selectedRowIndexes
-        guard !selectedRows.isEmpty else { return }
-        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
         guard !selectedIDs.isEmpty else { return }
 
         LibraryExporter.present(from: view.window, restrictedTo: selectedIDs)
@@ -180,9 +178,8 @@ extension SnippetManagerViewController {
 
     @objc func bulkPrefixSuffixSelected() {
         flushPendingFilter()
-        let selectedRows = tableView.selectedRowIndexes
-        guard !selectedRows.isEmpty else { return }
-        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
+        guard !selectedIDs.isEmpty else { return }
 
         let alert = NSAlert()
         alert.messageText = loc.s("manager.bulk.prefixSuffix.title")

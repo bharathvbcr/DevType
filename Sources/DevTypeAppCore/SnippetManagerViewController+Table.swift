@@ -532,9 +532,71 @@ extension SnippetManagerViewController {
 
     // MARK: - Table
 
-    func numberOfRows(in tableView: NSTableView) -> Int { snippets.count }
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        isConflictResolutionMode ? conflictRows.count : snippets.count
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        if isConflictResolutionMode {
+            guard conflictRows.indices.contains(row) else {
+                return ConflictResolverLayout.emptyRowHeight
+            }
+            switch conflictRows[row] {
+            case .header:
+                return ConflictResolverLayout.embeddedHeaderHeight
+            case .item:
+                return ConflictResolverLayout.embeddedItemHeight
+            }
+        }
+        return isCompactDensity ? 38 : 52
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if isConflictResolutionMode {
+            guard conflictRows.indices.contains(row) else { return false }
+            if case .header = conflictRows[row] { return false }
+        }
+        return true
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if isConflictResolutionMode {
+            guard conflictRows.indices.contains(row) else { return nil }
+            switch conflictRows[row] {
+            case .header(let conflictRow):
+                return ConflictGroupHeaderView(row: conflictRow)
+            case .item(_, let item):
+                let draft = activeInlineConflictEdit?.targetKey == item.targetKey
+                    ? activeInlineConflictEdit?.draftText
+                    : nil
+                return ConflictSnippetItemRowView(
+                    item: item,
+                    draftTrigger: draft,
+                    groupsProvider: { [weak self] in self?.groups ?? [] },
+                    onRename: { [weak self] target, newTrigger in
+                        self?.resolveConflict(target: target, action: .renameTrigger(newTrigger))
+                    },
+                    onEdit: { [weak self] item in
+                        self?.editConflictItem(item)
+                    },
+                    onDisable: { [weak self] target in
+                        self?.resolveConflict(target: target, action: .disable)
+                    },
+                    onDelete: { [weak self] item in
+                        self?.confirmDeleteConflictItem(item)
+                    },
+                    onInlineFocusChanged: { [weak self] edit in
+                        guard let self else { return }
+                        if let edit {
+                            self.activeInlineConflictEdit = edit
+                        } else if self.activeInlineConflictEdit?.targetKey == item.targetKey {
+                            self.activeInlineConflictEdit = nil
+                        }
+                    }
+                )
+            }
+        }
+
         guard row >= 0 && row < snippets.count else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("snippetRow")
         let cell: SnippetRowView

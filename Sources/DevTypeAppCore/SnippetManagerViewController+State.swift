@@ -5,9 +5,7 @@ import ExpanderEngine
 extension SnippetManagerViewController {
     func localizationState() -> SnippetManagerLocalizationState {
         flushPendingFilter()
-        let selectedIDs = Set(tableView.selectedRowIndexes.compactMap { row in
-            snippets.indices.contains(row) ? snippets[row].id : nil
-        })
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
         return SnippetManagerLocalizationState(
             selectedGroupID: selectedGroupID,
             selectedSnippetIDs: selectedIDs,
@@ -51,9 +49,7 @@ extension SnippetManagerViewController {
         guard let restorationState else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let selectedRows = IndexSet(self.snippets.indices.filter {
-                self.pendingRestoredSnippetIDs.contains(self.snippets[$0].id)
-            })
+            let selectedRows = self.rowIndexes(forSnippetIDs: self.pendingRestoredSnippetIDs)
             self.tableView.selectRowIndexes(selectedRows, byExtendingSelection: false)
             self.pendingRestoredSnippetIDs.removeAll()
 
@@ -79,8 +75,10 @@ extension SnippetManagerViewController {
 
     @objc func densityChanged() {
         isCompactDensity = densityControl.selectedSegment == 1
-        tableView.rowHeight = isCompactDensity ? 38 : 52
-        tableView.reloadData()
+        if !isConflictResolutionMode {
+            tableView.rowHeight = isCompactDensity ? 38 : 52
+            tableView.reloadData()
+        }
     }
 
     @objc func filterChipTapped(_ sender: NSButton) {
@@ -170,6 +168,104 @@ extension SnippetManagerViewController {
         // Flattened once. The stats pill used to build a second copy of the whole library
         // immediately after the pool did.
         let all = groups.flatMap(\.snippets)
+        // Selection survives the reload: refining a search after selecting rows for a bulk
+        // operation used to silently drop the selection, because `reloadData()` clears it.
+        let selectedIDs = Set(selectedSnippetsForAction().map(\.id))
+
+        if isConflictResolutionMode {
+            let previousScrollOrigin = scrollView.contentView.bounds.origin
+            let preservedEdit = activeInlineConflictEdit
+            let matchingIDs: Set<UUID>? = filter.isEmpty
+                ? nil
+                : SnippetManagerFilter.matchingIDs(in: groups, query: filter, revision: groupsRevision)
+            let baseSnapshot = currentConflictSnapshot()
+            conflictSnapshot = baseSnapshot.filtered(
+                groupID: selectedGroupID,
+                matchingSnippetIDs: matchingIDs
+            )
+            conflictRows = conflictSnapshot.tableRows
+
+            var seenIDs = Set<UUID>()
+            snippets = conflictRows.compactMap { row in
+                guard let snippet = row.snippet, seenIDs.insert(snippet.id).inserted else {
+                    return nil
+                }
+                return snippet
+            }
+
+            tableView.intercellSpacing = NSSize(width: 0, height: 0)
+            tableView.sortDescriptors = []
+            tableView.setAccessibilityLabel(loc.s("conflict.resolver.ax.table"))
+
+            if conflictSnapshot.rows.isEmpty {
+                let active = all.filter(\.enabled).count
+                statsPill.update(text: loc.s("manager.stats", active, all.count), tint: DevTypeTheme.accent)
+            } else {
+                statsPill.update(
+                    text: loc.p(
+                        "conflict.resolver.summary",
+                        count: conflictSnapshot.conflictCount,
+                        conflictSnapshot.conflictCount,
+                        conflictSnapshot.affectedSnippetCount
+                    ),
+                    tint: DevTypeTheme.statusOrange
+                )
+            }
+
+            emptyState.isHidden = !conflictRows.isEmpty
+            if conflictRows.isEmpty {
+                let title: String
+                let subtitle: String
+                let cta: String?
+                let action: Selector?
+
+                if let issue = SnippetSearch.queryIssue(for: filter) {
+                    title = loc.s("search.issue.title")
+                    subtitle = issue.message(loc: loc)
+                    cta = loc.s("common.clear")
+                    action = #selector(clearFilter)
+                } else if !filter.isEmpty {
+                    title = loc.s("snippets.empty.noMatch", filterField.stringValue)
+                    subtitle = ""
+                    cta = loc.s("common.clear")
+                    action = #selector(clearFilter)
+                } else if conflictSnapshot.emptyState == .detectionDisabled {
+                    title = loc.s("manager.filter.conflicts")
+                    subtitle = loc.s("conflict.resolver.disabled")
+                    cta = loc.s("manager.filter.all")
+                    action = #selector(resetFilterChip)
+                } else {
+                    title = loc.s("library.health.conflictsNone")
+                    subtitle = ""
+                    cta = loc.s("manager.filter.all")
+                    action = #selector(resetFilterChip)
+                }
+
+                emptyState.configure(
+                    title: title,
+                    subtitle: subtitle,
+                    ctaTitle: cta,
+                    target: self,
+                    action: action
+                )
+            }
+
+            tableView.reloadData()
+            restoreSelection(ids: selectedIDs, scrollToFirst: false)
+            restoreConflictScrollAndFocus(
+                previousOrigin: previousScrollOrigin,
+                preservedEdit: preservedEdit
+            )
+            updateBulkBar()
+            return
+        }
+
+        conflictRows = []
+        activeInlineConflictEdit = nil
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.rowHeight = isCompactDensity ? 38 : 52
+        tableView.setAccessibilityLabel(loc.s("ax.snippetsTable"))
+
         let pool: [SnippetModel]
         if let id = selectedGroupID, let group = groups.first(where: { $0.id == id }) {
             pool = group.snippets
@@ -190,9 +286,6 @@ extension SnippetManagerViewController {
         case .macros:
             filtered = filtered.filter { $0.replacementText.contains("%") || $0.replacementText.contains("{{") }
         case .conflicts:
-            // Cached against the library revision: this is the O(n²)-shaped whole-library
-            // analysis in `triggerConflicts()`, and running it inside the filter pass meant
-            // running it on every keystroke in the search field.
             let conflicting = conflictSnippetIDs()
             filtered = filtered.filter { conflicting.contains($0.id) }
         case .unused:
@@ -207,11 +300,6 @@ extension SnippetManagerViewController {
             let matchingIDs = SnippetManagerFilter.matchingIDs(in: groups, query: filter, revision: groupsRevision)
             filtered = filtered.filter { matchingIDs.contains($0.id) }
         }
-        // Selection survives the reload: refining a search after selecting rows for a bulk
-        // operation used to silently drop the selection, because `reloadData()` clears it.
-        let selectedIDs = Set(tableView.selectedRowIndexes.compactMap {
-            snippets.indices.contains($0) ? snippets[$0].id : nil
-        })
         snippets = sorted(filtered)
         tableView.sortDescriptors = sortMode.sortDescriptor.map { [$0] } ?? []
         let active = all.filter(\.enabled).count
@@ -264,12 +352,12 @@ extension SnippetManagerViewController {
     /// `reloadData()` clears selection, so without this every keystroke in the search field
     /// discarded whatever the user had picked — including a multi-row selection they were
     /// assembling for a bulk action.
-    private func restoreSelection(ids: Set<UUID>) {
+    private func restoreSelection(ids: Set<UUID>, scrollToFirst: Bool = true) {
         guard !ids.isEmpty else { return }
-        let rows = IndexSet(snippets.indices.filter { ids.contains(snippets[$0].id) })
+        let rows = rowIndexes(forSnippetIDs: ids)
         guard !rows.isEmpty else { return }
         tableView.selectRowIndexes(rows, byExtendingSelection: false)
-        if let first = rows.first { tableView.scrollRowToVisible(first) }
+        if scrollToFirst, let first = rows.first { tableView.scrollRowToVisible(first) }
     }
 
     /// Snippet IDs in a trigger conflict, cached against the library revision.
@@ -278,14 +366,14 @@ extension SnippetManagerViewController {
         if let cached = cachedConflictIDs, cachedConflictRevision == revision {
             return cached
         }
-        let ids = Set(library.triggerConflicts().flatMap(\.snippetIDs))
+        let ids = Set(TriggerConflictsCache.shared.conflicts(in: library).flatMap(\.snippetIDs))
         cachedConflictIDs = ids
         cachedConflictRevision = revision
         return ids
     }
 
     func updateBulkBar() {
-        let count = tableView.selectedRowIndexes.count
+        let count = selectedSnippetsForAction().count
         if count > 1 {
             bulkBar.isHidden = false
             primaryActionBar?.isHidden = true

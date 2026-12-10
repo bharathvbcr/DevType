@@ -211,4 +211,93 @@ final class TriggerConflictResolutionTests: XCTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: fileURL), externalBytes)
     }
+
+    func testRenameTriggerResolutionPersistsAtomicallyAndPreservesConcurrentEdits() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = snippet(":same", title: "Target")
+        let peer = snippet(":same", title: "Peer")
+        let initial = [SnippetGroup(name: "G", snippets: [target, peer])]
+        XCTAssertEqual(store.saveGroups(initial), .saved)
+
+        // Simulates an edit that lands after the conflict row was rendered.
+        let late = snippet(":late", title: "Added Elsewhere")
+        var latest = store.loadGroups()
+        latest[0].snippets.append(late)
+        XCTAssertEqual(store.saveGroups(latest), .saved)
+
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: initial[0].id,
+            snippet: target,
+            occurrence: 0
+        )
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger("  :unique  ")),
+            .persisted
+        )
+        let saved = store.loadGroups().flatMap(\.snippets)
+        XCTAssertEqual(saved.first(where: { $0.id == target.id })?.triggerKeyword, ":unique")
+        XCTAssertEqual(saved.first(where: { $0.id == peer.id }), peer)
+        XCTAssertEqual(saved.first(where: { $0.id == late.id }), late)
+        XCTAssertTrue(store.triggerConflicts().isEmpty, "Renaming one duplicate to a unique trigger must resolve the conflict.")
+    }
+
+    func testRenameTriggerRejectsEmptyAndOverlongTriggersWithoutWriting() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("snippets.json")
+        let target = snippet("", title: "Empty")
+        let group = SnippetGroup(name: "G", snippets: [target])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+        let before = try Data(contentsOf: fileURL)
+
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+        if case .refused(.failed) = store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger("   \n\t  ")) {
+            // Expected refusal for empty/whitespace-only trigger.
+        } else {
+            XCTFail("Expected empty trigger rename to be refused.")
+        }
+
+        let overlong = String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit + 1)
+        if case .refused(.failed) = store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger(overlong)) {
+            // Expected refusal for overlong trigger.
+        } else {
+            XCTFail("Expected overlong trigger rename to be refused.")
+        }
+
+        XCTAssertEqual(try Data(contentsOf: fileURL), before)
+    }
+
+    func testRenameTriggerDisambiguatesDuplicateUUIDsAndRejectsStaleTargets() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let duplicateID = UUID()
+        let first = snippet(":same", id: duplicateID, title: "First")
+        let second = snippet(":same", id: duplicateID, title: "Second")
+        let group = SnippetGroup(name: "G", snippets: [first, second])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+
+        let secondTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: second,
+            occurrence: 1
+        )
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: secondTarget, action: .renameTrigger(":second")),
+            .persisted
+        )
+        let afterRename = store.loadGroups().flatMap(\.snippets)
+        XCTAssertEqual(afterRename.map(\.triggerKeyword), [":same", ":second"])
+        XCTAssertTrue(store.triggerConflicts().isEmpty)
+
+        // Reusing the pre-rename target must now fail closed as stale.
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: secondTarget, action: .renameTrigger(":third")),
+            .targetUnavailable
+        )
+    }
 }

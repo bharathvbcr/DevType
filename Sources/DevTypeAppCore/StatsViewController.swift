@@ -254,6 +254,7 @@ final class StatsViewController: NSViewController {
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private var groupListenerToken: UUID?
 
     init(
         store: SnippetStore = .shared,
@@ -271,6 +272,9 @@ final class StatsViewController: NSViewController {
 
     deinit {
         refreshTimer?.invalidate()
+        if let groupListenerToken {
+            store.removeListener(token: groupListenerToken)
+        }
     }
 
     override func loadView() {
@@ -397,6 +401,11 @@ final class StatsViewController: NSViewController {
         ])
 
         view = root
+        if groupListenerToken == nil {
+            groupListenerToken = store.addGroupListener { [weak self] _ in
+                DispatchQueue.main.async { self?.refresh() }
+            }
+        }
     }
 
     override func viewWillAppear() {
@@ -588,9 +597,7 @@ final class StatsViewController: NSViewController {
     }
 
     @objc private func resolveConflictsTapped() {
-        SnippetConflictResolverSheet.present(from: view.window, store: store) { [weak self] in
-            self?.refresh()
-        }
+        (NSApp.delegate as? AppDelegate)?.openSnippetManager(filteringBy: .conflicts)
     }
 
     @objc private func reviewUnusedTapped() {

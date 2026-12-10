@@ -340,11 +340,18 @@
 "conflict.resolver.ax.item" = "%@、トリガー %@、グループ %@";
 "conflict.resolver.ax.disable" = "%@ を無効化";
 "conflict.resolver.ax.delete" = "%@ を削除";
+"conflict.resolver.ax.header" = "%1$@、%2$@";
+"conflict.resolver.ax.winner" = "有効な優先項目";
+"conflict.resolver.ax.triggerField" = "%@ のトリガー";
+"conflict.resolver.ax.saveTrigger" = "%@ のトリガーを保存";
+"conflict.resolver.ax.edit" = "%@ を編集";
 "conflict.issue.empty" = "使用不可: 空のトリガー";
 "conflict.winner.exact" = "優先: ライブラリ内の先頭項目";
 "conflict.winner.shorter" = "優先: 先に発火（接頭辞）";
 "conflict.winner.case" = "優先: 大文字小文字を区別";
+"conflict.winner.badge" = "優先";
 "conflict.action.rename" = "トリガー名を変更…";
+"conflict.action.saveTrigger" = "保存";
 "conflict.action.disable" = "無効化";
 "conflict.action.delete" = "削除";
 

@@ -10,6 +10,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private lazy var stats = StatsViewController(store: store)
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
+    private var resolveConflictsButton: CapsuleButton?
+    private var groupListenerToken: UUID?
+
+    deinit {
+        if let groupListenerToken {
+            store.removeListener(token: groupListenerToken)
+        }
+    }
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.mono(10.5),
@@ -106,6 +114,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         // both live on disk while only one can ever fire.
         let conflictCard = makeCard(title: loc.s("prefs.snippets.conflicts"), symbol: "exclamationmark.triangle.fill")
         conflictsLabel.translatesAutoresizingMaskIntoConstraints = false
+        let resolveButton = CapsuleButton(
+            title: loc.s("stats.insight.conflicts.action"),
+            symbol: "wrench.and.screwdriver",
+            style: .primary,
+            target: self,
+            action: #selector(resolveConflictsClicked)
+        )
+        resolveConflictsButton = resolveButton
         let rescan = CapsuleButton(
             title: loc.s("prefs.snippets.rescan"),
             symbol: "arrow.triangle.2.circlepath",
@@ -113,7 +129,17 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             target: self,
             action: #selector(rescanConflicts)
         )
-        stackInCard(conflictCard, views: [conflictsLabel, rescan])
+        let conflictButtons = NSStackView(views: [resolveButton, rescan])
+        conflictButtons.orientation = .horizontal
+        conflictButtons.spacing = 8
+        conflictButtons.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(conflictCard, views: [conflictsLabel, conflictButtons])
+
+        if groupListenerToken == nil {
+            groupListenerToken = store.addGroupListener { [weak self] _ in
+                DispatchQueue.main.async { self?.rescanConflicts() }
+            }
+        }
 
         stack.addArrangedSubview(statsView)
         stack.addArrangedSubview(libraryCard)
@@ -400,8 +426,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    @objc private func resolveConflictsClicked() {
+        (NSApp.delegate as? AppDelegate)?.openSnippetManager(filteringBy: .conflicts)
+    }
+
     @objc private func rescanConflicts() {
         let conflicts = TriggerConflictsCache.shared.conflicts(in: store)
+        resolveConflictsButton?.isHidden = conflicts.isEmpty
         guard !conflicts.isEmpty else {
             conflictsLabel.stringValue = loc.s("prefs.snippets.conflicts.none")
             conflictsLabel.textColor = DevTypeTheme.statusGreen

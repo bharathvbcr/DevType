@@ -10,6 +10,7 @@ enum SnippetManagerSource {
         "SnippetSortMode", "SnippetOneLinePreview", "SnippetManagerFilter", "SnippetFilterChip",
         "SnippetListFilter", "SnippetDuplicationPlanner", "SnippetManagerMutationCommitter",
         "SnippetReorderEligibility", "SnippetManagerLocalizationState", "SnippetManagerUndoTarget",
+        "SnippetManagerConflictRowView",
     ].map { "Sources/DevTypeAppCore/\($0).swift" }
 
     static func read() throws -> String {

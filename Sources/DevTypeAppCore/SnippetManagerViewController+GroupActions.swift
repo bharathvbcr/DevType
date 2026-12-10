@@ -275,7 +275,8 @@ extension SnippetManagerViewController {
     func handleSnippetKeyDown(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let code = Int(event.keyCode)
-        let hasSelection = tableView.selectedRow >= 0 && tableView.selectedRow < snippets.count
+        let selected = selectedSnippetsForAction()
+        let hasSelection = !selected.isEmpty
 
         if modifiers == .command, code == kVK_ANSI_A {
             selectAllSnippets()
@@ -283,7 +284,7 @@ extension SnippetManagerViewController {
         }
         if modifiers == .command, code == kVK_ANSI_D {
             guard hasSelection else { return true }
-            if tableView.selectedRowIndexes.count > 1 {
+            if selected.count > 1 {
                 bulkDuplicateSelected()
             } else {
                 duplicateSelectedSnippet()
@@ -294,7 +295,7 @@ extension SnippetManagerViewController {
         switch code {
         case kVK_Delete, kVK_ForwardDelete:
             guard hasSelection else { return true }
-            if tableView.selectedRowIndexes.count > 1 {
+            if selected.count > 1 {
                 bulkDeleteSelected()
             } else {
                 deleteSnippet()
@@ -306,8 +307,8 @@ extension SnippetManagerViewController {
             return true
         case kVK_Space:
             guard hasSelection else { return true }
-            if tableView.selectedRowIndexes.count > 1 {
-                let anyDisabled = tableView.selectedRowIndexes.contains { $0 < snippets.count && !snippets[$0].enabled }
+            if selected.count > 1 {
+                let anyDisabled = selected.contains { !$0.enabled }
                 if anyDisabled { bulkEnableSelected() } else { bulkDisableSelected() }
             } else {
                 toggleSelectedSnippetEnabled()
@@ -341,9 +342,8 @@ extension SnippetManagerViewController {
 
     /// Keyboard equivalent of clicking the row's enable switch.
     @objc private func toggleSelectedSnippetEnabled() {
-        let row = tableView.selectedRow
-        guard row >= 0, row < snippets.count else { return }
-        let id = snippets[row].id
+        guard let snippet = snippet(atTableRow: tableView.selectedRow) else { return }
+        let id = snippet.id
         mutate(loc.s("manager.undo.toggle")) { groups in
             for gi in groups.indices {
                 if let si = groups[gi].snippets.firstIndex(where: { $0.id == id }) {
@@ -356,9 +356,8 @@ extension SnippetManagerViewController {
 
     private func buildSnippetContextMenu(_ menu: NSMenu) {
         let row = tableView.clickedRow
-        guard row >= 0, row < snippets.count else { return }
+        guard let snippet = snippet(atTableRow: row) else { return }
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        let snippet = snippets[row]
 
         // §5.4: real key equivalents. Delete deletes, Return edits, ⌘D duplicates
         // — all also handled directly in `handleSnippetKeyDown`.

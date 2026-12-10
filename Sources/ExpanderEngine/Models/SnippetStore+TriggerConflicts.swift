@@ -120,6 +120,17 @@ extension SnippetStore {
         guard let location = locate(groups) else { return .targetUnavailable }
 
         switch action {
+        case .renameTrigger(let newTrigger):
+            let trimmed = newTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.count <= AbbreviationMatcher.matchableTriggerLimit else {
+                return .refused(.failed("Trigger must be between 1 and \(AbbreviationMatcher.matchableTriggerLimit) characters."))
+            }
+            if groups[location.group].snippets[location.snippet].triggerKeyword == trimmed {
+                return .persisted
+            }
+            groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
+            groups[location.group].snippets[location.snippet].updatedAt = Date()
         case .disable:
             // The requested state already holds. Avoid a needless whole-library write while
             // still reporting success: the stale conflict is resolved and a reload will remove it.

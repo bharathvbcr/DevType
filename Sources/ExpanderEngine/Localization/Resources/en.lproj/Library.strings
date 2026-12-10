@@ -359,11 +359,18 @@
 "conflict.resolver.ax.item" = "%@, trigger %@, group %@";
 "conflict.resolver.ax.disable" = "Disable %@";
 "conflict.resolver.ax.delete" = "Delete %@";
+"conflict.resolver.ax.header" = "%1$@, %2$@";
+"conflict.resolver.ax.winner" = "Active winner";
+"conflict.resolver.ax.triggerField" = "Trigger for %@";
+"conflict.resolver.ax.saveTrigger" = "Save trigger for %@";
+"conflict.resolver.ax.edit" = "Edit %@";
 "conflict.issue.empty" = "Unusable: Empty Trigger";
 "conflict.winner.exact" = "Wins: First in Library";
 "conflict.winner.shorter" = "Wins: Fires first (Prefix)";
 "conflict.winner.case" = "Wins: Case Sensitive";
+"conflict.winner.badge" = "Winner";
 "conflict.action.rename" = "Rename Trigger…";
+"conflict.action.saveTrigger" = "Save";
 "conflict.action.disable" = "Disable";
 "conflict.action.delete" = "Delete";
 

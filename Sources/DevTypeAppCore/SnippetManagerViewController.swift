@@ -69,6 +69,11 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     /// Conflict IDs for the `.conflicts` chip, cached against `SnippetStore.libraryRevision`.
     var cachedConflictIDs: Set<UUID>?
     var cachedConflictRevision: UInt64?
+    var cachedConflictDetectionEnabled: Bool?
+    var cachedConflictSnapshot: ConflictResolverSnapshot?
+    var conflictSnapshot = ConflictResolverSnapshot(groups: [], detectionEnabled: true)
+    var conflictRows: [ConflictTableRow] = []
+    var activeInlineConflictEdit: ActiveInlineConflictEdit?
     /// Any write other than the load in `reloadGroups` (an optimistic local edit) drops the
     /// revision, because `groups` no longer is the library that revision names.
     var groups: [SnippetGroup] = [] {

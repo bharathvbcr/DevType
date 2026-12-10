@@ -340,11 +340,18 @@
 "conflict.resolver.ax.item" = "%@, 트리거 %@, 그룹 %@";
 "conflict.resolver.ax.disable" = "%@ 비활성화";
 "conflict.resolver.ax.delete" = "%@ 삭제";
+"conflict.resolver.ax.header" = "%1$@, %2$@";
+"conflict.resolver.ax.winner" = "활성 우선 항목";
+"conflict.resolver.ax.triggerField" = "%@ 트리거";
+"conflict.resolver.ax.saveTrigger" = "%@ 트리거 저장";
+"conflict.resolver.ax.edit" = "%@ 편집";
 "conflict.issue.empty" = "사용 불가: 빈 트리거";
 "conflict.winner.exact" = "우선순위: 라이브러리의 첫 항목";
 "conflict.winner.shorter" = "우선순위: 먼저 실행됨 (접두사)";
 "conflict.winner.case" = "우선순위: 대소문자 구분";
+"conflict.winner.badge" = "우선";
 "conflict.action.rename" = "트리거 이름 변경…";
+"conflict.action.saveTrigger" = "저장";
 "conflict.action.disable" = "비활성화";
 "conflict.action.delete" = "삭제";
 

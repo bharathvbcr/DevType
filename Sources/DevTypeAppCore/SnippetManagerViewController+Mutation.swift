@@ -203,12 +203,11 @@ extension SnippetManagerViewController {
 
     @objc func editSelectedSnippet() {
         flushPendingFilter()
-        let selectedRow = tableView.selectedRow
-        guard selectedRow >= 0 && selectedRow < snippets.count else { return }
-        presentEditor(for: snippets[selectedRow], draft: nil)
+        guard let snippet = snippet(atTableRow: tableView.selectedRow) else { return }
+        presentEditor(for: snippet, draft: nil)
     }
 
-    private func presentEditor(for existing: SnippetModel?, draft: SnippetModel?) {
+    func presentEditor(for existing: SnippetModel?, draft: SnippetModel?) {
         SnippetEditorSheet.present(
             from: view.window,
             existing: existing,
@@ -260,9 +259,7 @@ extension SnippetManagerViewController {
 
     @objc func deleteSnippet() {
         flushPendingFilter()
-        let selectedRow = tableView.selectedRow
-        guard selectedRow >= 0 && selectedRow < snippets.count else { return }
-        let snippet = snippets[selectedRow]
+        guard let snippet = snippet(atTableRow: tableView.selectedRow) else { return }
 
         // The secret variant of this warning lives in `SecretManagerViewController`, which owns
         // the only rows that can be secrets.
@@ -289,9 +286,7 @@ extension SnippetManagerViewController {
     }
 
     @objc func duplicateSelectedSnippet() {
-        let row = tableView.selectedRow
-        guard row >= 0, row < snippets.count else { return }
-        let renderedSource = snippets[row]
+        guard let renderedSource = snippet(atTableRow: tableView.selectedRow) else { return }
         var stagedImagePaths: [String] = []
         var duplicationError: Error?
         let result = library.mutateGroups { latest in
@@ -352,9 +347,8 @@ extension SnippetManagerViewController {
         guard let raw = sender.representedObject as? String,
               let destID = UUID(uuidString: raw),
               groups.contains(where: { $0.id == destID }) else { return }
-        let row = tableView.selectedRow
-        guard row >= 0, row < snippets.count else { return }
-        let snippetID = snippets[row].id
+        guard let snippet = snippet(atTableRow: tableView.selectedRow) else { return }
+        let snippetID = snippet.id
         mutate(loc.s("manager.undo.move")) { groups in
             guard let sourceGroup = groups.firstIndex(where: {
                 $0.snippets.contains(where: { $0.id == snippetID })

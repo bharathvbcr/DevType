@@ -36,6 +36,7 @@ final class HomeViewController: NSViewController {
     )
 
     private var statusObserver: NSObjectProtocol?
+    private var groupListenerToken: UUID?
 
     init(
         store: SnippetStore = .shared,
@@ -57,6 +58,7 @@ final class HomeViewController: NSViewController {
 
     deinit {
         if let statusObserver { NotificationCenter.default.removeObserver(statusObserver) }
+        if let groupListenerToken { store.removeListener(token: groupListenerToken) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -145,6 +147,11 @@ final class HomeViewController: NSViewController {
         ) { [weak self] _ in
             self?.refresh()
         }
+        if groupListenerToken == nil {
+            groupListenerToken = store.addGroupListener { [weak self] _ in
+                DispatchQueue.main.async { self?.refresh() }
+            }
+        }
     }
 
     // MARK: - Cards Construction
@@ -202,8 +209,18 @@ final class HomeViewController: NSViewController {
 
         warningLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        let resolveBtn = CapsuleButton(
+            title: loc.s("stats.insight.conflicts.action"),
+            style: .secondary,
+            target: self,
+            action: #selector(resolveConflictsTapped)
+        )
+        resolveBtn.controlSize = .small
+        resolveBtn.translatesAutoresizingMaskIntoConstraints = false
+
         warningBanner.addSubview(icon)
         warningBanner.addSubview(warningLabel)
+        warningBanner.addSubview(resolveBtn)
 
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: warningBanner.leadingAnchor, constant: 12),
@@ -212,10 +229,17 @@ final class HomeViewController: NSViewController {
             icon.heightAnchor.constraint(equalToConstant: 16),
 
             warningLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            warningLabel.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
+            warningLabel.trailingAnchor.constraint(lessThanOrEqualTo: resolveBtn.leadingAnchor, constant: -8),
             warningLabel.topAnchor.constraint(equalTo: warningBanner.topAnchor, constant: 8),
-            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8)
+            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8),
+
+            resolveBtn.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
+            resolveBtn.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor)
         ])
+    }
+
+    @objc private func resolveConflictsTapped() {
+        (NSApp.delegate as? AppDelegate)?.openSnippetManager(filteringBy: .conflicts)
     }
 
     private func makeQuickActionsCard() -> NSView {

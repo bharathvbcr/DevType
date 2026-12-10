@@ -126,8 +126,15 @@ final class ConflictResolverStateTests: XCTestCase {
             "conflict.resolver.stale.title",
             "conflict.resolver.stale.message",
             "conflict.resolver.ax.table",
+            "conflict.resolver.ax.header",
+            "conflict.resolver.ax.winner",
+            "conflict.resolver.ax.triggerField",
+            "conflict.resolver.ax.saveTrigger",
+            "conflict.resolver.ax.edit",
             "conflict.resolver.ax.disable",
             "conflict.resolver.ax.delete",
+            "conflict.winner.badge",
+            "conflict.action.saveTrigger",
         ]
 
         for language in AppLanguage.concreteCases {
@@ -139,6 +146,42 @@ final class ConflictResolverStateTests: XCTestCase {
         let english = LocalizationManager.stringTable(for: .en)
         XCTAssertNotNil(english["conflict.resolver.summary.one"])
         XCTAssertNotNil(english["conflict.resolver.affected.one"])
+    }
+
+    func testSnapshotTableRowsProduceHeaderAndSelectableItems() throws {
+        let first = snippet(":same", title: "First")
+        let second = snippet(":same", title: "Second")
+        let group = SnippetGroup(name: "G", snippets: [first, second])
+
+        let snapshot = ConflictResolverSnapshot(groups: [group], detectionEnabled: true)
+        let tableRows = snapshot.tableRows
+
+        XCTAssertEqual(tableRows.count, 3)
+        if case .header(let headerRow) = tableRows[0] {
+            XCTAssertEqual(headerRow.affectedSnippetCount, 2)
+        } else {
+            XCTFail("Expected conflict group header row first.")
+        }
+        XCTAssertNil(tableRows[0].snippet)
+        XCTAssertEqual(tableRows[1].snippet?.id, first.id)
+        XCTAssertEqual(tableRows[2].snippet?.id, second.id)
+    }
+
+    func testSnapshotFilteredKeepsFullConflictContextForMatchingGroupAndQuery() {
+        let a = snippet(":dup", title: "Alpha")
+        let b = snippet(":dup", title: "Beta")
+        let c = snippet("", title: "Gamma")
+        let groupA = SnippetGroup(name: "Group A", snippets: [a])
+        let groupB = SnippetGroup(name: "Group B", snippets: [b, c])
+
+        let snapshot = ConflictResolverSnapshot(groups: [groupA, groupB], detectionEnabled: true)
+        let byGroup = snapshot.filtered(groupID: groupA.id, matchingSnippetIDs: nil)
+        XCTAssertEqual(byGroup.conflictCount, 1)
+        XCTAssertEqual(byGroup.rows.first?.items.map(\.snippet.id), [a.id, b.id])
+
+        let byQuery = snapshot.filtered(groupID: nil, matchingSnippetIDs: [c.id])
+        XCTAssertEqual(byQuery.conflictCount, 1)
+        XCTAssertEqual(byQuery.rows.first?.conflict.kind, .emptyTrigger)
     }
 
     func testActionTargetForwardsTheCompleteOccurrenceIdentityWithoutNarrowing() {
@@ -160,17 +203,47 @@ final class ConflictResolverStateTests: XCTestCase {
     }
 
     func testControllerSourceUsesExactActionIdentityConfirmationAndDynamicCompleteRows() throws {
-        let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift")
+        let conflictsSource = try SourceTree.text("Sources/DevTypeAppCore/SnippetManagerViewController+Conflicts.swift")
+        let rowViewSource = try SourceTree.text("Sources/DevTypeAppCore/SnippetManagerConflictRowView.swift")
+        let tableSource = try SourceTree.text("Sources/DevTypeAppCore/SnippetManagerViewController+Table.swift")
+        let combined = conflictsSource + "\n" + rowViewSource
 
-        XCTAssertFalse(source.contains("prefix(3)"), "The resolver must render the complete conflict.")
-        XCTAssertFalse(source.contains(".id.hashValue"), "A hash is not a unique action identity.")
-        XCTAssertFalse(source.contains("sender.tag"), "Button tags must not decode snippet identity.")
-        XCTAssertFalse(source.contains(".tag ="), "Button tags must not encode snippet identity.")
-        XCTAssertTrue(source.contains("ConflictSnippetActionTarget(target:"))
-        XCTAssertTrue(source.contains("DevTypeAlert.confirm("))
-        XCTAssertTrue(source.contains("destructive: true"))
-        XCTAssertTrue(source.contains("heightOfRow row:"))
-        XCTAssertTrue(source.contains("case .refused(let outcome):"))
-        XCTAssertTrue(source.contains("case .failed(let reason):"))
+        XCTAssertFalse(combined.contains("prefix(3)"), "The resolver must render the complete conflict.")
+        XCTAssertFalse(combined.contains(".id.hashValue"), "A hash is not a unique action identity.")
+        XCTAssertFalse(combined.contains("sender.tag"), "Button tags must not decode snippet identity.")
+        XCTAssertFalse(combined.contains(".tag ="), "Button tags must not encode snippet identity.")
+        XCTAssertTrue(combined.contains("ConflictSnippetActionTarget(target:"))
+        XCTAssertTrue(combined.contains("SnippetTriggerAuthoringValidator.conflict("))
+        XCTAssertTrue(combined.contains("DevTypeAlert.confirm("))
+        XCTAssertTrue(combined.contains("destructive: true"))
+        XCTAssertTrue(tableSource.contains("heightOfRow row:"))
+        XCTAssertTrue(conflictsSource.contains("case .refused(let outcome):"))
+        XCTAssertTrue(conflictsSource.contains("case .failed(let reason):"))
+
+        XCTAssertThrowsError(
+            try SourceTree.text("Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift"),
+            "SnippetConflictResolverSheet must be retired once Snippet Manager owns conflict mode."
+        )
+    }
+
+    func testConflictEntryPointsRouteToSnippetManagerConflictsAndSubscribeToStoreUpdates() throws {
+        let prefs = try SourceTree.text("Sources/DevTypeAppCore/Preferences/SnippetsPreferencesViewController.swift")
+        let home = try SourceTree.text("Sources/DevTypeAppCore/HomeViewController.swift")
+        let stats = try SourceTree.text("Sources/DevTypeAppCore/StatsViewController.swift")
+
+        for (name, text) in [("Preferences", prefs), ("Home", home), ("Stats", stats)] {
+            XCTAssertTrue(
+                text.contains("openSnippetManager(filteringBy: .conflicts)"),
+                "\(name) must route conflict resolution to Snippet Manager .conflicts mode."
+            )
+            XCTAssertTrue(
+                text.contains("store.addGroupListener"),
+                "\(name) must subscribe to store updates to auto-refresh conflict banners and counts."
+            )
+            XCTAssertFalse(
+                text.contains("SnippetConflictResolverSheet"),
+                "\(name) must not reference the retired SnippetConflictResolverSheet."
+            )
+        }
     }
 }
