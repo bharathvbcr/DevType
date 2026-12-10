@@ -11,6 +11,12 @@ echo "==> Shell script syntax"
 for f in Scripts/*.sh; do
   bash -n "$f" || { echo "error: syntax check failed for $f" >&2; exit 1; }
 done
+if [[ -d ".githooks" ]]; then
+  for f in .githooks/*; do
+    [[ -f "$f" ]] || continue
+    bash -n "$f" || { echo "error: syntax check failed for $f" >&2; exit 1; }
+  done
+fi
 if [[ -f "./ci:local" ]]; then
   bash -n "./ci:local" || { echo "error: syntax check failed for ./ci:local" >&2; exit 1; }
 fi

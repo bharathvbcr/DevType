@@ -64,14 +64,15 @@ flowchart TD
 | **Verify Packaged Bundle** | `./Scripts/verify-packaged-bundle.sh` | Validates `.build/DevType.app` bundle structure, executable presence, Info.plist metadata, codesign validity, and required embedded resources. |
 | **Asset Verification** | `./Scripts/verify-release-asset-list.sh` | Verifies published GitHub release asset inventories to prevent missing or mismatched assets. |
 | **CI Cache Key** | `./Scripts/ci-cache-key.sh` | Generates isolated SwiftPM cache keys by runner OS, architecture, label, and Xcode version to prevent cross-image cache pollution. |
-| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Lints shell script syntax (`sh -n`), property lists (`plutil -lint`), and whitespace/formatting hygiene. Shared across local and hosted CI. |
+| **CI Hygiene** | `./Scripts/ci-hygiene.sh` | Lints shell script syntax (`bash -n` on `Scripts/*.sh`, `.githooks/*`, and `./ci:local`), property lists (`plutil -lint`), release fixtures, and localization parity. Shared across local and hosted CI. |
+| **Install Git Hooks** | `./Scripts/install-hooks.sh [--check]` | Sets repository-local `core.hooksPath` to `.githooks` and ensures `.githooks/pre-commit` is executable. Use `--check` to verify active hook configuration without modifying Git config. |
 | **Purge Stale Module Cache** | `./Scripts/purge-stale-module-cache.sh` | Purges stale Swift module caches across toolchains to eliminate compiler lockups and cross-SDK corruption. |
 | **Publish Verified Draft** | `GH_REPO=owner/repo ./Scripts/publish-release.sh <tag> <dist-dir>` | Requires the remote tag to match HEAD, uploads to a draft, verifies exact notes and downloaded bytes, then publishes and rechecks. Refuses to overwrite a public release. |
 | **Seed Issues** | `./Scripts/seed-good-first-issues.sh` | Seeds curated, self-contained `good first issue` candidates for open-source contributors. |
 | **Safari Live Harness** | `./Scripts/safari-harness.sh --dry-run \| --live \| --add-snippet` | Drives the **installed** `/Applications/DevType.app` in a real Safari with real HID key events against `Tests/Fixtures/SafariHarness/safari-harness.html`, then writes a pass/fail table, field values and DevType log lines to `tmp/`. You launch it; it types for a few minutes. See [Safari live harness](#safari-live-harness). |
 | **Snippet command** | `./Scripts/devtype [--release] …` | Runs the `devtype-cli` product against the snippet library. Build with `swift build --product devtype-cli`. Not part of `DevType.app`. See [Command line](#command-line). |
 
-The resolver and verification scripts have dedicated self-tests (`test-signing-identity.sh`, `test-release-dmg-select.sh`, `test-release-signing-preflight.sh`, `test-release-preflight.sh`, `test-release-asset-list.sh`, `test-release-guard.sh`, `test-release-version.sh`, `test-export-lcov.sh`, `test-ci-cache-isolation.sh`, `test-purge-stale-module-cache.sh`, `test-verify-packaged-bundle.sh`) that run inside local CI with stubbed environments.
+The resolver and verification scripts have dedicated self-tests (`test-signing-identity.sh`, `test-release-dmg-select.sh`, `test-release-signing-preflight.sh`, `test-release-preflight.sh`, `test-release-asset-list.sh`, `test-release-guard.sh`, `test-release-version.sh`, `test-export-lcov.sh`, `test-ci-cache-isolation.sh`, `test-purge-stale-module-cache.sh`, `test-verify-packaged-bundle.sh`, `test-install-hooks.sh`) that run inside local CI with stubbed environments.
 
 ### Safari live harness
 

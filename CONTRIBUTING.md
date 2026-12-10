@@ -47,9 +47,24 @@ Otherwise, generate the self-signed fallback:
 
 This creates a certificate named `DevType Local Signing` in your login keychain. Either way, your TCC grants persist across rebuilds. See [docs/PERMISSIONS_GUIDE.md](docs/PERMISSIONS_GUIDE.md) for the full resolution order.
 
-### 3. Build & Run Tests
+### 3. Install Local Git Hooks
+
+Enable the native pre-commit hook to catch shell syntax, property list, localization, and release-fixture errors before committing:
 
 ```bash
+# Configure repository-local core.hooksPath to .githooks
+./Scripts/install-hooks.sh
+
+# Verify active hook configuration
+./Scripts/install-hooks.sh --check
+```
+
+### 4. Build & Run Tests
+
+```bash
+# Run fast repository hygiene checks (matches the CI lint job)
+./Scripts/ci-hygiene.sh
+
 # Run headless unit test suite
 ./Scripts/test.sh
 
@@ -149,8 +164,10 @@ git checkout -b feature/my-new-feature
 ```
 
 ### Step 2: Make Changes & Test Thoroughly
+- Ensure local pre-commit hooks are active: `./Scripts/install-hooks.sh --check` (or `./Scripts/install-hooks.sh`).
 - Implement your changes following project conventions.
 - Add or update relevant tests.
+- Run fast hygiene checks: `./Scripts/ci-hygiene.sh`.
 - Verify everything passes: `./Scripts/ci-local.sh`.
 
 ### Step 3: Commit Conventions
