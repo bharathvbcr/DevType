@@ -14,6 +14,10 @@ final class DevTypeURLCommandTests: XCTestCase {
             .command(.preferences(tab: .voice))
         )
         XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://preferences?tab=speech"),
+            .command(.preferences(tab: .speech))
+        )
+        XCTAssertEqual(
             DevTypeURLParser.parse("devtype://preferences"),
             .command(.preferences(tab: nil))
         )

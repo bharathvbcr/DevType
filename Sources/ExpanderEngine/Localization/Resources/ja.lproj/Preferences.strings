@@ -307,3 +307,21 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "ホーム";
 "prefs.tab.home.subtitle" = "概要、ステータス、クイックアクション";
+
+/* Speech Synthesis */
+"prefs.tab.speech" = "読み上げ";
+"prefs.tab.speech.subtitle" = "ローカル音声の選択、話し方の調整、プレビュー再生を行います。";
+"prefs.speech.voice.card" = "音声の選択";
+"prefs.speech.voice.hint" = "音声合成はインストール済みのシステム音声を使ってこの Mac 上のみで実行されます。テキストや音声が外部に送信されることはありません。";
+"prefs.speech.locale" = "言語";
+"prefs.speech.locale.all" = "すべての言語";
+"prefs.speech.voice" = "声";
+"prefs.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.speech.cadence.card" = "話し方とプレビュー";
+"prefs.speech.rate" = "読み上げ速度";
+"prefs.speech.pitch" = "声の高さ";
+"prefs.speech.volume" = "音量";
+"prefs.speech.preview.play" = "プレビュー再生";
+"prefs.speech.preview.stop" = "プレビューを停止";
+"prefs.speech.preview.sample" = "DevType は選択した声と設定を使って、この Mac 上でローカルに読み上げます。";
+"prefs.speech.reset" = "デフォルトに戻す";

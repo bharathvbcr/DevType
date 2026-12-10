@@ -24,6 +24,7 @@ enum PreferencesTab: Int, CaseIterable {
     case snippets
     case hotkeys
     case voice
+    case speech
     case ai
     case advanced
 
@@ -34,6 +35,7 @@ enum PreferencesTab: Int, CaseIterable {
         case .snippets: return LocalizationManager.shared.s("prefs.tab.snippets")
         case .hotkeys: return LocalizationManager.shared.s("prefs.tab.hotkeys")
         case .voice: return LocalizationManager.shared.s("prefs.tab.voice")
+        case .speech: return LocalizationManager.shared.s("prefs.tab.speech")
         case .ai: return LocalizationManager.shared.s("prefs.tab.ai")
         case .advanced: return LocalizationManager.shared.s("prefs.tab.advanced")
         }
@@ -46,6 +48,7 @@ enum PreferencesTab: Int, CaseIterable {
         case .snippets: return "square.stack.3d.up"
         case .hotkeys: return "keyboard"
         case .voice: return "waveform.and.mic"
+        case .speech: return "speaker.wave.2"
         case .ai: return "sparkles"
         case .advanced: return "wrench.and.screwdriver"
         }
@@ -58,6 +61,7 @@ enum PreferencesTab: Int, CaseIterable {
         case .snippets: return LocalizationManager.shared.s("prefs.tab.snippets.subtitle")
         case .hotkeys: return LocalizationManager.shared.s("prefs.tab.hotkeys.subtitle")
         case .voice: return LocalizationManager.shared.s("prefs.tab.voice.subtitle")
+        case .speech: return LocalizationManager.shared.s("prefs.tab.speech.subtitle")
         case .ai: return LocalizationManager.shared.s("prefs.tab.ai.subtitle")
         case .advanced: return LocalizationManager.shared.s("prefs.tab.advanced.subtitle")
         }

@@ -311,3 +311,21 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "Home";
 "prefs.tab.home.subtitle" = "Overview, status, and quick actions";
+
+/* Speech Synthesis */
+"prefs.tab.speech" = "Speech";
+"prefs.tab.speech.subtitle" = "Choose a local voice, tune cadence, and preview speech output.";
+"prefs.speech.voice.card" = "Voice Selection";
+"prefs.speech.voice.hint" = "Speech synthesis runs strictly on this Mac using installed system voices. No audio or text leaves your device.";
+"prefs.speech.locale" = "Language";
+"prefs.speech.locale.all" = "All Languages";
+"prefs.speech.voice" = "Voice";
+"prefs.speech.voice.systemDefault" = "System Default";
+"prefs.speech.cadence.card" = "Cadence & Preview";
+"prefs.speech.rate" = "Speaking Rate";
+"prefs.speech.pitch" = "Pitch";
+"prefs.speech.volume" = "Volume";
+"prefs.speech.preview.play" = "Preview Voice";
+"prefs.speech.preview.stop" = "Stop Preview";
+"prefs.speech.preview.sample" = "DevType speaks locally on your Mac with your selected voice and cadence.";
+"prefs.speech.reset" = "Reset to Defaults";

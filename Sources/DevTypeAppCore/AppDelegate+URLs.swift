@@ -119,6 +119,7 @@ extension AppDelegate {
         case .snippets: return .snippets
         case .hotkeys: return .hotkeys
         case .voice: return .voice
+        case .speech: return .speech
         case .ai: return .ai
         case .advanced: return .advanced
         case nil: return nil

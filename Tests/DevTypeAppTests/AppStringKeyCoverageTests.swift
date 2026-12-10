@@ -152,4 +152,28 @@ final class AppStringKeyCoverageTests: XCTestCase {
             origin: "AppleSpeechReadinessDisplayState.buildLacksSpeechAnalyzer"
         )
     }
+
+    func testSpeechPreferencesKeysResolveInAllLanguages() {
+        let speechKeys = [
+            "prefs.tab.speech",
+            "prefs.tab.speech.subtitle",
+            "prefs.speech.voice.card",
+            "prefs.speech.voice.hint",
+            "prefs.speech.locale",
+            "prefs.speech.locale.all",
+            "prefs.speech.voice",
+            "prefs.speech.voice.systemDefault",
+            "prefs.speech.cadence.card",
+            "prefs.speech.rate",
+            "prefs.speech.pitch",
+            "prefs.speech.volume",
+            "prefs.speech.preview.play",
+            "prefs.speech.preview.stop",
+            "prefs.speech.preview.sample",
+            "prefs.speech.reset"
+        ]
+        for key in speechKeys {
+            assertResolves(key, origin: "SpeechPreferencesViewController")
+        }
+    }
 }

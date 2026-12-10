@@ -34,6 +34,7 @@ public enum DevTypePreferencesTab: String, Equatable, Sendable, CaseIterable {
     case snippets
     case hotkeys
     case voice
+    case speech
     case ai
     case advanced
 }

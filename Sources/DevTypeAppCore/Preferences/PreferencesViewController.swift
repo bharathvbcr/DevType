@@ -43,6 +43,7 @@ final class PreferencesViewController: NSViewController {
     private let snippets = SnippetsPreferencesViewController()
     private let hotkeys = HotkeysPreferencesViewController()
     private let voice: VoicePreferencesViewController
+    private let speech: SpeechPreferencesViewController
     private let ai = AIPreferencesViewController()
     private let advanced = AdvancedPreferencesViewController()
     /// Cleared immediately after first view load so an unsaved credential draft is not retained
@@ -52,11 +53,15 @@ final class PreferencesViewController: NSViewController {
     init(
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
-        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil
+        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
+        speechService: (any SpeechSynthesizing)? = nil
     ) {
         self.restorationState = restorationState
         voice = VoicePreferencesViewController(
             onLocalizationBlockingOperationDidEnd: onLocalizationBlockingOperationDidEnd
+        )
+        speech = SpeechPreferencesViewController(
+            speechService: speechService ?? LocalSpeechSynthesisService()
         )
         super.init(nibName: nil, bundle: nil)
         refreshHotkeyManager(hotkeyManager)
@@ -87,12 +92,14 @@ final class PreferencesViewController: NSViewController {
     override func viewWillDisappear() {
         super.viewWillDisappear()
         voice.retireLiveOperations()
+        speech.retireLiveOperations()
     }
 
     /// The window controller gates replacement until every view-owned operation has retired.
     /// Keep the assertion here so future replacement call sites cannot silently bypass that gate;
     /// normal window teardown still invalidates through `viewWillDisappear`.
     func prepareForLocalizationReplacement() {
+        speech.retireLiveOperations()
         precondition(
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
@@ -322,12 +329,16 @@ final class PreferencesViewController: NSViewController {
         case .snippets: return snippets
         case .hotkeys: return hotkeys
         case .voice: return voice
+        case .speech: return speech
         case .ai: return ai
         case .advanced: return advanced
         }
     }
 
     private func applyTabSelection(_ tab: PreferencesTab, animated: Bool) {
+        if selectedTab == .speech && tab != .speech {
+            speech.retireLiveOperations()
+        }
         let isFirstPresentation = tabsShownAtLeastOnce.insert(tab).inserted
         let wasBuilt = panes[tab] != nil
         selectedTab = tab
