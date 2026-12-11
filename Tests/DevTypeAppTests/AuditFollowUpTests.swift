@@ -296,4 +296,37 @@ final class AuditFollowUpTests: XCTestCase {
         )
         XCTAssertTrue(toast.contains("private static var queue: [Pending]"))
     }
+
+    /// `VoiceHUDPanel` is non-activating so it never steals focus from the dictation target.
+    /// Its state transitions must therefore announce themselves to VoiceOver with priority
+    /// awareness and voice-capture coordination.
+    func testVoiceHUDAnnouncesStateTransitionsToVoiceOver() throws {
+        let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
+        let accessibility = try source("Sources/DevTypeAppCore/AccessibilitySupport.swift")
+
+        XCTAssertTrue(
+            hud.contains("DevTypeAccessibility.announce(message, priority: priority)"),
+            "VoiceHUDPanel must wire priority-aware VoiceOver announcements"
+        )
+        XCTAssertTrue(
+            hud.contains("DevTypeAccessibility.isVoiceCaptureActive"),
+            "VoiceHUDPanel must coordinate active voice capture with DevTypeAccessibility"
+        )
+        XCTAssertTrue(
+            hud.contains("override var canBecomeKey: Bool { false }"),
+            "VoiceHUDPanel must remain non-activating"
+        )
+        XCTAssertTrue(
+            hud.contains("override var canBecomeMain: Bool { false }"),
+            "VoiceHUDPanel must remain non-activating"
+        )
+        XCTAssertTrue(
+            accessibility.contains("NSWorkspace.shared.isVoiceOverEnabled"),
+            "DevTypeAccessibility.announce must check isVoiceOverEnabled before posting"
+        )
+        XCTAssertTrue(
+            accessibility.contains("static var isVoiceCaptureActive"),
+            "DevTypeAccessibility must track active voice capture state"
+        )
+    }
 }

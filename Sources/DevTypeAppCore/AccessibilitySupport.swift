@@ -55,20 +55,86 @@ enum DevTypeAccessibility {
 
     // MARK: Dynamic VoiceOver Announcements (§5.1 / §16)
 
-    /// Posts an accessibility announcement for VoiceOver users.
-    static func announce(_ message: String) {
-        guard !message.isEmpty else { return }
-        DispatchQueue.main.async {
-            guard let app = NSApp else { return }
-            NSAccessibility.post(
-                element: app,
-                notification: .announcementRequested,
-                userInfo: [
-                    .announcement: message,
-                    .priority: NSAccessibilityPriorityLevel.high.rawValue
-                ]
-            )
+    /// Tracks whether active microphone dictation capture is in progress so non-urgent
+    /// background announcements do not speak into the open microphone.
+    @MainActor
+    static var isVoiceCaptureActive = false
+
+    /// Pure guard deciding whether an announcement should be posted given VoiceOver and
+    /// voice capture state. Urgent (`.high`) announcements bypass the capture suppression.
+    static func shouldPostAnnouncement(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringVoiceCapture: Bool = false,
+        isVoiceOverEnabled: Bool,
+        isVoiceCaptureActive: Bool
+    ) -> Bool {
+        guard !message.isEmpty, isVoiceOverEnabled else { return false }
+        if isVoiceCaptureActive, !allowDuringVoiceCapture, priority != .high {
+            return false
         }
+        return true
+    }
+
+    /// Posts an accessibility announcement for VoiceOver users at medium priority.
+    static func announce(_ message: String) {
+        announce(message, priority: .medium)
+    }
+
+    /// Posts a priority-aware accessibility announcement for VoiceOver users.
+    ///
+    /// Checks `NSWorkspace.shared.isVoiceOverEnabled` before posting and skips non-urgent
+    /// announcements during active voice capture unless `allowDuringVoiceCapture` is `true`
+    /// or `priority` is `.high`.
+    static func announce(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringVoiceCapture: Bool = false
+    ) {
+        guard !message.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                postAnnouncement(
+                    message,
+                    priority: priority,
+                    allowDuringVoiceCapture: allowDuringVoiceCapture
+                )
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    postAnnouncement(
+                        message,
+                        priority: priority,
+                        allowDuringVoiceCapture: allowDuringVoiceCapture
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func postAnnouncement(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringVoiceCapture: Bool
+    ) {
+        guard shouldPostAnnouncement(
+            message,
+            priority: priority,
+            allowDuringVoiceCapture: allowDuringVoiceCapture,
+            isVoiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled,
+            isVoiceCaptureActive: isVoiceCaptureActive
+        ) else { return }
+        guard let app = NSApp else { return }
+        NSAccessibility.post(
+            element: app,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: priority.rawValue
+            ]
+        )
     }
 
     // MARK: Symbol descriptions (§5.1)

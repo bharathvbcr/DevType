@@ -27,7 +27,16 @@ public final class VoiceHUDPanel: NSPanel {
     private let stateLabel: NSTextField
     private let timerLabel: NSTextField
     private let transcriptLabel: NSTextField
+    private enum AnnouncedState: Equatable {
+        case listening
+        case transcribing
+        case success(String)
+        case error(String)
+    }
+
     private let clipboardWriter: (String) -> Bool
+    private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
+    private var lastAnnouncedState: AnnouncedState?
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
     private var canonicalTranscript = ""
@@ -60,14 +69,36 @@ public final class VoiceHUDPanel: NSPanel {
     private static let maxHeight: CGFloat = 188
 
     public convenience init() {
-        self.init(clipboardWriter: { text in
-            PasteboardBroker.shared.writeUserClipboardString(text)
-        })
+        self.init(
+            clipboardWriter: { text in
+                PasteboardBroker.shared.writeUserClipboardString(text)
+            },
+            announcer: { message, priority in
+                DevTypeAccessibility.announce(message, priority: priority)
+            }
+        )
     }
 
-    init(clipboardWriter: @escaping (String) -> Bool) {
+    convenience init(
+        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void
+    ) {
+        self.init(
+            clipboardWriter: { text in
+                PasteboardBroker.shared.writeUserClipboardString(text)
+            },
+            announcer: announcer
+        )
+    }
+
+    init(
+        clipboardWriter: @escaping (String) -> Bool,
+        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void = { message, priority in
+            DevTypeAccessibility.announce(message, priority: priority)
+        }
+    ) {
         let loc = LocalizationManager.shared
         self.clipboardWriter = clipboardWriter
+        self.announcer = announcer
         self.stateLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.status.listening"),
             font: DevTypeTheme.font(11, .medium),
@@ -302,6 +333,8 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : "")
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
             showOnScreen()
+            announceIfChanged(.listening, message: stateLabel.stringValue, priority: .low)
+            DevTypeAccessibility.isVoiceCaptureActive = true
 
         case .streaming(let transcript, let modelName):
             canonicalTranscript = transcript
@@ -315,8 +348,10 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : transcript)
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
             showOnScreen()
+            DevTypeAccessibility.isVoiceCaptureActive = true
 
         case .transcribing(let modelName):
+            DevTypeAccessibility.isVoiceCaptureActive = false
             currentModelName = modelName
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
             fluidWaveView.isTranscribing = true
@@ -325,8 +360,10 @@ public final class VoiceHUDPanel: NSPanel {
             blobContainer.setActive(true)
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
             showOnScreen()
+            announceIfChanged(.transcribing, message: stateLabel.stringValue, priority: .medium)
 
         case .success(let text, let diffSegments):
+            DevTypeAccessibility.isVoiceCaptureActive = false
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
             stopTimer()
@@ -362,8 +399,12 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
             showOnScreen()
+            let preview = Self.announcementPreview(for: text)
+            let announcement = preview.isEmpty ? stateLabel.stringValue : "\(stateLabel.stringValue). \(preview)"
+            announceIfChanged(.success(text), message: announcement, priority: .medium)
 
         case .error(let message):
+            DevTypeAccessibility.isVoiceCaptureActive = false
             terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
@@ -375,6 +416,9 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : message)
             updateAccessibility(status: stateLabel.stringValue, transcript: message)
             showOnScreen()
+            let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let announcement = trimmedMessage.isEmpty ? stateLabel.stringValue : "\(stateLabel.stringValue). \(trimmedMessage)"
+            announceIfChanged(.error(message), message: announcement, priority: .high)
         }
 
         copyBtn.isEnabled = !canonicalTranscript.isEmpty
@@ -393,6 +437,22 @@ public final class VoiceHUDPanel: NSPanel {
     private func updateAccessibility(status: String, transcript: String) {
         setAccessibilityLabel(status)
         setAccessibilityValue(transcript)
+    }
+
+    private func announceIfChanged(
+        _ token: AnnouncedState,
+        message: String,
+        priority: NSAccessibilityPriorityLevel
+    ) {
+        guard lastAnnouncedState != token else { return }
+        lastAnnouncedState = token
+        announcer(message, priority)
+    }
+
+    private static func announcementPreview(for text: String, maxLength: Int = 100) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxLength else { return trimmed }
+        return String(trimmed.prefix(maxLength - 3)) + "…"
     }
 
     /// Updates the streaming transcript in real time, expanding the liquid blob elastically.
@@ -561,6 +621,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     private func dismissAnimated(generation: UInt64) {
         if DevTypeAccessibility.reduceMotion {
+            lastAnnouncedState = nil
             pauseAnimation()
             orderOut(nil)
             alphaValue = 1
@@ -577,6 +638,7 @@ public final class VoiceHUDPanel: NSPanel {
                     self.alphaValue = 1
                     return
                 }
+                self.lastAnnouncedState = nil
                 self.pauseAnimation()
                 self.orderOut(nil)
                 self.alphaValue = 1
@@ -591,6 +653,8 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     public func hide() {
+        DevTypeAccessibility.isVoiceCaptureActive = false
+        lastAnnouncedState = nil
         cancelAutoDismiss()
         terminalDismissDelay = nil
         canonicalTranscript = ""
