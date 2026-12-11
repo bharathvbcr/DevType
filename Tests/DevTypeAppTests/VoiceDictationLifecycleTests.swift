@@ -1,5 +1,36 @@
+import Foundation
 import XCTest
 @testable import DevTypeAppCore
+
+private final class CancelProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _cancelledAttempts: [VoiceDictationLifecycle.Attempt] = []
+    private var _hideHUDCount = 0
+
+    var cancelledAttempts: [VoiceDictationLifecycle.Attempt] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _cancelledAttempts
+    }
+
+    var hideHUDCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _hideHUDCount
+    }
+
+    func recordCancel(attempt: VoiceDictationLifecycle.Attempt) {
+        lock.lock()
+        _cancelledAttempts.append(attempt)
+        lock.unlock()
+    }
+
+    func recordHideHUD() {
+        lock.lock()
+        _hideHUDCount += 1
+        lock.unlock()
+    }
+}
 
 final class VoiceDictationLifecycleTests: XCTestCase {
     func testSecondToggleCancelsAPendingPermissionAttempt() {
@@ -69,6 +100,123 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         XCTAssertFalse(
             lifecycle.claimCompletion(second),
             "A provider completion must be single-consumption even if it fires twice."
+        )
+    }
+
+    // MARK: - cancelActiveDictationIfNeeded
+
+    func testCancelActiveDictationIfNeededReturnsFalseWhenIdle() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+
+        XCTAssertFalse(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertTrue(probe.cancelledAttempts.isEmpty)
+        XCTAssertEqual(probe.hideHUDCount, 0)
+    }
+
+    func testCancelActiveDictationIfNeededCancelsPreparingPhase() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 1))
+        }
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .preparing(attempt: 1))
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertTrue(probe.cancelledAttempts.isEmpty)
+        XCTAssertEqual(probe.hideHUDCount, 1)
+        XCTAssertFalse(controller.cancelActiveDictationIfNeeded())
+    }
+
+    func testCancelActiveDictationIfNeededCancelsStartingPhase() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 1))
+            XCTAssertNotNil(lifecycle.beginCoordinatorStart(attempt: 1))
+        }
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .starting(attempt: 1))
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .finishing(attempt: 1))
+        XCTAssertEqual(probe.cancelledAttempts, [1])
+        XCTAssertEqual(probe.hideHUDCount, 0)
+    }
+
+    func testCancelActiveDictationIfNeededCancelsActivePhase() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 1))
+            XCTAssertNotNil(lifecycle.beginCoordinatorStart(attempt: 1))
+            XCTAssertTrue(lifecycle.coordinatorDidStart(attempt: 1))
+        }
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .active(attempt: 1))
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .finishing(attempt: 1))
+        XCTAssertEqual(probe.cancelledAttempts, [1])
+        XCTAssertEqual(probe.hideHUDCount, 0)
+    }
+
+    func testCancelActiveDictationIfNeededEscalatesFinishingPhase() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 1))
+            XCTAssertNotNil(lifecycle.beginCoordinatorStart(attempt: 1))
+            XCTAssertTrue(lifecycle.coordinatorDidStart(attempt: 1))
+            XCTAssertEqual(lifecycle.toggle(), .stop(attempt: 1))
+        }
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .finishing(attempt: 1))
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .finishing(attempt: 1))
+        XCTAssertEqual(probe.cancelledAttempts, [1])
+        XCTAssertEqual(probe.hideHUDCount, 0)
+    }
+
+    func testCancelActiveDictationIfNeededCancelsActiveAITransformWhenSessionIsIdle() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+
+        controller.mutateAITransformLifecycleForTesting { aiLifecycle in
+            _ = aiLifecycle.begin()
+        }
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertNotNil(controller.activeAITransformOperationForTesting)
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertNil(controller.activeAITransformOperationForTesting)
+        XCTAssertTrue(probe.cancelledAttempts.isEmpty)
+        XCTAssertEqual(probe.hideHUDCount, 1)
+        XCTAssertFalse(
+            controller.cancelActiveDictationIfNeeded(),
+            "Once the active AI transform is discarded, Escape must pass through again."
         )
     }
 }

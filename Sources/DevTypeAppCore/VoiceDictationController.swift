@@ -228,8 +228,38 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// user is waiting on a model — and its output has to go back to the app they were dictating
     /// into, not to whatever happens to be in front when the model answers.
     private var sessionSourceApp: NSRunningApplication?
+    private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
+    private var hideHUDForTesting: (@Sendable () -> Void)?
 
     private init() {}
+
+    // MARK: - Testing
+
+    static func makeForTesting(
+        onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
+        onHideHUD: (@Sendable () -> Void)? = nil
+    ) -> VoiceDictationController {
+        let controller = VoiceDictationController()
+        controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
+        controller.hideHUDForTesting = onHideHUD
+        return controller
+    }
+
+    var lifecyclePhaseForTesting: VoiceDictationLifecycle.Phase {
+        lock.withLock { lifecycle.phase }
+    }
+
+    var activeAITransformOperationForTesting: VoiceAITransformLifecycle.Operation? {
+        lock.withLock { aiTransformLifecycle.activeOperation }
+    }
+
+    func mutateLifecycleForTesting(_ body: (inout VoiceDictationLifecycle) -> Void) {
+        lock.withLock { body(&lifecycle) }
+    }
+
+    func mutateAITransformLifecycleForTesting(_ body: (inout VoiceAITransformLifecycle) -> Void) {
+        lock.withLock { body(&aiTransformLifecycle) }
+    }
 
     // MARK: - Launch
 
@@ -325,6 +355,52 @@ public final class VoiceDictationController: @unchecked Sendable {
             Task { @MainActor in VoiceHUDPanel.shared.hide() }
         case .alreadyFinishing:
             break
+        }
+    }
+
+    /// Cancels an active voice dictation session or in-flight voice AI transform if one is running.
+    ///
+    /// Safe to call synchronously from the event-tap thread: returns `false` immediately when idle
+    /// so Escape passes through untouched (including while a passive `.success`/`.error` HUD is
+    /// visible), and dispatches coordinator/HUD cleanup asynchronously when active.
+    @discardableResult
+    public func cancelActiveDictationIfNeeded() -> Bool {
+        enum CancelAction {
+            case idle
+            case stop(attempt: VoiceDictationLifecycle.Attempt)
+            case discardAndHide
+        }
+
+        let action: CancelAction = lock.withLock {
+            guard lifecycle.phase != .idle || aiTransformLifecycle.activeOperation != nil else {
+                return .idle
+            }
+            switch lifecycle.requestCancel() {
+            case .stop(let attempt):
+                return .stop(attempt: attempt)
+            case .cancelPreparation, .none, .alreadyFinishing:
+                return .discardAndHide
+            }
+        }
+
+        switch action {
+        case .idle:
+            return false
+        case .stop(let attempt):
+            if let cancelCoordinatorSessionForTesting {
+                cancelCoordinatorSessionForTesting(attempt)
+            } else {
+                finishCoordinatorSession(attempt: attempt, cancel: true)
+            }
+            return true
+        case .discardAndHide:
+            discardActiveAITransform()
+            if let hideHUDForTesting {
+                hideHUDForTesting()
+            } else {
+                Task { @MainActor in VoiceHUDPanel.shared.hide() }
+            }
+            return true
         }
     }
 

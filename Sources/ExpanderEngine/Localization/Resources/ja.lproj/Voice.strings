@@ -72,6 +72,6 @@
 "voice.hud.unpin" = "HUDのピン留めを解除";
 "voice.hud.copy" = "文字起こしをコピー";
 "voice.hud.copied" = "コピーしました!";
-"voice.hud.cancel" = "音声入力をキャンセル";
+"voice.hud.cancel" = "音声入力をキャンセル (Esc)";
 "voice.hud.compact" = "コンパクトモード";
 "voice.hud.expand" = "HUD を展開";

@@ -72,6 +72,6 @@
 "voice.hud.unpin" = "HUD 고정 해제";
 "voice.hud.copy" = "텍스트 복사";
 "voice.hud.copied" = "복사됨!";
-"voice.hud.cancel" = "음성 입력 취소";
+"voice.hud.cancel" = "음성 입력 취소 (Esc)";
 "voice.hud.compact" = "컴팩트 모드";
 "voice.hud.expand" = "HUD 펼치기";

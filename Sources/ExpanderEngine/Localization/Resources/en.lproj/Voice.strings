@@ -72,6 +72,6 @@
 "voice.hud.unpin" = "Unpin HUD";
 "voice.hud.copy" = "Copy Transcript";
 "voice.hud.copied" = "Copied!";
-"voice.hud.cancel" = "Cancel Dictation";
+"voice.hud.cancel" = "Cancel Dictation (Esc)";
 "voice.hud.compact" = "Compact Mode";
 "voice.hud.expand" = "Expand HUD";
