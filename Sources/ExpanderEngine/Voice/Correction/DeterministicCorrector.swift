@@ -144,6 +144,15 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
         }
         text = formattedLines.joined(separator: "\n")
 
+        // 6. Custom dictionary substitution (skip in verbatim mode so content words remain untouched)
+        if request.policy.tone != .exact, !request.vocabulary.replacements.isEmpty {
+            text = Self.applyDictionaryReplacements(
+                in: text,
+                vocabulary: request.vocabulary,
+                preserveProtectedSpans: request.policy.preserveProtectedSpans
+            )
+        }
+
         let latency = Date().timeIntervalSince(startTime) * 1000
         return CorrectionCandidate(
             text: text,
@@ -154,6 +163,70 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
             promptVersion: "1.0",
             refusalDetected: false
         )
+    }
+
+    private static func applyDictionaryReplacements(
+        in text: String,
+        vocabulary: VocabularySnapshot,
+        preserveProtectedSpans: Bool
+    ) -> String {
+        let rules = vocabulary.replacements
+            .filter { !$0.key.isEmpty }
+            .sorted { lhs, rhs in
+                if lhs.key.count != rhs.key.count {
+                    return lhs.key.count > rhs.key.count
+                }
+                return lhs.key < rhs.key
+            }
+        guard !rules.isEmpty else { return text }
+
+        // Recompute protected spans against the current post-cleanup text so UTF-16 ranges
+        // stay aligned. Skip `.customDictionary` spans that are not yet in canonical casing
+        // so case-only dictionary rules (e.g. "gemini" -> "Gemini") still apply.
+        let blockedRanges: [NSRange]
+        if preserveProtectedSpans {
+            blockedRanges = ProtectedSpanExtractor
+                .extract(from: text, dictionaryTerms: vocabulary.terms)
+                .filter { span in
+                    span.kind != .customDictionary || span.originalText == span.canonicalForm
+                }
+                .map { NSRange(location: $0.utf16RangeStart, length: $0.utf16RangeLength) }
+        } else {
+            blockedRanges = []
+        }
+
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        var claimedRanges = blockedRanges
+        var pendingReplacements: [(range: NSRange, replacement: String)] = []
+
+        for (spoken, replacement) in rules {
+            let escaped = NSRegularExpression.escapedPattern(for: spoken)
+            let pattern = #"(?<!\w)"# + escaped + #"(?!\w)"#
+            guard let regex = Rules.compile(pattern, .caseInsensitive) else { continue }
+
+            let matches = regex.matches(in: text, options: [], range: fullRange)
+            for match in matches {
+                let range = match.range
+                guard range.length > 0 else { continue }
+                let overlapsBlocked = claimedRanges.contains { existing in
+                    range.location < existing.location + existing.length &&
+                    existing.location < range.location + range.length
+                }
+                if overlapsBlocked { continue }
+
+                claimedRanges.append(range)
+                pendingReplacements.append((range: range, replacement: replacement))
+            }
+        }
+
+        guard !pendingReplacements.isEmpty else { return text }
+
+        let mutable = NSMutableString(string: text)
+        for edit in pendingReplacements.sorted(by: { $0.range.location > $1.range.location }) {
+            mutable.replaceCharacters(in: edit.range, with: edit.replacement)
+        }
+        return mutable as String
     }
 
     public func cancel(sessionID: VoiceSessionID) async {}

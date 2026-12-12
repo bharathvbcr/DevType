@@ -41,6 +41,7 @@ public enum VoiceSessionSnapshotFactory {
         let route = privacyRoute(for: engine)
         let tone = VoicePreferences.effectiveToneCategory(forBundleID: bundleIdentifier)
         let correctionPlan = correctionProviderPlan(for: engine, route: route)
+        let customDictionary = VoicePreferences.customDictionary
 
         return VoiceSessionSnapshot(
             generation: generation,
@@ -50,7 +51,8 @@ public enum VoiceSessionSnapshotFactory {
             correctionFallbackProviderIDs: correctionPlan.fallbackIDs,
             privacyRoute: route,
             vocabularySnapshot: VocabularySnapshot(
-                terms: Array(VoicePreferences.customDictionary.values).sorted()
+                terms: Array(Set(customDictionary.values)).sorted(),
+                replacements: customDictionary
             ),
             correctionPolicy: correctionPolicy(tone: tone),
             toneCategory: tone,
@@ -122,7 +124,7 @@ public enum VoiceSessionSnapshotFactory {
                 modelVersion: "whisper-local",
                 privacyRoute: .localNetworkOnly,
                 supportsStreaming: false,
-                supportsContextualStrings: false
+                supportsContextualStrings: true
             )
         case .localLLM, .appleSpeech:
             let usesAnalyzer = supportsSpeechAnalyzer

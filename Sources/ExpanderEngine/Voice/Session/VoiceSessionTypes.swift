@@ -406,12 +406,34 @@ public struct AudioArtifact: Codable, Sendable, Equatable {
 
 public struct VocabularySnapshot: Codable, Sendable, Equatable {
     public let terms: [String]
+    public let replacements: [String: String]
     public let hashValueHex: String
 
-    public init(terms: [String] = []) {
+    public init(terms: [String] = [], replacements: [String: String] = [:]) {
         self.terms = terms
-        let joined = terms.sorted().joined(separator: "|")
+        self.replacements = replacements
+        let sortedTerms = terms.sorted().joined(separator: "|")
+        let sortedReplacements = replacements
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=>\($0.value)" }
+            .joined(separator: "|")
+        let joined = sortedReplacements.isEmpty
+            ? sortedTerms
+            : "\(sortedTerms)||\(sortedReplacements)"
         self.hashValueHex = String(joined.hashValue)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case terms
+        case replacements
+        case hashValueHex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.terms = try container.decode([String].self, forKey: .terms)
+        self.replacements = try container.decodeIfPresent([String: String].self, forKey: .replacements) ?? [:]
+        self.hashValueHex = try container.decode(String.self, forKey: .hashValueHex)
     }
 }
 
@@ -719,6 +741,7 @@ public struct CorrectionRequest: Sendable {
     public let locale: Locale
     public let policy: CorrectionPolicy
     public let protectedSpans: [ProtectedSpan]
+    public let vocabulary: VocabularySnapshot
     public let deadline: Date
     public let privacyRoute: PrivacyRoute
 
@@ -729,6 +752,7 @@ public struct CorrectionRequest: Sendable {
         locale: Locale = Locale.current,
         policy: CorrectionPolicy = CorrectionPolicy(),
         protectedSpans: [ProtectedSpan] = [],
+        vocabulary: VocabularySnapshot = VocabularySnapshot(),
         deadline: Date,
         privacyRoute: PrivacyRoute
     ) {
@@ -738,6 +762,7 @@ public struct CorrectionRequest: Sendable {
         self.locale = locale
         self.policy = policy
         self.protectedSpans = protectedSpans
+        self.vocabulary = vocabulary
         self.deadline = deadline
         self.privacyRoute = privacyRoute
     }
