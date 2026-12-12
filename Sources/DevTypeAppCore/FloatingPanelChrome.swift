@@ -1,4 +1,134 @@
 import AppKit
+import Carbon.HIToolbox
+
+/// Shared modifier-mask and responder-aware key routing for floating AI panels.
+///
+/// Masking only `[.command, .option, .control, .shift]` ignores transient flags like
+/// `.capsLock`, `.numericPad`, and `.function` so shortcuts stay reliable with Caps Lock
+/// enabled or when using the numeric keypad Enter key.
+enum FloatingPanelKeyRouter {
+    static let significantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+
+    static func normalizedModifiers(_ flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+        flags.intersection(significantModifiers)
+    }
+
+    static func isFocusedButtonOrPopup(_ responder: NSResponder?) -> Bool {
+        responder is NSButton
+    }
+
+    static func isControlFocused(_ control: NSControl?, in window: NSWindow?) -> Bool {
+        guard let control, let responder = window?.firstResponder else { return false }
+        return responder === control
+    }
+
+    static func hasMarkedText(_ responder: NSResponder?) -> Bool {
+        (responder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    enum PreviewKeyAction: Equatable {
+        case retry
+        case copyAll
+        case replaceAndCopy(NSEvent.ModifierFlags)
+        case cancel
+        case replace(NSEvent.ModifierFlags)
+        case activateFocusedControl
+        case passThrough
+    }
+
+    static func previewAction(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isRetryEnabled: Bool,
+        isCopyEnabled: Bool,
+        isReplaceAndCopyEnabled: Bool,
+        isReplaceEnabled: Bool,
+        hasTextSelection: Bool,
+        isActivableControlFocused: Bool
+    ) -> PreviewKeyAction {
+        let flags = normalizedModifiers(modifierFlags)
+        let key = charactersIgnoringModifiers?.lowercased()
+        let isReturn = keyCode == UInt16(kVK_Return) || keyCode == UInt16(kVK_ANSI_KeypadEnter)
+
+        if flags == .command, key == "r", isRetryEnabled {
+            return .retry
+        }
+
+        if flags == .command, key == "c" {
+            if hasTextSelection {
+                return .passThrough
+            }
+            return isCopyEnabled ? .copyAll : .passThrough
+        }
+
+        if flags == .option, isReturn, isReplaceAndCopyEnabled {
+            return .replaceAndCopy(flags)
+        }
+
+        if Int(keyCode) == kVK_Escape {
+            return .cancel
+        }
+
+        if isReturn, flags.isEmpty {
+            if isActivableControlFocused {
+                return .activateFocusedControl
+            }
+            return isReplaceEnabled ? .replace(flags) : .passThrough
+        }
+
+        return .passThrough
+    }
+
+    enum ActionPanelKeyAction: Equatable {
+        case quickPick(Int)
+        case moveSelection(Int)
+        case cancel
+        case confirmReturn
+        case activateSaveSelection
+        case passThrough
+    }
+
+    static func actionPanelAction(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        filteredActionCount: Int,
+        isEditingInstructionField: Bool,
+        hasMarkedText: Bool,
+        isSaveSelectionButtonFocused: Bool
+    ) -> ActionPanelKeyAction {
+        let flags = normalizedModifiers(modifierFlags)
+        let chars = charactersIgnoringModifiers ?? ""
+
+        if let num = Int(chars), num >= 1, num <= 9,
+           flags == .command || (!isEditingInstructionField && !hasMarkedText && flags.isEmpty) {
+            let idx = num - 1
+            if idx < filteredActionCount {
+                return .quickPick(idx)
+            }
+        }
+
+        switch Int(keyCode) {
+        case kVK_UpArrow:
+            return hasMarkedText ? .passThrough : .moveSelection(-1)
+        case kVK_DownArrow:
+            return hasMarkedText ? .passThrough : .moveSelection(1)
+        case kVK_Escape:
+            return .cancel
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if hasMarkedText {
+                return .passThrough
+            }
+            if flags.isEmpty {
+                return isSaveSelectionButtonFocused ? .activateSaveSelection : .confirmReturn
+            }
+            return .passThrough
+        default:
+            return .passThrough
+        }
+    }
+}
 
 /// A borderless panel that can still take key focus.
 ///
@@ -35,7 +165,7 @@ class FormKeyablePanel: NSPanel {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76 {
-            let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let significant = FloatingPanelKeyRouter.normalizedModifiers(event.modifierFlags)
             if significant == .command, let submitHandler {
                 submitHandler()
                 return true
