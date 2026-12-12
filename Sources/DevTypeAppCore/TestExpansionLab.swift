@@ -298,6 +298,8 @@ private final class LabSession: NSObject {
                     plan: self.plan,
                     preResolvedText: self.prepared.text,
                     preResolvedCursorOffset: self.prepared.cursorOffset,
+                    preResolvedLiteralRanges: self.prepared.literalRanges,
+                    preResolvedSegments: self.prepared.segments,
                     trailingKeys: self.prepared.trailingKeys,
                     completion: { [weak self] outcome in
                         DispatchQueue.main.async {

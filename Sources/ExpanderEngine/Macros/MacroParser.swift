@@ -506,7 +506,7 @@ public enum MacroParser {
             document.text.count - (document.text as NSString).substring(to: $0).count
         } ?? 0
         return RenderResult(text: document.failure == nil ? document.text : "", cursorOffsetFromEnd: offset,
-                            trailingKeys: prepared.trailingKeys, failure: document.failure)
+                            trailingKeys: document.orderedKeyNames(), failure: document.failure)
     }
 
     static func renderDocument(
@@ -518,12 +518,11 @@ public enum MacroParser {
             out.failure = .workLimit
             return (out, [])
         }
-        var trailingKeys: [String] = []
         var fieldID = 0
         var skipDepth = 0
         var activePartStack: [(fieldID: Int, start: Int)] = []
         var volatileOccurrence = 0
-        // Keep case spans and cursor anchors in the same UTF-16 document through both syntaxes.
+        // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
 
         for token in tokens {
@@ -573,7 +572,7 @@ public enum MacroParser {
             case .clipboard:
                 out.append(clipboard, literal: true)
             case .key(let k):
-                trailingKeys.append(k)
+                out.key(k)
             case .cursor:
                 out.cursor()
             case .date(let format):
@@ -606,6 +605,6 @@ public enum MacroParser {
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
-        return (out, trailingKeys)
+        return (out, out.orderedKeyNames())
     }
 }

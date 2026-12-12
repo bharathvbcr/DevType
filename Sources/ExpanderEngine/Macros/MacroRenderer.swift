@@ -20,6 +20,18 @@ public struct FillInPreview: Equatable {
     }
 }
 
+/// One ordered unit of a rendered snippet expansion: either text (with literal provenance ranges
+/// relative to that segment's UTF-16 start) or an inline `%key:` action.
+public enum ExpansionSegment: Equatable {
+    case text(String, literalRanges: [NSRange] = [])
+    case key(String)
+
+    public var isKey: Bool {
+        if case .key = self { return true }
+        return false
+    }
+}
+
 public struct MacroExpansionResult: Equatable {
     public let text: String
     /// UTF-16 offset from start (DevType caret style).
@@ -32,6 +44,13 @@ public struct MacroExpansionResult: Equatable {
     /// generated values). Used by `MarkdownRichTextCompiler` to escape Markdown metacharacters
     /// only inside substituted values so they never break surrounding template formatting.
     public let literalRanges: [NSRange]
+    /// Ordered text and key segments produced by splitting the rendered document at key anchors.
+    public let segments: [ExpansionSegment]
+
+    /// True when the expansion contains at least one `%key:` segment (inline or trailing).
+    public var hasKeySegments: Bool {
+        segments.contains(where: \.isKey) || !trailingKeys.isEmpty
+    }
 
     public init(
         text: String,
@@ -40,7 +59,8 @@ public struct MacroExpansionResult: Equatable {
         fillFields: [FillField],
         needsFillIn: Bool,
         failure: MacroRenderFailure? = nil,
-        literalRanges: [NSRange] = []
+        literalRanges: [NSRange] = [],
+        segments: [ExpansionSegment]? = nil
     ) {
         self.text = text
         self.cursorOffset = cursorOffset
@@ -49,6 +69,18 @@ public struct MacroExpansionResult: Equatable {
         self.needsFillIn = needsFillIn
         self.failure = failure
         self.literalRanges = literalRanges
+        if let segments {
+            self.segments = segments
+        } else {
+            var synthesized: [ExpansionSegment] = []
+            if !text.isEmpty {
+                synthesized.append(.text(text, literalRanges: literalRanges))
+            }
+            for key in trailingKeys {
+                synthesized.append(.key(key))
+            }
+            self.segments = synthesized
+        }
     }
 }
 
@@ -189,11 +221,12 @@ public enum MacroRenderer {
         return MacroExpansionResult(
             text: mustacheResult.text,
             cursorOffset: mustacheResult.cursorOffset,
-            trailingKeys: document.failure == nil ? teResult.trailingKeys : [],
+            trailingKeys: document.failure == nil ? document.orderedKeyNames() : [],
             fillFields: fields,
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure,
-            literalRanges: document.failure == nil ? document.literals : []
+            literalRanges: document.failure == nil ? document.literals : [],
+            segments: document.failure == nil ? document.segments() : []
         )
     }
 

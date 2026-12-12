@@ -22,7 +22,9 @@
 //   • `MacroRandom.value(spec:)`       — `1-100`, `hex:8`, `a|b|c`
 //   • `MacroCounterSpec.parse`         — `name`, `name:+5`
 //   • `TextCaseTransform.named`        — upper / lower / title / sentence
-//   • `HIDKeyPoster.keyCode(forTrailingKeyName:)` — enter, return, tab, escape, space
+//   • `HIDKeyPoster.parseKeySpec(_:)`         — enter, return, tab, shift-tab, escape,
+//     space, up, down, left, right, backspace, delete, forward-delete, home, end,
+//     pageup, pagedown, and modifier chords (e.g. cmd-a)
 //   • `DynamicTemplateEngine` regexes  — {{date:…}}, {{time}}, {{clipboard}},
 //     {{calc:…}}, {{uuid[:spec]}}, {{random[:spec]}}, {{counter[:spec]}},
 //     {{upper:…}} / {{lower:…}} / {{title:…}} / {{sentence:…}}, {{cursor}}
@@ -554,10 +556,10 @@ enum PaletteMacroTable {
         ]
     }
 
-    // MARK: Trailing keys
+    // MARK: Inline keys
 
     private static func keys() -> [MacroDescriptor] {
-        // Names accepted by `HIDKeyPoster.keyCode(forTrailingKeyName:)`.
+        // Names accepted by `HIDKeyPoster.parseKeySpec(_:)`.
         [
             MacroDescriptor(
                 id: "key.enter",
@@ -573,7 +575,15 @@ enum PaletteMacroTable {
                 nameKey: "editor.macro.keyTab",
                 detailKey: "macro.key.detail",
                 template: "%key:tab%",
-                keywords: "key tab next field"
+                keywords: "key tab next field form"
+            ),
+            MacroDescriptor(
+                id: "key.shiftTab",
+                category: .keys,
+                nameKey: "macro.keyShiftTab",
+                detailKey: "macro.key.detail",
+                template: "%key:shift-tab%",
+                keywords: "key shift tab previous back field form"
             ),
             MacroDescriptor(
                 id: "key.escape",
@@ -590,6 +600,86 @@ enum PaletteMacroTable {
                 detailKey: "macro.key.detail",
                 template: "%key:space%",
                 keywords: "key space bar"
+            ),
+            MacroDescriptor(
+                id: "key.up",
+                category: .keys,
+                nameKey: "macro.keyUp",
+                detailKey: "macro.key.detail",
+                template: "%key:up%",
+                keywords: "key up arrow cursor move"
+            ),
+            MacroDescriptor(
+                id: "key.down",
+                category: .keys,
+                nameKey: "macro.keyDown",
+                detailKey: "macro.key.detail",
+                template: "%key:down%",
+                keywords: "key down arrow cursor move"
+            ),
+            MacroDescriptor(
+                id: "key.left",
+                category: .keys,
+                nameKey: "macro.keyLeft",
+                detailKey: "macro.key.detail",
+                template: "%key:left%",
+                keywords: "key left arrow cursor move"
+            ),
+            MacroDescriptor(
+                id: "key.right",
+                category: .keys,
+                nameKey: "macro.keyRight",
+                detailKey: "macro.key.detail",
+                template: "%key:right%",
+                keywords: "key right arrow cursor move"
+            ),
+            MacroDescriptor(
+                id: "key.backspace",
+                category: .keys,
+                nameKey: "macro.keyBackspace",
+                detailKey: "macro.key.detail",
+                template: "%key:backspace%",
+                keywords: "key backspace delete erase"
+            ),
+            MacroDescriptor(
+                id: "key.forwardDelete",
+                category: .keys,
+                nameKey: "macro.keyForwardDelete",
+                detailKey: "macro.key.detail",
+                template: "%key:forward-delete%",
+                keywords: "key forward delete del erase"
+            ),
+            MacroDescriptor(
+                id: "key.home",
+                category: .keys,
+                nameKey: "macro.keyHome",
+                detailKey: "macro.key.detail",
+                template: "%key:home%",
+                keywords: "key home start line beginning"
+            ),
+            MacroDescriptor(
+                id: "key.end",
+                category: .keys,
+                nameKey: "macro.keyEnd",
+                detailKey: "macro.key.detail",
+                template: "%key:end%",
+                keywords: "key end finish line"
+            ),
+            MacroDescriptor(
+                id: "key.pageUp",
+                category: .keys,
+                nameKey: "macro.keyPageUp",
+                detailKey: "macro.key.detail",
+                template: "%key:pageup%",
+                keywords: "key page up scroll"
+            ),
+            MacroDescriptor(
+                id: "key.pageDown",
+                category: .keys,
+                nameKey: "macro.keyPageDown",
+                detailKey: "macro.key.detail",
+                template: "%key:pagedown%",
+                keywords: "key page down scroll"
             )
         ]
     }

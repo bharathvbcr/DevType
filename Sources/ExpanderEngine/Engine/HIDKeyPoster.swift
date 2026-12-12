@@ -200,34 +200,320 @@ public final class HIDKeyPoster: BackspacePosting {
         return true
     }
 
-    // MARK: - Trailing keys
+    // MARK: - Inline & trailing keys
 
-    /// Posts `%key:` trailing keys after successful inject (enter/tab/…).
-    public func postTrailingKeys(_ names: [String], shouldContinue: () -> Bool = { true }) {
-        guard !names.isEmpty, commandEventIO.canPost() else { return }
-        let source = makeTaggedEventSource()
-        _ = Self.postKeyPairs(count: names.count, shouldContinue: {
-            commandEventIO.canPost() && shouldContinue()
-        }) { index in
-            guard let keyCode = Self.keyCode(forTrailingKeyName: names[index]) else { return false }
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) {
-                commandEventIO.post(down)
-                commandEventIO.post(up)
-                return true
-            }
-            return false
+    /// A parsed `%key:` specification: virtual key code plus optional modifier flags.
+    public struct KeyChord: Equatable {
+        public let keyCode: CGKeyCode
+        public let modifiers: CGEventFlags
+
+        public init(keyCode: CGKeyCode, modifiers: CGEventFlags = []) {
+            self.keyCode = keyCode
+            self.modifiers = modifiers
         }
     }
 
+    /// Posts `%key:` keys sequentially (supporting navigation keys and modifier chords).
+    public func postTrailingKeys(_ names: [String], shouldContinue: () -> Bool = { true }) {
+        guard !names.isEmpty, commandEventIO.canPost() else { return }
+        _ = Self.postKeyPairs(count: names.count, shouldContinue: {
+            commandEventIO.canPost() && shouldContinue()
+        }) { index in
+            postKeySpec(names[index], shouldContinue: shouldContinue)
+        }
+    }
+
+    /// Synchronously posts a single `%key:` spec (plain key or modifier chord) with guaranteed
+    /// modifier key-up cleanup. Every posted `CGEvent` uses `makeTaggedEventSource()`.
+    @discardableResult
+    public func postKeySpec(_ name: String, shouldContinue: () -> Bool = { true }) -> Bool {
+        guard let chord = Self.parseKeySpec(name, virtualKeyLookup: { self.virtualKeyCode(for: $0) }) else {
+            return false
+        }
+        if chord.modifiers.isEmpty {
+            guard commandEventIO.canPost(), shouldContinue(),
+                  let source = makeTaggedEventSource(),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+                return false
+            }
+            commandEventIO.post(down)
+            commandEventIO.post(up)
+            return true
+        }
+        return withoutActuallyEscaping(shouldContinue) { continuation in
+            var posted = false
+            postModifierChord(
+                chord,
+                shouldContinue: continuation,
+                schedule: { action in self.commandEventIO.pause(); action() },
+                completion: { posted = $0 }
+            )
+            return posted
+        }
+    }
+
+    /// Asynchronously posts a single `%key:` spec (plain key or modifier chord) with guaranteed
+    /// modifier key-up cleanup. Unmodified keys complete synchronously on the caller's thread;
+    /// modifier chords schedule across `InjectTiming.cmdVModifierGap` on the main queue.
+    public func postKeySpecAsync(
+        _ name: String,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let chord = Self.parseKeySpec(name, virtualKeyLookup: { self.virtualKeyCode(for: $0) }) else {
+            completion(false)
+            return
+        }
+        if chord.modifiers.isEmpty {
+            guard commandEventIO.canPost(), shouldContinue(),
+                  let source = makeTaggedEventSource(),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+                completion(false)
+                return
+            }
+            commandEventIO.post(down)
+            commandEventIO.post(up)
+            completion(true)
+            return
+        }
+        postModifierChord(
+            chord,
+            shouldContinue: shouldContinue,
+            schedule: { action in
+                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
+            },
+            completion: completion
+        )
+    }
+
+    /// Returns whether `name` is a recognized `%key:` key or modifier chord.
+    public static func isSupportedKeyName(_ name: String) -> Bool {
+        parseKeySpec(name) != nil
+    }
+
+    /// Returns whether posting `name` typically moves focus between UI fields or submits a control.
+    public static func isFocusMovingKey(_ name: String) -> Bool {
+        guard let chord = parseKeySpec(name) else { return false }
+        let code = Int(chord.keyCode)
+        return code == kVK_Tab || code == kVK_Return || code == kVK_Escape
+    }
+
+    /// Parses a `%key:` name such as `"tab"`, `"shift-tab"`, `"forward-delete"`, or `"cmd-a"`.
+    public static func parseKeySpec(
+        _ raw: String,
+        virtualKeyLookup: ((Character) -> CGKeyCode?)? = nil
+    ) -> KeyChord? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+
+        if let direct = baseKeyCode(for: normalized, virtualKeyLookup: virtualKeyLookup) {
+            return KeyChord(keyCode: direct, modifiers: [])
+        }
+
+        let unified = normalized.replacingOccurrences(of: "+", with: "-")
+        let parts = unified.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, !parts.contains(where: \.isEmpty) else { return nil }
+
+        var flags: CGEventFlags = []
+        var index = 0
+        while index < parts.count - 1 {
+            guard let modifier = modifierFlag(for: parts[index]) else { break }
+            flags.insert(modifier)
+            index += 1
+        }
+        guard !flags.isEmpty else { return nil }
+
+        let keyPart = parts[index...].joined(separator: "-")
+        guard let keyCode = baseKeyCode(for: keyPart, virtualKeyLookup: virtualKeyLookup) else {
+            return nil
+        }
+        return KeyChord(keyCode: keyCode, modifiers: flags)
+    }
+
     public static func keyCode(forTrailingKeyName name: String) -> CGKeyCode? {
-        switch name.lowercased() {
+        guard let chord = parseKeySpec(name), chord.modifiers.isEmpty else { return nil }
+        return chord.keyCode
+    }
+
+    private static func modifierFlag(for token: String) -> CGEventFlags? {
+        switch token {
+        case "shift": return .maskShift
+        case "cmd", "command", "meta": return .maskCommand
+        case "opt", "option", "alt": return .maskAlternate
+        case "ctrl", "control": return .maskControl
+        case "fn": return .maskSecondaryFn
+        default: return nil
+        }
+    }
+
+    private static func modifierKeySequence(for flags: CGEventFlags) -> [(keyCode: CGKeyCode, flag: CGEventFlags)] {
+        var result: [(CGKeyCode, CGEventFlags)] = []
+        if flags.contains(.maskCommand) { result.append((CGKeyCode(kVK_Command), .maskCommand)) }
+        if flags.contains(.maskControl) { result.append((CGKeyCode(kVK_Control), .maskControl)) }
+        if flags.contains(.maskAlternate) { result.append((CGKeyCode(kVK_Option), .maskAlternate)) }
+        if flags.contains(.maskShift) { result.append((CGKeyCode(kVK_Shift), .maskShift)) }
+        if flags.contains(.maskSecondaryFn) { result.append((CGKeyCode(kVK_Function), .maskSecondaryFn)) }
+        return result
+    }
+
+    private static func baseKeyCode(
+        for key: String,
+        virtualKeyLookup: ((Character) -> CGKeyCode?)? = nil
+    ) -> CGKeyCode? {
+        switch key {
         case "enter", "return": return CGKeyCode(kVK_Return)
         case "tab": return CGKeyCode(kVK_Tab)
         case "escape", "esc": return CGKeyCode(kVK_Escape)
         case "space": return CGKeyCode(kVK_Space)
+        case "up", "uparrow", "up-arrow": return CGKeyCode(kVK_UpArrow)
+        case "down", "downarrow", "down-arrow": return CGKeyCode(kVK_DownArrow)
+        case "left", "leftarrow", "left-arrow": return CGKeyCode(kVK_LeftArrow)
+        case "right", "rightarrow", "right-arrow": return CGKeyCode(kVK_RightArrow)
+        case "backspace", "delete": return CGKeyCode(kVK_Delete)
+        case "forward-delete", "forwarddelete", "del", "fwd-delete": return CGKeyCode(kVK_ForwardDelete)
+        case "home": return CGKeyCode(kVK_Home)
+        case "end": return CGKeyCode(kVK_End)
+        case "pageup", "page-up", "pgup": return CGKeyCode(kVK_PageUp)
+        case "pagedown", "page-down", "pgdn": return CGKeyCode(kVK_PageDown)
+        case "f1": return CGKeyCode(kVK_F1)
+        case "f2": return CGKeyCode(kVK_F2)
+        case "f3": return CGKeyCode(kVK_F3)
+        case "f4": return CGKeyCode(kVK_F4)
+        case "f5": return CGKeyCode(kVK_F5)
+        case "f6": return CGKeyCode(kVK_F6)
+        case "f7": return CGKeyCode(kVK_F7)
+        case "f8": return CGKeyCode(kVK_F8)
+        case "f9": return CGKeyCode(kVK_F9)
+        case "f10": return CGKeyCode(kVK_F10)
+        case "f11": return CGKeyCode(kVK_F11)
+        case "f12": return CGKeyCode(kVK_F12)
+        case "f13": return CGKeyCode(kVK_F13)
+        case "f14": return CGKeyCode(kVK_F14)
+        case "f15": return CGKeyCode(kVK_F15)
+        case "f16": return CGKeyCode(kVK_F16)
+        case "f17": return CGKeyCode(kVK_F17)
+        case "f18": return CGKeyCode(kVK_F18)
+        case "f19": return CGKeyCode(kVK_F19)
+        case "f20": return CGKeyCode(kVK_F20)
+        default:
+            guard key.count == 1, let char = key.first else { return nil }
+            if let mapped = virtualKeyLookup?(char) { return mapped }
+            return ansiAlphanumericKeyCode(for: char)
+        }
+    }
+
+    private static func ansiAlphanumericKeyCode(for char: Character) -> CGKeyCode? {
+        switch char {
+        case "a": return CGKeyCode(kVK_ANSI_A)
+        case "b": return CGKeyCode(kVK_ANSI_B)
+        case "c": return CGKeyCode(kVK_ANSI_C)
+        case "d": return CGKeyCode(kVK_ANSI_D)
+        case "e": return CGKeyCode(kVK_ANSI_E)
+        case "f": return CGKeyCode(kVK_ANSI_F)
+        case "g": return CGKeyCode(kVK_ANSI_G)
+        case "h": return CGKeyCode(kVK_ANSI_H)
+        case "i": return CGKeyCode(kVK_ANSI_I)
+        case "j": return CGKeyCode(kVK_ANSI_J)
+        case "k": return CGKeyCode(kVK_ANSI_K)
+        case "l": return CGKeyCode(kVK_ANSI_L)
+        case "m": return CGKeyCode(kVK_ANSI_M)
+        case "n": return CGKeyCode(kVK_ANSI_N)
+        case "o": return CGKeyCode(kVK_ANSI_O)
+        case "p": return CGKeyCode(kVK_ANSI_P)
+        case "q": return CGKeyCode(kVK_ANSI_Q)
+        case "r": return CGKeyCode(kVK_ANSI_R)
+        case "s": return CGKeyCode(kVK_ANSI_S)
+        case "t": return CGKeyCode(kVK_ANSI_T)
+        case "u": return CGKeyCode(kVK_ANSI_U)
+        case "v": return CGKeyCode(kVK_ANSI_V)
+        case "w": return CGKeyCode(kVK_ANSI_W)
+        case "x": return CGKeyCode(kVK_ANSI_X)
+        case "y": return CGKeyCode(kVK_ANSI_Y)
+        case "z": return CGKeyCode(kVK_ANSI_Z)
+        case "0": return CGKeyCode(kVK_ANSI_0)
+        case "1": return CGKeyCode(kVK_ANSI_1)
+        case "2": return CGKeyCode(kVK_ANSI_2)
+        case "3": return CGKeyCode(kVK_ANSI_3)
+        case "4": return CGKeyCode(kVK_ANSI_4)
+        case "5": return CGKeyCode(kVK_ANSI_5)
+        case "6": return CGKeyCode(kVK_ANSI_6)
+        case "7": return CGKeyCode(kVK_ANSI_7)
+        case "8": return CGKeyCode(kVK_ANSI_8)
+        case "9": return CGKeyCode(kVK_ANSI_9)
         default: return nil
         }
+    }
+
+    /// Posts a modifier chord reusing `performCommandChord`'s guaranteed modifier key-up cleanup:
+    /// all `CGEvent`s (including every modifier key-up) are built via `makeTaggedEventSource()`
+    /// before any event is posted, and modifier key-ups always run even on mid-flight cancellation.
+    private func postModifierChord(
+        _ chord: KeyChord,
+        shouldContinue: @escaping () -> Bool,
+        schedule: @escaping (@escaping () -> Void) -> Void,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard commandEventIO.canPost(), shouldContinue(), let source = makeTaggedEventSource() else {
+            completion(false)
+            return
+        }
+        let modifiers = Self.modifierKeySequence(for: chord.modifiers)
+        guard !modifiers.isEmpty else {
+            completion(false)
+            return
+        }
+        var modDowns: [CGEvent] = []
+        var activeFlags: CGEventFlags = []
+        for entry in modifiers {
+            activeFlags.insert(entry.flag)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: entry.keyCode, keyDown: true) else {
+                completion(false)
+                return
+            }
+            down.flags = activeFlags
+            modDowns.append(down)
+        }
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+            completion(false)
+            return
+        }
+        keyDown.flags = chord.modifiers
+        keyUp.flags = chord.modifiers
+
+        var modUps: [CGEvent] = []
+        var remainingFlags = chord.modifiers
+        for entry in modifiers.reversed() {
+            remainingFlags.remove(entry.flag)
+            guard let up = CGEvent(keyboardEventSource: source, virtualKey: entry.keyCode, keyDown: false) else {
+                completion(false)
+                return
+            }
+            up.flags = remainingFlags
+            modUps.append(up)
+        }
+
+        let io = commandEventIO
+        Self.performCommandChord(
+            shouldContinue: shouldContinue,
+            canPost: io.canPost,
+            postCommandDown: {
+                for event in modDowns { io.post(event) }
+                return true
+            },
+            postLetter: {
+                io.post(keyDown)
+                io.post(keyUp)
+                return true
+            },
+            releaseCommand: {
+                for event in modUps { io.post(event) }
+            },
+            schedule: schedule,
+            completion: completion
+        )
     }
 
     // MARK: - Cmd+C
