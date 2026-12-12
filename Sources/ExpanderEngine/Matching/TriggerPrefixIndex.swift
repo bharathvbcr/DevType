@@ -39,7 +39,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
 
         // Fold exactly as the matcher keys: case-insensitive triggers compare lowercased.
         var entries: [(key: String, firesWithoutTerminator: Bool)] = []
-        for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
+        for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty && !snippet.isRegexTrigger {
             let key = snippet.isCaseSensitive
                 ? snippet.triggerKeyword
                 : snippet.triggerKeyword.lowercased()

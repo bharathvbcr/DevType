@@ -218,6 +218,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var excludeApps: [String]
     /// On-device AI transform kind id (empty = plain snippet). Backward-compatible via `decodeIfPresent`.
     public var aiTransform: String
+    /// When `true`, `triggerKeyword` is compiled as a linear-time NFA/PikeVM regular expression
+    /// rather than a static literal trigger. Backward-compatible via `decodeIfPresent` (defaults to `false`).
+    /// Secret snippets (`isSecret == true`) are never eligible for regex triggers.
+    public var isRegexTrigger: Bool
 
     /// The replacement text lives in the keychain (`SecretStore`), not in this struct.
     ///
@@ -303,6 +307,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         includeApps: [String] = [],
         excludeApps: [String] = [],
         aiTransform: String = "",
+        isRegexTrigger: Bool = false,
         isSecret: Bool = false
     ) {
         self.id = id
@@ -326,6 +331,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.includeApps = includeApps
         self.excludeApps = excludeApps
         self.aiTransform = aiTransform
+        self.isRegexTrigger = isRegexTrigger
         self.isSecret = isSecret
         // A secret's value never lives in the struct, not even transiently: an initialiser that
         // accepted one would put it in every copy, every listener callback, and every `Recent`
@@ -338,6 +344,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             // existing on a secret is an invitation for some future path to read it and send a
             // password off to be rewritten. Unrepresentable beats guarded-everywhere.
             self.aiTransform = ""
+            // Secrets must never be eligible for regex triggers.
+            self.isRegexTrigger = false
         }
     }
 
@@ -361,6 +369,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.includeApps == rhs.includeApps
             && lhs.excludeApps == rhs.excludeApps
             && lhs.aiTransform == rhs.aiTransform
+            && lhs.isRegexTrigger == rhs.isRegexTrigger
             && lhs.isSecret == rhs.isSecret
     }
 
@@ -384,6 +393,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(includeApps)
         hasher.combine(excludeApps)
         hasher.combine(aiTransform)
+        hasher.combine(isRegexTrigger)
         hasher.combine(isSecret)
     }
 
@@ -404,6 +414,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case tags, includeApps, excludeApps
         // On-device AI — absent in every pre-existing library file.
         case aiTransform
+        // Linear-time regex trigger — absent in every pre-existing library file.
+        case isRegexTrigger
         // Keychain-backed secrets — absent in every library written before them.
         case isSecret
     }
@@ -440,6 +452,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(includeApps, forKey: .includeApps)
         try c.encode(excludeApps, forKey: .excludeApps)
         try c.encode(isSecret ? "" : aiTransform, forKey: .aiTransform)
+        try c.encode(isSecret ? false : isRegexTrigger, forKey: .isRegexTrigger)
         try c.encode(isSecret, forKey: .isSecret)
     }
 
@@ -469,6 +482,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         includeApps = try c.decodeIfPresent([String].self, forKey: .includeApps) ?? []
         excludeApps = try c.decodeIfPresent([String].self, forKey: .excludeApps) ?? []
         aiTransform = try c.decodeIfPresent(String.self, forKey: .aiTransform) ?? ""
+        isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
         // Belt and braces against a library written by a build that did not redact, or edited by
         // hand: a snippet that says it is secret never carries a value in memory either.
@@ -477,6 +491,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             imagePath = ""
             contentFormat = nil
             aiTransform = ""
+            isRegexTrigger = false
         }
     }
 }
@@ -500,6 +515,8 @@ public struct SnippetMatch: Equatable {
     /// `nil` for physical-Hangul matches. Used by the injection pipeline to verify — before
     /// deleting anything — that the field really holds the trigger.
     public let fieldText: String?
+    /// Named and positional captures extracted when `snippet.isRegexTrigger` is `true`.
+    public let captures: [String: String]
 
     public init(
         snippet: SnippetModel,
@@ -507,7 +524,8 @@ public struct SnippetMatch: Equatable {
         terminator: String = "",
         source: Source = .composed,
         eraseCount: Int? = nil,
-        fieldText: String? = nil
+        fieldText: String? = nil,
+        captures: [String: String] = [:]
     ) {
         self.snippet = snippet
         self.triggerLength = triggerLength
@@ -515,6 +533,7 @@ public struct SnippetMatch: Equatable {
         self.source = source
         self.eraseCount = eraseCount ?? triggerLength
         self.fieldText = fieldText
+        self.captures = captures
     }
 
     /// The case this expansion takes, read from the trigger as typed (`fieldText`).

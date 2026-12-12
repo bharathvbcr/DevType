@@ -372,8 +372,8 @@ final class MigrationWorkbenchTests: XCTestCase {
                 type: shell
                 params:
                   cmd: "echo hi"
-          - regex: ":re(?P<id>\\\\d+)"
-            label: "Ticket Regex"
+          - regex: ":re(?=foo)"
+            label: "Lookahead Regex"
             replace: "Ticket"
         """
         try yaml.write(to: dir.appendingPathComponent("team.yml"), atomically: true, encoding: .utf8)

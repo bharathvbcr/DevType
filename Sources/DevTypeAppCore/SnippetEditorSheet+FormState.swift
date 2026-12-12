@@ -18,6 +18,10 @@ enum SnippetEditorTriggerValidation: Equatable {
     case caseShadow(trigger: String)
     /// Shorter immediate trigger shadows one or more longer triggers.
     case prefixShadow(trigger: String, blocked: String)
+    /// Regex pattern uses a backtracking feature unsupported by the linear-time engine.
+    case unsupportedRegexFeature(detail: String)
+    /// Regex pattern has invalid syntax or exceeds compilation limits.
+    case invalidRegex(detail: String)
 
     var isValid: Bool {
         self == .valid
@@ -27,7 +31,8 @@ enum SnippetEditorTriggerValidation: Equatable {
         switch self {
         case .empty, .valid:
             return false
-        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow:
+        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow,
+             .unsupportedRegexFeature, .invalidRegex:
             return true
         }
     }
@@ -46,6 +51,10 @@ enum SnippetEditorTriggerValidation: Equatable {
             return loc.s("editor.error.conflict.caseShadow", trigger)
         case .prefixShadow(let trigger, let blocked):
             return loc.s("editor.error.conflict.prefixShadow", trigger, blocked)
+        case .unsupportedRegexFeature(let detail):
+            return loc.s("editor.error.regex.unsupported", detail)
+        case .invalidRegex(let detail):
+            return loc.s("editor.error.regex.invalid", detail)
         }
     }
 

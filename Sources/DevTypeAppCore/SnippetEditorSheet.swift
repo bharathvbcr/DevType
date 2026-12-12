@@ -157,6 +157,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// Enhancement plan 1.4. Shown only while Case Sensitive is off: a case-sensitive trigger
     /// matches one spelling, so how it was typed carries no request for the output.
     var propagateCaseChip: ToggleChip!
+    var regexChip: ToggleChip!
     var plainChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
@@ -490,6 +491,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             target: self, action: #selector(chipTapped(_:))
         )
         propagateCaseChip.isHidden = caseChip.isOn
+        regexChip = ToggleChip(
+            title: loc.s("editor.regex"), symbol: "asterisk",
+            isOn: seed?.isRegexTrigger ?? false,
+            help: loc.s("editor.regex.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
@@ -499,7 +506,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, plainChip])
+        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, regexChip, plainChip])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
@@ -861,7 +868,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, plainChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, plainChip
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -972,9 +979,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity and enabled state change what counts as a conflict — re-run live.
+        // Case sensitivity, regex mode, and enabled state change validation and conflicts — re-run live.
         // The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip {
+        if sender === caseChip || sender === enabledChip || sender === regexChip {
             triggerDidChange()
         }
         rebuildKeyViewLoop()

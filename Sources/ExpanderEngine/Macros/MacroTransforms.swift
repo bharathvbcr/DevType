@@ -335,6 +335,8 @@ public struct MacroEnvironment {
     /// `counters` or memoizing into `volatileValues`. Used by live fill-in previews so edits
     /// stay side-effect-free while showing the exact value that submission will insert.
     public var peekCounters: Bool
+    /// Named and positional captures extracted from a regex trigger match (`{{name}}`, `{{1}}`).
+    public var regexCaptures: [String: String]
 
     public init(
         locale: Locale = .current,
@@ -342,7 +344,8 @@ public struct MacroEnvironment {
         counters: MacroCounterStore = .shared,
         volatileValues: MacroVolatileStore = MacroVolatileStore(),
         memoSalt: String = UUID().uuidString,
-        peekCounters: Bool = false
+        peekCounters: Bool = false,
+        regexCaptures: [String: String] = [:]
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -350,6 +353,7 @@ public struct MacroEnvironment {
         self.volatileValues = volatileValues
         self.memoSalt = memoSalt
         self.peekCounters = peekCounters
+        self.regexCaptures = regexCaptures
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }

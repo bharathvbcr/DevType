@@ -68,7 +68,8 @@ extension EventTapEngine {
             terminator: decision.terminator,
             source: source,
             eraseCount: erase,
-            fieldText: decision.fieldText
+            fieldText: decision.fieldText,
+            captures: decision.match.captures
         )
     }
 

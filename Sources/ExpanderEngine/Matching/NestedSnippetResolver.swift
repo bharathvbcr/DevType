@@ -58,7 +58,7 @@ public struct NestedSnippetResolver {
         folded.reserveCapacity(snippets.count)
 
         for (position, snippet) in snippets.enumerated() {
-            if snippet.isSecret || !snippet.enabled { continue }
+            if snippet.isSecret || !snippet.enabled || snippet.isRegexTrigger { continue }
             let candidate = Candidate(position: position, snippet: snippet)
             exact[snippet.triggerKeyword, default: []].append(candidate)
             if !snippet.isCaseSensitive {

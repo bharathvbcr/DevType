@@ -207,8 +207,12 @@
 "editor.enabled" = "활성화";
 "editor.caseSensitive" = "대소문자 구분";
 "editor.propagateCase" = "트리거 대소문자 따르기";
+"editor.regex" = "정규식";
+"editor.regex.help" = "선형 시간 정규식으로 이 트리거를 일치시킵니다. (?P<name>...) 및 (?<name>...) 캡처를 지원하며, 일정한 저지연을 위해 전후방 탐색과 역참조는 비활성화됩니다.";
 "editor.wordBoundary" = "단어 경계";
 "editor.wordBoundary.inert" = "이 트리거에는 적용되지 않습니다 — “%@”(으)로 시작하므로 입력하는 즉시 실행됩니다. 접두사가 이미 경계 역할을 합니다.";
+"editor.trigger.regexRule" = "선형 시간 정규식 트리거입니다. (?P<id>\\d+) 같은 이름 있는 그룹은 {{id}}로 확장됩니다.";
+"editor.trigger.regexCaptures" = "본문에서 사용 가능한 정규식 캡처: %@";
 "editor.save" = "스니펫 저장";
 "editor.saving" = "변경 사항 저장 중…";
 "editor.saving.button" = "저장 중…";
@@ -216,6 +220,8 @@
 "editor.error.emptyTrigger" = "저장하려면 트리거를 입력하세요.";
 "editor.error.emptyReplacement" = "이 스니펫이 확장될 텍스트를 입력하세요.";
 "editor.error.customInstructions" = "사용자 지정 AI 동작에서는 이 텍스트가 모델에 전달되는 지시문입니다. 무엇을 해야 하는지 적거나 다른 AI 동작을 선택하세요.";
+"editor.error.regex.unsupported" = "%@ — DevType은 선형 시간 정규식 엔진을 사용합니다(전후방 탐색과 역참조는 지원되지 않습니다).";
+"editor.error.regex.invalid" = "잘못된 정규식 패턴: %@";
 "editor.error.conflict" = "“%@”이(가) 기존 트리거 “%@”와(과) 충돌합니다.";
 "editor.error.conflict.duplicate" = "“%@”은(는) 이미 사용 중입니다. 고유한 트리거를 선택하세요.";
 "editor.error.conflict.caseShadow" = "대소문자를 무시하면 “%@”이(가) 기존 트리거와 겹칩니다. 트리거를 변경하거나 서로 다른 정확한 대소문자 표기를 사용하세요.";
