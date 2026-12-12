@@ -4,11 +4,25 @@ Use this file as the quick reference for local hygiene, static analysis, and CI 
 
 ## Prerequisites
 
-Install the static analysis tools used by CI hygiene on macOS with Homebrew:
+1. Install the static analysis tools used by CI hygiene on macOS with Homebrew:
 
-```bash
-brew install shellcheck actionlint ruff
-```
+   ```bash
+   brew install shellcheck actionlint ruff
+   ```
+
+2. Install the pinned `SwiftLint` and `SwiftFormat` binaries declared in `Scripts/swift-lint-tools.env` (downloaded and SHA-256-verified into `~/.cache/devtype-swift-lint-tools/bin`):
+
+   ```bash
+   ./Scripts/install-swift-lint-tools.sh
+   ```
+
+   `./Scripts/ci-swift-lint.sh` automatically falls back to `~/.cache/devtype-swift-lint-tools/bin` when `swiftlint` or `swiftformat` is not on `PATH`. If a different version is already installed on `PATH`, prepend `~/.cache/devtype-swift-lint-tools/bin` to `PATH` (or set `SWIFTLINT_BIN` / `SWIFTFORMAT_BIN`) so the pinned binaries are selected.
+
+3. Enable repository-local Git hooks (recommended on a fresh checkout):
+
+   ```bash
+   ./Scripts/install-hooks.sh
+   ```
 
 ## Core Local Commands
 
@@ -18,17 +32,57 @@ brew install shellcheck actionlint ruff
   ```
   Runs `bash -n`, `shellcheck`, `python3 -m py_compile`, `ruff check`, `actionlint`, `plutil -lint`, release/publication fixtures (`./Scripts/ci-release-fixtures.sh`), and localization table parity checks.
 
-- **Full local CI pipeline (hygiene, Swift unit tests, debug/release builds, packaging, bundle verification):**
+- **Swift lint and format (shared by local and hosted CI):**
+  ```bash
+  ./Scripts/ci-swift-lint.sh                          # strict lint + format check (with baselines if present)
+  ./Scripts/ci-swift-lint.sh --fix                    # apply swiftformat and swiftlint --fix locally
+  ./Scripts/ci-swift-lint.sh --no-baseline            # full-tree check ignoring baseline files
+  ./Scripts/ci-swift-lint.sh Sources/ Tests/          # check or fix explicit paths
+  ```
+  Enforces pinned `SwiftLint --strict` (`.swiftlint.yml`) and `SwiftFormat --lint` (`.swiftformat`) versions from `Scripts/swift-lint-tools.env`.
+
+- **Full local CI pipeline (stale module-cache purge, spec gate, hygiene, Swift lint, Swift unit tests, debug/release builds, packaging, bundle verification):**
   ```bash
   ./ci:local
   ```
+  Optional strict flags for `./ci:local` (and `./Scripts/ci-local.sh`):
+  - `DEVTYPE_BENCH=1 ./ci:local` — runs the release benchmark regression gate (step 2b; skipped with a `SKIPPED:` notice when unset).
+  - `DEVTYPE_REQUIRE_FOUNDATION_MODELS=1 ./ci:local` — requires weak-linked `FoundationModels.framework` in `Scripts/verify-packaged-bundle.sh` (step 6), matching the `macos-26` CI packaging job and tagged releases.
+  - `DEVTYPE_REQUIRE_DEVCOUNCIL=1 ./ci:local` — fails loudly if `devcouncil` is not on `PATH` during step 0b (`Scripts/verify-specs.sh`).
+
+## Git Hooks
+
+Configure and verify repository-local Git hooks (`core.hooksPath=.githooks`):
+
+```bash
+./Scripts/install-hooks.sh          # set local core.hooksPath=.githooks and ensure .githooks/pre-commit is executable
+./Scripts/install-hooks.sh --check  # verify active hook configuration without modifying Git config
+```
+
+`.githooks/pre-commit` runs fast staged-file hygiene checks (intentionally excluding Swift compilation and XCTest suites):
+
+- `bash -n` syntax checks on staged `Scripts/*.sh`, `.githooks/*`, and `ci:local`.
+- `plutil -lint` on staged `*.plist`, `*.entitlements`, and `*.strings` (when `plutil` is available).
+- Korean localization enum check (`case ko`) when `Sources/ExpanderEngine/Localization/LocalizationManager.swift` is staged.
+- `./Scripts/ci-release-fixtures.sh` when staged files touch `Scripts/*` or `.githooks/*`.
+
+## Specification Validation
+
+Run DevCouncil specification validation directly (also invoked as local-only step 0b of `./ci:local`, outside `Scripts/ci-hygiene.sh`):
+
+```bash
+./Scripts/verify-specs.sh                             # runs `devcouncil spec validate --all --strict` when on PATH
+DEVTYPE_REQUIRE_DEVCOUNCIL=1 ./Scripts/verify-specs.sh  # fail loudly instead of skipping when `devcouncil` is absent
+```
+
+When `devcouncil` is absent from `PATH` and `DEVTYPE_REQUIRE_DEVCOUNCIL` is not `1`, `./Scripts/verify-specs.sh` prints an explicit `SKIPPED:` notice and exits `0`.
 
 ## Individual Static Analysis Checks
 
-- **Shell syntax and ShellCheck (`Scripts/*.sh`, `Scripts/devtype`, `./ci:local`):**
+- **Shell syntax and ShellCheck (`Scripts/*.sh`, `Scripts/devtype`, `.githooks/*`, `./ci:local`):**
   ```bash
-  for f in Scripts/*.sh Scripts/devtype ./ci:local; do bash -n "$f"; done
-  shellcheck -x -P SCRIPTDIR -P . Scripts/*.sh Scripts/devtype ./ci:local
+  for f in Scripts/*.sh Scripts/devtype .githooks/* ./ci:local; do bash -n "$f"; done
+  shellcheck -x -P SCRIPTDIR -P . Scripts/*.sh Scripts/devtype .githooks/* ./ci:local
   ```
 
 - **Python syntax check (without leaving `__pycache__` in the worktree):**
