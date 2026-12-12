@@ -916,11 +916,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                 enableLiveRecognition: enableLiveRecognition
             )
             _ = mode
-            let becameActive = lock.withLock {
+            _ = lock.withLock {
                 lifecycle.coordinatorDidStart(attempt: attempt)
-            }
-            if becameActive && VoicePreferences.isSoundFeedbackEnabled {
-                await MainActor.run { NSSound.beep() }
             }
         } catch is CancellationError {
             clearCoordinatorStartTask(attempt: attempt)

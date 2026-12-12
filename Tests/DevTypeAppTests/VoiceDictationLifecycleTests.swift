@@ -402,4 +402,12 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         XCTAssertTrue(VoiceDictationController.shared.cancelForTermination(timeout: 1.0) { true })
         XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
     }
+
+    func testControllerDoesNotInvokePostCaptureBeepDirectly() throws {
+        let source = try SourceTree.text("Sources/DevTypeAppCore/VoiceDictationController.swift")
+        XCTAssertFalse(
+            source.contains("NSSound.beep()"),
+            "Dictation sound cues must route through VoiceAudioArbitrator, not NSSound.beep() after capture starts."
+        )
+    }
 }

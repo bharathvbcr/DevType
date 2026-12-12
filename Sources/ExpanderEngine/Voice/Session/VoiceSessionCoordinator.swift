@@ -44,6 +44,7 @@ public actor VoiceSessionCoordinator {
     /// mid-flight, which is the whole shape of the race being guarded.
     var taskBag: SessionTaskBag?
     private let capture: any VoiceCaptureEngine
+    private let audioArbitrator: VoiceAudioArbitrator
     private let store: VoiceSessionStore
     private let speechRegistry: SpeechProviderRegistry
     private let correctionRegistry: CorrectionProviderRegistry
@@ -56,6 +57,8 @@ public actor VoiceSessionCoordinator {
     /// reentrant at cleanup and MainActor hops, so a task bag alone is not installed early enough
     /// to prevent an older caller from resuming and publishing stale state.
     private var startAdmissionID: UUID?
+    /// Half-duplex audio lease held while the microphone tap is open for the active session.
+    private var activeAudioLease: VoiceAudioArbitrator.CaptureLease?
 
     public var onPhaseChange: (@Sendable (SessionPhase) -> Void)?
     /// Generation-aware phase observation for lifecycle owners that must reject a terminal update
@@ -111,6 +114,7 @@ public actor VoiceSessionCoordinator {
 
     private init() {
         capture = DurableVoiceCapture.shared
+        audioArbitrator = .shared
         store = .shared
         speechRegistry = .shared
         correctionRegistry = .shared
@@ -126,6 +130,7 @@ public actor VoiceSessionCoordinator {
     /// capture-finalize races can be driven against a double instead of a live microphone.
     init(
         capture: any VoiceCaptureEngine,
+        audioArbitrator: VoiceAudioArbitrator? = nil,
         store: VoiceSessionStore = .shared,
         speechRegistry: SpeechProviderRegistry = .shared,
         correctionRegistry: CorrectionProviderRegistry = .shared,
@@ -137,6 +142,7 @@ public actor VoiceSessionCoordinator {
         captureCleanupPreparation: (@Sendable () async -> Void)? = nil
     ) {
         self.capture = capture
+        self.audioArbitrator = audioArbitrator ?? VoiceAudioArbitrator.makeTestingInstance()
         self.store = store
         self.speechRegistry = speechRegistry
         self.correctionRegistry = correctionRegistry
@@ -254,6 +260,7 @@ public actor VoiceSessionCoordinator {
             liveStream?.cancel()
             liveStream = nil
             await capture.cancelCapture()
+            await releaseActiveAudioLease(for: existingState.snapshot.generation)
             try requireStartAdmission(admissionID)
             // `processEvent(.cancel)` schedules a new cleanup for the session being superseded.
             // Waiting only for the task that existed on entry lets that newly-created cancel land
@@ -423,6 +430,7 @@ public actor VoiceSessionCoordinator {
         }
         let accepted = processEvent(.cancel, generation: generation)
         await capture.cancelCapture()
+        await releaseActiveAudioLease(for: generation)
         captureStartTask = nil
         self.activeState = nil
         self.taskBag = nil
@@ -838,10 +846,25 @@ public actor VoiceSessionCoordinator {
             }
             try Task.checkCancellation()
             guard taskBag?.isCurrentGeneration(generation) == true else { return }
+            let lease = try await audioArbitrator.acquireCaptureLease(
+                for: generation,
+                playStartCue: VoicePreferences.isSoundFeedbackEnabled,
+                onOutputRouteChange: { [capture] route in
+                    if let observer = capture as? any OutputRouteChangeObserving {
+                        await observer.notifyOutputRouteChange(route)
+                    }
+                }
+            )
+            guard taskBag?.isCurrentGeneration(generation) == true, !Task.isCancelled else {
+                await audioArbitrator.releaseCaptureLease(lease)
+                return
+            }
+            activeAudioLease = lease
             try await capture.startCapture(sessionDirectory: sessionDir)
             // Setup finished, but this task may have lost the race while it ran.
             guard taskBag?.isCurrentGeneration(generation) == true else {
                 await capture.cancelCapture()
+                await releaseAudioLease(lease)
                 return
             }
             await armCaptureWatchdog(generation: generation)
@@ -850,8 +873,10 @@ public actor VoiceSessionCoordinator {
             // and surface as `.noMicrophone`, so every superseded session accused the user's
             // microphone of being broken.
             await capture.cancelCapture()
+            await releaseActiveAudioLease(for: generation)
             cancelCurrentSessionIfNeeded(generation: generation)
         } catch {
+            await releaseActiveAudioLease(for: generation)
             let fail = (error as? VoiceFailure) ?? VoiceFailure(
                 stage: .audioCapture,
                 code: .noMicrophone
@@ -870,15 +895,21 @@ public actor VoiceSessionCoordinator {
             try Task.checkCancellation()
             guard taskBag?.isCurrentGeneration(generation) == true else { return }
             let artifact = try await capture.stopCapture()
+            let shouldPlayFinishCue = VoicePreferences.isSoundFeedbackEnabled
+                && taskBag?.isCurrentGeneration(generation) == true
+                && !Task.isCancelled
+            await releaseActiveAudioLease(
+                for: generation,
+                playFinishCue: shouldPlayFinishCue
+            )
             _ = processEvent(.audioFinalized(artifact), generation: generation)
         } catch is CancellationError {
             // Reporting `.zeroFramesCaptured` here turned an ordinary stop into a failure
             // banner for a session the user had already moved on from.
+            await releaseActiveAudioLease(for: generation)
             cancelCurrentSessionIfNeeded(generation: generation)
         } catch {
-            // Any error that is not a typed capture failure means the capture/coordinator contract
-            // broke (for example stop on an engine that was not capturing). That is a protocol
-            // violation, never evidence the user said nothing, so it must not render as "no speech".
+            await releaseActiveAudioLease(for: generation)
             // Any error that is not a typed capture failure means the capture/coordinator contract
             // broke (for example stop on an engine that was not capturing). That is a protocol
             // violation, never evidence the user said nothing, so it must not render as "no speech".
@@ -1323,15 +1354,42 @@ public actor VoiceSessionCoordinator {
         captureStartTask = nil
     }
 
+    private func releaseAudioLease(
+        _ lease: VoiceAudioArbitrator.CaptureLease,
+        playFinishCue: Bool = false
+    ) async {
+        if activeAudioLease == lease {
+            activeAudioLease = nil
+        }
+        await audioArbitrator.releaseCaptureLease(lease, playFinishCue: playFinishCue)
+    }
+
+    private func releaseActiveAudioLease(
+        for generation: SessionGeneration,
+        playFinishCue: Bool = false
+    ) async {
+        if let lease = activeAudioLease, lease.generation == generation {
+            activeAudioLease = nil
+            await audioArbitrator.releaseCaptureLease(lease, playFinishCue: playFinishCue)
+            return
+        }
+        await audioArbitrator.releaseCaptureLease(for: generation, playFinishCue: playFinishCue)
+    }
+
     private func scheduleCaptureCleanup() {
         let preparation = captureCleanupPreparation
         // One retained task must represent every teardown still in flight. If terminal paths race,
         // chain them rather than replacing an older task that a new generation would then miss.
         let precedingCleanup = captureCleanupTask
-        let task = Task { [capture] in
+        let leaseToRelease = activeAudioLease
+        activeAudioLease = nil
+        let task = Task { [capture, audioArbitrator, leaseToRelease] in
             await precedingCleanup?.value
             await preparation?()
             await capture.cancelCapture()
+            if let leaseToRelease {
+                await audioArbitrator.releaseCaptureLease(leaseToRelease)
+            }
         }
         captureCleanupID = UUID()
         captureCleanupTask = task
