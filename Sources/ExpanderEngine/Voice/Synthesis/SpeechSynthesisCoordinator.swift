@@ -25,6 +25,7 @@ public actor SpeechSynthesisCoordinator {
     private var isBackendWired = false
 
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
+    private var stateChangeObservers: [UUID: @Sendable (SpeechSynthesisState, String) -> Void] = [:]
     private var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
 
     public init(
@@ -49,6 +50,19 @@ public actor SpeechSynthesisCoordinator {
 
     public func setOnStateChange(_ handler: (@Sendable (SpeechSynthesisState, String) -> Void)?) {
         onStateChange = handler
+    }
+
+    @discardableResult
+    public func addStateChangeObserver(
+        _ handler: @escaping @Sendable (SpeechSynthesisState, String) -> Void
+    ) -> UUID {
+        let id = UUID()
+        stateChangeObservers[id] = handler
+        return id
+    }
+
+    public func removeStateChangeObserver(_ id: UUID) {
+        stateChangeObservers.removeValue(forKey: id)
     }
 
     public func setOnTerminalDiagnostic(_ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?) {
@@ -320,6 +334,9 @@ public actor SpeechSynthesisCoordinator {
         guard state != newState else { return }
         state = newState
         onStateChange?(newState, activeVoiceName)
+        for observer in stateChangeObservers.values {
+            observer(newState, activeVoiceName)
+        }
     }
 
     private func recordFailure(_ failure: SpeechSynthesisFailure) {

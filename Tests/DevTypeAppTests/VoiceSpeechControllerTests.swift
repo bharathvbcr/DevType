@@ -53,6 +53,10 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     }
 }
 
+private final class WeakDictationControllerBox: @unchecked Sendable {
+    weak var controller: VoiceDictationController?
+}
+
 @MainActor
 final class VoiceSpeechControllerTests: XCTestCase {
 
@@ -213,5 +217,167 @@ final class VoiceSpeechControllerTests: XCTestCase {
             hud.accessibilityValue() as? String,
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
+    }
+
+    func testSpeechPlaybackControllingObserversReceiveMainThreadStateTransitions() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let playback: SpeechPlaybackControlling = speechController
+
+        var observedStates: [Bool] = []
+        var allOnMainThread = true
+        let token = playback.addStateObserver { isSpeaking in
+            allOnMainThread = allOnMainThread && Thread.isMainThread
+            observedStates.append(isSpeaking)
+        }
+
+        playback.speak("Speak through protocol conformance")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertTrue(playback.isSpeaking)
+        XCTAssertEqual(observedStates, [true])
+
+        let gen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+        XCTAssertFalse(playback.isSpeaking)
+        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertTrue(allOnMainThread)
+
+        playback.removeStateObserver(token)
+        playback.speak("After removing observer")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertEqual(observedStates, [true, false])
+
+        await speechController.stopForDictationHandoff()
+    }
+
+    func testPreviewSynthesizerSuppressesHUDAndStopsActiveLiveSpeech() async {
+        _ = NSApplication.shared
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let thirdPartyVoice = SynthesisVoiceCandidate(
+            identifier: "com.thirdparty.voice.Remote",
+            name: "Remote",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: true
+        )
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let liveTask = speechController.speak("Live speech showing HUD")
+        await liveTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(hud.isVisible)
+
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { [appleVoice, thirdPartyVoice] }
+        )
+        XCTAssertEqual(preview.availableVoices().map(\.identifier), [appleVoice.identifier])
+
+        let started = preview.speak(
+            "Preferences preview sample",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: appleVoice.identifier)
+        )
+        XCTAssertTrue(started)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+        XCTAssertFalse(hud.isVisible, "Preferences preview must suppress VoiceHUDPanel and hide any prior live HUD")
+        XCTAssertEqual(backend.stopCount, 1, "Preview must stop active live speech on the shared coordinator")
+        XCTAssertEqual(backend.speakCount, 2)
+
+        preview.stop()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertFalse(preview.isSpeaking)
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+    }
+
+    func testHoldAndHandsFreeDictationInvokeSpeechHandoff() async {
+        _ = NSApplication.shared
+        defer { EventTapEngine.shared.setVoiceSessionActive(false) }
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        // Hold dictation trigger must stop active speech via handoff.
+        let holdBox = WeakDictationControllerBox()
+        let holdExpectation = expectation(description: "hold dictation runs speech handoff")
+        let holdDictation = VoiceDictationController(speechHandoff: {
+            await speechController.stopForDictationHandoff()
+            holdBox.controller?.cancelDictation()
+            holdExpectation.fulfill()
+        })
+        holdBox.controller = holdDictation
+
+        let firstSpeak = speechController.speak("Speaking before hold dictation")
+        await firstSpeak.value
+        XCTAssertTrue(speechController.isSpeaking)
+
+        holdDictation.startHoldDictation()
+        await fulfillment(of: [holdExpectation], timeout: 2.0)
+        XCTAssertFalse(speechController.isSpeaking)
+        let holdState = await coordinator.currentState
+        XCTAssertEqual(holdState, .idle)
+
+        // Hands-free dictation trigger must stop active speech via handoff.
+        let handsFreeBox = WeakDictationControllerBox()
+        let handsFreeExpectation = expectation(description: "hands-free dictation runs speech handoff")
+        let handsFreeDictation = VoiceDictationController(speechHandoff: {
+            await speechController.stopForDictationHandoff()
+            handsFreeBox.controller?.cancelDictation()
+            handsFreeExpectation.fulfill()
+        })
+        handsFreeBox.controller = handsFreeDictation
+
+        let secondSpeak = speechController.speak("Speaking before hands-free dictation")
+        await secondSpeak.value
+        XCTAssertTrue(speechController.isSpeaking)
+
+        handsFreeDictation.startHandsFreeDictation()
+        await fulfillment(of: [handsFreeExpectation], timeout: 2.0)
+        XCTAssertFalse(speechController.isSpeaking)
+        let handsFreeState = await coordinator.currentState
+        XCTAssertEqual(handsFreeState, .idle)
     }
 }

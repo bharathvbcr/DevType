@@ -3,6 +3,37 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
+private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var speakCountStorage = 0
+    private var stopCountStorage = 0
+    var speakCount: Int { lock.withLock { speakCountStorage } }
+    var stopCount: Int { lock.withLock { stopCountStorage } }
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func availableVoices() -> [SynthesisVoiceCandidate] {
+        [
+            SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")
+        ]
+    }
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        generation: SessionGeneration
+    ) -> Bool {
+        lock.withLock { speakCountStorage += 1 }
+        return true
+    }
+    func pause() -> Bool { true }
+    func resume() -> Bool { true }
+    func stopImmediately() -> Bool {
+        lock.withLock { stopCountStorage += 1 }
+        return true
+    }
+}
+
 private final class MockSpeechSynthesizer: SpeechSynthesizing {
     var voices: [SpeechVoiceDescriptor]
     private(set) var isSpeaking: Bool = false
@@ -285,5 +316,64 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testVoicePopupFiltersOutThirdPartyVoices() {
+        let mock = MockSpeechSynthesizer(voices: [
+            SpeechVoiceDescriptor(identifier: "com.apple.voice.en-US.Samantha", name: "Samantha", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.thirdparty.voice.CloudVoice", name: "CloudVoice", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.apple.voice.ja-JP.Kyoko", name: "Kyoko", language: "ja-JP")
+        ])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertEqual(
+            controller.voiceSpeechAvailableVoices.map(\.identifier),
+            ["com.apple.voice.en-US.Samantha", "com.apple.voice.ja-JP.Kyoko"]
+        )
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.numberOfItems, 3)
+    }
+
+    func testCoordinatorBackedPreviewStopsActiveLiveSpeechWithoutShowingHUD() async throws {
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let liveTask = speechController.speak("Live utterance before preview")
+        await liveTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(hud.isVisible)
+
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(backend.stopCount, 1)
+        XCTAssertEqual(backend.speakCount, 2)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            LocalizationManager.shared.s("prefs.voice.speech.stopPreview")
+        )
+
+        controller.stopSpeechPreview()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
     }
 }
