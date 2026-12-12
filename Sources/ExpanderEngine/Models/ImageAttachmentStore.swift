@@ -362,21 +362,90 @@ public final class ImageAttachmentStore {
         return fileName
     }
 
-    /// §3.7: containment-checked resolution. Returns `nil` when `path` escapes the
-    /// store. A hand-edited `imagePath: "../../../x"` used to resolve happily,
-    /// because this appended without any traversal check.
-    public func resolvedURL(forImagePath path: String) -> URL? {
-        guard !path.isEmpty else { return nil }
-        // Legacy absolute references (Espanso `image_path`, hand-written configs)
-        // are read-only pass-throughs and are never deleted or collected.
-        if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
-        guard !path.contains("..") else { return nil }
+    private static func normalizedPathComponents(of url: URL) -> [String] {
+        var parts = (url.standardizedFileURL.path as NSString).pathComponents
+        if parts.count > 1, parts.last == "/" {
+            parts.removeLast()
+        }
+        return parts
+    }
 
-        let directory = resolvedDirectory().standardizedFileURL
-        let candidate = directory.appendingPathComponent(path).standardizedFileURL
-        let base = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
-        guard candidate.path.hasPrefix(base), candidate.path != directory.path else { return nil }
-        return candidate
+    /// Strictly store-confined resolution for managed attachments.
+    ///
+    /// Rejects absolute paths, traversal segments, backslashes, NUL bytes, and any
+    /// symlink or intermediate directory symlink inside or escaping the canonical
+    /// `Images/` directory. Used by destructive, duplication, and export paths.
+    public func containedURL(forImagePath path: String) -> URL? {
+        guard !path.isEmpty,
+              !path.hasPrefix("/"),
+              !path.contains("\\"),
+              !path.contains("\0"),
+              !path.contains("..") else {
+            return nil
+        }
+
+        let storeRoot = resolvedDirectory().standardizedFileURL
+        let candidate = storeRoot.appendingPathComponent(path).standardizedFileURL
+        let storeParts = Self.normalizedPathComponents(of: storeRoot)
+        let candidateParts = Self.normalizedPathComponents(of: candidate)
+        guard candidateParts.count > storeParts.count,
+              Array(candidateParts.prefix(storeParts.count)) == storeParts else {
+            return nil
+        }
+
+        let canonicalRoot = storeRoot.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalRootParts = Self.normalizedPathComponents(of: canonicalRoot)
+        let resolvedParts = Self.normalizedPathComponents(of: resolvedCandidate)
+        guard resolvedParts.count > canonicalRootParts.count,
+              Array(resolvedParts.prefix(canonicalRootParts.count)) == canonicalRootParts else {
+            return nil
+        }
+
+        // Walk each relative component inside `canonicalRoot` with `lstat` so
+        // dangling symlinks (which `resolvingSymlinksInPath()` does not expand)
+        // and intra-store symlinks are also rejected.
+        var probe = canonicalRoot
+        for component in candidateParts.dropFirst(storeParts.count) {
+            probe.appendPathComponent(component)
+            var info = stat()
+            if lstat(probe.path, &info) == 0 {
+                if (info.st_mode & S_IFMT) == S_IFLNK {
+                    return nil
+                }
+            } else if errno == ENOENT {
+                break
+            } else {
+                return nil
+            }
+        }
+
+        return resolvedCandidate
+    }
+
+    /// §3.7: containment-checked resolution for read-only display and paste callers.
+    /// Relative paths are strictly confined via `containedURL(forImagePath:)`.
+    /// Legacy absolute paths are restricted to existing regular files with supported
+    /// image extensions (rejecting symlinks and non-regular files) and must never be
+    /// used by deletion, duplication, or export.
+    public func resolvedURL(forImagePath path: String) -> URL? {
+        guard !path.isEmpty, !path.contains("\0") else { return nil }
+        if path.hasPrefix("/") {
+            guard !path.contains("\\"),
+                  !(path as NSString).pathComponents.contains("..") else {
+                return nil
+            }
+            let candidate = URL(fileURLWithPath: path)
+            let ext = candidate.pathExtension.lowercased()
+            guard Self.supportedExtensions.contains(ext) else { return nil }
+            var info = stat()
+            guard lstat(candidate.path, &info) == 0,
+                  (info.st_mode & S_IFMT) == S_IFREG else {
+                return nil
+            }
+            return candidate
+        }
+        return containedURL(forImagePath: path)
     }
 
     /// Resolves a stored `imagePath` (file name) to a file URL.
@@ -464,7 +533,7 @@ public final class ImageAttachmentStore {
     @discardableResult
     internal func deleteImageReportingResult(path: String) -> DeletionResult {
         guard !path.isEmpty, !path.hasPrefix("/") else { return .failed }
-        guard let url = resolvedURL(forImagePath: path) else {
+        guard let url = containedURL(forImagePath: path) else {
             // §3.7: `hasPrefix("/")` alone was the only guard here, so a relative
             // traversal deleted files outside the store.
             DevTypeLog.store.error(

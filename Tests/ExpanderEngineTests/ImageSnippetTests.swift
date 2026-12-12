@@ -89,6 +89,102 @@ final class ImageSnippetTests: XCTestCase {
         XCTAssertNotNil(store.loadImage(path: name))
     }
 
+    func testContainedURLRejectsAbsoluteTraversalBackslashNULAndSymlinks() throws {
+        let dir = try makeTempDir("store-confinement")
+        defer { removeTempDir(dir) }
+        let outsideDir = try makeTempDir("outside-confinement")
+        defer { removeTempDir(outsideDir) }
+
+        let store = ImageAttachmentStore(directory: dir)
+        let storedName = try store.save(data: TestPNG.makePNGData(), preferredExtension: "png")
+        let outsideFile = try writePNG(named: "outside.png", in: outsideDir)
+
+        // Direct leaf symlink escaping Images/.
+        let leafSymlink = dir.appendingPathComponent("escape.png")
+        try FileManager.default.createSymbolicLink(at: leafSymlink, withDestinationURL: outsideFile)
+
+        // Intermediate directory symlink escaping Images/.
+        let dirSymlink = dir.appendingPathComponent("linked-dir")
+        try FileManager.default.createSymbolicLink(at: dirSymlink, withDestinationURL: outsideDir)
+
+        // Dangling symlink pointing outside Images/.
+        let danglingSymlink = dir.appendingPathComponent("dangling.png")
+        try FileManager.default.createSymbolicLink(
+            at: danglingSymlink,
+            withDestinationURL: outsideDir.appendingPathComponent("missing.png")
+        )
+
+        // Valid managed attachment passes both containedURL and resolvedURL.
+        XCTAssertNotNil(store.containedURL(forImagePath: storedName))
+        XCTAssertNotNil(store.resolvedURL(forImagePath: storedName))
+
+        // Invalid syntax and absolute paths are rejected by containedURL.
+        for rejected in [
+            "",
+            outsideFile.path,
+            "../outside.png",
+            "sub/../../outside.png",
+            "sub\\image.png",
+            "\\image.png",
+            "bad\0.png",
+            ".",
+            "./",
+            "escape.png",
+            "linked-dir/outside.png",
+            "dangling.png",
+        ] {
+            XCTAssertNil(store.containedURL(forImagePath: rejected), "containedURL should reject \(rejected)")
+        }
+
+        // Relative symlink escapes are also rejected by read-only resolvedURL and loadImage.
+        XCTAssertNil(store.resolvedURL(forImagePath: "escape.png"))
+        XCTAssertNil(store.resolvedURL(forImagePath: "linked-dir/outside.png"))
+        XCTAssertNil(store.resolvedURL(forImagePath: "dangling.png"))
+        XCTAssertNil(store.loadImage(path: "escape.png"))
+        XCTAssertNil(store.loadImage(path: "linked-dir/outside.png"))
+
+        // Deletion rejects absolute paths and all symlink escapes without touching outside targets.
+        XCTAssertEqual(store.deleteImageReportingResult(path: outsideFile.path), .failed)
+        XCTAssertEqual(store.deleteImageReportingResult(path: "escape.png"), .failed)
+        XCTAssertEqual(store.deleteImageReportingResult(path: "linked-dir/outside.png"), .failed)
+        XCTAssertEqual(store.deleteImageReportingResult(path: "dangling.png"), .failed)
+        XCTAssertEqual(store.deleteImageReportingResult(path: "../outside.png"), .failed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+    }
+
+    func testLegacyAbsolutePathReadOnlyRestrictions() throws {
+        let dir = try makeTempDir("store-legacy")
+        defer { removeTempDir(dir) }
+        let outsideDir = try makeTempDir("outside-legacy")
+        defer { removeTempDir(outsideDir) }
+
+        let store = ImageAttachmentStore(directory: dir)
+        let regularPNG = try writePNG(named: "legacy.png", in: outsideDir)
+
+        let symlinkPNG = outsideDir.appendingPathComponent("legacy-link.png")
+        try FileManager.default.createSymbolicLink(at: symlinkPNG, withDestinationURL: regularPNG)
+
+        let textFile = outsideDir.appendingPathComponent("notes.txt")
+        try Data("secret".utf8).write(to: textFile)
+
+        let fakeDir = outsideDir.appendingPathComponent("dir.png", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeDir, withIntermediateDirectories: true)
+
+        // Regular image with supported extension works for read-only resolvedURL/loadImage,
+        // but is rejected by containedURL and deleteImageReportingResult.
+        XCTAssertEqual(store.resolvedURL(forImagePath: regularPNG.path)?.path, regularPNG.path)
+        XCTAssertNotNil(store.loadImage(path: regularPNG.path))
+        XCTAssertNil(store.containedURL(forImagePath: regularPNG.path))
+        XCTAssertEqual(store.deleteImageReportingResult(path: regularPNG.path), .failed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: regularPNG.path))
+
+        // Symlinks, non-regular files, and unsupported extensions are rejected even for reads.
+        XCTAssertNil(store.resolvedURL(forImagePath: symlinkPNG.path))
+        XCTAssertNil(store.loadImage(path: symlinkPNG.path))
+        XCTAssertNil(store.resolvedURL(forImagePath: textFile.path))
+        XCTAssertNil(store.resolvedURL(forImagePath: fakeDir.path))
+    }
+
     // MARK: - SnippetModel imagePath
 
     func testSnippetModelCodableRoundTripWithImagePath() throws {

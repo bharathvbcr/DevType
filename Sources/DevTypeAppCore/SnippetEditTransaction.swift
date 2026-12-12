@@ -49,18 +49,21 @@ struct SnippetEditResourceAccess {
         .failure(recordCause(operation, error))
     }
 
-    static func using(secretStore: SecretStore) -> Self {
+    static func using(
+        secretStore: SecretStore,
+        imageStore: ImageAttachmentStore = .shared
+    ) -> Self {
         SnippetEditResourceAccess(
             importImage: { source in
                 do {
-                    return .success(try ImageAttachmentStore.shared.importImage(from: source))
+                    return .success(try imageStore.importImage(from: source))
                 } catch {
                     return unavailable("image import", error)
                 }
             },
             deleteImage: { path in
                 guard !path.isEmpty, !path.hasPrefix("/") else { return .success(()) }
-                guard let url = ImageAttachmentStore.shared.resolvedURL(forImagePath: path) else {
+                guard let url = imageStore.containedURL(forImagePath: path) else {
                     return unavailable("image delete", CocoaError(.fileNoSuchFile))
                 }
                 do {
