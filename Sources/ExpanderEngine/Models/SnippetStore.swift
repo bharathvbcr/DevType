@@ -395,6 +395,7 @@ public final class SnippetStore {
             case isNew
             case isUpdate
             case isConflict
+            case isSkipped
         }
 
         public struct Item: Equatable {
@@ -411,19 +412,59 @@ public final class SnippetStore {
 
         /// The exact parsed payload these rows describe and confirmation commits.
         public let plan: SnippetImporter.ImportPlan
+        public let mode: ImportMode
         public let items: [Item]
+        public let createdGroupNames: [String]
         /// Per-item diagnostics (skipped, downgraded, translated) carried by the prepared plan.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] { plan.diagnostics }
         public var newCount: Int { items.filter { $0.status == .isNew }.count }
         public var updateCount: Int { items.filter { $0.status == .isUpdate }.count }
         public var conflictCount: Int { items.filter { $0.status == .isConflict }.count }
+        public var skippedCount: Int { items.filter { $0.status == .isSkipped }.count }
         public var skippedDiagnosticCount: Int { diagnostics.filter { $0.severity == .skipped }.count }
         public var downgradedDiagnosticCount: Int { diagnostics.filter { $0.severity == .downgraded }.count }
         public var translatedDiagnosticCount: Int { diagnostics.filter { $0.severity == .translated }.count }
 
-        init(plan: SnippetImporter.ImportPlan, items: [Item]) {
+        init(
+            plan: SnippetImporter.ImportPlan,
+            mode: ImportMode = .merge,
+            items: [Item],
+            createdGroupNames: [String] = []
+        ) {
             self.plan = plan
+            self.mode = mode
             self.items = items
+            self.createdGroupNames = createdGroupNames
+        }
+    }
+
+    /// Precomputed previews for all three selectable import modes against one
+    /// library snapshot so the preview sheet can switch modes in constant time
+    /// without re-running collision detection on the main thread.
+    public struct ImportPreviewSet: Equatable {
+        public let merge: ImportPreview
+        public let skipConflicts: ImportPreview
+        public let intoNewGroup: ImportPreview
+
+        public var plan: SnippetImporter.ImportPlan { merge.plan }
+
+        public init(
+            merge: ImportPreview,
+            skipConflicts: ImportPreview,
+            intoNewGroup: ImportPreview
+        ) {
+            self.merge = merge
+            self.skipConflicts = skipConflicts
+            self.intoNewGroup = intoNewGroup
+        }
+
+        public func preview(for mode: ImportMode) -> ImportPreview {
+            switch mode {
+            case .merge: return merge
+            case .skipConflicts: return skipConflicts
+            case .intoNewGroup: return intoNewGroup
+            case .replaceGroup: return merge
+            }
         }
     }
 

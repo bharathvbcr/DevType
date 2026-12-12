@@ -304,4 +304,141 @@ final class SnippetImportPlanTests: XCTestCase {
         let (_, summary) = try store.importSnippets(from: source, mode: .merge)
         XCTAssertEqual(summary.outcome, .blockedByNewerSchema)
     }
+
+    func testPreviewImportAllModesMatchesCommitImportAcrossAllThreeModes() throws {
+        let directory = try makeTemporaryDirectory("all-modes")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceDir = directory.appendingPathComponent("espanso-src", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        _ = try writeEspanso(
+            [
+                (trigger: ":same", replacement: "new exact"),
+                (trigger: ":case", replacement: "new folded"),
+                (trigger: ":fresh", replacement: "brand new")
+            ],
+            named: "General",
+            in: sourceDir
+        )
+        _ = try writeEspanso(
+            [(trigger: ":meet", replacement: "https://meet.example.com")],
+            named: "Work",
+            in: sourceDir
+        )
+
+        let plan = try SnippetImporter.prepareImport(from: sourceDir)
+        XCTAssertEqual(plan.groups.count, 2)
+        let overlappingGroup = try XCTUnwrap(plan.groups.first { group in
+            group.snippets.contains { $0.triggerKeyword == ":same" }
+        })
+        let newGroup = try XCTUnwrap(plan.groups.first { group in
+            group.snippets.contains { $0.triggerKeyword == ":meet" }
+        })
+
+        let exactID = UUID()
+        let foldedID = UUID()
+        let existing = [
+            SnippetGroup(name: overlappingGroup.name, snippets: [
+                SnippetModel(id: exactID, title: "Exact", triggerKeyword: ":same", replacementText: "old exact"),
+                SnippetModel(id: foldedID, title: "Folded", triggerKeyword: ":CASE", replacementText: "old folded")
+            ])
+        ]
+
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: existing)
+        XCTAssertEqual(previewSet.plan, plan)
+        XCTAssertEqual(previewSet.preview(for: .merge), previewSet.merge)
+        XCTAssertEqual(previewSet.preview(for: .skipConflicts), previewSet.skipConflicts)
+        XCTAssertEqual(previewSet.preview(for: .intoNewGroup), previewSet.intoNewGroup)
+
+        // 1. Merge projection vs commitImport(.merge)
+        let mergePreview = previewSet.merge
+        XCTAssertEqual(mergePreview.mode, .merge)
+        XCTAssertEqual(mergePreview.newCount, 2)
+        XCTAssertEqual(mergePreview.updateCount, 1)
+        XCTAssertEqual(mergePreview.conflictCount, 1)
+        XCTAssertEqual(mergePreview.skippedCount, 0)
+        XCTAssertEqual(mergePreview.createdGroupNames, [newGroup.name])
+
+        let mergeStore = makeStore(in: directory, name: "all-modes-merge")
+        XCTAssertEqual(mergeStore.saveGroups(existing), .saved)
+        let (_, mergeSummary) = mergeStore.commitImport(plan, mode: .merge)
+        XCTAssertEqual(mergeSummary.outcome, .saved)
+        XCTAssertEqual(mergeSummary.snippetsAdded, mergePreview.newCount)
+        XCTAssertEqual(mergeSummary.snippetsUpdated, mergePreview.updateCount + mergePreview.conflictCount)
+        XCTAssertEqual(mergeSummary.groupsCreated, mergePreview.createdGroupNames)
+
+        // 2. Skip Conflicts projection vs commitImport(.skipConflicts)
+        let skipPreview = previewSet.skipConflicts
+        XCTAssertEqual(skipPreview.mode, .skipConflicts)
+        XCTAssertEqual(skipPreview.newCount, 2)
+        XCTAssertEqual(skipPreview.updateCount, 0)
+        XCTAssertEqual(skipPreview.conflictCount, 0)
+        XCTAssertEqual(skipPreview.skippedCount, 2)
+        XCTAssertEqual(skipPreview.createdGroupNames, [newGroup.name])
+        let skippedTriggers = Set(skipPreview.items.filter { $0.status == .isSkipped }.map(\.snippet.triggerKeyword))
+        XCTAssertEqual(skippedTriggers, [":same", ":case"])
+
+        let skipStore = makeStore(in: directory, name: "all-modes-skip")
+        XCTAssertEqual(skipStore.saveGroups(existing), .saved)
+        let (_, skipSummary) = skipStore.commitImport(plan, mode: .skipConflicts)
+        XCTAssertEqual(skipSummary.outcome, .saved)
+        XCTAssertEqual(skipSummary.snippetsAdded, skipPreview.newCount)
+        XCTAssertEqual(skipSummary.snippetsUpdated, 0)
+        XCTAssertEqual(skipSummary.snippetsUnchanged, skipPreview.skippedCount)
+        XCTAssertEqual(skipSummary.groupsCreated, skipPreview.createdGroupNames)
+        let skipGroup = try XCTUnwrap(skipStore.loadGroups().first { $0.name == overlappingGroup.name })
+        XCTAssertEqual(skipGroup.snippets.first(where: { $0.id == exactID })?.replacementText, "old exact")
+        XCTAssertEqual(skipGroup.snippets.first(where: { $0.id == foldedID })?.replacementText, "old folded")
+
+        // 3. Import as Copies (.intoNewGroup) projection vs commitImport(.intoNewGroup)
+        let copiesPreview = previewSet.intoNewGroup
+        XCTAssertEqual(copiesPreview.mode, .intoNewGroup)
+        XCTAssertEqual(copiesPreview.newCount, 4)
+        XCTAssertEqual(copiesPreview.updateCount, 0)
+        XCTAssertEqual(copiesPreview.conflictCount, 0)
+        XCTAssertEqual(copiesPreview.skippedCount, 0)
+        XCTAssertTrue(copiesPreview.items.allSatisfy { $0.status == .isNew })
+        let expectedCopiedName = "\(overlappingGroup.name) 2"
+        XCTAssertEqual(Set(copiesPreview.createdGroupNames), [expectedCopiedName, newGroup.name])
+        XCTAssertTrue(copiesPreview.items.contains { $0.snippet.triggerKeyword == ":same" && $0.groupName == expectedCopiedName })
+
+        let copiesStore = makeStore(in: directory, name: "all-modes-copies")
+        XCTAssertEqual(copiesStore.saveGroups(existing), .saved)
+        let (_, copiesSummary) = copiesStore.commitImport(plan, mode: .intoNewGroup)
+        XCTAssertEqual(copiesSummary.outcome, .saved)
+        XCTAssertEqual(copiesSummary.snippetsAdded, copiesPreview.newCount)
+        XCTAssertEqual(copiesSummary.snippetsUpdated, 0)
+        XCTAssertEqual(copiesSummary.groupsCreated, copiesPreview.createdGroupNames)
+    }
+
+    func testStorePreviewImportAllModesUsesCurrentLibrarySnapshot() throws {
+        let directory = try makeTemporaryDirectory("instance-all-modes")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let source = try writeEspanso(
+            [
+                (trigger: ":same", replacement: "incoming"),
+                (trigger: ":new", replacement: "fresh")
+            ],
+            named: "General",
+            in: directory
+        )
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let groupName = try XCTUnwrap(plan.groups.first?.name)
+        let store = makeStore(in: directory, name: "instance-all-modes")
+        let existing = [
+            SnippetGroup(name: groupName, snippets: [
+                SnippetModel(title: "Existing", triggerKeyword: ":same", replacementText: "local")
+            ])
+        ]
+        XCTAssertEqual(store.saveGroups(existing), .saved)
+
+        let previewSet = store.previewImportAllModes(plan)
+        XCTAssertEqual(previewSet.merge.updateCount, 1)
+        XCTAssertEqual(previewSet.merge.newCount, 1)
+        XCTAssertEqual(previewSet.skipConflicts.skippedCount, 1)
+        XCTAssertEqual(previewSet.skipConflicts.newCount, 1)
+        XCTAssertEqual(previewSet.intoNewGroup.newCount, 2)
+        XCTAssertEqual(previewSet.intoNewGroup.createdGroupNames, ["\(groupName) 2"])
+    }
 }

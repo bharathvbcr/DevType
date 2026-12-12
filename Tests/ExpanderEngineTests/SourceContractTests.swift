@@ -1542,7 +1542,8 @@ final class SourceContractTests: XCTestCase {
             "Closing the title-bar window must release the import guard just like Cancel."
         )
         XCTAssertTrue(
-            preview.contains("case 1: mode = .skipConflicts"),
+            preview.contains("static let selectableModes: [SnippetImportMode] = [.merge, .skipConflicts, .intoNewGroup]")
+                && preview.contains("let mode = selectedMode"),
             "Skip Conflicting must use the non-destructive store mode."
         )
     }
