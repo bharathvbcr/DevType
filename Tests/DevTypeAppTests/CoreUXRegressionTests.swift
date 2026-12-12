@@ -208,4 +208,138 @@ final class CoreUXRegressionTests: XCTestCase {
         XCTAssertTrue(hud.isVisible, "Pinning during the fade must invalidate its pending orderOut")
         XCTAssertEqual(hud.alphaValue, 1, accuracy: 0.001)
     }
+
+    func testVoiceHUDAnnouncesStateTransitionsWithPrioritiesAndDeduplication() {
+        _ = NSApplication.shared
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let hud = VoiceHUDPanel(announcer: { message, priority in
+            announcements.append((message, priority))
+        })
+        defer { hud.hide() }
+
+        let loc = LocalizationManager.shared
+
+        // Repeated `.listening` phases (preparing -> capturing) announce once at `.low`.
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        XCTAssertTrue(DevTypeAccessibility.isVoiceCaptureActive)
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.hud.status.listening"))
+        XCTAssertEqual(announcements[0].priority, .low)
+
+        // Live streaming partials remain silent and keep voice capture active.
+        hud.updateState(.streaming(transcript: "Hello", modelName: "Apple Speech"))
+        hud.updateStreamingTranscript("Hello world")
+        XCTAssertTrue(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(announcements.count, 1)
+
+        // Repeated `.transcribing` phases clear capture and announce once at `.medium`.
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        XCTAssertFalse(DevTypeAccessibility.isVoiceCaptureActive)
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements[1].message, loc.s("voice.hud.status.polishing"))
+        XCTAssertEqual(announcements[1].priority, .medium)
+
+        // `.success` announces once with a bounded preview at `.medium`, suppressing diff refinement duplicates.
+        let longText = String(repeating: "word ", count: 30)
+        hud.updateState(.success(text: longText))
+        hud.updateState(.success(text: longText, diffSegments: [
+            TranscriptDiffEngine.Segment(text: "word", isCut: false),
+            TranscriptDiffEngine.Segment(text: "um", isCut: true)
+        ]))
+        XCTAssertFalse(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements[2].priority, .medium)
+        XCTAssertTrue(announcements[2].message.hasPrefix(loc.s("voice.hud.status.inserted")))
+        XCTAssertTrue(announcements[2].message.hasSuffix("…"))
+        XCTAssertLessThanOrEqual(
+            announcements[2].message.count,
+            loc.s("voice.hud.status.inserted").count + 2 + 100
+        )
+
+        // `.error` announces at `.high` priority and deduplicates identical consecutive errors.
+        let errorMessage = loc.s("voice.error.noSpeech")
+        hud.updateState(.error(message: errorMessage))
+        hud.updateState(.error(message: errorMessage))
+        XCTAssertFalse(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(announcements.count, 4)
+        XCTAssertEqual(announcements[3].message, "\(loc.s("voice.hud.status.failed")). \(errorMessage)")
+        XCTAssertEqual(announcements[3].priority, .high)
+    }
+
+    func testVoiceHUDHideResetsAnnouncementStateAndCaptureFlag() {
+        _ = NSApplication.shared
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let hud = VoiceHUDPanel(announcer: { message, priority in
+            announcements.append((message, priority))
+        })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        XCTAssertTrue(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(announcements.count, 1)
+
+        hud.hide()
+        XCTAssertFalse(DevTypeAccessibility.isVoiceCaptureActive)
+
+        // Starting a new session after `hide()` must announce `.listening` again.
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        XCTAssertTrue(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements[1].priority, .low)
+    }
+
+    func testAccessibilityAnnouncementGuardsRespectVoiceOverAndCaptureState() {
+        XCTAssertFalse(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "",
+                priority: .high,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false
+            )
+        )
+        XCTAssertFalse(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Listening",
+                priority: .high,
+                isVoiceOverEnabled: false,
+                isVoiceCaptureActive: false
+            )
+        )
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Listening",
+                priority: .low,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false
+            )
+        )
+        XCTAssertFalse(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Copied!",
+                priority: .medium,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: true
+            )
+        )
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Copied!",
+                priority: .medium,
+                allowDuringVoiceCapture: true,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: true
+            )
+        )
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Failed. No speech detected",
+                priority: .high,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: true
+            )
+        )
+    }
 }
