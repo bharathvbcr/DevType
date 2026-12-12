@@ -391,7 +391,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         // TextExpander 6+ headerless 3-column CSV with multiline & doubled quotes
         let teCSV = """
-        ;sig,"Best regards,\n""Team DevType""",Work Signature\r
+        ;sig,"Best regards,\n""Team DevType""\",Work Signature\r
         ;addr,"123 Main St, Suite 4",Office\r
         """
         let teURL = dir.appendingPathComponent("TextExpander.csv")
