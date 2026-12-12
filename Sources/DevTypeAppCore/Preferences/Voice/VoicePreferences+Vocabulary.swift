@@ -190,7 +190,7 @@ extension VoicePreferencesViewController {
         if let index = modes.firstIndex(of: VoicePreferences.activationMode) {
             voiceActivationModeControl.selectedSegment = index
         }
-        let activeModifier = HotkeyPreferences.voiceShortcut.modifierOnly
+        let activeModifier = HotkeyPreferences.voiceShortcut?.modifierOnly
         for (key, button) in voiceQuickPickButtons {
             button.style = (activeModifier == key) ? .primary : .secondary
         }
@@ -216,7 +216,7 @@ extension VoicePreferencesViewController {
 
     private func syncVoiceEventTapTrigger() {
         EventTapEngine.shared.configureVoiceTrigger(
-            modifier: HotkeyPreferences.voiceShortcut.modifierOnly,
+            modifier: HotkeyPreferences.voiceShortcut?.modifierOnly,
             activationMode: VoicePreferences.activationMode,
             shortcutsDisabled: HotkeyPreferences.shortcutsDisabled
         )
@@ -426,22 +426,20 @@ extension VoicePreferencesViewController {
 
     private func applyVoiceShortcut(_ shortcut: DevTypeShortcut?) {
         HotkeyBindingApply.commit(
-            shortcut, kind: .voiceDictation, manager: hotkeyManager
+            shortcut,
+            kind: .voiceDictation,
+            manager: hotkeyManager,
+            failureLoc: loc,
+            failureWindow: view.window
         ) { [weak self] in
             self?.syncVoiceEventTapTrigger()
             self?.reload()
         }
     }
 
-    @objc private func resetVoiceShortcut() {
+    @objc func resetVoiceShortcut() {
         HotkeyPreferences.resetVoiceShortcut()
-        if let manager = hotkeyManager {
-            manager.apply(HotkeyPreferences.voiceShortcut, to: .voiceDictation)
-        } else {
-            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
-        }
-        syncVoiceEventTapTrigger()
-        reload()
+        applyVoiceShortcut(.voiceDefault)
     }
 
     @objc private func voicePerAppToneAddEntry() {

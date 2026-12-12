@@ -65,16 +65,17 @@ struct ShortcutReferenceProjection: Equatable {
 enum ShortcutReferenceCatalog {
     static func make(
         loc: LocalizationManager,
-        inlineSearch: DevTypeShortcut,
-        aiPalette: DevTypeShortcut,
-        voice: DevTypeShortcut,
-        speakSelection: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
+        inlineSearch: DevTypeShortcut?,
+        aiPalette: DevTypeShortcut?,
+        voice: DevTypeShortcut?,
+        speakSelection: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut
     ) -> [ShortcutReferenceEntry] {
-        [
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.search"), keyCaps: inlineSearch.keyCaps, note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette.keyCaps, note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice.keyCaps, note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection.keyCaps, note: nil),
+        let noneCap = [loc.s("shortcut.none")]
+        return [
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.search"), keyCaps: inlineSearch?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
