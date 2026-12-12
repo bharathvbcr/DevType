@@ -62,6 +62,7 @@
 "manager.subtitle" = "Type less. Expand more.";
 "manager.filter" = "Filter";
 "manager.settings" = "Preferences";
+"manager.secrets.tooltip" = "Open the separate Secrets window";
 "manager.import" = "Import";
 "manager.export" = "Export";
 "manager.stats.button" = "Stats";

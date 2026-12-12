@@ -3,13 +3,12 @@ import ExpanderEngine
 
 // MARK: - Snippets (§4.5 / §0.4 / §1.9)
 
-/// The secrets gate, library statistics, where the library lives, typed-repetition consent,
-/// and trigger conflicts.
+/// The secrets gate, where the library lives, backups, typed-repetition consent,
+/// and trigger conflicts. Library statistics live in their own Stats pane.
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
     private let repetitionSwitch = NSSwitch()
-    private lazy var stats = StatsViewController(store: store)
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
@@ -28,10 +27,6 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func build(into stack: NSStackView) {
         buildSecretsCard(into: stack)
-
-        addChild(stats)
-        let statsView = stats.view
-        statsView.translatesAutoresizingMaskIntoConstraints = false
 
         let libraryCard = makeCard(title: loc.s("manager.title"), symbol: "square.stack.3d.up")
         libraryPathLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -155,21 +150,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         conflictButtons.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(conflictCard, views: [conflictsLabel, conflictButtons])
 
-        stack.addArrangedSubview(statsView)
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(repetitionCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [statsView, libraryCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, repetitionCard, conflictCard], to: stack)
     }
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         refreshLibraryLocation()
         rescanConflicts()
-    }
-
-    override func didSelect() {
-        stats.refresh()
     }
 
     /// Touch ID gate for secrets, on the tab that owns snippets.
@@ -477,7 +467,6 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     @objc private func resolveConflictsClicked() {
         SnippetConflictResolverSheet.present(from: view.window, store: store) { [weak self] in
             self?.rescanConflicts()
-            self?.stats.refresh()
         }
     }
 

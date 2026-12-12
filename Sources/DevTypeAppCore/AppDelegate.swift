@@ -26,6 +26,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
+    var troubleshootingMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
@@ -263,6 +264,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Internal test hooks
 
 extension AppDelegate {
+    var statusMenuForTesting: NSMenu? { statusMenu }
+    var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }

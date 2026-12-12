@@ -20,11 +20,13 @@
 "prefs.title" = "Preferences";
 "prefs.tab.general" = "General";
 "prefs.tab.snippets" = "Snippets";
+"prefs.tab.stats" = "Stats";
 "prefs.tab.hotkeys" = "Hotkeys";
 "prefs.tab.ai" = "AI";
 "prefs.tab.advanced" = "Advanced";
 "prefs.tab.general.subtitle" = "Startup, language, and app-specific behavior.";
-"prefs.tab.snippets.subtitle" = "Manage private data, library health, and usage.";
+"prefs.tab.snippets.subtitle" = "Manage private data, library sync, backups, and conflicts.";
+"prefs.tab.stats.subtitle" = "Track expansion counts, keystrokes saved, and snippet usage.";
 "prefs.tab.hotkeys.subtitle" = "Customize global shortcuts and automation.";
 "prefs.tab.voice.subtitle" = "Configure on-device dictation, models, and vocabulary.";
 "prefs.tab.ai.subtitle" = "Control on-device transforms, output modes, and app access.";

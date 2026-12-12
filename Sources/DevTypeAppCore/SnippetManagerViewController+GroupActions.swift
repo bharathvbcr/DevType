@@ -221,6 +221,11 @@ extension SnippetManagerViewController {
         LibraryExporter.present(from: view.window)
     }
 
+    /// Header Secrets button — opens the dedicated Secrets window explicitly.
+    @objc func openSecrets() {
+        (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
+    }
+
     /// Header gear — opens Preferences ▸ General without a trip to the menu bar.
     @objc func openSettings() {
         if let delegate = NSApp.delegate as? AppDelegate {
@@ -230,12 +235,12 @@ extension SnippetManagerViewController {
         }
     }
 
-    /// §4.5: opens the statistics pane (Preferences ▸ Snippets).
+    /// §4.5: opens the dedicated Statistics pane (Preferences ▸ Statistics).
     @objc func openStatistics() {
         if let delegate = NSApp.delegate as? AppDelegate {
-            delegate.openPreferences(nil, tab: .snippets)
+            delegate.openPreferences(nil, tab: .stats)
         } else {
-            PreferencesWindowController.shared.show(tab: .snippets, hotkeyManager: nil)
+            PreferencesWindowController.shared.show(tab: .stats, hotkeyManager: nil)
         }
     }
 

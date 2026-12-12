@@ -4,10 +4,8 @@ import ExpanderEngine
 
 /// The narrowings the snippet list can actually be in.
 ///
-/// There is deliberately no `secrets` member. A secret filter was unreachable — both chip entry
-/// points route `.secrets` to the Secrets manager — and a branch that cannot run is a branch that
-/// cannot be tested or trusted. Removing the case makes the state unrepresentable instead of
-/// guarded, so the filter switch stays exhaustive without pretending to handle it.
+/// Every case maps 1-to-1 with `SnippetFilterChip`. Secrets live in their own window and are
+/// opened via the dedicated Secrets header button rather than represented as a list filter.
 enum SnippetListFilter: Equatable, CaseIterable {
     case all
     case enabled

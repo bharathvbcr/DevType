@@ -195,10 +195,6 @@ extension AppDelegate {
         rebuildSecretsMenu()
         menu.addItem(secretsItem)
 
-        menu.addItem(item(loc.s("menu.import"), "square.and.arrow.down", #selector(importSnippets(_:))))
-        // §0.4: export — JSON, Espanso YAML, CSV — next to the existing import.
-        menu.addItem(item(loc.s("menu.export"), "square.and.arrow.up", #selector(exportSnippets(_:))))
-
         // Recent expansions submenu.
         let recentItem = NSMenuItem(title: loc.s("menu.recent"), action: nil, keyEquivalent: "")
         recentItem.image = DevTypeTheme.menuIcon("clock.arrow.circlepath")
@@ -238,8 +234,12 @@ extension AppDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
+        let troubleshootingItem = NSMenuItem(title: loc.s("menu.troubleshooting"), action: nil, keyEquivalent: "")
+        troubleshootingItem.image = DevTypeTheme.menuIcon("wrench.and.screwdriver")
+        let troubleshootingMenu = NSMenu()
+
         let recoveryItem = item(loc.s("menu.recovery"), "checkmark.shield", #selector(openPermissionRecovery(_:)), key: "P", modifiers: [.command, .shift])
-        menu.addItem(recoveryItem)
+        troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
@@ -251,10 +251,14 @@ extension AppDelegate {
             key: "D",
             modifiers: [.command, .shift]
         )
-        menu.addItem(diagnosticsItem)
+        troubleshootingMenu.addItem(diagnosticsItem)
         diagnosticsMenuItem = diagnosticsItem
 
-        menu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:)), key: "s", modifiers: []))
+        troubleshootingMenu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:))))
+
+        troubleshootingItem.submenu = troubleshootingMenu
+        menu.addItem(troubleshootingItem)
+        troubleshootingMenuItem = troubleshootingItem
 
         menu.addItem(NSMenuItem.separator())
 
@@ -459,8 +463,10 @@ extension AppDelegate {
         permissionRecoveryMenuItem?.title = loc.s("menu.recovery")
         if needsAttention {
             diagnosticsMenuItem?.title = "\(loc.s("menu.diagnostics")) ⚠"
+            troubleshootingMenuItem?.title = "\(loc.s("menu.troubleshooting")) ⚠"
         } else {
             diagnosticsMenuItem?.title = loc.s("menu.diagnostics")
+            troubleshootingMenuItem?.title = loc.s("menu.troubleshooting")
         }
         refreshOpenAtLoginMenuItem()
     }

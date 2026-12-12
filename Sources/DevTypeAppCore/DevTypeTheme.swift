@@ -1314,6 +1314,7 @@ final class CapsuleButton: NSButton {
     var buttonStyle: Style = .secondary { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
     private var symbolImage: NSImage?
+    private var trailingSymbolImage: NSImage?
 
     override var title: String {
         didSet {
@@ -1336,6 +1337,7 @@ final class CapsuleButton: NSButton {
     init(
         title: String,
         symbol: String? = nil,
+        trailingSymbol: String? = nil,
         style: Style = .secondary,
         target: AnyObject? = nil,
         action: Selector? = nil
@@ -1356,6 +1358,14 @@ final class CapsuleButton: NSButton {
                 size: 12,
                 weight: .semibold,
                 color: style == .primary ? .white : (style == .destructive ? DevTypeTheme.accentBright : DevTypeTheme.textPrimary)
+            )
+        }
+        if let trailingSymbol {
+            trailingSymbolImage = DevTypeTheme.tintedSymbol(
+                trailingSymbol,
+                size: 11,
+                weight: .medium,
+                color: style == .primary ? .white : DevTypeTheme.textSecondary
             )
         }
         // §5.1: `CapsuleButton` draws its own title, so AppKit has no text to
@@ -1392,6 +1402,7 @@ final class CapsuleButton: NSButton {
         ])
         var width = textSize.width + 30
         if symbolImage != nil { width += 18 }
+        if trailingSymbolImage != nil { width += 16 }
         return NSSize(width: max(44, ceil(width)), height: 26)
     }
 
@@ -1472,8 +1483,12 @@ final class CapsuleButton: NSButton {
         ]
         let textSize = (title as NSString).size(withAttributes: attributes)
         let imageSize = symbolImage?.size ?? .zero
+        let trailingSize = trailingSymbolImage?.size ?? .zero
         let spacing: CGFloat = symbolImage == nil ? 0 : 6
-        let combined = textSize.width + (symbolImage == nil ? 0 : imageSize.width + spacing)
+        let trailingSpacing: CGFloat = trailingSymbolImage == nil ? 0 : 5
+        let combined = textSize.width
+            + (symbolImage == nil ? 0 : imageSize.width + spacing)
+            + (trailingSymbolImage == nil ? 0 : trailingSize.width + trailingSpacing)
         var x = (bounds.width - combined) / 2
         let y = (bounds.height - textSize.height) / 2
 
@@ -1499,6 +1514,23 @@ final class CapsuleButton: NSButton {
             x += imageSize.width + spacing
         }
         (title as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+        if let trailingSymbolImage {
+            x += textSize.width + trailingSpacing
+            let trailingRect = NSRect(
+                x: x,
+                y: (bounds.height - trailingSize.height) / 2,
+                width: trailingSize.width,
+                height: trailingSize.height
+            )
+            trailingSymbolImage.draw(
+                in: trailingRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: alpha,
+                respectFlipped: true,
+                hints: nil
+            )
+        }
     }
 }
 

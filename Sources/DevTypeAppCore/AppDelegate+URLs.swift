@@ -117,6 +117,7 @@ extension AppDelegate {
         case .home: return .home
         case .general: return .general
         case .snippets: return .snippets
+        case .stats: return .stats
         case .hotkeys: return .hotkeys
         case .voice: return .voice
         case .ai: return .ai

@@ -31,16 +31,15 @@ extension AppDelegate {
     }
 
     func openSnippetManager(filteringBy filterChip: SnippetFilterChip) {
-        // A navigation chip names a different window. Route before opening the snippet manager,
-        // or asking for secrets would raise the snippet manager *and* the Secrets manager and
-        // leave the wrong one in front.
-        guard filterChip.listFilter != nil else {
-            openSecretManager(nil)
-            return
-        }
         openSnippetManager(nil)
         (snippetWindowController?.contentViewController as? SnippetManagerViewController)?
             .showAllSnippets(filteredBy: filterChip)
+    }
+
+    func openSnippetManager(selecting snippetID: UUID) {
+        openSnippetManager(nil)
+        (snippetWindowController?.contentViewController as? SnippetManagerViewController)?
+            .selectSnippet(withID: snippetID)
     }
 
     /// Rebuilds AppKit labels that were materialized in the previous language while carrying

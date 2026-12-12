@@ -18,6 +18,7 @@
 "menu.recent.unavailable" = "That recent snippet is no longer available.";
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
+"menu.troubleshooting" = "Troubleshooting";
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";
@@ -131,9 +132,11 @@
 "home.action.pause" = "Pause";
 "home.action.fixPermissions" = "Grant Permissions";
 "home.quickActions.title" = "Quick Actions";
+"home.quickActions.openSnippets" = "Open Snippets";
 "home.quickActions.newSnippet" = "New Snippet";
 "home.quickActions.templates" = "Browse Templates";
 "home.quickActions.import" = "Import Library";
+"home.conflicts.tooltip" = "Click to open Snippet Manager filtered to trigger conflicts";
 "home.hotkeys.title" = "Active Shortcuts";
 "home.hotkeys.search" = "Search Palette";
 "home.hotkeys.ai" = "AI Actions";
@@ -142,7 +145,10 @@
 "home.try.hint" = "Type your trigger below to test expansion live (e.g. ;sig or :test):";
 "home.try.placeholder" = "Type snippet trigger here…";
 "home.recent.title" = "Recent Snippets";
+"home.recent.empty" = "No recent expansions yet. Your recently used snippets will appear here.";
 "home.top.title" = "Most Used Snippets";
+"home.top.empty" = "No snippet usage yet. Expand a trigger to see your most used snippets here.";
+"home.snippetRow.tooltip" = "Click to open and select this snippet in Snippet Manager";
 
 /* Stats & Insights */
 "stats.period.all" = "All Time";
