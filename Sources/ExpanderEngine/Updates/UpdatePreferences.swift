@@ -2,11 +2,10 @@ import Foundation
 
 /// Persistence for the update checker (`devtype.updates.*`).
 ///
-/// **Automatic checking defaults to off.** DevType's posture is that no network request is made
-/// unless the user asked for it, so `automaticCheckEnabled` follows the same shape as
-/// `AIPreferences.isEnabled`: `UserDefaults.bool` is `false` when unset, and nothing contacts
-/// GitHub until the user turns it on in Preferences. A manual "Check for Updates…" from the menu
-/// is an explicit request and runs regardless of this flag.
+/// **Automatic checking defaults to on (opt-out).** On fresh installs `automaticCheckEnabled`
+/// returns `true` so users discover releases without visiting Preferences first, and turning
+/// the switch off persists `false` to stop background checks. A manual "Check for Updates…"
+/// from the menu is an explicit request and runs regardless of this flag.
 public enum UpdatePreferences {
 
     /// Posted after a successful check's timestamp and latest-version fields are both durable.
@@ -16,6 +15,7 @@ public enum UpdatePreferences {
     public static let lastCheckDateKey = "devtype.updates.lastCheckDate"
     public static let lastFoundVersionKey = "devtype.updates.lastFoundVersion"
     public static let skippedVersionKey = "devtype.updates.skippedVersion"
+    public static let lastLaunchedVersionKey = "devtype.updates.lastLaunchedVersion"
 
     /// Minimum spacing between *automatic* checks. A manual check ignores it.
     ///
@@ -28,9 +28,12 @@ public enum UpdatePreferences {
 
     // MARK: - Master enable
 
-    /// Whether DevType may check for updates on its own. Off unless the user opts in.
+    /// Whether DevType may check for updates on its own. On by default (opt-out).
     public static var automaticCheckEnabled: Bool {
-        get { defaults.bool(forKey: automaticCheckEnabledKey) }
+        get {
+            guard defaults.object(forKey: automaticCheckEnabledKey) != nil else { return true }
+            return defaults.bool(forKey: automaticCheckEnabledKey)
+        }
         set { defaults.set(newValue, forKey: automaticCheckEnabledKey) }
     }
 
@@ -102,7 +105,7 @@ public enum UpdatePreferences {
         skippedVersion = version.rawValue
     }
 
-    /// Whether an automatic check is due. False when the user has not opted in.
+    /// Whether an automatic check is due. False when the user has opted out.
     public static func isAutomaticCheckDue(now: Date = Date()) -> Bool {
         guard automaticCheckEnabled else { return false }
         guard let last = lastSuccessfulCheck else { return true }
@@ -112,11 +115,49 @@ public enum UpdatePreferences {
         return now.timeIntervalSince(last) >= automaticCheckInterval
     }
 
+    // MARK: - Launch version tracking
+
+    /// The `CFBundleShortVersionString` recorded on the most recent launch.
+    public static var lastLaunchedVersion: String? {
+        get { defaults.string(forKey: lastLaunchedVersionKey) }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: lastLaunchedVersionKey)
+            } else {
+                defaults.removeObject(forKey: lastLaunchedVersionKey)
+            }
+        }
+    }
+
+    /// Records the current launch's `CFBundleShortVersionString` and returns `true` if a
+    /// different version was previously recorded (indicating an upgrade or downgrade).
+    ///
+    /// First launches (no stored version) and unpackaged builds (`nil` or empty version)
+    /// return `false` so fresh installs are not mistaken for upgrades.
+    @discardableResult
+    public static func recordLaunchedVersion(
+        _ currentVersion: String?,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard let trimmed = currentVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return false
+        }
+        let previous = defaults.string(forKey: lastLaunchedVersionKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        defaults.set(trimmed, forKey: lastLaunchedVersionKey)
+        guard let previous, !previous.isEmpty else {
+            return false
+        }
+        return previous != trimmed
+    }
+
     /// Clears all update state. Used by tests and by a Preferences "reset" path.
     public static func reset() {
         defaults.removeObject(forKey: automaticCheckEnabledKey)
         defaults.removeObject(forKey: lastCheckDateKey)
         defaults.removeObject(forKey: lastFoundVersionKey)
         defaults.removeObject(forKey: skippedVersionKey)
+        defaults.removeObject(forKey: lastLaunchedVersionKey)
     }
 }

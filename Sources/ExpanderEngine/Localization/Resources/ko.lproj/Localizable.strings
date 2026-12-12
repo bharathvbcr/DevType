@@ -17,6 +17,7 @@
 "updates.checking.title" = "업데이트 확인 중";
 "updates.available.title" = "DevType %@ 사용 가능";
 "updates.available.message" = "현재 %@ 버전을 사용 중입니다. 릴리스 페이지에서 업데이트를 다운로드하고 설치할 수 있습니다.";
+"updates.available.downloadMessage" = "현재 %@ 버전을 사용 중입니다. DevType이 디스크 이미지를 다운로드하고 SHA-256 체크섬을 검증한 뒤 Finder에서 엽니다.";
 "updates.releaseNotes.title" = "릴리스 노트";
 "updates.releaseNotes.empty" = "이 릴리스에는 릴리스 노트가 제공되지 않았습니다.";
 "updates.upToDate.title" = "최신 버전입니다";
@@ -26,9 +27,14 @@
 "updates.failed.message" = "%@ 더 새로운 버전이 있는지 확인할 수 없습니다.";
 "updates.unknownVersion.title" = "버전을 알 수 없음";
 "updates.unknownVersion.message" = "실행 중인 버전을 확인할 수 없어 최신 릴리스와 비교할 수 없습니다. `swift run` 빌드에서는 정상이며, 패키지된 빌드에는 버전이 기록되어 있습니다.";
+"updates.button.downloadUpdate" = "업데이트 다운로드";
 "updates.button.viewRelease" = "릴리스 보기";
 "updates.button.skipVersion" = "이 버전 건너뛰기";
 "updates.button.later" = "나중에";
+"updates.download.ready.title" = "업데이트 검증 완료";
+"updates.download.ready.message" = "DevType %@의 SHA-256 검증이 완료되어 Finder에서 열렸습니다. DevType.app을 응용 프로그램 폴더로 드래그하여 업데이트를 완료하세요.";
+"updates.download.failed.title" = "업데이트 다운로드 실패";
+"updates.download.failed.message" = "%@ GitHub 릴리스 페이지를 열어 직접 다운로드할 수 있습니다.";
 "window.snippets" = "DevType — 스니펫";
 "window.recovery" = "DevType — 권한 복구";
 "window.setup" = "DevType — 설정";

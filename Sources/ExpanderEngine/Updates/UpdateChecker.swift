@@ -13,8 +13,17 @@ public struct ReleaseInfo: Equatable, Sendable {
     /// The release page. Always a `github.com` URL on the configured repository — see
     /// `UpdateChecker.sanitizedReleaseURL(from:)`.
     public let releaseURL: URL
+    /// Allowlisted `DevType-<version>.dmg` download URL on GitHub Releases, when present.
+    public let dmgAssetURL: URL?
+    /// Allowlisted `DevType-<version>.dmg.sha256` download URL on GitHub Releases, when present.
+    public let checksumAssetURL: URL?
     /// Publication timestamp, when parseable.
     public let publishedAt: Date?
+
+    /// True when both the allowlisted DMG and companion `.dmg.sha256` asset URLs were parsed.
+    public var hasVerifiedDownloadAssets: Bool {
+        dmgAssetURL != nil && checksumAssetURL != nil
+    }
 
     public init(
         version: AppVersion,
@@ -22,6 +31,8 @@ public struct ReleaseInfo: Equatable, Sendable {
         name: String?,
         notes: String,
         releaseURL: URL,
+        dmgAssetURL: URL? = nil,
+        checksumAssetURL: URL? = nil,
         publishedAt: Date?
     ) {
         self.version = version
@@ -29,6 +40,8 @@ public struct ReleaseInfo: Equatable, Sendable {
         self.name = name
         self.notes = notes
         self.releaseURL = releaseURL
+        self.dmgAssetURL = dmgAssetURL
+        self.checksumAssetURL = checksumAssetURL
         self.publishedAt = publishedAt
     }
 }
@@ -315,14 +328,63 @@ public actor UpdateChecker {
             publishedAt = formatter.date(from: published)
         }
 
+        let expectedDMGName = "DevType-\(version.releaseCore).dmg"
+        let expectedChecksumName = "\(expectedDMGName).sha256"
+        var dmgAssetURL: URL?
+        var checksumAssetURL: URL?
+
+        if let assets = json["assets"] as? [[String: Any]] {
+            for asset in assets {
+                guard let assetName = asset["name"] as? String else { continue }
+                let downloadURLString = asset["browser_download_url"] as? String
+                if assetName == expectedDMGName {
+                    dmgAssetURL = sanitizedAssetURL(
+                        from: downloadURLString,
+                        tagName: tagName,
+                        assetName: expectedDMGName
+                    )
+                } else if assetName == expectedChecksumName {
+                    checksumAssetURL = sanitizedAssetURL(
+                        from: downloadURLString,
+                        tagName: tagName,
+                        assetName: expectedChecksumName
+                    )
+                }
+            }
+        }
+
         return ReleaseInfo(
             version: version,
             tagName: tagName,
             name: name,
             notes: notes,
             releaseURL: releaseURL,
+            dmgAssetURL: dmgAssetURL,
+            checksumAssetURL: checksumAssetURL,
             publishedAt: publishedAt
         )
+    }
+
+    /// Accepts a release asset's `browser_download_url` only when it exactly matches the
+    /// canonical HTTPS GitHub Release download URL for the configured repository, strict tag,
+    /// and allowlisted filename. Returns `nil` for any foreign host, non-HTTPS scheme,
+    /// dot-segment traversal, or mismatched asset path.
+    static func sanitizedAssetURL(
+        from candidate: String?,
+        tagName: String,
+        assetName: String
+    ) -> URL? {
+        guard isStrictReleaseTag(tagName),
+              !assetName.isEmpty,
+              !assetName.contains("/"),
+              !assetName.contains("\\"),
+              !assetName.contains(".."),
+              let canonical = URL(
+                string: "https://github.com/\(repositoryOwner)/\(repositoryName)/releases/download/\(tagName)/\(assetName)"
+              ) else { return nil }
+
+        guard candidate == canonical.absoluteString else { return nil }
+        return canonical
     }
 
     /// Accepts `html_url` only when it exactly matches the canonical release URL built locally;

@@ -187,8 +187,20 @@ extension AppDelegate {
         )
 
         DevTypeLog.permission.info(
-            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
+            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) versionChanged=\(launchedAfterVersionChange, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
         )
+
+        if launchedAfterVersionChange && snapshot.blocksDefaultEventTap {
+            if !isPermissionRecoveryVisible {
+                DevTypeLog.permission.notice(
+                    "[Permission] UI → version changed on launch and Listen/AX missing; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                )
+                DispatchQueue.main.async { [weak self] in
+                    self?.openPermissionRecovery(nil)
+                }
+            }
+            return
+        }
 
         if !onboardingDone && !onboardingDeferred {
             // Avoid double-scheduling from launch + CDHash callback on the same run loop.

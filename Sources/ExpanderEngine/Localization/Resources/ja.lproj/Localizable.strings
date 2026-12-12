@@ -17,6 +17,7 @@
 "updates.checking.title" = "アップデートを確認中";
 "updates.available.title" = "DevType %@ が利用可能です";
 "updates.available.message" = "現在 %@ を使用しています。リリースページからアップデートをダウンロードしてインストールできます。";
+"updates.available.downloadMessage" = "現在 %@ を使用しています。DevType がディスクイメージをダウンロードして SHA-256 チェックサムを検証し、Finder で開きます。";
 "updates.releaseNotes.title" = "リリースノート";
 "updates.releaseNotes.empty" = "このリリースにはリリースノートがありません。";
 "updates.upToDate.title" = "最新の状態です";
@@ -26,9 +27,14 @@
 "updates.failed.message" = "%@ 新しいバージョンがあるかどうかを確認できませんでした。";
 "updates.unknownVersion.title" = "バージョン不明";
 "updates.unknownVersion.message" = "実行中のバージョンを判別できないため、最新リリースと比較できません。`swift run` ビルドでは正常な状態で、パッケージ済みビルドにはバージョンが記録されています。";
+"updates.button.downloadUpdate" = "アップデートをダウンロード";
 "updates.button.viewRelease" = "リリースを表示";
 "updates.button.skipVersion" = "このバージョンをスキップ";
 "updates.button.later" = "後で";
+"updates.download.ready.title" = "アップデートの検証が完了しました";
+"updates.download.ready.message" = "DevType %@ は SHA-256 検証に合格し、Finder で開かれました。DevType.app を「アプリケーション」フォルダにドラッグしてアップデートを完了してください。";
+"updates.download.failed.title" = "アップデートのダウンロードに失敗しました";
+"updates.download.failed.message" = "%@ GitHub のリリースページを開いて手動でダウンロードできます。";
 "window.snippets" = "DevType — スニペット";
 "window.recovery" = "DevType — 権限の復旧";
 "window.setup" = "DevType — セットアップ";

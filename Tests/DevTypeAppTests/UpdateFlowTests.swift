@@ -197,4 +197,119 @@ final class UpdateFlowTests: XCTestCase {
         UpdateFlow.present(.updateAvailable(release), window: nil, silentWhenNothingToReport: false)
         callback?(2) // exercises default: break
     }
+
+    func testPresentUpdateAvailableUsesDownloadUpdateButtonWhenAssetsPresent() throws {
+        let dmgURL = try XCTUnwrap(
+            URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.0.0/DevType-2.0.0.dmg")
+        )
+        let shaURL = try XCTUnwrap(
+            URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.0.0/DevType-2.0.0.dmg.sha256")
+        )
+        let release = ReleaseInfo(
+            version: try XCTUnwrap(AppVersion("2.0.0")),
+            tagName: "v2.0.0",
+            name: "V2",
+            notes: "Notes",
+            releaseURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v2.0.0")),
+            dmgAssetURL: dmgURL,
+            checksumAssetURL: shaURL,
+            publishedAt: Date()
+        )
+
+        var capturedButtons: [String]?
+        DevTypeAlert.scrollablePresenterOverride = { _, _, _, _, _, buttons, _, _ in
+            capturedButtons = buttons
+        }
+
+        UpdateFlow.present(.updateAvailable(release), window: nil, silentWhenNothingToReport: false)
+
+        XCTAssertEqual(capturedButtons?.first, LocalizationManager.shared.s("updates.button.downloadUpdate"))
+    }
+
+    func testDownloadUpdateOpensVerifiedDMGAndShowsReadyGuidance() async throws {
+        let center = AsyncOperationCenter()
+        let release = ReleaseInfo(
+            version: try XCTUnwrap(AppVersion("2.1.0")),
+            tagName: "v2.1.0",
+            name: "V2.1",
+            notes: "Notes",
+            releaseURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v2.1.0")),
+            dmgAssetURL: try XCTUnwrap(
+                URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.1.0/DevType-2.1.0.dmg")
+            ),
+            checksumAssetURL: try XCTUnwrap(
+                URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.1.0/DevType-2.1.0.dmg.sha256")
+            ),
+            publishedAt: Date()
+        )
+
+        let expectedDMG = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevType-2.1.0.dmg")
+        let completed = expectation(description: "ready alert presented")
+        var openedURL: URL?
+        var alertTitle: String?
+
+        DevTypeAlert.presenterOverride = { title, _, _, _, _, _ in
+            alertTitle = title
+            completed.fulfill()
+        }
+
+        UpdateFlow.downloadUpdate(
+            release,
+            window: nil,
+            operationCenter: center,
+            downloader: { _ in expectedDMG },
+            openURL: { url in openedURL = url }
+        )
+
+        await fulfillment(of: [completed], timeout: 1.0)
+        XCTAssertEqual(openedURL, expectedDMG)
+        XCTAssertEqual(alertTitle, LocalizationManager.shared.s("updates.download.ready.title"))
+        XCTAssertFalse(center.isRunning(.updateDownload))
+    }
+
+    func testDownloadUpdateFailureOffersViewReleaseFallback() async throws {
+        let center = AsyncOperationCenter()
+        let releaseURL = try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v2.1.0"))
+        let release = ReleaseInfo(
+            version: try XCTUnwrap(AppVersion("2.1.0")),
+            tagName: "v2.1.0",
+            name: "V2.1",
+            notes: "Notes",
+            releaseURL: releaseURL,
+            dmgAssetURL: try XCTUnwrap(
+                URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.1.0/DevType-2.1.0.dmg")
+            ),
+            checksumAssetURL: try XCTUnwrap(
+                URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.1.0/DevType-2.1.0.dmg.sha256")
+            ),
+            publishedAt: Date()
+        )
+
+        let failed = expectation(description: "failure alert presented")
+        var openedURL: URL?
+        var capturedButtons: [String]?
+        var capturedStyle: NSAlert.Style?
+
+        DevTypeAlert.presenterOverride = { _, _, style, buttons, _, handler in
+            capturedStyle = style
+            capturedButtons = buttons
+            handler?(0) // Click "View Release" fallback
+            failed.fulfill()
+        }
+
+        UpdateFlow.downloadUpdate(
+            release,
+            window: nil,
+            operationCenter: center,
+            downloader: { _ in throw UpdateDownloadError.checksumMismatch },
+            openURL: { url in openedURL = url }
+        )
+
+        await fulfillment(of: [failed], timeout: 1.0)
+        XCTAssertEqual(capturedStyle, .warning)
+        XCTAssertEqual(capturedButtons?.first, LocalizationManager.shared.s("updates.button.viewRelease"))
+        XCTAssertEqual(openedURL, releaseURL)
+        XCTAssertFalse(center.isRunning(.updateDownload))
+    }
 }

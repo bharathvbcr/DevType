@@ -21,15 +21,24 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ## Start here
 
-1. Download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it.
-2. To verify download integrity before opening the disk image, place both files in the same directory and run:
+1. **Install via Homebrew Cask** (recommended for CLI upgrades):
 
    ```sh
-   shasum -a 256 -c DevType-<version>.dmg.sha256
+   brew tap bharathvbcr/devtype https://github.com/bharathvbcr/DevType
+   brew install --cask devtype
    ```
 
-   The command prints `DevType-<version>.dmg: OK` when the bytes match. Checksums verify download integrity against the GitHub Release, but they do not prove build origin independently.
-3. Follow the permission setup for **Accessibility** and **Input Monitoring**. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
+   Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
+2. **Or download directly from GitHub Releases**: download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it.
+   - To verify a manual download before opening the disk image, place both files in the same directory and run:
+
+     ```sh
+     shasum -a 256 -c DevType-<version>.dmg.sha256
+     ```
+
+     The command prints `DevType-<version>.dmg: OK` when the bytes match. Checksums verify download integrity against the GitHub Release, but they do not prove build origin independently.
+   - **In-app verified updates**: DevType checks GitHub Releases once a day by default (opt-out in **Preferences → General**). Clicking **Download Update** fetches the DMG and `.dmg.sha256` inside the app, verifies the SHA-256 digest automatically with `CryptoKit`, and opens the verified disk image in Finder so you can drag **DevType.app** into **Applications**.
+3. Follow the permission setup for **Accessibility** and **Input Monitoring**. On ad-hoc signed upgrades, DevType detects version changes on launch and opens **Permission Recovery** automatically if macOS revoked prior grants. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
 4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
 5. Open **Preferences → Hotkeys** to review the palette, AI, and voice shortcuts.
 

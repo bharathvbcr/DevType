@@ -7,6 +7,7 @@ enum AsyncOperationKind: String, Hashable, Sendable, CaseIterable {
     case whisperModelDownload
     case appleSpeechInstall
     case updateCheck
+    case updateDownload
 }
 
 /// Progress mode reported by an active `AsyncOperation`.
