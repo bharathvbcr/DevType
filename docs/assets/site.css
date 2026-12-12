@@ -33,7 +33,7 @@
     --tertiary: rgba(255, 255, 255, .60);
     --line: rgba(255, 255, 255, .10);
     --accent: #dc2626;
-    --accent-text: #f24a3d;
+    --accent-text: #ff6b60;
     --accent-deep: #7a1212;
     --surface: #20110e;
     --glass: rgba(32, 17, 14, .86);
@@ -52,7 +52,7 @@
   :root { --line: rgba(0, 0, 0, .34); --muted: #24201f; --tertiary: #24201f; }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-  :root { --line: rgba(255, 255, 255, .34); --muted: #f5f2f0; --tertiary: #f5f2f0; }
+  :root { --line: rgba(255, 255, 255, .34); --muted: #f5f2f0; --tertiary: #f5f2f0; --accent-text: #ff948a; }
 }
 
 *{box-sizing:border-box}
