@@ -247,8 +247,16 @@ final class TriggerConflictTests: XCTestCase {
         let prefixCandidate = snippet("`sign", caseSensitive: false)
         let prefixConflict = try XCTUnwrap(SnippetStore.triggerConflict(for: prefixCandidate, in: groups))
         XCTAssertEqual(prefixConflict.kind, .prefixShadow)
-        XCTAssertEqual(prefixConflict.trigger, "`s")
+        // Three shadowers fire before `sign completes: `s, `sig and case-sensitive `SIG (the
+        // candidate is case-insensitive, so typing `SIGN reaches it). Ties break the way
+        // triggerConflicts(in:) orders its output, by trigger, and "`SIG" < "`s" < "`sig".
+        XCTAssertEqual(prefixConflict.trigger, "`SIG")
         XCTAssertTrue(prefixConflict.blockedTriggers.contains("`sign"))
+        var library = groups
+        library[0].snippets.append(prefixCandidate)
+        let whole = SnippetStore.triggerConflicts(in: library).first { $0.snippetIDs.contains(prefixCandidate.id) }
+        XCTAssertEqual(whole?.kind, prefixConflict.kind)
+        XCTAssertEqual(whole?.trigger, prefixConflict.trigger)
     }
 
     func testSingleCandidatePrefixShadowPopulatesAllBlockedTriggersAndBreaksTiesLexicographically() throws {
