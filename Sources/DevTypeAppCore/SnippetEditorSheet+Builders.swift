@@ -240,6 +240,18 @@ extension SnippetEditorController {
         )
 
         imageButton = image
+
+        let listen = ComposerPillButton(
+            title: loc.s("editor.listen"),
+            symbol: "speaker.wave.2",
+            shortcut: nil,
+            target: self,
+            action: #selector(toggleAuditionSpeech(_:))
+        )
+        listen.toolTip = loc.s("editor.listen.help")
+        listen.setAccessibilityHelp(loc.s("editor.listen.help"))
+        listenButton = listen
+
         charCountLabel.translatesAutoresizingMaskIntoConstraints = false
         charCountLabel.lineBreakMode = .byTruncatingTail
         charCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -262,6 +274,7 @@ extension SnippetEditorController {
         container.addSubview(toolbarRule)
         container.addSubview(macro)
         container.addSubview(image)
+        container.addSubview(listen)
         container.addSubview(charCountLabel)
 
         NSLayoutConstraint.activate([
@@ -294,11 +307,14 @@ extension SnippetEditorController {
             image.leadingAnchor.constraint(equalTo: macro.trailingAnchor, constant: 6),
             image.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
 
+            listen.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6),
+            listen.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
+
             charCountLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
             charCountLabel.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
             // The count had no relation to the pills beside it; a long localized count in a
-            // narrow slot would have been drawn straight through the Image button.
-            charCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: image.trailingAnchor, constant: 8)
+            // narrow slot would have been drawn straight through the Listen button.
+            charCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: listen.trailingAnchor, constant: 8)
         ])
         return container
     }

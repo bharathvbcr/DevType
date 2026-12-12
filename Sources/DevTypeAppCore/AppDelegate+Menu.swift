@@ -166,6 +166,16 @@ extension AppDelegate {
         )
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
+
+        let speakItem = item(
+            loc.s("menu.speakSelection"),
+            "speaker.wave.2",
+            #selector(toggleSpeakSelection(_:)),
+            key: hotkeyManager.speakSelectionShortcut.menuKeyEquivalent,
+            modifiers: hotkeyManager.speakSelectionShortcut.menuModifierFlags
+        )
+        menu.addItem(speakItem)
+        speakSelectionMenuItem = speakItem
         // The two secure-field routes. Neither needs a keystroke DevType has to observe: the menu
         // is driven by the mouse, the clipboard write is an API call, and the ⌘V is the user's own
         // key going to their own app. That is the whole reason these exist — inside a password
@@ -314,6 +324,9 @@ extension AppDelegate {
 
         smartDictationMenuItem?.keyEquivalent = hotkeyManager.voiceShortcut.menuKeyEquivalent
         smartDictationMenuItem?.keyEquivalentModifierMask = hotkeyManager.voiceShortcut.menuModifierFlags
+
+        speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut.menuKeyEquivalent
+        speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut.menuModifierFlags
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
@@ -611,10 +624,10 @@ extension AppDelegate {
         openPreferences(sender, tab: .general)
     }
 
-    /// Start/stop `SelectionMonitor` from persisted `devtype.ai.enabled` (default off).
-    /// Preferences also toggles via `AIPreferences.isEnabled`; this covers cold launch.
+    /// Start/stop `SelectionMonitor` from persisted AI and speech-trigger preferences.
+    /// Preferences also syncs via `AIPreferences.isEnabled`; this covers cold launch.
     func syncSelectionMonitorWithAIPreferences() {
-        SelectionMonitor.shared.isFeatureEnabled = AIPreferences.isEnabled
+        SelectionMonitor.shared.syncWithPreferences()
     }
 
     @objc private func quitApp(_ sender: NSMenuItem) {

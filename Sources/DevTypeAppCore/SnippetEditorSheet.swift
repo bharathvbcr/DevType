@@ -87,6 +87,7 @@ enum SnippetEditorSheet {
             onDismiss: {
                 // §2: a macro palette left open would outlive its host sheet.
                 MacroPalettePanel.dismiss()
+                activeController?.stopAuditionSpeechIfNeeded()
                 if let host = hostWindow, panel.isSheet {
                     host.endSheet(panel)
                 }
@@ -134,6 +135,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let loc: LocalizationManager
     let persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
     let onDismiss: () -> Void
+    let speechController: SpeechPlaybackControlling
     let resourceTransaction = SnippetEditTransaction()
 
     /// Values shown in the form: edit target, or template draft, or blank.
@@ -170,6 +172,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var macroButton: NSButton!
     /// The attach-image button, disabled while Secret is on: a snippet cannot be both.
     weak var imageButton: NSButton?
+    /// Audio preview pill in the composer toolbar (Listen / Stop).
+    weak var listenButton: ComposerPillButton?
+    private(set) var isAuditioningSpeech = false
+    private var speechObserverToken: UUID?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -247,6 +253,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         groups: [SnippetGroup],
         currentGroupID: UUID?,
         loc: LocalizationManager,
+        speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void
     ) {
@@ -254,6 +261,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.draft = draft
         self.groups = groups
         self.loc = loc
+        self.speechController = speechController
         self.persist = persist
         self.onDismiss = onDismiss
         self.initialGroupID = currentGroupID ?? groups.first?.id
@@ -262,6 +270,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init(nibName: nil, bundle: nil)
+        self.speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
+            guard let self, !isSpeaking, self.isAuditioningSpeech else { return }
+            self.isAuditioningSpeech = false
+            self.updateListenButtonState()
+        }
     }
 
     let initialGroupID: UUID?
@@ -270,6 +283,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     required init?(coder: NSCoder) { nil }
 
     deinit {
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+        }
+        if isAuditioningSpeech {
+            speechController.stop()
+        }
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
@@ -794,6 +813,37 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         triggerDidChange()
     }
     // MARK: Actions
+
+    @objc func toggleAuditionSpeech(_ sender: Any?) {
+        if isAuditioningSpeech {
+            stopAuditionSpeechIfNeeded()
+            return
+        }
+        let text = replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hasImage, !text.isEmpty else {
+            updateListenButtonState()
+            return
+        }
+        isAuditioningSpeech = true
+        updateListenButtonState()
+        speechController.speak(text)
+    }
+
+    func stopAuditionSpeechIfNeeded() {
+        guard isAuditioningSpeech else { return }
+        isAuditioningSpeech = false
+        speechController.stop()
+        updateListenButtonState()
+    }
+
+    func updateListenButtonState() {
+        let hasText = !hasImage && !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        listenButton?.isEnabled = isAuditioningSpeech || hasText
+        listenButton?.update(
+            title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
+            symbol: isAuditioningSpeech ? "stop.fill" : "speaker.wave.2"
+        )
+    }
 
     @objc private func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()

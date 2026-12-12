@@ -329,3 +329,7 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "홈";
 "prefs.tab.home.subtitle" = "개요, 상태 및 빠른 작업";
+
+/* Speech Hotkey */
+"prefs.hotkeys.speakSelection" = "선택 항목 말하기";
+"prefs.hotkeys.speakSelection.hint" = "앱을 전환하지 않고 선택한 텍스트를 읽습니다. 다시 누르면 중지됩니다.";

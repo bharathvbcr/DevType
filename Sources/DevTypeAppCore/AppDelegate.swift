@@ -31,6 +31,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
     var smartDictationMenuItem: NSMenuItem?
+    var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
     var menuHeaderStatusPill: PillBadgeView?
@@ -45,6 +46,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastLoggedDisplayStatus: EngineDisplayStatus?
     /// The palette AI action whose focus wait / selection read may still act. Main-thread only.
     var paletteAIGeneration: UInt64 = 0
+    /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
+    var speechSelectionGeneration: UInt64 = 0
+    /// Speech playback controller shared across global hotkey and Command Palette triggers.
+    var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
@@ -233,6 +238,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // A server DevType spawned must not outlive it.
         WhisperServerController.shared.stopIfManaged()
+        speechController.stop()
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
         // its clear timer, which dies with the process. Still guarded by change-count ownership,

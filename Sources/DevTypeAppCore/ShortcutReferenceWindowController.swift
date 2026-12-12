@@ -67,12 +67,14 @@ enum ShortcutReferenceCatalog {
         loc: LocalizationManager,
         inlineSearch: DevTypeShortcut,
         aiPalette: DevTypeShortcut,
-        voice: DevTypeShortcut
+        voice: DevTypeShortcut,
+        speakSelection: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
     ) -> [ShortcutReferenceEntry] {
         [
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.search"), keyCaps: inlineSearch.keyCaps, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette.keyCaps, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice.keyCaps, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection.keyCaps, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -294,7 +296,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             loc: loc,
             inlineSearch: HotkeyPreferences.inlineSearchShortcut,
             aiPalette: HotkeyPreferences.aiPaletteShortcut,
-            voice: HotkeyPreferences.voiceShortcut
+            voice: HotkeyPreferences.voiceShortcut,
+            speakSelection: HotkeyPreferences.speakSelectionShortcut
         )
     }
 

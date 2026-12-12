@@ -130,6 +130,9 @@ extension AppDelegate {
         hotkeyManager.onVoiceDictation = {
             VoiceDictationController.shared.toggleDictation()
         }
+        hotkeyManager.onSpeakSelection = { [weak self] in
+            self?.toggleSpeakSelection(nil)
+        }
         hotkeyManager.onInsertText = { text in
             TextInjectionPipeline.shared.inject(
                 snippet: SnippetModel(title: "Hotkey", triggerKeyword: "", replacementText: text),
@@ -172,6 +175,30 @@ extension AppDelegate {
 
     @objc func startSmartDictation(_ sender: Any?) {
         VoiceDictationController.shared.toggleDictation()
+    }
+
+    /// Focus-preserving global speech toggle: stops immediately when speaking, otherwise reads
+    /// the current selection off the main thread without activating DevType and starts playback.
+    @objc func toggleSpeakSelection(_ sender: Any?) {
+        speechSelectionGeneration &+= 1
+        if speechController.isSpeaking {
+            speechController.stop()
+            return
+        }
+        let generation = speechSelectionGeneration
+        SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+            guard let self, self.speechSelectionGeneration == generation else { return }
+            switch outcome {
+            case .selection(let resolved):
+                guard !SelectionReader.isBlankSelection(resolved.text) else { return }
+                self.speechController.speak(resolved.text)
+            case .failure(let failure):
+                ToastPanel.show(
+                    failure.message(loc: self.loc),
+                    symbol: "exclamationmark.triangle.fill"
+                )
+            }
+        }
     }
 
     /// Records the reason for an otherwise-silent `SIGABRT`.

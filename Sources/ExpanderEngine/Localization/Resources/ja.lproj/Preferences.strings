@@ -329,3 +329,7 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "ホーム";
 "prefs.tab.home.subtitle" = "概要、ステータス、クイックアクション";
+
+/* Speech Hotkey */
+"prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
+"prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";

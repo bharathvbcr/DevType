@@ -386,3 +386,8 @@
 "manager.filter.unused" = "미사용";
 "library.health.conflictsNone" = "트리거 충돌이 없습니다.";
 "snippets.filter.empty" = "이 필터와 일치하는 스니펫이 없습니다.";
+
+/* Snippet Editor Speech Audition */
+"editor.listen" = "듣기";
+"editor.listen.stop" = "중지";
+"editor.listen.help" = "스니펫 텍스트를 음성으로 미리 듣기";

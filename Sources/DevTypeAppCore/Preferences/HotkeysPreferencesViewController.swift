@@ -9,6 +9,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     weak var hotkeyManager: HotkeyManager?
     private var inlineRecorder: ShortcutRecorderView?
+    private var speakSelectionRecorder: ShortcutRecorderView?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
         font: DevTypeTheme.font(10.5, .medium),
@@ -56,6 +57,35 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         hotkeyWarningLabel.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(searchCard, views: [hint, recorderRow, hotkeyWarningLabel])
+
+        let speakCard = makeCard(title: loc.s("prefs.hotkeys.speakSelection"), symbol: "speaker.wave.2")
+        let speakHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.speakSelection.hint"),
+            font: DevTypeTheme.font(10.5),
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        speakHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let speakRecorder = ShortcutRecorderView(shortcut: HotkeyPreferences.speakSelectionShortcut)
+        speakRecorder.onChange = { [weak self] shortcut in
+            self?.applySpeakSelectionShortcut(shortcut)
+        }
+        speakSelectionRecorder = speakRecorder
+
+        let resetSpeakButton = CapsuleButton(
+            title: loc.s("prefs.hotkeys.reset"),
+            symbol: "arrow.counterclockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(resetSpeakSelectionShortcut)
+        )
+        let speakRecorderRow = NSStackView(views: [speakRecorder, resetSpeakButton])
+        speakRecorderRow.orientation = .horizontal
+        speakRecorderRow.spacing = 10
+        speakRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(speakCard, views: [speakHint, speakRecorderRow])
 
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
@@ -120,13 +150,15 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         stackInCard(macroCard, views: [macroHint, macroArea, editorRow, macroButtons])
 
         stack.addArrangedSubview(searchCard)
+        stack.addArrangedSubview(speakCard)
         stack.addArrangedSubview(macroCard)
-        pinWidth(of: [searchCard, macroCard], to: stack)
+        pinWidth(of: [searchCard, speakCard, macroCard], to: stack)
     }
 
     override func reload() {
         let shortcut = HotkeyPreferences.inlineSearchShortcut
         inlineRecorder?.setShortcut(shortcut)
+        speakSelectionRecorder?.setShortcut(HotkeyPreferences.speakSelectionShortcut)
         hotkeyWarningLabel.stringValue = shortcut.isDefaultInlineSearch
             ? loc.s("prefs.hotkeys.conflictWarning")
             : ""
@@ -145,6 +177,15 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     @objc private func resetInlineShortcut() {
         HotkeyPreferences.resetInlineSearchShortcut()
         applyInlineShortcut(.inlineSearchDefault)
+    }
+
+    private func applySpeakSelectionShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .speakSelection, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetSpeakSelectionShortcut() {
+        HotkeyPreferences.resetSpeakSelectionShortcut()
+        applySpeakSelectionShortcut(.speakSelectionDefault)
     }
 
     @objc private func addMacro() {

@@ -333,3 +333,7 @@
 /* Home / Getting Started */
 "prefs.tab.home" = "Home";
 "prefs.tab.home.subtitle" = "Overview, status, and quick actions";
+
+/* Speech Hotkey */
+"prefs.hotkeys.speakSelection" = "Speak Selection";
+"prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";

@@ -220,3 +220,9 @@
 "shortcuts.key.clickHUD" = "Click HUD";
 "shortcuts.note.dynamicMacro" = "Insert a dynamic macro";
 "shortcuts.resetDefaults" = "Reset to Defaults";
+
+/* Speech Triggers */
+"palette.speech.speak" = "Speak Selection";
+"palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.stop" = "Stop Speaking";
+"palette.speech.stop.detail" = "Stop reading aloud immediately";

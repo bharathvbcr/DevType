@@ -25,6 +25,7 @@ final class HotkeyManager {
     var onInlineSearch: (() -> Void)?
     var onAIPalette: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
+    var onSpeakSelection: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
     /// §4.2: `RegisterEventHotKey` failure used to be logged and dropped, so a
@@ -44,6 +45,9 @@ final class HotkeyManager {
 
     /// Persisted in `devtype.voice.hotkey`. Defaults to ⌘⌥V.
     var voiceShortcut: DevTypeShortcut = HotkeyPreferences.voiceShortcut
+
+    /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S.
+    var speakSelectionShortcut: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
 
     func registerAll() {
         installHandlerIfNeeded()
@@ -74,6 +78,7 @@ final class HotkeyManager {
         case .inlineSearch: inlineSearchShortcut = shortcut
         case .aiPalette: aiPaletteShortcut = shortcut
         case .voiceDictation: voiceShortcut = shortcut
+        case .speakSelection: speakSelectionShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
@@ -174,6 +179,7 @@ final class HotkeyManager {
         case .inlineSearch: return inlineSearchShortcut
         case .aiPalette: return aiPaletteShortcut
         case .voiceDictation: return voiceShortcut
+        case .speakSelection: return speakSelectionShortcut
         }
     }
 
@@ -267,6 +273,7 @@ final class HotkeyManager {
                 case .inlineSearch: self?.onInlineSearch?()
                 case .aiPalette: self?.onAIPalette?()
                 case .voiceDictation: self?.onVoiceDictation?()
+                case .speakSelection: self?.onSpeakSelection?()
                 }
             }
             return

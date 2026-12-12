@@ -81,6 +81,14 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .speakSelection:
+            runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
+
+        case .stopSpeaking:
+            speechSelectionGeneration &+= 1
+            speechController.stop()
+            sourceApp?.activate()
+
         case .navigate(let target):
             switch target {
             case .preferences:
@@ -259,6 +267,82 @@ extension AppDelegate {
             message: failure.message(loc: loc)
         )
         sourceApp?.activate()
+    }
+
+    private func runPaletteSpeakSelection(
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
+        speechSelectionGeneration &+= 1
+        switch selection {
+        case .selection(let resolved):
+            sourceApp?.activate()
+            guard !SelectionReader.isBlankSelection(resolved.text) else { return }
+            speechController.speak(resolved.text)
+
+        case .failure(.noFocusedElement):
+            guard let sourceApp else {
+                ToastPanel.show(
+                    SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                    symbol: "exclamationmark.triangle.fill"
+                )
+                return
+            }
+            sourceApp.activate()
+            retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+
+        case .failure(let failure):
+            sourceApp?.activate()
+            ToastPanel.show(
+                failure.message(loc: loc),
+                symbol: "exclamationmark.triangle.fill"
+            )
+        }
+    }
+
+    private func retryPaletteSpeechSelectionAfterFocus(
+        sourceApp: NSRunningApplication,
+        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
+    ) {
+        let generation = speechSelectionGeneration
+        switch SelectionReader.sourceFocusRetryDecision(
+            sourcePID: sourceApp.processIdentifier,
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            sourceTerminated: sourceApp.isTerminated,
+            remainingPolls: remainingPolls
+        ) {
+        case .wait(let nextRemainingPolls):
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + SelectionReader.sourceFocusPollInterval
+            ) { [weak self] in
+                guard let self, self.speechSelectionGeneration == generation else { return }
+                self.retryPaletteSpeechSelectionAfterFocus(
+                    sourceApp: sourceApp,
+                    remainingPolls: nextRemainingPolls
+                )
+            }
+
+        case .read:
+            SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+                guard let self, self.speechSelectionGeneration == generation else { return }
+                switch outcome {
+                case .selection(let resolved):
+                    guard !SelectionReader.isBlankSelection(resolved.text) else { return }
+                    self.speechController.speak(resolved.text)
+                case .failure(let failure):
+                    ToastPanel.show(
+                        failure.message(loc: self.loc),
+                        symbol: "exclamationmark.triangle.fill"
+                    )
+                }
+            }
+
+        case .fail:
+            ToastPanel.show(
+                SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                symbol: "exclamationmark.triangle.fill"
+            )
+        }
     }
 
     /// Shared `onUnavailable` for every panel-driven delivery.

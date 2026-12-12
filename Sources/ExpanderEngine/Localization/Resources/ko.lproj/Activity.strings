@@ -247,3 +247,7 @@
 "lab.secure.inactive" = "비활성";
 "lab.status.editable" = "편집 가능";
 "lab.status.selected" = "선택됨";
+
+/* Speech Triggers */
+"menu.speakSelection" = "선택 항목 말하기";
+"home.hotkeys.speakSelection" = "선택 항목 말하기";
