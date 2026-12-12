@@ -372,13 +372,16 @@ public final class ImageAttachmentStore {
 
     /// Strictly store-confined resolution for managed attachments.
     ///
-    /// Rejects absolute paths, traversal segments, backslashes, NUL bytes, and any
-    /// symlink or intermediate directory symlink inside or escaping the canonical
-    /// `Images/` directory. Used by destructive, duplication, and export paths.
+    /// Rejects absolute paths, a leading backslash (a Windows-rooted path from an imported
+    /// config), traversal segments, NUL bytes, and any symlink or intermediate directory
+    /// symlink inside or escaping the canonical `Images/` directory. Used by destructive,
+    /// duplication, and export paths. An interior backslash is not a separator on macOS: it is
+    /// an ordinary character in one file name inside the store, and the exporter writes such a
+    /// file under a sanitized name rather than refusing the whole export.
     public func containedURL(forImagePath path: String) -> URL? {
         guard !path.isEmpty,
               !path.hasPrefix("/"),
-              !path.contains("\\"),
+              !path.hasPrefix("\\"),
               !path.contains("\0"),
               !path.contains("..") else {
             return nil

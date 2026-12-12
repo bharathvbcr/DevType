@@ -118,13 +118,21 @@ final class ImageSnippetTests: XCTestCase {
         XCTAssertNotNil(store.containedURL(forImagePath: storedName))
         XCTAssertNotNil(store.resolvedURL(forImagePath: storedName))
 
+        // An interior backslash is one file name inside Images/ on macOS, not a separator, so
+        // it resolves to that file (main's export contract: such a file is exported renamed).
+        let backslashName = "sub\\image.png"
+        _ = try writePNG(named: backslashName, in: dir)
+        XCTAssertEqual(
+            store.containedURL(forImagePath: backslashName)?.lastPathComponent,
+            backslashName
+        )
+
         // Invalid syntax and absolute paths are rejected by containedURL.
         for rejected in [
             "",
             outsideFile.path,
             "../outside.png",
             "sub/../../outside.png",
-            "sub\\image.png",
             "\\image.png",
             "bad\0.png",
             ".",
