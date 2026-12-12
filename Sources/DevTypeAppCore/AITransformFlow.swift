@@ -235,37 +235,24 @@ enum AITransformFlow {
 
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
-            _ = AITextTransformer.shared.transform(
-                kind: kind,
+            runDirectAsync(
                 input: input,
-                customInstructions: customInstructions,
-                completionQueue: .main
-            ) { result in
-                suspension.release()
-                switch result {
-                case .success(let text):
-                    // Never let a blank result erase the selection on the direct path.
-                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        softAlert(
-                            title: loc.s("ai.alert.failed.title"),
-                            message: localizedError(.decodingFailure, loc: loc),
-                            loc: loc
-                        )
-                        sourceApp?.activate()
-                        return
-                    }
-                    AIUndoStore.stash(input)
-                    onInject(text, sourceApp)
-                case .failure(let error):
-                    if case .discarded = error { return }
-                    softAlert(
-                        title: loc.s("ai.alert.failed.title"),
-                        message: localizedError(error, loc: loc),
-                        loc: loc
+                kind: kind,
+                sourceApp: sourceApp,
+                suspension: suspension,
+                loc: loc,
+                operationCenter: .shared,
+                startTransform: { completion in
+                    AITextTransformer.shared.transform(
+                        kind: kind,
+                        input: input,
+                        customInstructions: customInstructions,
+                        completionQueue: .main,
+                        completion: completion
                     )
-                    sourceApp?.activate()
-                }
-            }
+                },
+                onInject: onInject
+            )
             return
         }
         #endif
@@ -276,6 +263,98 @@ enum AITransformFlow {
             message: localizedAvailability(.unsupportedOS, loc: loc),
             loc: loc
         )
+    }
+
+    /// Coordinates an asynchronous direct-mode AI transform through `AsyncOperationCenter`,
+    /// binding Cancel to `AITransformDiscardHandle.discard()` and releasing `suspension`.
+    static func runDirectAsync(
+        input: String,
+        kind: AITransformKind,
+        sourceApp: NSRunningApplication?,
+        suspension: EventTapEngine.MatchingSuspension,
+        loc: LocalizationManager = .shared,
+        operationCenter: AsyncOperationCenter = .shared,
+        startTransform: (@escaping @Sendable (Result<String, AITransformError>) -> Void) -> AITransformDiscardHandle,
+        onInject: @escaping (String, NSRunningApplication?) -> Void
+    ) {
+        final class DiscardBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var handle: AITransformDiscardHandle?
+            private var cancelledBeforeAttach = false
+
+            func attach(_ handle: AITransformDiscardHandle) {
+                let shouldDiscard: Bool = {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    self.handle = handle
+                    return cancelledBeforeAttach
+                }()
+                if shouldDiscard {
+                    handle.discard()
+                }
+            }
+
+            func discard() {
+                let current: AITransformDiscardHandle? = {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    cancelledBeforeAttach = true
+                    return handle
+                }()
+                current?.discard()
+            }
+        }
+
+        let discardBox = DiscardBox()
+        let title = loc.s("activity.op.ai.running", loc.s(kind.localizationKey))
+        let opID: UUID? = MainActor.assumeIsolated {
+            operationCenter.begin(
+                kind: .aiTransform,
+                title: title,
+                detail: nil,
+                progress: .indeterminate,
+                showsInFloatingHUD: true,
+                blocksPreferencesLocalization: false,
+                singleFlight: false,
+                onCancel: {
+                    discardBox.discard()
+                    suspension.release()
+                }
+            )
+        }
+
+        let handle = startTransform { result in
+            if let opID {
+                Task { @MainActor in
+                    operationCenter.finish(id: opID)
+                }
+            }
+            suspension.release()
+            switch result {
+            case .success(let text):
+                // Never let a blank result erase the selection on the direct path.
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: localizedError(.decodingFailure, loc: loc),
+                        loc: loc
+                    )
+                    sourceApp?.activate()
+                    return
+                }
+                AIUndoStore.stash(input)
+                onInject(text, sourceApp)
+            case .failure(let error):
+                if case .discarded = error { return }
+                softAlert(
+                    title: loc.s("ai.alert.failed.title"),
+                    message: localizedError(error, loc: loc),
+                    loc: loc
+                )
+                sourceApp?.activate()
+            }
+        }
+        discardBox.attach(handle)
     }
 
     /// `AITransformError.localizationKey` owns which string each case shows; this only supplies

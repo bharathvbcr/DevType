@@ -17,24 +17,52 @@ import ExpanderEngine
 @MainActor
 enum UpdateFlow {
 
-    private static var isChecking = false
+    /// Guards silent background checks without publishing them to `AsyncOperationCenter`.
+    private static var isAutomaticCheckInFlight = false
 
     private static var loc: LocalizationManager { .shared }
+
+    /// True while a user-initiated manual update check is active.
+    static var isManualCheckActive: Bool {
+        AsyncOperationCenter.shared.isRunning(.updateCheck)
+    }
 
     // MARK: - Manual
 
     /// Runs a check in response to an explicit user action and reports every outcome.
     static func checkManually(window: NSWindow? = nil) {
-        // A second click while the first request is in flight would stack a second alert behind
-        // the first; the menu item is disabled during a check, and this backstops that.
-        guard !isChecking else { return }
-        isChecking = true
+        checkManually(window: window, operationCenter: .shared, checker: nil)
+    }
 
-        Task {
-            defer { isChecking = false }
+    /// Testable manual check entry point backed by `AsyncOperationCenter`.
+    static func checkManually(
+        window: NSWindow? = nil,
+        operationCenter: AsyncOperationCenter,
+        checker: (@Sendable () async -> UpdateCheckOutcome)?
+    ) {
+        // A second click while the first request is in flight would stack a second alert behind
+        // the first; the menu item and Preferences button disable during a check, and single-flight
+        // registration in `AsyncOperationCenter` backstops that.
+        guard let opID = operationCenter.begin(
+            kind: .updateCheck,
+            title: loc.s("activity.op.updateCheck.title"),
+            detail: loc.s("activity.op.updateCheck.detail"),
+            progress: .indeterminate,
+            showsInFloatingHUD: true,
+            blocksPreferencesLocalization: false,
+            singleFlight: true,
+            onCancel: nil
+        ) else { return }
+
+        let runCheck: @Sendable () async -> UpdateCheckOutcome = checker ?? {
             // Manual checks ignore the skip list: asking explicitly overrides a past "skip",
             // otherwise the menu item would silently do nothing for a skipped version.
-            let outcome = await UpdateChecker.shared.check(honorSkip: false)
+            await UpdateChecker.shared.check(honorSkip: false)
+        }
+
+        Task { @MainActor in
+            defer { operationCenter.finish(id: opID) }
+            let outcome = await runCheck()
             present(outcome, window: window, silentWhenNothingToReport: false)
         }
     }
@@ -42,14 +70,14 @@ enum UpdateFlow {
     // MARK: - Automatic
 
     /// Runs a check only if the user opted in and the interval has elapsed, and surfaces only a
-    /// genuine update.
+    /// genuine update. Stays silent and never publishes to `AsyncOperationCenter` or the floating HUD.
     static func checkAutomaticallyIfDue() {
         guard UpdatePreferences.automaticCheckEnabled else { return }
-        guard !isChecking else { return }
-        isChecking = true
+        guard !isAutomaticCheckInFlight, !AsyncOperationCenter.shared.isRunning(.updateCheck) else { return }
+        isAutomaticCheckInFlight = true
 
-        Task {
-            defer { isChecking = false }
+        Task { @MainActor in
+            defer { isAutomaticCheckInFlight = false }
             guard let outcome = await UpdateChecker.shared.checkIfDue() else { return }
             present(outcome, window: nil, silentWhenNothingToReport: true)
         }

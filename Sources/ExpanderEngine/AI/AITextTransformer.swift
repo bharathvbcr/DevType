@@ -138,9 +138,15 @@ public final class AITransformDiscardHandle: @unchecked Sendable {
     /// A handle with no generation behind it. The preview can discard it the same way it
     /// discards a real request; `settled()` returns immediately because nothing is running.
     /// Stand-in runners return one so a test can deliver snapshots without a model session.
-    public static func unattached() -> AITransformDiscardHandle {
+    public static func unattached(
+        onDiscard: (@Sendable () -> Void)? = nil
+    ) -> AITransformDiscardHandle {
         AITransformDiscardHandle(
-            once: AITransformOnceCompletion(queue: .main, handler: { _ in })
+            once: AITransformOnceCompletion(queue: .main, handler: { result in
+                if case .failure(.discarded) = result {
+                    onDiscard?()
+                }
+            })
         )
     }
 }

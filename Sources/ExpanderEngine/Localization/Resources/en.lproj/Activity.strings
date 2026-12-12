@@ -277,3 +277,21 @@
 /* Speech Triggers */
 "menu.speakSelection" = "Speak Selection";
 "home.hotkeys.speakSelection" = "Speak Selection";
+
+/* Async Activity Coordinator */
+"activity.ops.header" = "Active Tasks";
+"activity.ops.runningCount" = "%d running";
+"activity.ops.continuesInMenuBar" = "Continues in menu bar if closed";
+"activity.ops.cancelled" = "Cancelled %@";
+"activity.op.ai.running" = "Running %@…";
+"activity.op.whisper.title" = "Local Whisper model";
+"activity.op.whisper.downloading" = "Downloading…";
+"activity.op.whisper.progress" = "Downloading… %d%%";
+"activity.op.appleSpeech.title" = "Apple Speech model";
+"activity.op.appleSpeech.installing" = "Installing on-device speech assets…";
+"activity.op.updateCheck.title" = "Checking for Updates…";
+"activity.op.updateCheck.detail" = "Connecting to release server";
+"menu.checkForUpdates.checking" = "Checking for Updates…";
+"prefs.general.updates.checking" = "Checking…";
+"ax.activity.hud.title" = "Active Tasks";
+"ax.activity.cancel" = "Cancel %@";

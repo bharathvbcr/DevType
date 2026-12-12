@@ -207,6 +207,11 @@ final class PreferencesWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Non-nil only while the Preferences window is currently visible on screen.
+    var visibleWindow: NSWindow? {
+        window?.isVisible == true ? window : nil
+    }
+
     /// Re-read the secrets preference into its switch.
     ///
     /// The same setting is reachable from the Copy Secret menu, and a window showing the opposite

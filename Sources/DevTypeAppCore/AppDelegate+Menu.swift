@@ -114,6 +114,32 @@ extension AppDelegate {
         menu.addItem(headerItem)
         menu.addItem(NSMenuItem.separator())
 
+        let activeOperations = MainActor.assumeIsolated {
+            AsyncOperationCenter.shared.operations
+        }
+        renderedMenuOperationIDs = activeOperations.map(\.id)
+        menuOperationRowViews = [:]
+        if !activeOperations.isEmpty {
+            let sectionTitle = NSMenuItem(
+                title: "\(loc.s("activity.ops.header")) (\(activeOperations.count))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            sectionTitle.isEnabled = false
+            menu.addItem(sectionTitle)
+
+            for operation in activeOperations {
+                let rowItem = NSMenuItem()
+                let rowView = MainActor.assumeIsolated {
+                    MenuBarOperationRowView(operation: operation, loc: loc)
+                }
+                rowItem.view = rowView
+                menuOperationRowViews[operation.id] = rowView
+                menu.addItem(rowItem)
+            }
+            menu.addItem(NSMenuItem.separator())
+        }
+
         func item(
             _ title: String,
             _ symbol: String,
@@ -295,11 +321,14 @@ extension AppDelegate {
 
         // Always present, regardless of the automatic-check preference: the preference governs
         // whether DevType checks *on its own*, never whether the user may ask.
-        menu.addItem(item(
+        let updatesItem = item(
             loc.s("menu.checkForUpdates"),
             "arrow.down.circle",
             #selector(checkForUpdates(_:))
-        ))
+        )
+        menu.addItem(updatesItem)
+        checkForUpdatesMenuItem = updatesItem
+        refreshCheckForUpdatesMenuItem()
 
         menu.addItem(NSMenuItem.separator())
 
@@ -334,10 +363,46 @@ extension AppDelegate {
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
+        refreshCheckForUpdatesMenuItem()
 
         rebuildSecretsMenu()
         rebuildRecentMenu()
         refreshStatusItemUI()
+    }
+
+    func refreshCheckForUpdatesMenuItem() {
+        assertMainThread()
+        guard let checkForUpdatesMenuItem else { return }
+        let isChecking = MainActor.assumeIsolated {
+            AsyncOperationCenter.shared.isRunning(.updateCheck)
+        }
+        checkForUpdatesMenuItem.isEnabled = !isChecking
+        checkForUpdatesMenuItem.title = loc.s(
+            isChecking ? "menu.checkForUpdates.checking" : "menu.checkForUpdates"
+        )
+    }
+
+    func refreshActiveOperationsUI() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.refreshActiveOperationsUI() }
+            return
+        }
+        assertMainThread()
+        refreshCheckForUpdatesMenuItem()
+
+        let activeOperations = MainActor.assumeIsolated {
+            AsyncOperationCenter.shared.operations
+        }
+        let activeIDs = activeOperations.map(\.id)
+        if activeIDs == renderedMenuOperationIDs {
+            MainActor.assumeIsolated {
+                for op in activeOperations {
+                    menuOperationRowViews[op.id]?.update(with: op)
+                }
+            }
+            return
+        }
+        rebuildMenu()
     }
 
     func rebuildRecentMenu() {
@@ -675,4 +740,119 @@ extension AppDelegate {
             in: button
         )
     }
+}
+
+/// Compact row rendered inside the status menu's Active Tasks section.
+/// Updates live progress in place without restructuring the open `NSMenu`.
+@MainActor
+final class MenuBarOperationRowView: NSView {
+    private static let rowWidth: CGFloat = 252
+
+    private let operationID: UUID
+    private let loc: LocalizationManager
+    private let titleLabel: NSTextField
+    private let detailLabel: NSTextField
+    private let cancelButton: NSButton
+    private let progressBar = AsyncProgressBarView()
+
+    init(operation: AsyncOperation, loc: LocalizationManager = .shared) {
+        self.operationID = operation.id
+        self.loc = loc
+        self.titleLabel = DevTypeTheme.makeLabel(
+            operation.title,
+            font: DevTypeTheme.font(12, .medium),
+            color: DevTypeTheme.textPrimary
+        )
+        self.detailLabel = DevTypeTheme.makeLabel(
+            operation.detail ?? "",
+            font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+            color: DevTypeTheme.textSecondary
+        )
+        self.cancelButton = NSButton(
+            title: loc.s("common.cancel"),
+            target: nil,
+            action: nil
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.rowWidth, height: 48))
+        setupLayout()
+        update(with: operation)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupLayout() {
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textStack = NSStackView(views: [titleLabel, detailLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        cancelButton.bezelStyle = .rounded
+        cancelButton.controlSize = .mini
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelTapped)
+        cancelButton.setContentHuggingPriority(.required, for: .horizontal)
+        cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
+        let topRow = NSStackView(views: [textStack, spacer, cancelButton])
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.spacing = 8
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let rootStack = NSStackView(views: [topRow, progressBar])
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 6
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            topRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            progressBar.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            progressBar.heightAnchor.constraint(equalToConstant: 4)
+        ])
+    }
+
+    func update(with operation: AsyncOperation) {
+        titleLabel.stringValue = operation.title
+        detailLabel.stringValue = operation.detail ?? ""
+        detailLabel.isHidden = (operation.detail ?? "").isEmpty
+
+        cancelButton.isHidden = !operation.isCancellable
+        cancelButton.title = loc.s("common.cancel")
+        cancelButton.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
+
+        if let fraction = operation.progress.clampedFraction {
+            progressBar.isHidden = false
+            progressBar.fraction = fraction
+        } else {
+            progressBar.isHidden = true
+        }
+
+        layoutSubtreeIfNeeded()
+        let targetHeight = max(36, fittingSize.height)
+        frame = NSRect(x: 0, y: 0, width: Self.rowWidth, height: targetHeight)
+    }
+
+    @objc private func cancelTapped() {
+        AsyncOperationCenter.shared.cancel(id: operationID)
+        enclosingMenuItem?.menu?.cancelTracking()
+    }
+
+    var cancelButtonForTesting: NSButton { cancelButton }
 }

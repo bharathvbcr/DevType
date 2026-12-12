@@ -35,6 +35,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
+    var checkForUpdatesMenuItem: NSMenuItem?
+    var menuOperationRowViews: [UUID: MenuBarOperationRowView] = [:]
+    var renderedMenuOperationIDs: [UUID] = []
+    private var operationCenterObserverToken: UUID?
     var menuHeaderStatusPill: PillBadgeView?
     /// §5.1: the custom menu-header view whose AX label tracks the status pill.
     var menuHeaderAccessibilityHost: NSView?
@@ -126,6 +130,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         setupStatusItem()
+        MainActor.assumeIsolated {
+            ActivityStatusHUDPanel.bindShared()
+            operationCenterObserverToken = AsyncOperationCenter.shared.addObserver(deliverInitial: false) { [weak self] _ in
+                self?.refreshActiveOperationsUI()
+            }
+        }
         bindSnippetStore()
         wireExpansionUsage()
         wireRepetitionSuggestions()
@@ -261,6 +271,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let libraryHealthToken {
             LibraryHealthMonitor.shared.removeObserver(libraryHealthToken)
         }
+        if let operationCenterObserverToken {
+            AsyncOperationCenter.shared.removeObserver(operationCenterObserverToken)
+        }
+        MainActor.assumeIsolated {
+            AsyncOperationCenter.shared.cancelAll()
+        }
         DevTypeLog.app.info("[App] terminate — usage stats flushed")
         UncleanExitSentinel.noteCleanTermination()
     }
@@ -275,6 +291,8 @@ extension AppDelegate {
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
+    var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     func rebuildMenuForTesting() { rebuildMenu() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
+    func refreshActiveOperationsMenuForTesting() { refreshActiveOperationsUI() }
 }

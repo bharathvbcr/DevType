@@ -45,7 +45,24 @@ extension VoicePreferencesViewController {
             whisperServerButton.topAnchor.constraint(equalTo: whisperRow.topAnchor, constant: 2),
             whisperServerButton.bottomAnchor.constraint(equalTo: whisperRow.bottomAnchor, constant: -2)
         ])
-        return whisperRow
+        let container = NSStackView(views: [whisperRow, whisperProgressRow])
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 8
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let wrapper = PreferenceRowView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            container.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            container.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+            whisperRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperProgressRow.widthAnchor.constraint(equalTo: container.widthAnchor)
+        ])
+        return wrapper
     }
 
     /// Reflects who owns the running server, if anyone. Three states, because they need
@@ -78,7 +95,14 @@ extension VoicePreferencesViewController {
         }
     }
 
-    private func applyWhisperReadinessPresentation() {
+    var effectiveWhisperAction: WhisperActionKind? {
+        if operationCenter.isRunning(.whisperModelDownload) {
+            return .modelDownload
+        }
+        return whisperActionLifecycle.activeAction
+    }
+
+    func applyWhisperReadinessPresentation() {
         let presentation = WhisperReadinessPresentation.resolve(
             setupState: whisperReadinessState,
             isManagedByApp: WhisperServerController.shared.isManagedByApp,
@@ -86,7 +110,7 @@ extension VoicePreferencesViewController {
         )
         let controls = WhisperControlsPresentation.resolve(
             readiness: presentation,
-            activeAction: whisperActionLifecycle.activeAction
+            activeAction: effectiveWhisperAction
         )
         let tint: NSColor
         switch presentation.tintRole {
@@ -112,46 +136,28 @@ extension VoicePreferencesViewController {
         whisperModelButton.isEnabled = controls.isModelButtonEnabled
         if let modelButtonTitleKey = controls.modelButtonTitleKey {
             whisperModelButton.title = loc.s(modelButtonTitleKey)
+        } else if effectiveWhisperAction == .modelDownload {
+            if let fraction = operationCenter.operation(ofKind: .whisperModelDownload)?.progress.clampedFraction,
+               fraction > 0 {
+                whisperModelButton.title = "\(Int((fraction * 100).rounded()))%"
+            } else {
+                whisperModelButton.title = loc.s("prefs.voice.whisper.downloading")
+            }
         }
     }
 
     @objc private func downloadWhisperModel() {
-        guard let request = whisperActionLifecycle.begin(.modelDownload) else { return }
-        whisperModelButton.isEnabled = false
-        whisperModelButton.title = loc.s("prefs.voice.whisper.downloading")
-
-        let controller = WhisperServerController.shared
-        whisperModelDownloadTask = Task { @MainActor [weak self] in
-            let result = await controller.downloadModel { [weak self] fraction in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self,
-                          self.whisperActionLifecycle.allowsProgress(request) else { return }
-                    self.whisperModelButton.title = "\(Int(fraction * 100))%"
-                }
-            }
-            guard !Task.isCancelled,
-                  let self,
-                  self.whisperActionLifecycle.claimCompletion(request) else { return }
-            self.whisperModelDownloadTask = nil
-            defer { self.onLocalizationBlockingOperationDidEnd?() }
-            switch result {
-            case .success:
-                break
-            case .failure(let failure):
-                DevTypeAlert.warn(
-                    title: self.loc.s("prefs.voice.whisper.modelFailed"),
-                    message: failure.userMessage,
-                    window: self.view.window
-                )
-            }
-            self.refreshWhisperReadiness()
-        }
+        guard effectiveWhisperAction == nil else { return }
+        _ = operationCenter.startWhisperModelDownload(
+            controller: .shared,
+            loc: loc
+        )
     }
 
     @objc private func toggleWhisperServer() {
         let controller = WhisperServerController.shared
         switch WhisperServerToggleDecision.resolve(
-            activeAction: whisperActionLifecycle.activeAction,
+            activeAction: effectiveWhisperAction,
             isManagedByApp: controller.isManagedByApp
         ) {
         case .cancelPendingStart:
@@ -203,8 +209,6 @@ extension VoicePreferencesViewController {
 
     func invalidateWhisperActions() {
         let hadActiveAction = whisperActionLifecycle.activeAction != nil
-        whisperModelDownloadTask?.cancel()
-        whisperModelDownloadTask = nil
         whisperServerStartTask?.cancel()
         whisperServerStartTask = nil
         whisperActionLifecycle.invalidate()
