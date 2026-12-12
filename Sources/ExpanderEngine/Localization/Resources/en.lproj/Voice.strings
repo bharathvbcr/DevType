@@ -99,3 +99,27 @@
 "voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
 "voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
 "voice.error.synthesisFailed" = "Could not start Read Aloud";
+
+/* Dictation History */
+"voice.history.title" = "Dictation History";
+"voice.history.unknownApp" = "Unknown App";
+"voice.history.search.placeholder" = "Search dictations or apps…";
+"voice.history.filter.label" = "Filter dictations by status";
+"voice.history.filter.all" = "All";
+"voice.history.filter.delivered" = "Delivered";
+"voice.history.filter.undelivered" = "Undelivered";
+"voice.history.transcript.label" = "Transcript version";
+"voice.history.transcript.final" = "Final";
+"voice.history.transcript.raw" = "Raw";
+"voice.history.status.delivered" = "Delivered";
+"voice.history.status.undelivered" = "Undelivered";
+"voice.history.empty" = "No recent dictations yet.";
+"voice.history.empty.filtered" = "No dictations match your current search or filter.";
+"voice.history.selectPrompt" = "Select a dictation to view, copy, or re-insert its transcript.";
+"voice.history.insertPreviousApp" = "Insert into Previous App";
+"voice.history.insertedToast" = "Inserted into previous app";
+"voice.history.clearAll" = "Clear All History";
+"voice.history.clearAll.confirm.title" = "Clear All Dictation History?";
+"voice.history.clearAll.confirm.message" = "This permanently deletes all saved dictation sessions from local storage and cannot be undone.";
+"voice.history.clearAll.failed.title" = "Could Not Clear All History";
+"voice.history.clearAll.failed.message" = "One or more saved dictation sessions could not be removed from disk.";

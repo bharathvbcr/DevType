@@ -210,6 +210,7 @@ enum HotkeyPreferences {
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
+    static let dictationHistoryKey = "devtype.voice.historyHotkey"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -289,6 +290,44 @@ enum HotkeyPreferences {
     }
 
     static func resetSpeakSelectionShortcut() { reset(.speakSelection) }
+
+    /// Optional global shortcut to open the Dictation History window (`nil` by default).
+    static var dictationHistoryShortcut: DevTypeShortcut? {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: dictationHistoryKey) else {
+                return nil
+            }
+            do {
+                let decoded = try JSONDecoder().decode(DevTypeShortcut.self, from: data)
+                if decoded.hasModifier && !decoded.isModifierOnly {
+                    return decoded
+                }
+                DevTypeLog.app.error(
+                    "[Hotkey] stored shortcut \(dictationHistoryKey, privacy: .public) has no modifier; ignoring"
+                )
+            } catch {
+                DevTypeLog.app.error(
+                    "[Hotkey] stored shortcut \(dictationHistoryKey, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); ignoring"
+                )
+            }
+            return nil
+        }
+        set {
+            guard let newValue else {
+                UserDefaults.standard.removeObject(forKey: dictationHistoryKey)
+                return
+            }
+            guard newValue.hasModifier && !newValue.isModifierOnly,
+                  let data = try? JSONEncoder().encode(newValue) else {
+                return
+            }
+            UserDefaults.standard.set(data, forKey: dictationHistoryKey)
+        }
+    }
+
+    static func clearDictationHistoryShortcut() {
+        UserDefaults.standard.removeObject(forKey: dictationHistoryKey)
+    }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI

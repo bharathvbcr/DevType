@@ -311,10 +311,14 @@ public final class VoiceDictationController: @unchecked Sendable {
     public func performLaunchRecovery() {
         DispatchQueue.global(qos: .utility).async {
             let service = VoiceRecoveryService.shared
-            // Activity history can expose at most this many actionable rows. Prune first using the
-            // same cap, then surface every retained undelivered session; keeping 50 artifacts but
-            // only 25 references made the older half permanently unreachable.
-            let removed = service.prune(keepingAtMost: ActivityHistoryStore.maxEvents)
+            // Retain up to 50 recent sessions by default for Dictation History while honoring
+            // the user's retention duration; Activity Center continues to surface only undelivered
+            // recovery alerts (bounded independently by `ActivityHistoryStore.maxEvents`).
+            let retention = VoicePreferences.historyRetention
+            let removed = service.prune(
+                olderThan: retention.maxAge,
+                keepingAtMost: VoiceRecoveryService.defaultHistoryRetentionLimit
+            )
             let pending = service.recoverableUndelivered().map { session in
                 RecoveredVoiceActivityMetadata(
                     sessionID: session.id,
@@ -1161,6 +1165,19 @@ public final class VoiceDictationController: @unchecked Sendable {
                     // The intercept owns its in-progress/result HUD. Replacing it with the raw
                     // spoken command briefly exposed user content and hid the AI progress state.
                     break
+                }
+                if VoicePreferences.historyRetention == .off {
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = VoiceRecoveryService.shared.prune(
+                            olderThan: 0,
+                            keepingAtMost: VoiceRecoveryService.defaultHistoryRetentionLimit
+                        )
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: .devTypeVoiceHistoryDidChange, object: nil)
+                        }
+                    }
+                } else {
+                    NotificationCenter.default.post(name: .devTypeVoiceHistoryDidChange, object: nil)
                 }
 
             case .failed(let failure):

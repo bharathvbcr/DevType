@@ -146,6 +146,11 @@ extension AppDelegate {
         hotkeyManager.onSpeakSelection = { [weak self] in
             self?.toggleSpeakSelection(nil)
         }
+        hotkeyManager.onDictationHistory = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.openDictationHistory(nil)
+            }
+        }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
         }

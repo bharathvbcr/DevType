@@ -363,3 +363,13 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "Speak Selection";
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
+
+/* Dictation History */
+"prefs.voice.history.card" = "Dictation History";
+"prefs.voice.history.hint" = "Recent dictations stay in local 0700 session folders on this Mac and are never copied to Activity Center or diagnostics.";
+"prefs.voice.historyRetention" = "Keep Delivered History";
+"prefs.voice.historyRetention.off" = "Off";
+"prefs.voice.historyRetention.24h" = "24 Hours";
+"prefs.voice.historyRetention.7d" = "7 Days";
+"prefs.voice.history.shortcut" = "Open History Shortcut";
+"prefs.voice.history.open" = "Open Dictation History";

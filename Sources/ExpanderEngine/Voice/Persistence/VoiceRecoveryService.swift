@@ -32,6 +32,10 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
 public final class VoiceRecoveryService: Sendable {
     public static let shared = VoiceRecoveryService()
 
+    /// Default number of recent voice sessions retained on disk, aligned with the bounded scan
+    /// ceiling so every retained session remains visible in Dictation History.
+    public static let defaultHistoryRetentionLimit = ScanLimits.standard.maximumCandidateDirectories
+
     /// Launch recovery keeps only this many candidate directories in memory and opens artifacts
     /// for only those candidates. The default on-disk retention ceiling is 50 sessions, so this
     /// lets a normal store be inspected completely while a corrupt directory flood cannot fan out
@@ -161,8 +165,15 @@ public final class VoiceRecoveryService: Sendable {
     public func recoverableUndelivered(baseDirectory: URL? = nil) -> [RecoverableVoiceSession] {
         scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
             guard !session.isDelivered else { return false }
-            let text = session.finalTranscript?.text ?? session.rawTranscript?.text ?? ""
-            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return !Self.recoveredText(session).isEmpty
+        }
+    }
+
+    /// Bounded history query returning both delivered and undelivered sessions with non-empty
+    /// text in newest-first order, constrained to `ScanLimits.standard`.
+    public func dictationHistory(baseDirectory: URL? = nil) -> [RecoverableVoiceSession] {
+        scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
+            !Self.recoveredText(session).isEmpty
         }
     }
 
@@ -202,7 +213,7 @@ public final class VoiceRecoveryService: Sendable {
         let enumeration = enumerateCandidateDirectories(at: baseDir) { candidate in
             guard let session = readSession(at: candidate.url, issues: &issues) else { return }
             let age = now.timeIntervalSince(session.snapshot.createdAt)
-            let expired = session.isDelivered && age > maxAge
+            let expired = session.isDelivered && (maxAge <= 0 || age > maxAge)
             if expired {
                 if discard(session) { removed += 1 }
                 return
@@ -245,12 +256,36 @@ public final class VoiceRecoveryService: Sendable {
         discardDirectory(at: session.directoryURL)
     }
 
+    /// Removes every session directory in the voice session store without loading transcript
+    /// plaintext into memory. Returns content-free counts of removed and failed directories.
+    @discardableResult
+    public func clearAllHistory(baseDirectory: URL? = nil) -> (removed: Int, failed: Int) {
+        let baseDir = baseDirectory ?? SupportDirectory.voiceSessions
+        var removed = 0
+        var failed = 0
+        let enumeration = enumerateCandidateDirectories(at: baseDir) { candidate in
+            if discardDirectory(at: candidate.url) {
+                removed += 1
+            } else {
+                failed += 1
+            }
+        }
+        if removed > 0 || failed > 0 || !enumeration.wasComplete {
+            DevTypeLog.voice.notice(
+                "[Voice] clear history: observed=\(enumeration.observedCount, privacy: .public) removed=\(removed, privacy: .public) failed=\(failed, privacy: .public) enumerationComplete=\(enumeration.wasComplete, privacy: .public)"
+            )
+        }
+        return (removed: removed, failed: failed)
+    }
+
     private func discardDirectory(at directoryURL: URL) -> Bool {
         do {
             try FileManager.default.removeItem(at: directoryURL)
             return true
         } catch {
-            DevTypeLog.app.error("[Voice] could not remove recovered session directory: \(error)")
+            DevTypeLog.app.error(
+                "[Voice] could not remove recovered session directory \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
             return false
         }
     }
