@@ -215,10 +215,14 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         style: .title3, weight: .bold,
         color: DevTypeTheme.textPrimary
     )
+    private var helpButton: CapsuleButton?
+    private var reportIssueButton: CapsuleButton?
     private var clearButton: CapsuleButton?
     private var events: [ActivityHistoryStore.ActivityEvent] = []
     private var updateObserver: NSObjectProtocol?
     private var languageObserver: NSObjectProtocol?
+    /// Injectable URL opener so unit tests can verify support links without launching a browser.
+    var openURL: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
     private lazy var emptyStateView = ActivityHistoryEmptyStateView(
         presentation: ActivityHistoryEmptyPresentation(
             persistenceHealth: ActivityHistoryStore.shared.persistenceHealth,
@@ -230,7 +234,33 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
 
         headerLabel.stringValue = loc.s("activity.title")
+        headerLabel.lineBreakMode = .byTruncatingTail
+        headerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let helpBtn = CapsuleButton(
+            title: loc.s("activity.help"),
+            symbol: "questionmark.circle",
+            style: .secondary,
+            target: self,
+            action: #selector(helpTapped)
+        )
+        helpBtn.controlSize = .small
+        helpBtn.translatesAutoresizingMaskIntoConstraints = false
+        helpBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        helpButton = helpBtn
+
+        let reportBtn = CapsuleButton(
+            title: loc.s("activity.reportIssue"),
+            symbol: "ladybug",
+            style: .secondary,
+            target: self,
+            action: #selector(reportIssueTapped)
+        )
+        reportBtn.controlSize = .small
+        reportBtn.translatesAutoresizingMaskIntoConstraints = false
+        reportBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        reportIssueButton = reportBtn
 
         let clearBtn = CapsuleButton(
             title: loc.s("activity.clear"),
@@ -242,6 +272,12 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         clearBtn.translatesAutoresizingMaskIntoConstraints = false
         clearBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         clearButton = clearBtn
+
+        let headerActionsStack = NSStackView(views: [helpBtn, reportBtn, clearBtn])
+        headerActionsStack.orientation = .horizontal
+        headerActionsStack.alignment = .centerY
+        headerActionsStack.spacing = 6
+        headerActionsStack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -282,17 +318,17 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         emptyStateView.isHidden = true
 
         root.addSubview(headerLabel)
-        root.addSubview(clearBtn)
+        root.addSubview(headerActionsStack)
         root.addSubview(scroll)
         root.addSubview(emptyStateView)
 
         NSLayoutConstraint.activate([
             headerLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             headerLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: clearBtn.leadingAnchor, constant: -8),
+            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: headerActionsStack.leadingAnchor, constant: -8),
 
-            clearBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            clearBtn.centerYAnchor.constraint(equalTo: headerLabel.centerYAnchor),
+            headerActionsStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            headerActionsStack.centerYAnchor.constraint(equalTo: headerLabel.centerYAnchor),
 
             scroll.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -371,6 +407,8 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     /// Titles and window chrome only; rows are refilled by `reload()`.
     private func applyLocalizedChrome() {
         headerLabel.stringValue = loc.s("activity.title")
+        helpButton?.title = loc.s("activity.help")
+        reportIssueButton?.title = loc.s("activity.reportIssue")
         clearButton?.title = loc.s("activity.clear")
         tableView.setAccessibilityLabel(loc.s("activity.title"))
         if let window = view.window {
@@ -390,6 +428,18 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         emptyStateView.isHidden = !events.isEmpty
         clearButton?.isEnabled = !events.isEmpty || !health.isHealthy
         tableView.reloadData()
+    }
+
+    @objc private func helpTapped() {
+        openURL(SupportLinks.userGuideURL)
+    }
+
+    @objc private func reportIssueTapped() {
+        openURL(
+            SupportLinks.bugReportURL(
+                additionalContext: loc.s("support.bugReport.diagnosticsNote")
+            )
+        )
     }
 
     @objc private func clearTapped() {
@@ -473,7 +523,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         return ActivityEventRowView(event: event, localization: loc, onAction: onAction)
     }
 
-    private func handleAction(_ event: ActivityHistoryStore.ActivityEvent) {
+    func handleAction(_ event: ActivityHistoryStore.ActivityEvent) {
         switch event.action {
         case .none:
             break
@@ -537,6 +587,14 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
             RecoveredDictationWindowController.show(
                 referenceID: referenceID,
                 activityEventID: event.id
+            )
+        case .openHelpGuide:
+            openURL(SupportLinks.userGuideURL)
+        case .reportIssue:
+            openURL(
+                SupportLinks.bugReportURL(
+                    additionalContext: loc.s("support.bugReport.diagnosticsNote")
+                )
             )
         }
     }
@@ -721,6 +779,8 @@ final class ActivityEventRowView: NSTableCellView {
         case .openLab: return loc.s("activity.action.testLab")
         case .copyDiagnostics: return loc.s("activity.action.copyInfo")
         case .reviewRecoveredVoice: return loc.s("activity.action.review")
+        case .openHelpGuide: return loc.s("activity.action.helpGuide")
+        case .reportIssue: return loc.s("activity.action.reportIssue")
         }
     }
 }

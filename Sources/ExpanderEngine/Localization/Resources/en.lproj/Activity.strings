@@ -22,6 +22,9 @@
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";
+"menu.userGuide" = "User Guide";
+"menu.supportFAQ" = "Support & FAQ";
+"menu.reportIssue" = "Report an Issue…";
 "menu.restartEngine" = "Expansion Failed — Restart Engine";
 "menu.hotkeys.toggle" = "Keyboard Shortcuts";
 "menu.conflicts.toggle" = "Trigger Conflict Warnings";
@@ -97,6 +100,14 @@
 "diagnostics.copy" = "Copy Logs";
 "diagnostics.copy.filtered" = "Copy Filtered";
 "diagnostics.copied" = "Copied!";
+"diagnostics.export" = "Export Logs…";
+"diagnostics.export.filtered" = "Export Filtered…";
+"diagnostics.reportIssue" = "Report Issue…";
+"diagnostics.export.panel.title" = "Export Diagnostic Logs";
+"diagnostics.export.panel.prompt" = "Export";
+"diagnostics.export.panel.message" = "Save a redacted .txt diagnostic report to attach to a GitHub issue.";
+"diagnostics.logs.exported" = "Exported diagnostic logs to %@.";
+"diagnostics.logs.exportFailed" = "Could not save the diagnostic log file — choose another location or use Copy Logs.";
 "diagnostics.refresh" = "Refresh";
 "diagnostics.logs.filter" = "Filter logs…";
 "diagnostics.logs.filtered" = "Showing %d of %d lines.";
@@ -207,6 +218,9 @@
 "activity.unavailable" = "Recent Activity Unavailable";
 "activity.unavailable.hint" = "The saved activity history could not be read safely. Clear it to reset the history; snippets and settings will not be removed.";
 "activity.clear" = "Clear History";
+"activity.help" = "Help";
+"activity.reportIssue" = "Report Issue";
+"support.bugReport.diagnosticsNote" = "If relevant, export redacted logs from Diagnostics (⌘⇧D) and attach the .txt file here.";
 "activity.clear.failed.title" = "Could Not Clear History";
 "activity.clear.failed.message" = "The activity history file could not be updated. Nothing was removed.";
 "activity.clear.confirm.message" = "Are you sure you want to clear your recent activity history? This cannot be undone.";
@@ -221,6 +235,8 @@
 "activity.action.aiSettings" = "Open AI Settings";
 "activity.action.voiceSettings" = "Open Voice Settings";
 "activity.action.hotkeySettings" = "Open Hotkey Settings";
+"activity.action.helpGuide" = "Open User Guide";
+"activity.action.reportIssue" = "Report Issue";
 "activity.permission.required.title" = "Permissions Required";
 "activity.permission.tapFailed.title" = "Typing Monitor Stopped";
 "activity.permission.tapFailed.details" = "DevType has permission, but its typing monitor is not running. Open Permission Recovery to retry.";

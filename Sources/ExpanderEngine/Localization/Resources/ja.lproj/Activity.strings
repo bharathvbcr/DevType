@@ -22,6 +22,9 @@
 "menu.recovery" = "権限の復旧…";
 "menu.diagnostics" = "診断…";
 "menu.diagnoseSecure" = "セキュア入力を診断";
+"menu.userGuide" = "ユーザーガイド";
+"menu.supportFAQ" = "サポートと FAQ";
+"menu.reportIssue" = "問題を報告…";
 "menu.restartEngine" = "展開に失敗 — エンジンを再起動";
 "menu.hotkeys.toggle" = "キーボードショートカット";
 "menu.conflicts.toggle" = "トリガー競合の警告";
@@ -90,6 +93,14 @@
 "diagnostics.copy" = "ログをコピー";
 "diagnostics.copy.filtered" = "絞り込み結果をコピー";
 "diagnostics.copied" = "コピーしました！";
+"diagnostics.export" = "ログを書き出す…";
+"diagnostics.export.filtered" = "絞り込み結果を書き出す…";
+"diagnostics.reportIssue" = "問題を報告…";
+"diagnostics.export.panel.title" = "診断ログを書き出す";
+"diagnostics.export.panel.prompt" = "書き出す";
+"diagnostics.export.panel.message" = "GitHub Issue に添付するため、機密情報をマスクした .txt 診断レポートを保存します。";
+"diagnostics.logs.exported" = "診断ログを %@ に書き出しました。";
+"diagnostics.logs.exportFailed" = "診断ログファイルを保存できませんでした — 別の保存先を選ぶか、ログをコピーしてください。";
 "diagnostics.refresh" = "更新";
 "diagnostics.logs.filter" = "ログを絞り込み…";
 "diagnostics.logs.filtered" = "%d/%d 行を表示中";
@@ -198,6 +209,9 @@
 "activity.unavailable" = "最近のアクティビティを利用できません";
 "activity.unavailable.hint" = "保存済みのアクティビティ履歴を安全に読み込めませんでした。消去して履歴をリセットしてください。スニペットと設定は削除されません。";
 "activity.clear" = "履歴を消去";
+"activity.help" = "ヘルプ";
+"activity.reportIssue" = "問題を報告";
+"support.bugReport.diagnosticsNote" = "必要に応じて、診断（⌘⇧D）から機密情報をマスクしたログを書き出し、.txt ファイルをここに添付してください。";
 "activity.clear.failed.title" = "履歴を消去できませんでした";
 "activity.clear.failed.message" = "アクティビティ履歴ファイルを更新できませんでした。項目は削除されていません。";
 "activity.clear.confirm.message" = "最近のアクティビティ履歴をすべて消去しますか？この操作は取り消せません。";
@@ -212,6 +226,8 @@
 "activity.action.aiSettings" = "AI設定を開く";
 "activity.action.voiceSettings" = "音声設定を開く";
 "activity.action.hotkeySettings" = "ホットキー設定を開く";
+"activity.action.helpGuide" = "ユーザーガイドを開く";
+"activity.action.reportIssue" = "問題を報告";
 "activity.permission.required.title" = "権限が必要です";
 "activity.permission.tapFailed.title" = "入力モニターが停止しました";
 "activity.permission.tapFailed.details" = "権限はありますが、入力モニターが動作していません。権限の復旧画面を開いて再試行してください。";
