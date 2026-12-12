@@ -796,12 +796,18 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
     }
 
     func testTerminalDiagnosticDecodesLegacyPayloadWithoutSessionMetadataAndRoundTripsWithMetadata() throws {
+        // A payload as written before sessionID/characterCount existed: every other field of
+        // the struct is present, keys and values in the encoder's own spelling.
         let legacyJSON = """
         {
+          "id": "1F6C2C0B-6D2E-4F0E-9A51-2B1D2E3F4A5B",
+          "recordedAt": 721692800,
           "outcome": "failed",
+          "code": "targetLeaseExpired",
           "stage": "delivery",
-          "code": "target_lease_expired",
-          "timestamp": 1700000000
+          "provider": "textDelivery",
+          "locality": "onDevice",
+          "recoverability": "userActionRequired"
         }
         """
         let legacyDecoded = try JSONDecoder().decode(
@@ -810,13 +816,14 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
         )
         XCTAssertEqual(legacyDecoded.outcome, .failed)
         XCTAssertEqual(legacyDecoded.stage, .delivery)
-        XCTAssertEqual(legacyDecoded.code, .targetLeaseExpired)
+        XCTAssertEqual(legacyDecoded.code, .failure(.targetLeaseExpired))
         XCTAssertNil(legacyDecoded.sessionID)
         XCTAssertNil(legacyDecoded.characterCount)
 
         let sessionID = VoiceSessionID()
         let enriched = VoiceTerminalDiagnostic.deliveryFailure(
             code: .targetLeaseExpired,
+            recoverability: .userActionRequired,
             sessionID: sessionID,
             characterCount: 142
         )
@@ -824,7 +831,7 @@ final class VoiceTerminalDiagnosticsTests: XCTestCase {
         let roundTripped = try JSONDecoder().decode(VoiceTerminalDiagnostic.self, from: encoded)
         XCTAssertEqual(roundTripped.sessionID, sessionID)
         XCTAssertEqual(roundTripped.characterCount, 142)
-        XCTAssertEqual(roundTripped.code, .targetLeaseExpired)
+        XCTAssertEqual(roundTripped.code, .failure(.targetLeaseExpired))
     }
 }
 
