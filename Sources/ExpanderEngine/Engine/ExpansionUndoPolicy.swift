@@ -14,11 +14,26 @@ public enum ExpansionUndoPolicy {
     static func undoPointAllowed(
         trailingKeys: [String],
         cursorOffset: Int?,
-        totalUTF16: Int
+        totalUTF16: Int,
+        hasKeySegments: Bool = false
     ) -> Bool {
-        guard trailingKeys.isEmpty else { return false }
+        guard trailingKeys.isEmpty, !hasKeySegments else { return false }
         if let cursorOffset, cursorOffset < totalUTF16 { return false }
         return true
+    }
+
+    static func undoPointAllowed(
+        segments: [ExpansionSegment],
+        cursorOffset: Int?,
+        totalUTF16: Int
+    ) -> Bool {
+        let hasKeys = segments.contains(where: \.isKey)
+        return undoPointAllowed(
+            trailingKeys: [],
+            cursorOffset: cursorOffset,
+            totalUTF16: totalUTF16,
+            hasKeySegments: hasKeys
+        )
     }
 
     /// Whether one pass-through key observed during delivery breaks the blind-undo premise.

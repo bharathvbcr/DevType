@@ -203,9 +203,20 @@
 "macro.counterStep.detail" = "A named counter that advances by the step you type.";
 "macro.calc" = "Calculation";
 "macro.calc.detail" = "Evaluates a small arithmetic expression.";
+"macro.keyShiftTab" = "Key: Shift+Tab";
 "macro.keyEscape" = "Key: Escape";
 "macro.keySpace" = "Key: Space";
-"macro.key.detail" = "Presses this key after the snippet is inserted. Needs the Post Events permission.";
+"macro.keyUp" = "Key: Up Arrow";
+"macro.keyDown" = "Key: Down Arrow";
+"macro.keyLeft" = "Key: Left Arrow";
+"macro.keyRight" = "Key: Right Arrow";
+"macro.keyBackspace" = "Key: Backspace";
+"macro.keyForwardDelete" = "Key: Forward Delete";
+"macro.keyHome" = "Key: Home";
+"macro.keyEnd" = "Key: End";
+"macro.keyPageUp" = "Key: Page Up";
+"macro.keyPageDown" = "Key: Page Down";
+"macro.key.detail" = "Presses this key inline at this position during expansion. Needs the Post Events permission.";
 "macro.nested.detail" = "Inserts another snippet by its trigger, up to ten levels deep.";
 
 /* §4.2: shortcut recorder. */

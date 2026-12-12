@@ -178,6 +178,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .scriptImportedLiterally,
             .markdownImportedLiterally,
             .uppercaseStyleNotAdapted,
+            .unsupportedKeyMacro,
             .formTranslated,
             .variableTranslated,
             .matchReferenceTranslated,

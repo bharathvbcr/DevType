@@ -26,12 +26,19 @@ struct MacroDocument {
         let kind: OperationKind
         var occurrence: Int = 0
     }
+    struct KeyAnchor: Equatable {
+        var offset: Int
+        let name: String
+        let order: Int
+    }
 
     private(set) var text = ""
     private(set) var length = 0
     private(set) var literals: [NSRange] = []
     private(set) var fieldRanges: [(fieldID: Int, range: NSRange)] = []
     private(set) var cursors: [Int] = []
+    private(set) var keys: [KeyAnchor] = []
+    private var nextKeyOrder = 0
     var operations: [Operation] = []
     var failure: MacroRenderFailure?
 
@@ -64,6 +71,64 @@ struct MacroDocument {
     }
 
     mutating func cursor() { cursors.append(length) }
+
+    mutating func key(_ name: String) {
+        guard failure == nil else { return }
+        keys.append(KeyAnchor(offset: length, name: name, order: nextKeyOrder))
+        nextKeyOrder += 1
+        if keys.count > Self.maximumOperations { failure = .workLimit }
+    }
+
+    func orderedKeyNames() -> [String] {
+        guard failure == nil else { return [] }
+        return sortedKeys().map(\.name)
+    }
+
+    func segments() -> [ExpansionSegment] {
+        guard failure == nil else { return [] }
+        let ordered = sortedKeys()
+        guard !ordered.isEmpty else {
+            return text.isEmpty ? [] : [.text(text, literalRanges: literals)]
+        }
+        let source = text as NSString
+        var result: [ExpansionSegment] = []
+        var position = 0
+        for anchor in ordered {
+            let split = min(max(anchor.offset, position), length)
+            if split > position {
+                let range = NSRange(location: position, length: split - position)
+                let piece = source.substring(with: range)
+                let pieceLiterals = literals.compactMap { literal -> NSRange? in
+                    let intersection = NSIntersectionRange(literal, range)
+                    return intersection.length == 0
+                        ? nil
+                        : NSRange(location: intersection.location - position, length: intersection.length)
+                }
+                result.append(.text(piece, literalRanges: pieceLiterals))
+            }
+            result.append(.key(anchor.name))
+            position = split
+        }
+        if position < length {
+            let range = NSRange(location: position, length: length - position)
+            let piece = source.substring(with: range)
+            let pieceLiterals = literals.compactMap { literal -> NSRange? in
+                let intersection = NSIntersectionRange(literal, range)
+                return intersection.length == 0
+                    ? nil
+                    : NSRange(location: intersection.location - position, length: intersection.length)
+            }
+            result.append(.text(piece, literalRanges: pieceLiterals))
+        }
+        return result
+    }
+
+    private func sortedKeys() -> [KeyAnchor] {
+        keys.sorted { lhs, rhs in
+            if lhs.offset != rhs.offset { return lhs.offset < rhs.offset }
+            return lhs.order < rhs.order
+        }
+    }
 
     mutating func addCase(_ transform: TextCaseTransform, from start: Int) {
         guard start >= 0, start <= length else { failure = .invalidStructure; return }
@@ -122,6 +187,11 @@ struct MacroDocument {
             )
         }
         result.cursors = cursors.filter { $0 >= range.location && $0 <= end }.map { $0 - range.location }
+        result.keys = keys.compactMap { anchor in
+            guard anchor.offset >= range.location && anchor.offset <= end else { return nil }
+            return KeyAnchor(offset: anchor.offset - range.location, name: anchor.name, order: anchor.order)
+        }
+        result.nextKeyOrder = nextKeyOrder
         return result
     }
 
@@ -160,6 +230,8 @@ struct MacroDocument {
         var result = MacroDocument()
         var mapped = Array(repeating: 0, count: cursors.count)
         var pendingCursors = Set(cursors.indices)
+        var mappedKeys = keys
+        var pendingKeys = Set(keys.indices)
         var fieldOffsets: [Int] = []
         fieldOffsets.reserveCapacity(fieldRanges.count * 2)
         for entry in fieldRanges {
@@ -180,6 +252,14 @@ struct MacroDocument {
                 mapped[index] = result.length + shapedPrefix.utf16.count
                 pendingCursors.remove(index)
             }
+            for index in pendingKeys where keys[index].offset >= segment.range.location && keys[index].offset < end {
+                let prefix = source.substring(
+                    with: NSRange(location: segment.range.location, length: keys[index].offset - segment.range.location)
+                )
+                let shapedPrefix = segment.literal ? prefix : shaping(prefix, segment.range.location)
+                mappedKeys[index].offset = result.length + shapedPrefix.utf16.count
+                pendingKeys.remove(index)
+            }
             for index in pendingFieldOffsets where fieldOffsets[index] >= segment.range.location && fieldOffsets[index] < end {
                 let prefix = source.substring(
                     with: NSRange(location: segment.range.location, length: fieldOffsets[index] - segment.range.location)
@@ -191,8 +271,11 @@ struct MacroDocument {
             result.append(segment.literal ? piece : shaping(piece, segment.range.location), literal: segment.literal)
         }
         for index in pendingCursors { mapped[index] = result.length }
+        for index in pendingKeys { mappedKeys[index].offset = result.length }
         for index in pendingFieldOffsets { mappedFieldOffsets[index] = result.length }
         result.cursors = mapped
+        result.keys = mappedKeys
+        result.nextKeyOrder = nextKeyOrder
         result.fieldRanges = fieldRanges.enumerated().compactMap { idx, entry in
             let start = mappedFieldOffsets[idx * 2]
             let end = mappedFieldOffsets[idx * 2 + 1]
@@ -206,6 +289,15 @@ struct MacroDocument {
     func transformed(_ transform: TextCaseTransform, locale: Locale) -> MacroDocument {
         var result = MacroDocument(transform.apply(to: text, locale: locale), literal: true)
         result.cursors = transform.transformedCursorOffsets(in: text, offsets: cursors, locale: locale)
+        if !keys.isEmpty {
+            let mappedOffsets = transform.transformedCursorOffsets(
+                in: text, offsets: keys.map(\.offset), locale: locale
+            )
+            result.keys = keys.enumerated().map { idx, anchor in
+                KeyAnchor(offset: mappedOffsets[idx], name: anchor.name, order: anchor.order)
+            }
+        }
+        result.nextKeyOrder = nextKeyOrder
         if !fieldRanges.isEmpty {
             var boundaries: [Int] = []
             boundaries.reserveCapacity(fieldRanges.count * 2)
@@ -222,7 +314,10 @@ struct MacroDocument {
                 return (fieldID: entry.fieldID, range: NSRange(location: start, length: span))
             }
         }
-        if result.cursors.contains(where: { $0 < 0 || $0 > result.length }) { result.failure = .invalidStructure }
+        if result.cursors.contains(where: { $0 < 0 || $0 > result.length })
+            || result.keys.contains(where: { $0.offset < 0 || $0.offset > result.length }) {
+            result.failure = .invalidStructure
+        }
         return result
     }
 
@@ -253,6 +348,25 @@ struct MacroDocument {
             if offset >= end { return offset + delta }
             return mapsInteriorCursors ? nil : range.location + replacement.length
         } + replacement.cursors.map { range.location + $0 }
+        let replacementOrders = mapsInteriorCursors ? Set(replacement.keys.map(\.order)) : []
+        let retainedKeys = keys.compactMap { anchor -> KeyAnchor? in
+            if mapsInteriorCursors, replacementOrders.contains(anchor.order) { return nil }
+            if anchor.offset <= range.location { return anchor }
+            if anchor.offset >= end {
+                return KeyAnchor(offset: anchor.offset + delta, name: anchor.name, order: anchor.order)
+            }
+            return mapsInteriorCursors
+                ? nil
+                : KeyAnchor(offset: range.location + replacement.length, name: anchor.name, order: anchor.order)
+        }
+        let insertedKeys = replacement.keys.map { anchor in
+            KeyAnchor(offset: range.location + anchor.offset, name: anchor.name, order: anchor.order)
+        }
+        keys = (retainedKeys + insertedKeys).sorted { lhs, rhs in
+            if lhs.offset != rhs.offset { return lhs.offset < rhs.offset }
+            return lhs.order < rhs.order
+        }
+        nextKeyOrder = max(nextKeyOrder, replacement.nextKeyOrder)
         var retained: [NSRange] = []
         for literal in literals {
             let literalEnd = literal.location + literal.length
