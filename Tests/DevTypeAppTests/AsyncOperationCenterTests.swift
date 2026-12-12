@@ -122,7 +122,7 @@ final class AsyncOperationCenterTests: XCTestCase {
 
         AITransformFlow.runDirectAsync(
             input: "hello world",
-            kind: .fixGrammar,
+            kind: .proofread,
             sourceApp: nil,
             suspension: suspension,
             loc: .shared,
@@ -164,7 +164,7 @@ final class AsyncOperationCenterTests: XCTestCase {
 
         AITransformFlow.runDirectAsync(
             input: "teh",
-            kind: .fixGrammar,
+            kind: .proofread,
             sourceApp: nil,
             suspension: suspension,
             loc: .shared,
@@ -207,16 +207,17 @@ final class AsyncOperationCenterTests: XCTestCase {
         let cancelled = expectation(description: "downloader task cancelled")
 
         let opID = center.startWhisperModelDownload(
-            windowProvider: { nil },
-            downloader: { onProgress in
+            alertWindowProvider: { nil },
+            download: { onProgress in
                 await MainActor.run { onProgress(0.42) }
                 started.fulfill()
                 do {
                     try await Task.sleep(nanoseconds: 5_000_000_000)
                 } catch {
                     cancelled.fulfill()
-                    throw error
+                    return .failure(.cancelled)
                 }
+                return .success(URL(fileURLWithPath: "/dev/null"))
             }
         )
         XCTAssertNotNil(opID)
@@ -249,8 +250,8 @@ final class AsyncOperationCenterTests: XCTestCase {
 
         let opID = center.startAppleSpeechAssetInstall(
             locale: Locale(identifier: "en_US"),
-            windowProvider: { nil },
-            installer: {
+            alertWindowProvider: { nil },
+            install: {
                 started.fulfill()
                 do {
                     try await Task.sleep(nanoseconds: 5_000_000_000)
@@ -286,8 +287,8 @@ final class AsyncOperationCenterTests: XCTestCase {
 
         let opID = center.startAppleSpeechAssetInstall(
             locale: Locale(identifier: "en_US"),
-            windowProvider: { nil },
-            installer: {
+            alertWindowProvider: { nil },
+            install: {
                 throw CancellationError()
             }
         )

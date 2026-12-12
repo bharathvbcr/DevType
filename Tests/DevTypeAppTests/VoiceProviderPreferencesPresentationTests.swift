@@ -151,13 +151,18 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
         )
         let installBody = coordinatorSource[installStart.lowerBound..<coordinatorSource.endIndex]
 
-        XCTAssertTrue(installBody.contains("claimCancellation("))
-        XCTAssertTrue(installBody.contains("case .reportFailure:"))
+        // The coordinator classifies cancellation inline rather than through the old
+        // per-view lifecycle's claimCancellation: a caller cancel retires silently, an
+        // unexpected dependency CancellationError is reported. The behaviour itself is
+        // exercised by AsyncOperationCenterTests.
+        XCTAssertTrue(installBody.contains("catch is CancellationError {"))
+        XCTAssertTrue(installBody.contains("let wasCancelledByCaller = Task.isCancelled || self.userCancelledIDs.contains(id)"))
+        XCTAssertTrue(installBody.contains("if !wasCancelledByCaller, presentFailureAlert {"))
         XCTAssertFalse(
             installBody.contains("catch is CancellationError {\n                return"),
             "An unexpected adapter CancellationError must not strand localization ownership."
         )
-        XCTAssertTrue(installBody.contains("finish(id: operationID)"))
+        XCTAssertTrue(installBody.contains("self.finish(id: id)"))
         XCTAssertTrue(installBody.contains("DevTypeAlert.warn("))
     }
 
