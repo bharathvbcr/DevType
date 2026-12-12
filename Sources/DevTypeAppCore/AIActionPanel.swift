@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import ExpanderEngine
 
 /// User-facing action metadata shared by palette rendering and filtering.
@@ -218,6 +217,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
     private let emptyState = NSView()
+    private var saveSelectionButton: NSButton?
 
     init(
         input: String,
@@ -279,15 +279,23 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         // A short list needs a reason, or it reads as actions having gone missing. The
         // subtitle already sits under the title and says what the panel is for; when the
         // model is out, saying why is more useful than saying that again.
-        let subtitleText = modelUnavailable == nil
-            ? loc.s(source == .clipboard ? "ai.palette.clipboardSubtitle" : "ai.palette.subtitle")
-            : loc.s("ai.palette.localOnly")
+        let subtitleText: String
+        if let reason = modelUnavailable {
+            subtitleText = AITransformFlow.localizedAvailability(reason, loc: loc)
+        } else {
+            subtitleText = loc.s(source == .clipboard ? "ai.palette.clipboardSubtitle" : "ai.palette.subtitle")
+        }
         let subtitleLabel = DevTypeTheme.makeLabel(
             subtitleText,
             font: DevTypeTheme.font(10.5),
             color: modelUnavailable == nil ? DevTypeTheme.textTertiary : DevTypeTheme.statusOrange
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if modelUnavailable != nil {
+            subtitleLabel.toolTip = subtitleText
+        }
 
         let headerText = NSStackView(views: [titleLabel, subtitleLabel])
         headerText.orientation = .vertical
@@ -330,7 +338,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         // Search Field
         searchField.placeholderString = loc.s("ai.panel.searchPlaceholder")
         searchField.font = DevTypeTheme.font(12)
-        searchField.focusRingType = .none
+        searchField.focusRingType = .default
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(searchField)
@@ -366,7 +374,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             : loc.s("ai.palette.customUnavailable")
         customField.isEnabled = modelUnavailable == nil
         customField.font = DevTypeTheme.font(12)
-        customField.focusRingType = .none
+        customField.focusRingType = .default
         customField.delegate = self
         customField.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(customField)
@@ -389,7 +397,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         saveSelectionButton.translatesAutoresizingMaskIntoConstraints = false
         saveSelectionButton.isHidden = !showSaveSelection
         if showSaveSelection {
+            self.saveSelectionButton = saveSelectionButton
             root.addSubview(saveSelectionButton)
+        } else {
+            self.saveSelectionButton = nil
         }
 
         let quickCap = KeyCapView("1-9")
@@ -563,39 +574,36 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
 
-            // Quick pick 1..9. This monitor runs before the field editor sees the event, so
-            // the guard decides whether a digit is a shortcut or a character. In the filter
-            // it stays a shortcut (that is the footer's "1-9 Quick", and no action name has
-            // a digit in it); in the instruction field it is part of a sentence the user is
-            // composing — "summarize in 3 bullets" must not fire action 3 and throw the rest
-            // away. ⌘ asks for the shortcut from either field.
-            let chars = event.charactersIgnoringModifiers ?? ""
-            if let num = Int(chars), num >= 1 && num <= 9,
-               !self.isEditingInstructionField || event.modifierFlags.contains(.command) {
-                let idx = num - 1
-                if idx < self.filteredActions.count {
-                    self.onPick(AIActionSelection(kind: self.filteredActions[idx]))
-                    return nil
-                }
-            }
+            let action = FloatingPanelKeyRouter.actionPanelAction(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifierFlags: event.modifierFlags,
+                filteredActionCount: self.filteredActions.count,
+                isEditingInstructionField: self.isEditingInstructionField,
+                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(self.view.window?.firstResponder),
+                isSaveSelectionButtonFocused: FloatingPanelKeyRouter.isControlFocused(
+                    self.saveSelectionButton,
+                    in: self.view.window
+                )
+            )
 
-            switch Int(event.keyCode) {
-            case kVK_UpArrow:
-                self.moveSelection(-1)
+            switch action {
+            case .quickPick(let idx):
+                self.onPick(AIActionSelection(kind: self.filteredActions[idx]))
                 return nil
-            case kVK_DownArrow:
-                self.moveSelection(1)
+            case .moveSelection(let delta):
+                self.moveSelection(delta)
                 return nil
-            case kVK_Escape:
+            case .cancel:
                 self.onCancel()
                 return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
-                    self.confirmReturn()
-                    return nil
-                }
-                return event
-            default:
+            case .confirmReturn:
+                self.confirmReturn()
+                return nil
+            case .activateSaveSelection:
+                self.saveSelectionButton?.performClick(nil)
+                return nil
+            case .passThrough:
                 return event
             }
         }
@@ -676,7 +684,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             title: loc.s(kind.localizationKey),
             detail: loc.s(presentation.descriptionKey),
             tag: loc.s(presentation.behavior.localizationKey),
-            tagTint: behaviorTint(for: presentation.behavior)
+            tagTint: behaviorTint(for: presentation.behavior),
+            loc: loc
         )
         return cell
     }
@@ -752,7 +761,14 @@ private final class AIActionRowView: NSTableCellView {
         ])
     }
 
-    func configure(shortcut: String?, title: String, detail: String, tag: String, tagTint: NSColor) {
+    func configure(
+        shortcut: String?,
+        title: String,
+        detail: String,
+        tag: String,
+        tagTint: NSColor,
+        loc: LocalizationManager
+    ) {
         if let shortcut {
             shortcutCap.isHidden = false
             shortcutCap.text = shortcut
@@ -762,5 +778,14 @@ private final class AIActionRowView: NSTableCellView {
         titleLabel.stringValue = title
         detailLabel.stringValue = detail
         tagPill.update(text: tag, tint: tagTint)
+
+        dtHideSubviewsFromAccessibility()
+        dtApplyAccessibility(
+            role: NSAccessibility.Role.row,
+            label: loc.s("ai.palette.row.axLabel", title, tag),
+            value: detail,
+            help: shortcut.map { loc.s("ai.palette.row.axHelp", $0) }
+                ?? loc.s("ai.palette.row.axHelpNoShortcut")
+        )
     }
 }
