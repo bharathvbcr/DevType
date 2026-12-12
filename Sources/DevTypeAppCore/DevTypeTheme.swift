@@ -1,10 +1,9 @@
 import AppKit
-import DevTypeSafety
 
 // MARK: - Crimson Glass Design System
 //
 // DevType's visual language: deep crimson accents floating on warm, near-black
-// glass. On macOS 26+ surfaces use NSGlassEffectView (Liquid Glass); older
+// glass. On macOS 26+ surfaces use Liquid Glass via PanelSurfaceCoordinator; older
 // systems fall back to NSVisualEffectView / solid tinted cards.
 
 /// §5.3: appearance test used by every dynamic colour below.
@@ -348,7 +347,7 @@ enum DevTypeTheme {
     ///
     /// Palette-configured symbol images can be re-rendered through the
     /// vibrancy/template path when placed in image views inside glass
-    /// (`NSVisualEffectView` / `NSGlassEffectView`) surfaces, which flips
+    /// (`NSVisualEffectView` / Liquid Glass) surfaces, which flips
     /// their colors — the "inverted icon" bug. Compositing the tint with
     /// `.sourceAtop` produces a final bitmap nothing downstream can reinterpret.
     static func tintedSymbol(
@@ -1044,18 +1043,7 @@ final class ThemedScrollView: NSScrollView, ThemeReactive {
 /// A rounded glass surface. Add content to `contentView`.
 final class GlassContainerView: NSView, ThemeReactive {
     let contentView = NSView()
-
-    private let cornerRadius: CGFloat
-    private let tint: NSColor
-    private let material: NSVisualEffectView.Material
-    private let blending: NSVisualEffectView.BlendingMode
-    private let showsBorder: Bool
-
-    private var glassView: NSView?
-    private var visualEffectView: NSVisualEffectView?
-    private var tintView: NSView?
-    private var isOpaqueFallback = false
-    private var lastSnapshot: ThemeSnapshot
+    private var surfaceCoordinator: PanelSurfaceCoordinator?
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.panel,
@@ -1064,18 +1052,27 @@ final class GlassContainerView: NSView, ThemeReactive {
         blending: NSVisualEffectView.BlendingMode = .behindWindow,
         showsBorder: Bool = true
     ) {
-        self.cornerRadius = cornerRadius
-        self.tint = tint
-        self.material = material
-        self.blending = blending
-        self.showsBorder = showsBorder
-        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = cornerRadius
-        layer?.masksToBounds = true
-
-        rebuildSurface(for: lastSnapshot)
+        surfaceCoordinator = PanelSurfaceCoordinator(
+            host: self,
+            contentView: contentView,
+            configuration: PanelSurfaceCoordinator.Configuration(
+                cornerRadius: .fixed(cornerRadius),
+                material: material,
+                blendingMode: blending,
+                prefersLiquidGlass: true,
+                glassTintProvider: { tint },
+                translucentOverlayProvider: { tint },
+                borderColorProvider: { snapshot, mode in
+                    guard showsBorder else { return nil }
+                    switch mode {
+                    case .opaqueFallback: return DevTypeTheme.accent.withAlphaComponent(snapshot.increaseContrast ? 0.65 : 0.45)
+                    case .liquidGlass: return snapshot.increaseContrast ? DevTypeTheme.accent.withAlphaComponent(0.55) : nil
+                    case .visualEffect: return DevTypeTheme.accent.withAlphaComponent(snapshot.increaseContrast ? 0.48 : 0.26)
+                    }
+                }
+            )
+        )
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
@@ -1084,126 +1081,15 @@ final class GlassContainerView: NSView, ThemeReactive {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance(for: lastSnapshot)
+        surfaceCoordinator?.hostDidChangeEffectiveAppearance()
     }
 
-    func applyTheme(_ snapshot: ThemeSnapshot) {
-        lastSnapshot = snapshot
-        if snapshot.reduceTransparency != isOpaqueFallback {
-            rebuildSurface(for: snapshot)
-        } else {
-            applyAppearance(for: snapshot)
-        }
+    override func layout() {
+        super.layout()
+        surfaceCoordinator?.hostDidLayout()
     }
 
-    private func rebuildSurface(for snapshot: ThemeSnapshot) {
-        contentView.removeFromSuperview()
-        glassView?.removeFromSuperview()
-        glassView = nil
-        visualEffectView?.removeFromSuperview()
-        visualEffectView = nil
-        tintView?.removeFromSuperview()
-        tintView = nil
-
-        // §5.2: Reduce Transparency fallback. Switches cleanly between frosted glass
-        // and an opaque card when system display preferences change.
-        if snapshot.reduceTransparency {
-            isOpaqueFallback = true
-            contentView.frame = bounds
-            contentView.autoresizingMask = [.width, .height]
-            addSubview(contentView)
-            applyAppearance(for: snapshot)
-            return
-        }
-
-        isOpaqueFallback = false
-        if #available(macOS 26.0, *), let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
-            let glass = glassClass.init(frame: bounds)
-            // Each write goes through the exception-catching trampoline: the keys are
-            // private API with no stability contract, and on a future macOS that
-            // renames one, plain KVC raises an undefined-key NSException — which from
-            // a Swift frame aborts the process. A rejected key falls back to the
-            // material path below instead.
-            //
-            // All three writes are attempted before anything touches the view
-            // hierarchy, so a failure can never leave a half-configured glass
-            // surface on screen.
-            let configured =
-                DTSetValueForKeyCatching(glass, cornerRadius, "cornerRadius")
-                && DTSetValueForKeyCatching(glass, tint, "tintColor")
-                && DTSetValueForKeyCatching(glass, contentView, "contentView")
-            if configured {
-                glass.autoresizingMask = [.width, .height]
-                addSubview(glass)
-                glassView = glass
-                contentView.frame = bounds
-                contentView.autoresizingMask = [.width, .height]
-                applyAppearance(for: snapshot)
-                return
-            }
-        }
-
-        let effect = NSVisualEffectView(frame: bounds)
-        effect.material = material
-        effect.blendingMode = blending
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.autoresizingMask = [.width, .height]
-        addSubview(effect)
-        visualEffectView = effect
-
-        let tintLayerView = NSView(frame: bounds)
-        tintLayerView.wantsLayer = true
-        tintLayerView.autoresizingMask = [.width, .height]
-        addSubview(tintLayerView)
-        tintView = tintLayerView
-
-        contentView.frame = bounds
-        contentView.autoresizingMask = [.width, .height]
-        addSubview(contentView)
-
-        applyAppearance(for: snapshot)
-    }
-
-    private func applyAppearance(for snapshot: ThemeSnapshot) {
-        dtPerformWithEffectiveAppearance {
-            let highContrast = snapshot.increaseContrast
-            if isOpaqueFallback {
-                layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-                if showsBorder {
-                    layer?.borderWidth = snapshot.borderWidth
-                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
-                        highContrast ? 0.65 : 0.45
-                    ).cgColor
-                } else {
-                    layer?.borderWidth = 0
-                    layer?.borderColor = nil
-                }
-            } else if let glass = glassView {
-                layer?.backgroundColor = nil
-                _ = DTSetValueForKeyCatching(glass, tint, "tintColor")
-                if showsBorder && highContrast {
-                    layer?.borderWidth = snapshot.borderWidth
-                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.55).cgColor
-                } else {
-                    layer?.borderWidth = 0
-                    layer?.borderColor = nil
-                }
-            } else {
-                layer?.backgroundColor = nil
-                tintView?.layer?.backgroundColor = tint.cgColor
-                if showsBorder {
-                    layer?.borderWidth = snapshot.borderWidth
-                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
-                        highContrast ? 0.48 : 0.26
-                    ).cgColor
-                } else {
-                    layer?.borderWidth = 0
-                    layer?.borderColor = nil
-                }
-            }
-        }
-    }
+    func applyTheme(_ snapshot: ThemeSnapshot) { surfaceCoordinator?.applyTheme(snapshot) }
 }
 
 /// Rounded card used inside windows: frosted material + tint + hairline.
