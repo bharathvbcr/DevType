@@ -21,6 +21,10 @@ public enum AIModelAvailability: Equatable, Sendable {
         case deviceNotEligible
         case appleIntelligenceNotEnabled
         case modelNotReady
+        /// Configured loopback local LLM server could not be reached.
+        case localServerUnreachable
+        /// Configured local LLM URL is not a valid loopback endpoint or supported API path.
+        case localEndpointInvalid
     }
 }
 
@@ -61,6 +65,12 @@ public enum AITransformError: Error, Equatable, Sendable {
     /// The model is installed and reports itself available; the refusal is transient and the
     /// user's remedy is to free resources and retry. See `isSystemDeferral(_:)`.
     case deferredBySystem
+    /// The configured local loopback LLM server could not be reached or returned an error status.
+    case localServerUnreachable
+    /// The configured local LLM endpoint is not a valid loopback URL or supported API path.
+    case localEndpointInvalid
+    /// The local LLM server response exceeded `LocalEndpointSecurity`'s byte budget.
+    case localResponseTooLarge
     case unknown(String)
 
     /// `ModelManagerServices.ModelManagerError` 1013, anywhere in the error's wrapped causes.
@@ -102,11 +112,11 @@ public final class AITransformDiscardHandle: @unchecked Sendable {
     /// and applied on attach instead of being lost.
     private var cancelRequested = false
 
-    fileprivate init(once: AITransformOnceCompletion) {
+    init(once: AITransformOnceCompletion) {
         self.once = once
     }
 
-    fileprivate func attach(_ task: Task<Void, Never>) {
+    func attach(_ task: Task<Void, Never>) {
         let cancelNow: Bool = lock.withLock {
             self.task = task
             return cancelRequested
@@ -152,7 +162,7 @@ public final class AITransformDiscardHandle: @unchecked Sendable {
 }
 
 /// Ensures a transform completion handler runs at most once, on a chosen queue.
-fileprivate final class AITransformOnceCompletion: @unchecked Sendable {
+final class AITransformOnceCompletion: @unchecked Sendable {
     private let lock = UnfairLock()
     private let queue: DispatchQueue
     private var handler: (@Sendable (Result<String, AITransformError>) -> Void)?
@@ -1965,6 +1975,78 @@ public actor AITextTransformer {
     }
 }
 
+/// `AITransformBackend` adapter wrapping Apple Foundation Models (`AITextTransformer`) on macOS 26+.
+@available(macOS 26.0, *)
+public final class AppleFoundationModelsBackend: AITransformBackend, @unchecked Sendable {
+    public let backendID = "apple.foundationModels"
+    private let transformer: AITextTransformer
+
+    public init(transformer: AITextTransformer = .shared) {
+        self.transformer = transformer
+    }
+
+    public func availability() async -> AIModelAvailability {
+        await transformer.availability
+    }
+
+    public func prewarm(
+        kind: AITransformKind = .proofread,
+        customInstructions: String? = nil
+    ) async {
+        await transformer.prewarm(kind: kind, customInstructions: customInstructions)
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformer.transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformer.transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: onPartial,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil
+    ) async -> Result<String, AITransformError> {
+        await transformer.transform(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions
+        )
+    }
+}
+
 #endif
 
 /// Process-wide availability that compiles on every deployment target.
@@ -1997,7 +2079,8 @@ public enum AITextTransformSupport {
         return hasFoundationModels ? .unsupportedOS : .buildLacksFoundationModels
     }
 
-    public static var availability: AIModelAvailability {
+    /// Availability of Apple Foundation Models specifically, ignoring local HTTP backends.
+    public static var appleAvailability: AIModelAvailability {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             return AITextTransformer.probeAvailability()
@@ -2006,5 +2089,10 @@ public enum AITextTransformSupport {
         #else
         return .unavailable(unavailableReason(hasFoundationModels: false, isCompatibleOS: isRunningOnCompatibleOS))
         #endif
+    }
+
+    /// Synchronous availability routed through `AITransformRouter`.
+    public static var availability: AIModelAvailability {
+        AITransformRouter.shared.synchronousAvailability()
     }
 }

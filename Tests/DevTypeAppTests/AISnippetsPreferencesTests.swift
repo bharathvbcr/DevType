@@ -11,6 +11,8 @@ final class AISnippetsPreferencesTests: XCTestCase {
     private let loc = LocalizationManager.shared
 
     private var savedAIEnabled = false
+    private var savedProviderMode: AIProviderMode = .automatic
+    private var savedLocalModelOverride: String?
     private var savedRemovesMarkdown = true
     private var savedSemanticRouting = false
     private var savedTagSuggestions = false
@@ -24,6 +26,8 @@ final class AISnippetsPreferencesTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         savedAIEnabled = AIPreferences.isEnabled
+        savedProviderMode = AIPreferences.providerMode
+        savedLocalModelOverride = AIPreferences.localModelOverride
         savedRemovesMarkdown = AIPreferences.removesMarkdown
         savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
         savedTagSuggestions = SnippetTagSuggester.isEnabled
@@ -44,6 +48,8 @@ final class AISnippetsPreferencesTests: XCTestCase {
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
         AIPreferences.isEnabled = savedAIEnabled
+        AIPreferences.providerMode = savedProviderMode
+        AIPreferences.localModelOverride = savedLocalModelOverride
         AIPreferences.removesMarkdown = savedRemovesMarkdown
         AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
         SnippetTagSuggester.isEnabled = savedTagSuggestions
@@ -198,7 +204,10 @@ final class AISnippetsPreferencesTests: XCTestCase {
         let disclosure = try XCTUnwrap(buttons.first { $0.title == loc.s("prefs.ai.outputModes.showAll") })
         let restoreDefaults = try XCTUnwrap(buttons.first { $0.title == loc.s("prefs.ai.output.restoreDefaults") })
 
-        let popups = allSubviews(of: pane.view).compactMap { $0 as? NSPopUpButton }
+        let actionLabels = Set(AITransformKind.builtInPalette.map { loc.s($0.localizationKey) })
+        let popups = allSubviews(of: pane.view)
+            .compactMap { $0 as? NSPopUpButton }
+            .filter { actionLabels.contains($0.accessibilityLabel() ?? "") }
         XCTAssertEqual(popups.count, AITransformKind.builtInPalette.count)
         XCTAssertEqual(popups.count, 24)
 
@@ -249,6 +258,28 @@ final class AISnippetsPreferencesTests: XCTestCase {
         XCTAssertFalse(pane.isOutputModesExpanded)
         XCTAssertEqual(disclosure.title, loc.s("prefs.ai.outputModes.showAll"))
         XCTAssertTrue(isHiddenInHierarchy(rewritePopup))
+    }
+
+    func testDefaultAIPaneUnlocksFullControlsAndPersistsProviderMode() throws {
+        AIPreferences.providerMode = .automatic
+        let pane = AIPreferencesViewController()
+        _ = pane.view
+        pane.reload()
+
+        let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
+        XCTAssertEqual(cards.count, 5, "Default AI pane should unlock all 5 cards across macOS 14+")
+
+        let popups = allSubviews(of: pane.view).compactMap { $0 as? NSPopUpButton }
+        let providerPopup = try XCTUnwrap(popups.first { $0.accessibilityLabel() == loc.s("prefs.ai.provider") })
+        XCTAssertEqual(providerPopup.numberOfItems, AIProviderMode.allCases.count)
+
+        providerPopup.selectItem(withTag: AIProviderMode.allCases.firstIndex(of: .localLLM) ?? 2)
+        trigger(providerPopup)
+        XCTAssertEqual(AIPreferences.providerMode, .localLLM)
+
+        providerPopup.selectItem(withTag: AIProviderMode.allCases.firstIndex(of: .appleIntelligence) ?? 1)
+        trigger(providerPopup)
+        XCTAssertEqual(AIPreferences.providerMode, .appleIntelligence)
     }
 
     // MARK: - Snippets Typed Repetition card

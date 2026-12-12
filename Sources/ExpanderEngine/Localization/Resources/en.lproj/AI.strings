@@ -10,6 +10,8 @@
 "ai.availability.deviceNotEligible" = "This Mac is not eligible for Apple Intelligence";
 "ai.availability.notEnabled" = "Turn on Apple Intelligence in System Settings";
 "ai.availability.modelNotReady" = "On-device model is downloading or not ready yet";
+"ai.availability.localServerUnreachable" = "Local LLM server is unreachable — start Ollama or LM Studio on localhost";
+"ai.availability.localEndpointInvalid" = "Local LLM endpoint must use http/https on localhost, 127.0.0.1, or [::1]";
 "ai.alert.disabled.title" = "AI Is Off";
 "ai.alert.disabled.message" = "Turn on on-device AI transforms in Preferences → AI.";
 "ai.alert.unavailable.title" = "AI Unavailable";
@@ -118,6 +120,9 @@
 "ai.error.concurrent" = "Concurrent AI requests are not supported.";
 "ai.error.discarded" = "The result was discarded.";
 "ai.error.deferredBySystem" = "macOS paused on-device AI because this Mac is under heavy load, usually low memory. Quit apps you aren’t using, then try again.";
+"ai.error.localServerUnreachable" = "Could not reach the local LLM server. Check that Ollama or LM Studio is running on localhost and try again.";
+"ai.error.localEndpointInvalid" = "Local LLM endpoint is invalid. Use an HTTP or HTTPS URL on localhost, 127.0.0.1, or [::1].";
+"ai.error.localResponseTooLarge" = "The local LLM response exceeded DevType’s size limit and was stopped.";
 "ai.error.unknown" = "AI transform failed: %@";
 
 /* AI Panel & Preview */

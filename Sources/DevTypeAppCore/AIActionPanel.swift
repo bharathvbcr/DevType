@@ -135,12 +135,10 @@ enum AIActionPanel {
         // while the panel animates out — cannot leave a suspension stranded.
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIActionPanel")
 
-        #if canImport(FoundationModels)
         // No point warming a session for a panel that is about to offer only local work.
-        if #available(macOS 26.0, *), modelUnavailable == nil {
-            Task { await AITextTransformer.shared.prewarm(kind: .proofread) }
+        if modelUnavailable == nil {
+            Task { await AITransformRouter.shared.prewarm(kind: .proofread) }
         }
-        #endif
 
         let panel = KeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),

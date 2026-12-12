@@ -120,7 +120,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .exceededContextWindowSize, .rateLimited, .unsupportedLanguageOrLocale,
             .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
-            .deferredBySystem, .unknown("x"),
+            .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
+            .localResponseTooLarge, .unknown("x")
         ]
         for error in errors {
             assertResolves(error.localizationKey, origin: "AITransformError.\(error)")
