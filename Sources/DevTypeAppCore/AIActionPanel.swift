@@ -569,21 +569,27 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.currentEditor() != nil
     }
 
+    /// Whether either the search field or custom instruction field is taking keystrokes.
+    private var isEditingTextField: Bool {
+        searchField.currentEditor() != nil || isEditingInstructionField
+    }
+
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            guard let window = self.view.window, event.window === window else { return event }
 
             let action = FloatingPanelKeyRouter.actionPanelAction(
                 keyCode: event.keyCode,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 modifierFlags: event.modifierFlags,
                 filteredActionCount: self.filteredActions.count,
-                isEditingInstructionField: self.isEditingInstructionField,
-                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(self.view.window?.firstResponder),
+                isEditingTextField: self.isEditingTextField,
+                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(window.firstResponder),
                 isSaveSelectionButtonFocused: FloatingPanelKeyRouter.isControlFocused(
                     self.saveSelectionButton,
-                    in: self.view.window
+                    in: window
                 )
             )
 

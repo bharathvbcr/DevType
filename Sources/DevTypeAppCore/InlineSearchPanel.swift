@@ -1107,6 +1107,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            guard let window = self.view.window, event.window === window else { return event }
             let code = Int(event.keyCode)
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
@@ -1165,6 +1166,13 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
                 default:
                     return event
                 }
+            }
+
+            if FloatingPanelKeyRouter.shouldPassThroughInlineSearchKeyForIME(
+                keyCode: event.keyCode,
+                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(window.firstResponder)
+            ) {
+                return event
             }
 
             switch code {
