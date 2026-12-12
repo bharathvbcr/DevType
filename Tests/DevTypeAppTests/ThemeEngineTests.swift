@@ -80,6 +80,18 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertEqual(spy.received.last?.increaseContrast, true)
     }
 
+    func testTextScaleIsClampedToOnePointFiveTimes() {
+        XCTAssertEqual(ThemeSnapshot.maximumTextScale, 1.5)
+        XCTAssertEqual(ThemeSnapshot(textScale: 2.5).textScale, 1.5)
+        XCTAssertEqual(ThemeSnapshot(textScale: 1.6).textScale, 1.5)
+        XCTAssertEqual(ThemeSnapshot(textScale: 1.35).textScale, 1.35)
+        XCTAssertEqual(ThemeSnapshot(textScale: 0.5).textScale, 0.85)
+        XCTAssertEqual(
+            ThemeSnapshot(textScale: 3).font(for: .body).pointSize,
+            ThemeSnapshot(textScale: 1.5).font(for: .body).pointSize
+        )
+    }
+
     func testCoalescedRefreshRunsWhenScheduledFromInsideAMainQueueBlock() {
         ThemeEngine.shared.resetSimulation()
         let spy = SpySubscriber()
