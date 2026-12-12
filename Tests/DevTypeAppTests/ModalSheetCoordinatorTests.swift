@@ -279,10 +279,12 @@ final class ModalSheetCoordinatorTests: XCTestCase {
     func testPresenterWeaklyCapturesHostWindowAndResponder() {
         let presenter = ModalSheetPresenter(context: "WeakTest")
         weak var weakHost: NSWindow?
-        weak var weakView: NSTextView?
+        weak var weakView: NSView?
 
         autoreleasepool {
-            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 50))
+            // A plain focusable view: AppKit's text system keeps an NSTextView alive past its
+            // window closing even with no presenter involved, which would mask what this measures.
+            let textView = WeakProbeFocusableView(frame: NSRect(x: 0, y: 0, width: 100, height: 50))
             let host = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
                 styleMask: [.titled],
@@ -539,4 +541,10 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.contains("weak var hostWindow: NSWindow?"))
         XCTAssertTrue(coordinator.contains("weak var previousFirstResponder: NSResponder?"))
     }
+}
+
+/// First-responder-capable view with no text-system side tables, so its lifetime is owned
+/// only by its window and whatever the code under test retains.
+private final class WeakProbeFocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
 }
