@@ -152,25 +152,28 @@ extension SnippetStore {
             )
         }
 
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-        // A read-blocked or corrupt library is exactly where a restore is needed, so a latched
-        // state does not refuse it. It bypasses the latch the way `forceOverwriteLibrary` does, and
-        // on the same terms: the file it replaces is first kept as a required `pre-restore` copy
-        // (raw bytes, or a hard link / copy when unreadable), or nothing is written. The live
-        // path keeps its bytes until that copy exists and the replacement commits.
-        let latched = blockedReason() != nil
-        let write = commitGroupsSerialized(
-            document.transactionGroups,
-            safetyKind: .preRestore,
-            bypassLatch: latched
-        )
-        if write.outcome.didSave {
-            DevTypeLog.store.notice(
-                "[Store] Restored library from \(url.lastPathComponent, privacy: .public)"
+        return withRMWLock {
+            // A read-blocked or corrupt library is exactly where a restore is needed, so a latched
+            // state does not refuse it. It bypasses the latch the way `forceOverwriteLibrary` does, and
+            // on the same terms: the file it replaces is first kept as a required `pre-restore` copy
+            // (raw bytes, or a hard link / copy when unreadable), or nothing is written. The live
+            // path keeps its bytes until that copy exists and the replacement commits.
+            let latched = blockedReason() != nil
+            let commit = commitGroupsSerialized(
+                document.transactionGroups,
+                safetyKind: .preRestore,
+                bypassLatch: latched
+            )
+            if commit.write.outcome.didSave {
+                DevTypeLog.store.notice(
+                    "[Store] Restored library from \(url.lastPathComponent, privacy: .public)"
+                )
+            }
+            return (
+                RestoreResult(outcome: commit.write.outcome, preRestoreBackupURL: commit.write.backupURL),
+                commit.notify
             )
         }
-        return RestoreResult(outcome: write.outcome, preRestoreBackupURL: write.backupURL)
     }
 
     /// The versioned decoder plus the checks conflict adoption applies: bounded size, and no

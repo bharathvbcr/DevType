@@ -14,9 +14,10 @@ extension SnippetStore {
     /// the default and never drops a local snippet.
     @discardableResult
     public func importGroups(_ imported: [SnippetGroup], mode: ImportMode) -> ImportSummary {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-        return importGroupsSerialized(imported, mode: mode)
+        withRMWLock {
+            let result = importGroupsSerialized(imported, mode: mode)
+            return (result.summary, result.notify)
+        }
     }
 
     /// Caller owns `rmwLock`. Shared by the ordinary group API and the image
@@ -25,7 +26,7 @@ extension SnippetStore {
     private func importGroupsSerialized(
         _ imported: [SnippetGroup],
         mode: ImportMode
-    ) -> ImportSummary {
+    ) -> (summary: ImportSummary, notify: (() -> Void)?) {
         var current = loadGroups()
         var created: [String] = []
         var updatedGroups: [String] = []
@@ -112,16 +113,17 @@ extension SnippetStore {
 
         // `rmwLock` is already held for this whole read-modify-write; the public
         // `saveGroups` would try to re-acquire it and deadlock.
-        let outcome = saveGroupsSerialized(current)
-        return ImportSummary(
+        let commit = saveGroupsSerialized(current)
+        let summary = ImportSummary(
             mode: mode,
             groupsCreated: created,
             groupsUpdated: updatedGroups,
             snippetsAdded: added,
             snippetsUpdated: changed,
             snippetsUnchanged: unchanged,
-            outcome: outcome
+            outcome: commit.write.outcome
         )
+        return (summary, commit.notify)
     }
 
     /// Preview a prepared source against the store's current library snapshot.
@@ -320,37 +322,40 @@ extension SnippetStore {
         _ plan: SnippetImporter.ImportPlan,
         mode: ImportMode
     ) -> (result: SnippetImporter.ImportResult, summary: ImportSummary) {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-
-        let materialized: SnippetImporter.MaterializedImport
-        do {
-            materialized = try plan.materializeAttachments()
-        } catch {
-            return (
-                plan.result,
-                ImportSummary(
-                    mode: mode,
-                    groupsCreated: [],
-                    groupsUpdated: [],
-                    snippetsAdded: 0,
-                    snippetsUpdated: 0,
-                    snippetsUnchanged: 0,
-                    outcome: .failed("attachmentCommitFailed")
+        withRMWLock {
+            let materialized: SnippetImporter.MaterializedImport
+            do {
+                materialized = try plan.materializeAttachments()
+            } catch {
+                return (
+                    (
+                        plan.result,
+                        ImportSummary(
+                            mode: mode,
+                            groupsCreated: [],
+                            groupsUpdated: [],
+                            snippetsAdded: 0,
+                            snippetsUpdated: 0,
+                            snippetsUnchanged: 0,
+                            outcome: .failed("attachmentCommitFailed")
+                        )
+                    ),
+                    nil
                 )
-            )
-        }
+            }
 
-        let summary = importGroupsSerialized(materialized.result.groups, mode: mode)
-        guard summary.outcome.didSave else {
-            materialized.rollbackAll()
-            return (materialized.result, summary)
-        }
+            let imported = importGroupsSerialized(materialized.result.groups, mode: mode)
+            let summary = imported.summary
+            guard summary.outcome.didSave else {
+                materialized.rollbackAll()
+                return ((materialized.result, summary), imported.notify)
+            }
 
-        // `.skipConflicts` can deliberately decline an incoming image snippet.
-        // Remove only files created by this promotion that the committed library
-        // does not reference; never run a broad orphan sweep here.
-        materialized.removeUnreferenced(from: loadGroups())
-        return (materialized.result, summary)
+            // `.skipConflicts` can deliberately decline an incoming image snippet.
+            // Remove only files created by this promotion that the committed library
+            // does not reference; never run a broad orphan sweep here.
+            materialized.removeUnreferenced(from: loadGroups())
+            return ((materialized.result, summary), imported.notify)
+        }
     }
 }

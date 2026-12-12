@@ -65,7 +65,7 @@ extension SnippetEditorController {
             setTriggerRule(message, isError: true)
         } else {
             isTriggerValid = true
-            saveButton?.isEnabled = true
+            saveButton?.isEnabled = !isSaving
             triggerStatusLabel.stringValue = "✓ " + loc.s("editor.trigger.available")
             triggerStatusLabel.textColor = DevTypeTheme.statusGreen
             triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))

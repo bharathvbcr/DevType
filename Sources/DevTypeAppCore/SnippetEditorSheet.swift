@@ -193,6 +193,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let triggerRuleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
     /// Last computed trigger validity so Save enablement stays in sync.
     var isTriggerValid = false
+    /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
+    var isSaving = false
 
     // §1: dismissible new-snippet guide.
     var guideView: SnippetEditorGuideView?
@@ -868,6 +870,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     @objc private func cancelTapped() {
+        guard !isSaving else { return }
         switch resourceTransaction.cancel() {
         case .clean:
             onDismiss()

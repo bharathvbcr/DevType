@@ -106,47 +106,67 @@ extension SnippetStore {
         }
     }
 
+    /// Asynchronous counterpart to `resolveTriggerConflict(target:action:)`. Runs on
+    /// `mutationQueue` and delivers store listeners and `completion` on the main thread.
+    public func resolveTriggerConflictAsync(
+        target: TriggerConflictTarget,
+        action: TriggerConflictResolutionAction,
+        completion: ((TriggerConflictResolutionOutcome) -> Void)? = nil
+    ) {
+        mutationQueue.async { [weak self] in
+            guard let self else { return }
+            let outcome = self.resolveTriggerConflict(target: target, action: action)
+            if let completion {
+                DispatchQueue.main.async {
+                    completion(outcome)
+                }
+            }
+        }
+    }
+
     private func resolveTriggerConflict(
         action: TriggerConflictResolutionAction,
         locate: ([SnippetGroup]) -> (group: Int, snippet: Int)?
     ) -> TriggerConflictResolutionOutcome {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
+        withRMWLock {
+            lock.lock()
+            var groups = _cachedGroups ?? loadGroupsUnlocked()
+            lock.unlock()
 
-        lock.lock()
-        var groups = _cachedGroups ?? loadGroupsUnlocked()
-        lock.unlock()
+            guard let location = locate(groups) else { return (.targetUnavailable, nil) }
 
-        guard let location = locate(groups) else { return .targetUnavailable }
+            switch action {
+            case .disable:
+                // The requested state already holds. Avoid a needless whole-library write while
+                // still reporting success: the stale conflict is resolved and a reload will remove it.
+                if !groups[location.group].snippets[location.snippet].enabled {
+                    return (.persisted, nil)
+                }
+                groups[location.group].snippets[location.snippet].enabled = false
+            case .delete:
+                groups[location.group].snippets.remove(at: location.snippet)
+            case .renameTrigger(let newTrigger):
+                let trimmed = newTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    return (.refused(.failed(LocalizationManager.shared.s("editor.error.emptyTrigger"))), nil)
+                }
+                guard trimmed.count <= AbbreviationMatcher.matchableTriggerLimit else {
+                    return (.refused(.failed(
+                        LocalizationManager.shared.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit)
+                    )), nil)
+                }
+                if groups[location.group].snippets[location.snippet].triggerKeyword == trimmed {
+                    return (.persisted, nil)
+                }
+                groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
+            }
 
-        switch action {
-        case .disable:
-            // The requested state already holds. Avoid a needless whole-library write while
-            // still reporting success: the stale conflict is resolved and a reload will remove it.
-            if !groups[location.group].snippets[location.snippet].enabled {
-                return .persisted
-            }
-            groups[location.group].snippets[location.snippet].enabled = false
-        case .delete:
-            groups[location.group].snippets.remove(at: location.snippet)
-        case .renameTrigger(let newTrigger):
-            let trimmed = newTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                return .refused(.failed(LocalizationManager.shared.s("editor.error.emptyTrigger")))
-            }
-            guard trimmed.count <= AbbreviationMatcher.matchableTriggerLimit else {
-                return .refused(.failed(
-                    LocalizationManager.shared.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit)
-                ))
-            }
-            if groups[location.group].snippets[location.snippet].triggerKeyword == trimmed {
-                return .persisted
-            }
-            groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
+            let commit = saveGroupsSerialized(groups)
+            let result: TriggerConflictResolutionOutcome = commit.write.outcome.didSave
+                ? .persisted
+                : .refused(commit.write.outcome)
+            return (result, commit.notify)
         }
-
-        let outcome = saveGroupsSerialized(groups)
-        return outcome.didSave ? .persisted : .refused(outcome)
     }
 
     private static func matchesRenderedConflictTarget(

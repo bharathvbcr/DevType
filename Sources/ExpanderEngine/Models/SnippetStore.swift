@@ -545,11 +545,20 @@ public final class SnippetStore {
     /// excluded: securityd can stall indefinitely, so cleanup runs single-flight on its own queue
     /// and re-reads this store's canonical committed live-ID projection before each deletion.
     ///
-    /// Held across listener dispatch (they fire from `saveGroupsSerialized`, which
-    /// these methods all reach): a listener that synchronously calls back into
-    /// `importGroups`/`saveSnippets`/`saveGroups` would self-deadlock. Every
-    /// current listener hops to main asynchronously first.
+    /// Listener notifications are captured under `rmwLock` and delivered only after
+    /// `rmwLock` is released (always on the main thread when mutated from a background
+    /// queue), avoiding lock contention and reentrant deadlocks.
     let rmwLock = NSLock()
+
+    /// Dedicated serial utility queue for asynchronous UI mutations (`mutateGroupsAsync`,
+    /// `replaceGroupsAsync`, `resolveTriggerConflictAsync`, `resetToDefaultsAsync`, and
+    /// background image staging). Keeps full-library JSON encoding, SHA-256 hashing,
+    /// rolling backups, and `NSFileCoordinator` off the main thread while preserving
+    /// FIFO ordering of user actions.
+    public let mutationQueue = DispatchQueue(
+        label: "devtype.store.mutation",
+        qos: .utility
+    )
 
     private let concurrencyProbeLock = NSLock()
     private var concurrencyProbe: ConcurrencyProbe?

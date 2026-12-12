@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 extension SnippetEditorController {
     @objc func saveTapped() {
+        guard !isSaving else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !trigger.isEmpty else {
             showError(loc.s("editor.error.emptyTrigger"))
@@ -93,27 +94,34 @@ extension SnippetEditorController {
         snippet.aiTransform = selectedAITransform
 
         snippet.updatedAt = Date()
-        switch resourceTransaction.save(
+        isSaving = true
+        saveButton?.isEnabled = false
+        resourceTransaction.saveAsync(
             snippet: snippet,
             existing: existing,
             pickedImageURL: pickedImageURL,
             secretIntent: .remove,
             groupID: selectedGroupID,
             persist: persist
-        ) {
-        case .committed:
-            onDismiss()
-        case .committedWithWarning:
-            DevTypeAlert.present(
-                title: loc.s("editor.transaction.commitWarning.title"),
-                message: loc.s("editor.transaction.commitWarning.message"),
-                style: .warning,
-                buttons: [loc.s("common.ok")],
-                handler: nil
-            )
-            onDismiss()
-        case .failed(let failure):
-            showError(transactionMessage(for: failure))
+        ) { [weak self] outcome in
+            guard let self else { return }
+            self.isSaving = false
+            switch outcome {
+            case .committed:
+                self.onDismiss()
+            case .committedWithWarning:
+                DevTypeAlert.present(
+                    title: self.loc.s("editor.transaction.commitWarning.title"),
+                    message: self.loc.s("editor.transaction.commitWarning.message"),
+                    style: .warning,
+                    buttons: [self.loc.s("common.ok")],
+                    handler: nil
+                )
+                self.onDismiss()
+            case .failed(let failure):
+                self.saveButton?.isEnabled = self.isTriggerValid
+                self.showError(self.transactionMessage(for: failure))
+            }
         }
     }
 

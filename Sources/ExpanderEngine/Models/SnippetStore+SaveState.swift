@@ -168,23 +168,34 @@ extension SnippetStore {
         let groupListenersCopy = groupListeners
         lock.unlock()
 
-        publishSaveFailure(nil)
+        let failureNotify = recordSaveFailureNotification(nil)
         let flat = sanitized.flatMap(\.snippets)
-        for listener in snippetListeners.values { listener(flat) }
-        for listener in groupListenersCopy.values { listener(sanitized) }
+        deliverListenersOnMain {
+            failureNotify?()
+            for listener in snippetListeners.values { listener(flat) }
+            for listener in groupListenersCopy.values { listener(sanitized) }
+        }
         return OverwriteResult(outcome: write.outcome, backupURL: write.backupURL)
     }
 
-    func publishSaveFailure(_ outcome: SaveOutcome?) {
+    func recordSaveFailureNotification(_ outcome: SaveOutcome?) -> (() -> Void)? {
         saveBlockLock.lock()
         let changed = _lastSaveFailure != outcome
         _lastSaveFailure = outcome
         saveBlockLock.unlock()
-        guard changed else { return }
+        guard changed else { return nil }
 
         lock.lock()
         let observers = saveFailureListeners
         lock.unlock()
-        for observer in observers.values { observer(outcome) }
+        guard !observers.isEmpty else { return nil }
+        return {
+            for observer in observers.values { observer(outcome) }
+        }
+    }
+
+    func publishSaveFailure(_ outcome: SaveOutcome?) {
+        guard let notify = recordSaveFailureNotification(outcome) else { return }
+        deliverListenersOnMain(notify)
     }
 }

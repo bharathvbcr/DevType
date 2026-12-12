@@ -184,10 +184,25 @@ extension SnippetManagerViewController {
             window: view.window
         ) { [weak self] in
             guard let self else { return }
-            self.finishMutation(
-                library.resetToDefaults(),
-                actionName: self.loc.s("manager.undo.reset")
-            )
+            let actionName = self.loc.s("manager.undo.reset")
+            let store = self.library
+            store.mutationQueue.async { [weak self] in
+                let result = store.resetToDefaults()
+                let completion = SnippetManagerMutationCommitter.finish(
+                    result,
+                    stagedImagePaths: [],
+                    deleteImage: { path in
+                        Self.deleteManagedImage(path, in: store)
+                    }
+                )
+                DispatchQueue.main.async {
+                    self?.applyMutationCompletion(
+                        result,
+                        completion: completion,
+                        actionName: actionName
+                    )
+                }
+            }
         }
     }
 

@@ -237,10 +237,14 @@ enum SnippetImportFlow {
                 engine: SnippetTagSuggester.foundationModelsEngine()
             )
             let merge = SnippetTagSuggestionMerge(baseline: groups, tagged: updated)
-            var commitSummary = SnippetTagSuggestionMerge.Summary(applied: 0, stale: 0)
-            let mutation = SnippetStore.shared.mutateGroups { latest in
-                commitSummary = merge.apply(to: &latest)
-                return true
+            let (mutation, commitSummary) = await withCheckedContinuation { continuation in
+                var appliedSummary = SnippetTagSuggestionMerge.Summary(applied: 0, stale: 0)
+                SnippetStore.shared.mutateGroupsAsync({ latest in
+                    appliedSummary = merge.apply(to: &latest)
+                    return true
+                }) { result in
+                    continuation.resume(returning: (result, appliedSummary))
+                }
             }
             let outcome = mutation.saveOutcome ?? .blockedByRemoteChange
             var reportedSummary = summary
