@@ -107,6 +107,7 @@ enum SnippetEditorSheet {
         // `dtLockContentSize`. The individual labels are also bounded at the source below, so
         // they truncate legibly instead of merely losing the contest.
         panel.dtLockContentSize(NSSize(width: panelWidth, height: panelHeight))
+        controller.rebuildKeyViewLoop(in: panel)
         // ⌘Return → Save, even while the multi-line replacement editor owns Return.
         panel.saveHandler = { [weak controller] in
             controller?.saveFromKeyboard()
@@ -163,6 +164,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var markdownBar: NSView?
     var markdownBarRule: NSView?
     var markdownBarHeightConstraint: NSLayoutConstraint?
+    var markdownFormatButtons: [MarkdownIconButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewView = NSTextView()
     weak var markdownPreviewScroll: NSScrollView?
@@ -193,12 +195,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         observesDisplayOptions: true
     )
     let imageNameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.textSecondary)
-    var cancelButton: CapsuleButton?
+    weak var removeImageButton: ThemedButton?
+    weak var cancelButton: CapsuleButton?
     var saveButton: CapsuleButton?
     var hintStack: NSStackView?
     var savingStatusStack: NSStackView?
     var savingSpinner: NSProgressIndicator?
     var savingStatusLabel: NSTextField?
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     /// Inline live-validation readout next to the Trigger caption (✓ / conflict).
     let triggerStatusLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.statusGreen)
     /// §1: full-width sentence under the trigger field describing exactly what
@@ -254,11 +258,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// Per-app scope, edited in `SnippetAppScopeSheet` and written at save. Seeded from the
     /// snippet so an imported scope survives an edit that never opens the sheet.
     var appScope: SnippetAppScope = .unscoped
-    weak var appScopeChip: ToggleChip?
+    weak var appScopeChip: ActionChip?
 
     /// Free-form tag entry. Lives at the end of the chip row, so it costs no vertical space in
     /// a panel whose height is fixed — the row already scrolls horizontally when it overflows.
-    let newTagField = NSTextField()
+    let newTagField = FocusRingTextField()
     /// The group selected before the group chip was switched on, restored if it is switched
     /// back off — accepting a suggestion and then changing your mind must not strand you on it.
     var groupSelectionBeforeSuggestion: UUID?
@@ -507,12 +511,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             includeApps: seed?.includeApps ?? [],
             excludeApps: seed?.excludeApps ?? []
         )
-        let scopeChip = ToggleChip(
+        let scopeChip = ActionChip(
             title: SnippetAppScopeSummary.chipTitle(
                 include: appScope.includeApps, exclude: appScope.excludeApps, loc: loc
             ),
             symbol: "macwindow.on.rectangle",
-            isOn: appScope.isScoped,
+            isActive: appScope.isScoped,
             help: loc.s("appscope.chip.help"),
             target: self,
             action: #selector(appScopeChipTapped)
@@ -589,6 +593,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             action: #selector(cancelTapped)
         )
         cancelButton.keyEquivalent = "\u{1b}"
+        self.cancelButton = cancelButton
         let saveButton = CapsuleButton(
             title: loc.s("editor.save"),
             symbol: "checkmark",
@@ -599,7 +604,6 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // ⌘Return — see EditorKeyablePanel.performKeyEquivalent for the Return routing.
         saveButton.keyEquivalent = "\r"
         saveButton.keyEquivalentModifierMask = [.command]
-        self.cancelButton = cancelButton
         self.saveButton = saveButton
         root.addSubview(cancelButton)
         root.addSubview(saveButton)
@@ -826,28 +830,55 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
         ])
 
-        // §3: an explicit key-view loop. Left implicit, AppKit walks the views in
-        // subview order, which stopped matching reading order once the guide and
-        // the trigger readout were inserted above the form.
-        titleField.nextKeyView = triggerField
-        triggerField.nextKeyView = groupPopup
-        groupPopup.nextKeyView = aiTransformPopup
-        aiTransformPopup.nextKeyView = replacementView
-        replacementView.nextKeyView = delimiterModePopup
-        delimiterModePopup.nextKeyView = enabledChip
-        enabledChip.nextKeyView = caseChip
-        caseChip.nextKeyView = propagateCaseChip
-        propagateCaseChip.nextKeyView = plainChip
-        plainChip.nextKeyView = cancelButton
-        cancelButton.nextKeyView = saveButton
-        saveButton.nextKeyView = titleField
-
         lastTextLength = (replacementView.string as NSString).length
         stage.updateTrigger(triggerField.stringValue)
         applyGuideVisibility()
         updateImageUI()
         updateMarkdownBarVisibility()
+        rebuildKeyViewLoop()
         view = glass
+    }
+
+    /// Rebuilds the explicit closed key-view loop in reading order across all currently
+    /// visible and enabled controls, updating `FormKeyablePanel` when attached.
+    @discardableResult
+    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+        guard enabledChip != nil else { return [] }
+        let headerSection: [NSView] = [helpButton].compactMap { $0 }
+        let formTopSection: [NSView] = [titleField, triggerField, groupPopup, aiTransformPopup]
+        var composerSection: [NSView] = []
+        composerSection.append(contentsOf: markdownFormatButtons)
+        if let markdownPreviewToggle {
+            composerSection.append(markdownPreviewToggle)
+        }
+        composerSection.append(replacementView)
+        composerSection.append(markdownPreviewView)
+        if let macroButton { composerSection.append(macroButton) }
+        if let fillInButton { composerSection.append(fillInButton) }
+        if let imageButton { composerSection.append(imageButton) }
+        if let listenButton { composerSection.append(listenButton) }
+        if let removeImageButton { composerSection.append(removeImageButton) }
+
+        let delimiterSection: [NSView] = [delimiterModePopup]
+        let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
+            enabledChip, caseChip, propagateCaseChip, plainChip
+        ].compactMap { $0 }
+        let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
+
+        let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
+        let preferredInitial: NSView = existing == nil ? titleField : triggerField
+        return keyViewLoopCoordinator.update(
+            sections: [
+                headerSection,
+                formTopSection,
+                composerSection,
+                delimiterSection,
+                chipsSection,
+                footerSection
+            ],
+            in: targetPanel,
+            preferredInitialFirstResponder: preferredInitial
+        )
     }
 
     override func viewDidLoad() {
@@ -931,9 +962,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
             symbol: isAuditioningSpeech ? "stop.fill" : "speaker.wave.2"
         )
+        rebuildKeyViewLoop()
     }
 
-    @objc private func chipTapped(_ sender: ToggleChip) {
+    @objc func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()
         if sender === caseChip { propagateCaseChip.isHidden = caseChip.isOn }
         if sender === plainChip {
@@ -945,6 +977,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if sender === caseChip || sender === enabledChip {
             triggerDidChange()
         }
+        rebuildKeyViewLoop()
     }
 
     func focusInitialField() {

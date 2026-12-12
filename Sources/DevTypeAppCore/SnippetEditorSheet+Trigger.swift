@@ -14,6 +14,7 @@ extension SnippetEditorController {
         stage.updateTrigger(raw, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
         guideView?.update(trigger: raw, requireWordBoundary: effectiveMode.requiresDelimiter)
         dispatch(.triggerEvaluated(evaluateTriggerValidation()))
+        rebuildKeyViewLoop()
     }
 
     /// Purely evaluates the current trigger field and behavior controls into a structured

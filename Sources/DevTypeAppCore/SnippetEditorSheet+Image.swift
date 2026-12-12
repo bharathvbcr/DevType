@@ -86,5 +86,6 @@ extension SnippetEditorController {
         if isViewLoaded {
             dispatch(.imageAttachmentChanged(hasImage: has))
         }
+        rebuildKeyViewLoop()
     }
 }

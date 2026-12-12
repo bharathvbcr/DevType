@@ -16,6 +16,7 @@ extension SnippetEditorController {
         // Guarded: this runs once from inside `loadView`, where touching `view`
         // before it is assigned would re-enter `loadView` forever.
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        rebuildKeyViewLoop()
     }
 
     @objc func toggleGuide() {
