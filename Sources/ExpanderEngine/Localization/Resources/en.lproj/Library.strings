@@ -377,6 +377,7 @@
 
 /* Import Preview */
 "import.preview.title" = "Import Snippets Preview";
+"import.preview.detected" = "Detected: %@";
 "import.preview.count" = "%d snippets in %d groups found.";
 "import.preview.mode" = "Import Mode";
 "import.preview.mode.merge" = "Merge (Update matching)";

@@ -50,6 +50,9 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             SnippetImporter.ImportError.resourceLimitExceeded(.fileCount),
             SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes),
             SnippetImporter.ImportError.resourceLimitExceeded(.snippetCount),
+            SnippetImporter.ImportError.unsupportedSchemaVersion(99),
+            SnippetImporter.ImportError.malformedSource(privateDetail),
+            SnippetImporter.ImportError.unsafeArchiveEntry,
             SnippetImporter.ImportError.attachmentCommitFailed,
             SnippetImporter.ImportError.libraryCommitFailed,
             TEImporter.ImportError.folderNotFound(privateDetail),
@@ -98,7 +101,10 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .imageMatchImported(4),
             .imageMatchSkipped(5),
             .appScopePreserved(6),
-            .unsupportedMatchSkipped(7)
+            .unsupportedMatchSkipped(7),
+            .secretSnippetSkipped(8),
+            .externalImageCleared(9),
+            .dynamicPlaceholderNotAdapted(10)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -115,6 +121,9 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[3].contains("5"))
             XCTAssertTrue(rendered[4].contains("6"))
             XCTAssertTrue(rendered[5].contains("7"))
+            XCTAssertTrue(rendered[6].contains("8"))
+            XCTAssertTrue(rendered[7].contains("9"))
+            XCTAssertTrue(rendered[8].contains("10"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
@@ -128,6 +137,9 @@ final class SnippetImportFlowPlanTests: XCTestCase {
 
         XCTAssertTrue(source.contains("preview: SnippetStore.ImportPreview"))
         XCTAssertTrue(source.contains("preview.plan.snippetCount"))
+        XCTAssertTrue(source.contains("preview.plan.kind.rawValue"))
+        XCTAssertTrue(source.contains("preview.plan.notes"))
+        XCTAssertTrue(source.contains("import.preview.detected"))
         XCTAssertTrue(source.contains("preview.items"))
         XCTAssertFalse(
             source.contains("private func buildPreviewItems()"),

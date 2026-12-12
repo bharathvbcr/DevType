@@ -358,6 +358,7 @@
 
 /* Import Preview */
 "import.preview.title" = "스니펫 가져오기 미리보기";
+"import.preview.detected" = "감지된 형식: %@";
 "import.preview.count" = "%d개의 스니펫(%d개 그룹)이 발견되었습니다.";
 "import.preview.mode" = "가져오기 모드";
 "import.preview.mode.merge" = "병합 (일치하는 항목 업데이트)";

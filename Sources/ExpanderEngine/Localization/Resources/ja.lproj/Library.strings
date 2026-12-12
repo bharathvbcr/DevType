@@ -358,6 +358,7 @@
 
 /* Import Preview */
 "import.preview.title" = "スニペットインポートのプレビュー";
+"import.preview.detected" = "検出形式: %@";
 "import.preview.count" = "%d個のスニペット（%dグループ）が見つかりました。";
 "import.preview.mode" = "インポートモード";
 "import.preview.mode.merge" = "マージ（一致する項目を更新）";
