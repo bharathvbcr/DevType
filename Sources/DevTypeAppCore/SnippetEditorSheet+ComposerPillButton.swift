@@ -30,7 +30,7 @@ final class ComposerPillButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
-        focusRingType = .none
+        focusRingType = .exterior
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -61,6 +61,14 @@ final class ComposerPillButton: NSButton {
         }
         width += 12 // trailing pad
         return NSSize(width: ceil(width), height: 24)
+    }
+
+    override var focusRingMaskBounds: NSRect {
+        bounds.insetBy(dx: 0.5, dy: 0.5)
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
     }
 
     override func updateTrackingAreas() {

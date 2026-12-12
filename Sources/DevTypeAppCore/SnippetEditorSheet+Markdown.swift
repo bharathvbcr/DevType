@@ -35,8 +35,9 @@ extension SnippetEditorController {
             title: loc.s("editor.markdown.list"),
             action: #selector(applyMarkdownList(_:))
         )
+        markdownFormatButtons = [boldBtn, italicBtn, linkBtn, codeBtn, listBtn]
 
-        let formatStack = NSStackView(views: [boldBtn, italicBtn, linkBtn, codeBtn, listBtn])
+        let formatStack = NSStackView(views: markdownFormatButtons)
         formatStack.orientation = .horizontal
         formatStack.alignment = .centerY
         formatStack.spacing = 4
@@ -119,6 +120,7 @@ extension SnippetEditorController {
             applyMarkdownPreviewVisibility()
         }
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        rebuildKeyViewLoop()
     }
 
     func applyMarkdownPreviewVisibility() {
@@ -129,6 +131,7 @@ extension SnippetEditorController {
         if showPreview {
             refreshMarkdownPreviewContent()
         }
+        rebuildKeyViewLoop()
     }
 
     func refreshMarkdownPreviewContent() {
@@ -196,7 +199,7 @@ extension SnippetEditorController {
 
 // MARK: - Compact Markdown bar buttons
 
-private final class MarkdownIconButton: NSButton {
+final class MarkdownIconButton: NSButton {
     private let symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
 
@@ -209,7 +212,7 @@ private final class MarkdownIconButton: NSButton {
         self.toolTip = title
         isBordered = false
         wantsLayer = true
-        focusRingType = .none
+        focusRingType = .exterior
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -221,6 +224,14 @@ private final class MarkdownIconButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 24, height: 20) }
+
+    override var focusRingMaskBounds: NSRect {
+        bounds.insetBy(dx: 0.5, dy: 0.5)
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 5, yRadius: 5).fill()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -277,7 +288,7 @@ final class MarkdownPreviewToggleButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
-        focusRingType = .none
+        focusRingType = .exterior
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -294,6 +305,14 @@ final class MarkdownPreviewToggleButton: NSButton {
     override var intrinsicContentSize: NSSize {
         let titleWidth = (title as NSString).size(withAttributes: [.font: titleFont]).width
         return NSSize(width: ceil(8 + 11 + 4 + titleWidth + 8), height: 20)
+    }
+
+    override var focusRingMaskBounds: NSRect {
+        bounds.insetBy(dx: 0.5, dy: 0.5)
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 6, yRadius: 6).fill()
     }
 
     override func updateTrackingAreas() {

@@ -28,9 +28,9 @@ enum SnippetEditorSheet {
     /// §1 / §3: sized once here so the panel and its glass container can never
     /// disagree. The extra height over the old 500×548 buys the new-snippet
     /// guide strip and a materially taller replacement editor.
-    /// Height of the behaviour pill row itself — `ToggleChip.intrinsicContentSize.height` plus a
-    /// hair, so a focus ring is not clipped.
-    static let chipRowHeight: CGFloat = 26
+    /// Height of the behaviour pill row itself — `ToggleChip.intrinsicContentSize.height` plus
+    /// vertical padding so exterior focus rings are not clipped by the scroll clip view.
+    static let chipRowHeight: CGFloat = 32
 
     /// Strip reserved *below* the pills for the horizontal overlay scroller.
     ///
@@ -75,6 +75,7 @@ enum SnippetEditorSheet {
             defer: false
         )
         DevTypeTheme.styleFloatingPanel(panel)
+        panel.autorecalculatesKeyViewLoop = false
 
         let snippetGroups = SnippetDocument(groups: groups).groups
         let controller = SnippetEditorController(
@@ -107,6 +108,7 @@ enum SnippetEditorSheet {
         // `dtLockContentSize`. The individual labels are also bounded at the source below, so
         // they truncate legibly instead of merely losing the contest.
         panel.dtLockContentSize(NSSize(width: panelWidth, height: panelHeight))
+        panel.initialFirstResponder = controller.initialFocusView
         // ⌘Return → Save, even while the multi-line replacement editor owns Return.
         panel.saveHandler = { [weak controller] in
             controller?.saveFromKeyboard()
@@ -162,6 +164,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var markdownBar: NSView?
     var markdownBarRule: NSView?
     var markdownBarHeightConstraint: NSLayoutConstraint?
+    var markdownFormatButtons: [NSButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewView = NSTextView()
     weak var markdownPreviewScroll: NSScrollView?
@@ -180,6 +183,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     private(set) var isAuditioningSpeech = false
     private var speechObserverToken: UUID?
     var imagePreviewBar: NSView!
+    weak var removeImageButton: NSButton?
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
         borderWidth: 1,
@@ -188,6 +192,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         observesDisplayOptions: true
     )
     let imageNameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.textSecondary)
+    var cancelButton: CapsuleButton?
     var saveButton: CapsuleButton?
     /// Inline live-validation readout next to the Trigger caption (✓ / conflict).
     let triggerStatusLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.statusGreen)
@@ -245,7 +250,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     /// Free-form tag entry. Lives at the end of the chip row, so it costs no vertical space in
     /// a panel whose height is fixed — the row already scrolls horizontally when it overflows.
-    let newTagField = NSTextField()
+    let newTagField = InlineTagTextField()
     /// The group selected before the group chip was switched on, restored if it is switched
     /// back off — accepting a suggestion and then changing your mind must not strand you on it.
     var groupSelectionBeforeSuggestion: UUID?
@@ -493,6 +498,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             symbol: "macwindow.on.rectangle",
             isOn: appScope.isScoped,
             help: loc.s("appscope.chip.help"),
+            accessibilityRole: .button,
             target: self,
             action: #selector(appScopeChipTapped)
         )
@@ -503,6 +509,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         chipsRow.orientation = .horizontal
         chipsRow.alignment = .centerY
         chipsRow.spacing = 8
+        chipsRow.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
         chipsRow.translatesAutoresizingMaskIntoConstraints = false
 
         // The row is wider than the panel. `ToggleChip.intrinsicContentSize` says as much in its
@@ -568,6 +575,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             action: #selector(cancelTapped)
         )
         cancelButton.keyEquivalent = "\u{1b}"
+        self.cancelButton = cancelButton
         let saveButton = CapsuleButton(
             title: loc.s("editor.save"),
             symbol: "checkmark",
@@ -726,7 +734,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -10),
             behaviorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
-            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -9),
+            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -5),
             chipsScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             // The trailing edge is the whole point: without it the row had nothing telling it
             // where the panel ends, so it overflowed instead of scrolling.
@@ -756,28 +764,45 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
         ])
 
-        // §3: an explicit key-view loop. Left implicit, AppKit walks the views in
-        // subview order, which stopped matching reading order once the guide and
-        // the trigger readout were inserted above the form.
-        titleField.nextKeyView = triggerField
-        triggerField.nextKeyView = groupPopup
-        groupPopup.nextKeyView = aiTransformPopup
-        aiTransformPopup.nextKeyView = replacementView
-        replacementView.nextKeyView = delimiterModePopup
-        delimiterModePopup.nextKeyView = enabledChip
-        enabledChip.nextKeyView = caseChip
-        caseChip.nextKeyView = propagateCaseChip
-        propagateCaseChip.nextKeyView = plainChip
-        plainChip.nextKeyView = cancelButton
-        cancelButton.nextKeyView = saveButton
-        saveButton.nextKeyView = titleField
-
         lastTextLength = (replacementView.string as NSString).length
         stage.updateTrigger(triggerField.stringValue)
         applyGuideVisibility()
         updateImageUI()
         updateMarkdownBarVisibility()
         view = glass
+        rebuildKeyViewLoop()
+    }
+
+    func rebuildKeyViewLoop() {
+        var candidates: [NSView] = [
+            titleField,
+            triggerField,
+            groupPopup,
+            aiTransformPopup
+        ]
+        candidates.append(contentsOf: markdownFormatButtons)
+        if let markdownPreviewToggle {
+            candidates.append(markdownPreviewToggle)
+        }
+        candidates.append(replacementView)
+        candidates.append(markdownPreviewView)
+        if let macroButton { candidates.append(macroButton) }
+        if let fillInButton { candidates.append(fillInButton) }
+        if let imageButton { candidates.append(imageButton) }
+        if let listenButton { candidates.append(listenButton) }
+        if let removeImageButton { candidates.append(removeImageButton) }
+        candidates.append(delimiterModePopup)
+        if let chipsRow {
+            candidates.append(contentsOf: chipsRow.arrangedSubviews)
+        }
+        if let cancelButton { candidates.append(cancelButton) }
+        if let saveButton { candidates.append(saveButton) }
+
+        let chain = candidates.filter { !$0.isHiddenOrHasHiddenAncestor }
+        guard !chain.isEmpty else { return }
+        for index in chain.indices {
+            chain[index].nextKeyView = chain[(index + 1) % chain.count]
+        }
     }
 
     override func viewDidLoad() {
@@ -874,13 +899,17 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if sender === caseChip || sender === enabledChip {
             triggerDidChange()
         }
+        rebuildKeyViewLoop()
+    }
+
+    var initialFocusView: NSView {
+        existing == nil ? titleField : triggerField
     }
 
     func focusInitialField() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let target = self.existing == nil ? self.titleField : self.triggerField
-            self.view.window?.makeFirstResponder(target)
+            self.view.window?.makeFirstResponder(self.initialFocusView)
         }
     }
 

@@ -1,6 +1,4 @@
 import AppKit
-import ExpanderEngine
-import UniformTypeIdentifiers
 
 // MARK: - Toggle chip
 
@@ -18,8 +16,15 @@ final class ToggleChip: NSButton {
         }
     }
     private let symbolName: String
+    private let chipAccessibilityRole: NSAccessibility.Role
     private var hovering = false { didSet { needsDisplay = true } }
     private var helpText: String = ""
+
+    override var title: String {
+        didSet {
+            setAccessibilityLabel(title)
+        }
+    }
 
     /// Non-nil when this toggle has no effect for the current trigger.
     ///
@@ -39,17 +44,26 @@ final class ToggleChip: NSButton {
         }
     }
 
-    init(title: String, symbol: String, isOn: Bool, help: String, target: AnyObject?, action: Selector?) {
+    init(
+        title: String,
+        symbol: String,
+        isOn: Bool,
+        help: String,
+        accessibilityRole: NSAccessibility.Role = .checkBox,
+        target: AnyObject?,
+        action: Selector?
+    ) {
         self.symbolName = symbol
         self.isOn = isOn
         self.helpText = help
+        self.chipAccessibilityRole = accessibilityRole
         super.init(frame: .zero)
         self.title = title
         self.target = target
         self.action = action
         isBordered = false
         wantsLayer = true
-        focusRingType = .none
+        focusRingType = .exterior
         font = DevTypeTheme.font(11, .semibold)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
@@ -57,7 +71,7 @@ final class ToggleChip: NSButton {
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
         toolTip = help
-        setAccessibilityRole(NSAccessibility.Role.checkBox)
+        setAccessibilityRole(accessibilityRole)
         setAccessibilityLabel(title)
         setAccessibilityHelp(help)
         refreshAccessibilityValue()
@@ -69,14 +83,34 @@ final class ToggleChip: NSButton {
     /// Property observers do not fire during `init`, so this is also called once
     /// explicitly above.
     private func refreshAccessibilityValue() {
-        let loc = LocalizationManager.shared
-        // VoiceOver must not read an inert toggle as a live "on" — that is the same lie the
-        // dimmed appearance exists to stop telling sighted users.
-        if inertReason != nil {
-            setAccessibilityValue(loc.s("ax.notApplicable"))
+        guard chipAccessibilityRole == .checkBox else {
+            setAccessibilityValue(nil)
             return
         }
-        setAccessibilityValue(isOn ? loc.s("ax.enabled") : loc.s("ax.disabled"))
+        setAccessibilityValue(NSNumber(value: isOn ? 1 : 0))
+    }
+
+    override func accessibilityValue() -> Any? {
+        guard chipAccessibilityRole == .checkBox else { return nil }
+        return super.accessibilityValue()
+    }
+
+    override var focusRingMaskBounds: NSRect {
+        bounds.insetBy(dx: 0.5, dy: 0.5)
+    }
+
+    override func drawFocusRingMask() {
+        let rect = focusRingMaskBounds
+        let radius = rect.height / 2
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became {
+            scrollToVisible(bounds.insetBy(dx: -4, dy: -4))
+        }
+        return became
     }
 
     override var intrinsicContentSize: NSSize {

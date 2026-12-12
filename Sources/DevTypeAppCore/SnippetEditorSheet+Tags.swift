@@ -48,7 +48,7 @@ extension SnippetEditorController {
     /// nothing about the snippet they save, which is the point: the model's read of a
     /// half-written body is a guess, and a guess should not be able to write to the library
     /// just because the user was typing quickly.
-    private func applyTagSuggestion(_ suggestion: SnippetTagSuggester.Suggestion) {
+    func applyTagSuggestion(_ suggestion: SnippetTagSuggester.Suggestion) {
         clearSuggestionChips()
         let acceptance = TagSuggestionAcceptance(suggestion: suggestion)
         guard acceptance.hasAnythingToOffer else {
@@ -83,7 +83,7 @@ extension SnippetEditorController {
             suggestionChips.append(chip)
             insertChipBeforeTagField(chip, in: chipsRow)
         }
-
+        rebuildKeyViewLoop()
     }
 
     private func insertChipBeforeTagField(_ chip: ToggleChip, in row: NSStackView) {
@@ -94,7 +94,7 @@ extension SnippetEditorController {
         }
     }
 
-    private func clearSuggestionChips() {
+    func clearSuggestionChips() {
         for chip in suggestionChips {
             chipsRow?.removeArrangedSubview(chip)
             chip.removeFromSuperview()
@@ -106,6 +106,7 @@ extension SnippetEditorController {
             selectGroup(id: previous)
         }
         groupSelectionBeforeSuggestion = nil
+        rebuildKeyViewLoop()
     }
 
     @objc private func existingTagChipTapped(_ sender: ToggleChip) {
@@ -122,13 +123,20 @@ extension SnippetEditorController {
             loc: loc
         ) { [weak self] result in
             guard let self, let result else { return }
-            self.appScope = result
-            self.appScopeChip?.isOn = result.isScoped
-            self.appScopeChip?.title = SnippetAppScopeSummary.chipTitle(
-                include: result.includeApps, exclude: result.excludeApps, loc: self.loc
-            )
-            self.appScopeChip?.needsDisplay = true
+            self.applyAppScope(result)
         }
+    }
+
+    func applyAppScope(_ scope: SnippetAppScope) {
+        appScope = scope
+        let title = SnippetAppScopeSummary.chipTitle(
+            include: scope.includeApps, exclude: scope.excludeApps, loc: loc
+        )
+        appScopeChip?.isOn = scope.isScoped
+        appScopeChip?.title = title
+        appScopeChip?.setAccessibilityLabel(title)
+        appScopeChip?.invalidateIntrinsicContentSize()
+        appScopeChip?.needsDisplay = true
     }
 
     func makeExistingTagChip(_ tag: String) -> ToggleChip {
@@ -148,7 +156,7 @@ extension SnippetEditorController {
         newTagField.font = DevTypeTheme.font(11, .medium)
         newTagField.isBordered = false
         newTagField.drawsBackground = false
-        newTagField.focusRingType = .none
+        newTagField.focusRingType = .exterior
         newTagField.target = self
         newTagField.action = #selector(newTagEntered)
         newTagField.setAccessibilityLabel(loc.s("editor.tags.add.placeholder"))
@@ -159,7 +167,7 @@ extension SnippetEditorController {
     /// Return in the tag field. The typed text goes through the same normalizer the model's
     /// suggestions do, so a hand-typed tag cannot carry a delimiter the exporter would read back
     /// as structure, and cannot duplicate one the snippet already has.
-    @objc private func newTagEntered() {
+    @objc func newTagEntered() {
         let raw = newTagField.stringValue
         let accepted = SnippetTagSuggester.normalizedTags([raw], existing: keptExistingTags)
         guard let tag = accepted.first else {
@@ -177,6 +185,7 @@ extension SnippetEditorController {
             chipsRow?.addArrangedSubview(chip)
         }
         newTagField.stringValue = ""
+        rebuildKeyViewLoop()
     }
 
     /// Tags the user left switched on, in their stored order.
@@ -209,5 +218,27 @@ extension SnippetEditorController {
     private func selectGroup(id: UUID) {
         guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
         groupPopup.selectItem(at: index)
+    }
+}
+
+/// Inline borderless text field inside the chip row that still draws a rounded
+/// exterior focus ring and scrolls itself into view on keyboard focus.
+final class InlineTagTextField: NSTextField {
+    override var focusRingMaskBounds: NSRect {
+        bounds
+    }
+
+    override func drawFocusRingMask() {
+        let rect = focusRingMaskBounds
+        let radius = min(6, rect.height / 2)
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became {
+            scrollToVisible(bounds.insetBy(dx: -4, dy: -4))
+        }
+        return became
     }
 }
