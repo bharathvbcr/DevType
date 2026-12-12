@@ -9,6 +9,8 @@ import ExpanderEngine
 public final class VoiceSpeechController: @unchecked Sendable {
     public static let shared = VoiceSpeechController()
 
+    private static let accessibilityPlaybackSource = "voiceSpeechController"
+
     private let coordinator: SpeechSynthesisCoordinator
     private let hudProvider: @MainActor () -> VoiceHUDPanel?
     private let localization: LocalizationManager
@@ -187,8 +189,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             return active
         }
         await coordinator.stop()
-        if wasActive {
-            await MainActor.run {
+        await MainActor.run {
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+            if wasActive {
                 hudProvider()?.hide()
             }
         }
@@ -224,7 +227,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return activeText
             }
             Task { @MainActor [weak self] in
-                guard let self, let hud = self.hudProvider() else { return }
+                guard let self else { return }
+                DevTypeAccessibility.setSpeechPlaybackActive(true, source: Self.accessibilityPlaybackSource)
+                guard let hud = self.hudProvider() else { return }
                 hud.onStopSpeaking = { [weak self] in self?.stop() }
                 hud.updateState(.speaking(
                     text: text,
@@ -241,7 +246,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return activeText
             }
             Task { @MainActor [weak self] in
-                guard let self, let hud = self.hudProvider() else { return }
+                guard let self else { return }
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                guard let hud = self.hudProvider() else { return }
                 hud.onStopSpeaking = { [weak self] in self?.stop() }
                 hud.updateState(.speaking(
                     text: text,
@@ -262,8 +269,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 activeText = ""
                 return active
             }
-            if wasActive {
-                Task { @MainActor [weak self] in
+            Task { @MainActor [weak self] in
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                if wasActive {
                     self?.hudProvider()?.hide()
                 }
             }
@@ -278,6 +286,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
         let message = localization.s(failure.localizationKey)
         await MainActor.run {
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             hudProvider()?.updateState(.error(message: message))
         }
     }

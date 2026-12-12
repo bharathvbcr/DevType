@@ -16,6 +16,8 @@ protocol SpeechPlaybackControlling: AnyObject {
 final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpeechSynthesizerDelegate {
     static let shared = SpeechPlaybackController()
 
+    private static let accessibilityPlaybackSource = "speechPlaybackController"
+
     private let synthesizer: NSSpeechSynthesizer
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
     private(set) var isSpeaking = false
@@ -91,6 +93,23 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
     private func setSpeaking(_ speaking: Bool) {
         guard isSpeaking != speaking else { return }
         isSpeaking = speaking
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                DevTypeAccessibility.setSpeechPlaybackActive(
+                    speaking,
+                    source: Self.accessibilityPlaybackSource
+                )
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    DevTypeAccessibility.setSpeechPlaybackActive(
+                        speaking,
+                        source: Self.accessibilityPlaybackSource
+                    )
+                }
+            }
+        }
         for observer in stateObservers.values {
             observer(speaking)
         }
