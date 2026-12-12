@@ -161,6 +161,76 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertTrue(authoredHTML.contains("<a href=\"https://example.test/a_b\">Open</a>"), authoredHTML)
     }
 
+    func testCompileAllowsOnlyHTTPSHTTPAndMailtoLinks() throws {
+        let allowed = [
+            "https://example.com/docs",
+            "http://example.com/page",
+            "mailto:user@example.com",
+            "HTTPS://example.com/upper"
+        ]
+        for urlString in allowed {
+            let compiled = MarkdownRichTextCompiler.compile("[Visit](\(urlString))")
+            let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+            XCTAssertTrue(
+                html.lowercased().contains("<a href=\"\(urlString.lowercased())\">visit</a>"),
+                "Expected link for \(urlString), got: \(html)"
+            )
+            XCTAssertEqual(compiled.plainText, "Visit")
+            XCTAssertFalse(links(in: compiled.attributedString).isEmpty, "Expected .link attribute for \(urlString)")
+            let rtfAttr = try XCTUnwrap(NSAttributedString(rtf: compiled.rtf, documentAttributes: nil))
+            XCTAssertFalse(links(in: rtfAttr).isEmpty, "Expected RTF link for \(urlString)")
+        }
+
+        let disallowed = [
+            "file:///etc/passwd",
+            "smb://fileserver/share",
+            "javascript:alert(1)",
+            "data:text/html;base64,PHNjcmlwdD4=",
+            "custom-marker:inert-test"
+        ]
+        for urlString in disallowed {
+            let compiled = MarkdownRichTextCompiler.compile("[Click](\(urlString))")
+            let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+            XCTAssertFalse(html.contains("<a "), "Expected no <a> tag for \(urlString), got: \(html)")
+            XCTAssertFalse(html.contains("href="), "Expected no href for \(urlString), got: \(html)")
+            XCTAssertEqual(compiled.plainText, "Click")
+            XCTAssertTrue(links(in: compiled.attributedString).isEmpty, "Expected no .link attribute for \(urlString)")
+            let rtfAttr = try XCTUnwrap(NSAttributedString(rtf: compiled.rtf, documentAttributes: nil))
+            XCTAssertTrue(links(in: rtfAttr).isEmpty, "Expected no RTF link for \(urlString)")
+        }
+    }
+
+    func testEscapeMarkdownStringEscapesParenthesesInLiteralRanges() throws {
+        XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString("(hello)"), "\\(hello\\)")
+
+        let text = "[Docs](https://example.com) and (literal)"
+        let literalRange = (text as NSString).range(of: "(literal)")
+        let escaped = MarkdownRichTextCompiler.escapeMarkdownLiterals(in: text, literalRanges: [literalRange])
+        XCTAssertEqual(escaped, "[Docs](https://example.com) and \\(literal\\)")
+
+        let expanded = MacroRenderer.expand(
+            content: "[Open]({{clipboard}})",
+            clipboardText: "https://example.com/a) [evil](https://evil.test)"
+        )
+        let compiled = MarkdownRichTextCompiler.compile(
+            expanded.text,
+            literalRanges: expanded.literalRanges
+        )
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+        XCTAssertFalse(html.contains("<a href=\"https://evil.test\">"), html)
+    }
+
+    private func links(in attributed: NSAttributedString) -> [Any] {
+        var found: [Any] = []
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttribute(.link, in: fullRange, options: []) { value, _, _ in
+            if let value {
+                found.append(value)
+            }
+        }
+        return found
+    }
+
     func testCompilationLatencyUnder15Milliseconds() {
         let typical = """
         Thanks for reaching out, **Alex**!
