@@ -63,7 +63,7 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
 
     func testSnippetManagerHasDedicatedSecretsToolbarButtonAndPureFilterChips() throws {
         _ = NSApplication.shared
-        LocalizationManager.shared.language = .english
+        LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
 
         let controller = SnippetManagerViewController()
@@ -115,7 +115,7 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
 
     func testHomeQuickActionsIncludesOpenSnippetsButton() throws {
         _ = NSApplication.shared
-        LocalizationManager.shared.language = .english
+        LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
         let store = try makeStore(snippets: [])
         var didOpenManager = false
@@ -126,6 +126,9 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         )
         home.view.frame = NSRect(x: 0, y: 0, width: 760, height: 640)
         home.view.layoutSubtreeIfNeeded()
+        // Home populates its lists and conflict banner in refresh(), which AppKit runs from
+        // viewWillAppear; an offscreen test never appears, so drive it explicitly.
+        home.refresh()
 
         let openSnippetsButton = try XCTUnwrap(
             descendants(of: home.view).compactMap { $0 as? NSButton }.first {
@@ -138,7 +141,7 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
 
     func testHomeEmptyStatesShowDescriptiveGuidanceInsteadOfBareDash() throws {
         _ = NSApplication.shared
-        LocalizationManager.shared.language = .english
+        LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
         let unused = SnippetModel(title: "Unused", triggerKeyword: ":unused", replacementText: "Body", usageCount: 0)
         let store = try makeStore(snippets: [unused])
@@ -146,6 +149,9 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         let home = HomeViewController(store: store)
         home.view.frame = NSRect(x: 0, y: 0, width: 760, height: 640)
         home.view.layoutSubtreeIfNeeded()
+        // Home populates its lists and conflict banner in refresh(), which AppKit runs from
+        // viewWillAppear; an offscreen test never appears, so drive it explicitly.
+        home.refresh()
 
         let labels = descendants(of: home.view).compactMap { ($0 as? NSTextField)?.stringValue }
         XCTAssertFalse(labels.contains("—"), "Home empty states should not render a bare em dash")
@@ -155,7 +161,7 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
 
     func testHomeConflictBannerIsInteractiveAndRoutesToConflictsFilter() throws {
         _ = NSApplication.shared
-        LocalizationManager.shared.language = .english
+        LocalizationManager.shared.language = .en
         let first = SnippetModel(title: "One", triggerKeyword: ":dup", replacementText: "One")
         let second = SnippetModel(title: "Two", triggerKeyword: ":dup", replacementText: "Two")
         let store = try makeStore(snippets: [first, second])
@@ -167,6 +173,9 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         )
         home.view.frame = NSRect(x: 0, y: 0, width: 760, height: 640)
         home.view.layoutSubtreeIfNeeded()
+        // Home populates its lists and conflict banner in refresh(), which AppKit runs from
+        // viewWillAppear; an offscreen test never appears, so drive it explicitly.
+        home.refresh()
 
         let banner = try XCTUnwrap(
             descendants(of: home.view).compactMap { $0 as? HomeInteractiveBannerButton }.first
@@ -178,10 +187,11 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
 
     func testHomeTopAndRecentRowsAreClickableAndSelectSnippet() throws {
         _ = NSApplication.shared
-        LocalizationManager.shared.language = .english
-        var used = SnippetModel(title: "Signature", triggerKeyword: ":sig", replacementText: "Best,", usageCount: 5)
-        used.lastUsedAt = Date()
+        LocalizationManager.shared.language = .en
+        let used = SnippetModel(title: "Signature", triggerKeyword: ":sig", replacementText: "Best,", usageCount: 5)
         let store = try makeStore(snippets: [used])
+        // Last-used time lives in the usage sidecar (UsageStatsStore), not on SnippetModel.
+        store.incrementUsage(for: used.id)
         var selectedIDs: [UUID] = []
 
         let home = HomeViewController(
@@ -190,6 +200,9 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         )
         home.view.frame = NSRect(x: 0, y: 0, width: 760, height: 640)
         home.view.layoutSubtreeIfNeeded()
+        // Home populates its lists and conflict banner in refresh(), which AppKit runs from
+        // viewWillAppear; an offscreen test never appears, so drive it explicitly.
+        home.refresh()
 
         let rows = descendants(of: home.view).compactMap { $0 as? HomeSnippetRowButton }
         XCTAssertEqual(rows.count, 2, "Expected clickable rows in both Most Used and Recent Snippets cards")
@@ -205,7 +218,7 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         _ = NSApplication.shared
         XCTAssertTrue(PreferencesTab.visibleCases.contains(.stats))
         XCTAssertEqual(
-            DevTypeURLParser.parse("devtype://preferences/stats"),
+            DevTypeURLParser.parse("devtype://preferences?tab=stats"),
             .command(.preferences(tab: .stats))
         )
 
@@ -227,7 +240,7 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
 
     func testStatusMenuRemovesDuplicateImportExportGroupsTroubleshootingAndRemovesBareShortcut() throws {
         _ = NSApplication.shared
-        LocalizationManager.shared.language = .english
+        LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
 
         let appDelegate = AppDelegate()
