@@ -93,25 +93,48 @@ private final class SecretRowView: NSView {
 
 final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
     private let store: SnippetStore
+    private let biometricGate: BiometricGate
+    private let secretClipboard: SecretClipboard
+    private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
+    private let onClearClipboard: (() -> Void)?
     private let loc: LocalizationManager
     private let search = NSSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let table = SecretTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
+    private let lockStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusGray, showsDot: true)
+    private let clearClipboardButton = CapsuleButton(title: "", symbol: "trash", style: .secondary, target: nil, action: nil)
     private var secrets: [SecretModel] = []
     private var listener: UUID?
+    private var biometricObserver: UUID?
+    private var clipboardObserver: UUID?
+    private var countdownTimer: Timer?
+    private var isViewVisible = false
     private var selectionButtons: [NSButton] = []
+    private var actionButtons: [NSButton] = []
     private var copyButton: NSButton?
+    private var repairButton: NSButton?
     private let emptyState = EmptyStateView(symbol: "key.fill", ctaIdentifier: "secrets.empty.cta")
 
+    var lockStatusTextForTesting: String { lockStatusBadge.accessibilityValue() as? String ?? "" }
+    var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
+    var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
+
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
-         onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void) {
+         biometricGate: BiometricGate = .shared, secretClipboard: SecretClipboard = .shared,
+         clock: @escaping () -> Date = Date.init,
+         onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
+         onClearClipboard: (() -> Void)? = nil) {
         self.store = store
         self.loc = loc
+        self.biometricGate = biometricGate
+        self.secretClipboard = secretClipboard
+        self.clock = clock
         self.onCopy = onCopy
         self.onRepair = onRepair
+        self.onClearClipboard = onClearClipboard
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -137,7 +160,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         headingText.orientation = .vertical
         headingText.alignment = .leading
         headingText.spacing = 2
-        let header = NSStackView(views: [badge, headingText])
+        headingText.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headingText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        lockStatusBadge.identifier = .init("secrets.lockStatus")
+        lockStatusBadge.setAccessibilityRole(.staticText)
+        lockStatusBadge.setAccessibilityLabel(loc.s("secrets.lockStatus.axLabel"))
+
+        let header = NSStackView(views: [badge, headingText, lockStatusBadge])
         header.orientation = .horizontal
         header.alignment = .top
         header.spacing = 10
@@ -197,7 +227,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         buttons.spacing = 8
         // Symbols match the snippet manager's action bar: the two windows are siblings and should
         // not read as two different apps.
-        var actionButtons: [NSButton] = []
+        actionButtons = []
         for (key, symbol, action, style) in [
             ("secrets.add", "plus", #selector(addSecret), CapsuleButton.Style.primary),
             ("secrets.edit", "pencil", #selector(editSecret), .secondary),
@@ -218,16 +248,23 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         buttons.addArrangedSubview(buttonSpacer)
 
+        clearClipboardButton.title = loc.s("secrets.clearClipboard")
+        clearClipboardButton.identifier = .init("secrets.clearClipboard")
+        clearClipboardButton.target = self
+        clearClipboardButton.action = #selector(clearClipboardTapped)
+        clearClipboardButton.isHidden = !secretClipboard.hasOutstandingSecret
+
         let repair = CapsuleButton(title: loc.s("secrets.repair"), target: self, action: #selector(repairStorage))
         repair.toolTip = loc.s("secrets.repair.hint")
         repair.font = DevTypeTheme.font(11, .medium)
+        repairButton = repair
 
         let footer = NSStackView(views: [keyboardHint, repair])
         footer.orientation = .horizontal
         footer.alignment = .centerY
         footer.spacing = 12
 
-        let stack = NSStackView(views: [header, search, card, status, buttons, footer])
+        let stack = NSStackView(views: [header, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -257,7 +294,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             emptyState.trailingAnchor.constraint(lessThanOrEqualTo: card.contentView.trailingAnchor, constant: -24)
         ])
 
-        KeyViewLoop.connect([search, table] + actionButtons + [repair])
+        rebuildKeyViewLoop()
     }
 
     override func viewDidLoad() {
@@ -265,18 +302,127 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         listener = store.addGroupListener { [weak self] _ in
             DispatchQueue.main.async { self?.reload() }
         }
+        biometricObserver = biometricGate.addStateObserver { [weak self] state in
+            self?.refreshLockStatus(state: state)
+        }
+        clipboardObserver = secretClipboard.addObserver { [weak self] _ in
+            self?.refreshClipboardAction()
+        }
         reload()
+        refreshLockStatus()
+        refreshClipboardAction()
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        isViewVisible = true
+        refreshLockStatus()
+        refreshClipboardAction()
         // The list is what this window is for; typing should filter, but arrowing should work
         // without a click first.
         view.window?.makeFirstResponder(table)
     }
 
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        isViewVisible = false
+        stopCountdownTimer()
+    }
+
     deinit {
+        countdownTimer?.invalidate()
         if let listener { store.removeListener(token: listener) }
+        if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
+        if let clipboardObserver { secretClipboard.removeObserver(clipboardObserver) }
+    }
+
+    func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
+        let state = overrideState ?? biometricGate.lockState()
+        switch state {
+        case .locked:
+            let text: String
+            switch biometricGate.availability() {
+            case .biometry(let name):
+                text = loc.s("secrets.lockStatus.required", name)
+            case .passwordOnly, .unavailable:
+                text = loc.s("secrets.lockStatus.passwordRequired")
+            }
+            lockStatusBadge.update(text: text, tint: DevTypeTheme.statusOrange)
+            stopCountdownTimer()
+        case .unlocked(let expiresAt):
+            let remaining = expiresAt.timeIntervalSince(clock())
+            guard remaining > 0 else {
+                refreshLockStatus(state: .locked)
+                return
+            }
+            let seconds = max(1, Int(ceil(remaining)))
+            lockStatusBadge.update(
+                text: loc.s("secrets.lockStatus.unlocked", "\(seconds)"),
+                tint: DevTypeTheme.statusGreen
+            )
+            if isViewVisible {
+                startCountdownTimerIfNeeded()
+            } else {
+                stopCountdownTimer()
+            }
+        case .disabled:
+            lockStatusBadge.update(text: loc.s("secrets.lockStatus.disabled"), tint: DevTypeTheme.statusGray)
+            stopCountdownTimer()
+        case .unavailable:
+            lockStatusBadge.update(text: loc.s("secrets.lockStatus.unavailable"), tint: DevTypeTheme.statusGray)
+            stopCountdownTimer()
+        }
+    }
+
+    private func startCountdownTimerIfNeeded() {
+        guard countdownTimer == nil else { return }
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.refreshLockStatus()
+        }
+    }
+
+    private func stopCountdownTimer() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+    }
+
+    func refreshClipboardAction() {
+        clearClipboardButton.isHidden = !secretClipboard.hasOutstandingSecret
+        if clearClipboardButton.isHidden {
+            clearClipboardButton.nextKeyView = nil
+        }
+        rebuildKeyViewLoop()
+    }
+
+    private func rebuildKeyViewLoop() {
+        var chain: [NSView] = [search, table, clearClipboardButton] + actionButtons
+        if let repairButton {
+            chain.append(repairButton)
+        }
+        KeyViewLoop.connect(chain)
+    }
+
+    @objc private func clearClipboardTapped() {
+        if let onClearClipboard {
+            onClearClipboard()
+        } else {
+            let outcome = secretClipboard.clearIfStillOurs()
+            let key: String
+            let symbol: String
+            switch outcome {
+            case .cleared:
+                key = "secret.clipboard.cleared.toast"
+                symbol = "checkmark.shield.fill"
+            case .supersededByUser:
+                key = "secret.clipboard.superseded.toast"
+                symbol = "info.circle.fill"
+            case .nothingToClear:
+                key = "secret.clipboard.nothingToClear.toast"
+                symbol = "info.circle.fill"
+            }
+            ToastPanel.show(loc.s(key), symbol: symbol)
+        }
+        refreshClipboardAction()
     }
 
     @objc private func reload() {

@@ -125,6 +125,7 @@
 "onboarding.requestPostEvents" = "Request Post Events";
 "onboarding.openSettings" = "Open Settings";
 "onboarding.openAccessibility" = "Open Accessibility";
+"onboarding.openHomeLimitedMode" = "Open Home (Limited Mode)";
 "onboarding.relaunch" = "Relaunch DevType";
 "onboarding.testExpansion" = "Test Expansion";
 "onboarding.troubleshooting.title" = "Troubleshooting details";
@@ -137,13 +138,16 @@
 "onboarding.im.title" = "Keyboard Listening";
 "onboarding.im.body" = "Keyboard Listening lets DevType notice when you type a snippet shortcut.\n\nClick Request, respond to the macOS prompt, then turn on DevType under Input Monitoring (scroll the list or use + if it is not shown).";
 "onboarding.im.granted" = "✓ Keyboard Listening is enabled";
+"onboarding.im.skipped" = "✓ Keyboard Listening already granted — skipped automatically";
 "onboarding.im.missing" = "Keyboard Listening is not enabled yet";
 "onboarding.im.stillMissing" = "Still waiting for Keyboard Listening — click Open Settings if the prompt was dismissed, then Relaunch DevType.";
 "onboarding.ax.title" = "Text Replacement & Cursor Support";
 "onboarding.ax.body" = "Text Replacement (Accessibility) is required so DevType can insert your snippets into the app you are typing in.\n\nTerminal & Cursor Support (Post Events) is optional — it enables pasting in terminals and placing your cursor after expansion.\n\nClick Request Accessibility first. Open Accessibility opens System Settings; Post Events is granted through the macOS prompt rather than a separate Settings list.";
 "onboarding.ax.ok" = "✓ Text Replacement";
 "onboarding.ax.missing" = "✗ Text Replacement (required)";
+"onboarding.ax.autoAdvance" = "This step advances automatically once Text Replacement is enabled.";
 "onboarding.ax.stillMissing" = "Still waiting for Text Replacement — turn on DevType in Accessibility settings, then Relaunch DevType.";
+"onboarding.ax.limitedModeNote" = "Want to explore DevType first? Open Home in limited mode to manage snippets now, and enable Text Replacement later from Permission Recovery.";
 "onboarding.post.ok" = "✓ Terminal & Cursor Support";
 "onboarding.post.optional" = "○ Terminal & Cursor Support (optional)";
 "onboarding.post.stillMissing" = "Terminal & Cursor Support is still off — DevType will run in basic mode. There is no separate Settings list for this permission; try Request Post Events again after a relaunch.";
@@ -172,7 +176,7 @@
 "onboarding.verify.cannotContinue" = "Text Replacement is required to continue. Turn on DevType under Accessibility, then try again.";
 "onboarding.done.title" = "You're all set";
 "onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Keyboard Listening is recommended for automatic triggers, but you can turn it on later.\n\nClick Test Expansion to try a snippet safely inside DevType.";
-"onboarding.done.body.pending" = "Finishing setup once Text Replacement is ready and DevType finishes verifying your app installation. Terminal & Cursor Support stays optional.";
+"onboarding.done.body.pending" = "Finish becomes available as soon as Text Replacement is ready. Terminal & Cursor Support stays optional.";
 "onboarding.done.body.ready" = "You're ready to finish. DevType remembers that setup is complete so this window will not appear again.\n\nYou can revisit permissions anytime from Permission Recovery (⌘⇧P).";
 "onboarding.done.summary.allReady" = "All permissions are enabled.";
 "onboarding.done.summary.readyOptional" = "Text Replacement and Keyboard Listening are enabled.";
@@ -184,14 +188,15 @@
 "onboarding.done.incomplete" = "Keyboard Listening is not active yet — you can finish now and enable automatic triggers later.";
 "onboarding.done.axOnly" = "Finishing in basic mode (Terminal & Cursor Support is optional).";
 "onboarding.done.finishBlockedAX" = "Turn on Text Replacement in Accessibility settings to finish setup.";
-"onboarding.done.finishBlockedHash" = "Still verifying your app installation — try Finish again in a moment.";
 "onboarding.done.finishBlockedGeneric" = "Text Replacement is required before finishing setup.";
-"onboarding.done.body.pending.withTrigger" = "Finishing setup once Text Replacement is ready and DevType finishes verifying your app installation. Terminal & Cursor Support stays optional.\n\nSample trigger to try after Finish: %@";
+"onboarding.done.body.pending.withTrigger" = "Finish becomes available as soon as Text Replacement is ready. Terminal & Cursor Support stays optional.\n\nSample trigger to try after Finish: %@";
 "onboarding.sandbox.title" = "Try Your First Expansion";
 "onboarding.sandbox.hint" = "Click a starter trigger or type it below to verify live expansion:";
 "onboarding.sandbox.empty" = "Type any enabled snippet trigger below to verify live expansion:";
+"onboarding.sandbox.inactiveHint" = "Keyboard Listening is not active yet. Enable Input Monitoring for live typing, or use Test Expansion inside DevType.";
 "onboarding.sandbox.placeholder" = "Type a snippet trigger here…";
 "onboarding.sandbox.placeholder.single" = "Type %@ here to watch it expand live…";
+"onboarding.sandbox.inactivePlaceholder" = "Enable Keyboard Listening to test live typing…";
 "onboarding.sandbox.verified" = "Expansion verified!";
 "onboarding.identity.bundleID" = "Bundle ID: %@";
 "onboarding.identity.path" = "Path: %@";
@@ -326,3 +331,20 @@
 "recovery.health.last.failed" = " · Last inject: failed (the paste did not land)";
 "recovery.stillMissing" = "Still missing — click Open Settings if the prompt was dismissed, then Relaunch DevType.";
 "recovery.stillMissingPost" = "Still missing — click Request again; Post Events has no dedicated Settings list.";
+
+/* Floating drag companion panel during System Settings deep links. */
+"permission.dragCompanion.title.accessibility" = "Add DevType to Accessibility";
+"permission.dragCompanion.title.inputMonitoring" = "Add DevType to Input Monitoring";
+"permission.dragCompanion.instruction.accessibility" = "Drag this icon into the Accessibility list, then turn on DevType.";
+"permission.dragCompanion.instruction.inputMonitoring" = "Drag this icon into the Input Monitoring list, then turn on DevType.";
+"permission.dragCompanion.unpackaged.instruction" = "Dragging is unavailable for an unpackaged build. Move DevType.app to /Applications, or click Reveal in Finder to locate this binary.";
+"permission.dragCompanion.status.waiting.accessibility" = "Waiting for Accessibility…";
+"permission.dragCompanion.status.waiting.inputMonitoring" = "Waiting for Input Monitoring…";
+"permission.dragCompanion.status.granted.accessibility" = "Accessibility granted";
+"permission.dragCompanion.status.granted.inputMonitoring" = "Input Monitoring granted";
+"permission.dragCompanion.status.unpackaged" = "Install in /Applications";
+"permission.dragCompanion.granted.instruction" = "Permission enabled. Closing helper…";
+"permission.dragCompanion.revealInFinder" = "Reveal in Finder";
+"permission.dragCompanion.close" = "Close";
+"permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list";
+"permission.dragCompanion.ax.panel" = "DevType permission helper";

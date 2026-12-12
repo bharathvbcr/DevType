@@ -394,12 +394,12 @@ final class ProcessIdentityOnboardingTests: XCTestCase {
             ),
             "AX required"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: true, tapRunning: true,
                 canUseAX: true, cdHash: nil, cdHashLoadFinished: false
             ),
-            "CDHash load must be finished"
+            "CDHash load must not block Finish once AX is granted"
         )
     }
 
@@ -408,9 +408,9 @@ final class ProcessIdentityOnboardingTests: XCTestCase {
         XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: false, tapRunning: false,
-                canUseAX: true, cdHash: nil, cdHashLoadFinished: true
+                canUseAX: true, cdHash: nil, cdHashLoadFinished: false
             ),
-            "Listen and tap are optional for Finish — only AX + CDHash load matter"
+            "Listen, tap, and CDHash load are non-blocking for Finish — only AX matters"
         )
     }
 

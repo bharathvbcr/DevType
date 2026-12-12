@@ -531,4 +531,85 @@ final class BiometricGateTests: XCTestCase {
         XCTAssertFalse(text.contains(secret.id.uuidString))
     }
 
+    // MARK: - Observable lock state
+
+    func testLockStateReflectsLockedUnlockedDisabledAndUnavailable() {
+        let (store, suite) = defaults()
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let unavailableGate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .unavailable),
+            clock: { self.now },
+            defaults: store
+        )
+        XCTAssertEqual(unavailableGate.lockState(), .unavailable)
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        var clock = now
+        let gate = BiometricGate(authenticator: stub, clock: { clock }, defaults: store)
+
+        XCTAssertEqual(gate.lockState(), .locked)
+
+        SecretPreferences.setRequireBiometry(false, defaults: store)
+        XCTAssertEqual(gate.lockState(), .disabled)
+
+        SecretPreferences.setRequireBiometry(true, defaults: store)
+        XCTAssertEqual(gate.lockState(), .locked)
+
+        gate.authorize(reason: "reveal") { _ in }
+        XCTAssertEqual(
+            gate.lockState(),
+            .unlocked(expiresAt: now.addingTimeInterval(BiometricGate.reuseWindow))
+        )
+
+        clock = now.addingTimeInterval(BiometricGate.reuseWindow)
+        XCTAssertEqual(gate.lockState(), .locked)
+    }
+
+    func testStateObserversFireOnAuthorizeAndInvalidateAndStopAfterRemoval() {
+        let (store, suite) = defaults()
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        let gate = BiometricGate(authenticator: stub, clock: { self.now }, defaults: store)
+        var observed: [BiometricGate.LockState] = []
+        let token = gate.addStateObserver { state in
+            XCTAssertTrue(Thread.isMainThread)
+            observed.append(state)
+        }
+
+        gate.authorize(reason: "reveal") { _ in }
+        gate.invalidate()
+
+        XCTAssertEqual(
+            observed,
+            [.unlocked(expiresAt: now.addingTimeInterval(BiometricGate.reuseWindow)), .locked]
+        )
+
+        gate.removeStateObserver(token)
+        gate.authorize(reason: "reveal again") { _ in }
+        XCTAssertEqual(observed.count, 2, "Removed observers must not receive further state transitions.")
+    }
+
+    func testStaleInFlightAuthorizationAfterInvalidateDoesNotNotifyUnlocked() {
+        let (store, suite) = defaults()
+        defer { store.removePersistentDomain(forName: suite) }
+
+        var reply: ((Bool, Error?) -> Void)?
+        let authenticator = LocalAuthenticationAuthenticator(
+            availabilityProbe: { .biometry("Touch ID") },
+            evaluator: { _, _, _, completion in reply = completion }
+        )
+        let gate = BiometricGate(authenticator: authenticator, clock: { self.now }, defaults: store)
+        var observed: [BiometricGate.LockState] = []
+        let token = gate.addStateObserver { observed.append($0) }
+        defer { gate.removeStateObserver(token) }
+
+        gate.authorize(reason: "reveal") { _ in }
+        gate.invalidate()
+        reply?(true, nil)
+
+        XCTAssertEqual(observed, [.locked], "Stale completion after invalidate must not emit .unlocked.")
+    }
+
 }
