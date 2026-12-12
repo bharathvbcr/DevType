@@ -5,6 +5,7 @@
 "menu.inlineSearch" = "명령 팔레트";
 "menu.copySnippet" = "스니펫 복사…";
 "menu.copySecret" = "비밀 복사";
+"menu.clearSecretClipboard" = "비밀 클립보드 지우기";
 "menu.stopSpeaking" = "말하기 중지";
 "menu.requireTouchID" = "%@ 요구";
 "menu.requireTouchID.generic" = "인증 요구";

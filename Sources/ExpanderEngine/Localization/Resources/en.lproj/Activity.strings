@@ -5,6 +5,7 @@
 "menu.inlineSearch" = "Command Palette";
 "menu.copySnippet" = "Copy Snippet…";
 "menu.copySecret" = "Copy Secret";
+"menu.clearSecretClipboard" = "Clear Secret Clipboard";
 "menu.stopSpeaking" = "Stop Speaking";
 "menu.requireTouchID" = "Require %@";
 "menu.requireTouchID.generic" = "Require authentication";

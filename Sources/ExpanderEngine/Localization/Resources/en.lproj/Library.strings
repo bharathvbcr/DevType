@@ -15,6 +15,8 @@
 "secret.keychainLocked.stillLocked" = "Keychain still locked";
 "secret.copied.toast" = "Copied “%@” — press ⌘V";
 "secret.copied.toast.detail" = "Clipboard clears in %@ seconds.";
+"secret.clipboard.cleared.toast" = "Secret cleared from clipboard";
+"secret.clipboard.superseded.toast" = "Clipboard already changed — left untouched";
 "secrets.title" = "Secrets";
 "secrets.manage" = "Manage Secrets…";
 "secrets.add" = "Add Secret";
@@ -34,8 +36,13 @@
 "secrets.editor.subtitle" = "No trigger and no shortcut — copy it when you need it.";
 "secrets.value.show" = "Show";
 "secrets.value.hide" = "Hide";
+"secrets.value.authenticating" = "Authenticating…";
 "secrets.value.revealed" = "The value is visible on screen.";
 "secrets.value.keep" = "Leave this blank to keep the stored value.";
+"secrets.auth.enabled" = "%@ is required before copying or revealing a secret.";
+"secrets.auth.disabled" = "%@ is off — secrets copy and reveal without prompting.";
+"secrets.auth.enabled.generic" = "Authentication is required before copying or revealing a secret.";
+"secrets.auth.disabled.generic" = "Authentication is off — secrets copy and reveal without prompting.";
 "secrets.empty.title" = "No secrets yet";
 "secrets.empty.subtitle" = "Keep a password or token here, then copy it from this window or the menu bar.";
 "secrets.empty.noMatch.title" = "No matching secrets";

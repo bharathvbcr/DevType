@@ -15,6 +15,8 @@
 "secret.keychainLocked.stillLocked" = "キーチェーンはまだロックされています";
 "secret.copied.toast" = "「%@」をコピーしました — ⌘V を押してください";
 "secret.copied.toast.detail" = "%@ 秒後にクリップボードを消去します。";
+"secret.clipboard.cleared.toast" = "クリップボードからシークレットを消去しました";
+"secret.clipboard.superseded.toast" = "クリップボードはすでに変更されているためそのままにしました";
 "secrets.title" = "シークレット";
 "secrets.manage" = "シークレットを管理…";
 "secrets.add" = "シークレットを追加";
@@ -34,8 +36,13 @@
 "secrets.editor.subtitle" = "トリガーもショートカットもありません。必要なときにコピーします。";
 "secrets.value.show" = "表示";
 "secrets.value.hide" = "非表示";
+"secrets.value.authenticating" = "認証中…";
 "secrets.value.revealed" = "値が画面に表示されています。";
 "secrets.value.keep" = "空欄のままにすると保存済みの値が維持されます。";
+"secrets.auth.enabled" = "シークレットのコピーや表示の前に %@ が必要です。";
+"secrets.auth.disabled" = "%@ はオフです — 確認なしでシークレットをコピー・表示します。";
+"secrets.auth.enabled.generic" = "シークレットのコピーや表示の前に認証が必要です。";
+"secrets.auth.disabled.generic" = "認証はオフです — 確認なしでシークレットをコピー・表示します。";
 "secrets.empty.title" = "シークレットがありません";
 "secrets.empty.subtitle" = "パスワードやトークンをここに保管し、このウインドウまたはメニューバーからコピーします。";
 "secrets.empty.noMatch.title" = "一致するシークレットがありません";

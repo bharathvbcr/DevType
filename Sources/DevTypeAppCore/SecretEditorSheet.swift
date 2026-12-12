@@ -26,7 +26,7 @@ enum SecretLibraryEdit {
     }
 }
 
-final class SecretEditorController: NSViewController {
+final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     /// Fetching a stored secret so it can be shown is a read of secret material, so it takes the
     /// same Touch ID gate as the copy flow. Injected only so tests can drive the gate's outcomes
     /// without a prompt — the default is the one gated resolver, never `SecretStore` directly.
@@ -40,6 +40,7 @@ final class SecretEditorController: NSViewController {
     let valueField = NSSecureTextField()
     let revealedField = NSTextField()
     let tagsField = NSTextField()
+    private let authSpinner = NSProgressIndicator()
     private let revealButton = CapsuleButton(title: "", symbol: "eye", style: .secondary, target: nil, action: nil)
     private var isRevealed = false
     private let valueRow = NSStackView()
@@ -53,6 +54,7 @@ final class SecretEditorController: NSViewController {
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
+    private let announceError: (String, NSAccessibilityPriorityLevel) -> Void
     private let onDismiss: () -> Void
     /// Fetched at most once per editor: a second Show must not ask for Touch ID again, and
     /// clearing the field is an edit rather than a request to re-read what is stored.
@@ -62,10 +64,14 @@ final class SecretEditorController: NSViewController {
     /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
     private(set) var isSaving = false
     private var saveButton: CapsuleButton?
+    private var resignActiveObserver: NSObjectProtocol?
 
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
+         announceError: @escaping (String, NSAccessibilityPriorityLevel) -> Void = {
+             DevTypeAccessibility.announce($0, priority: $1)
+         },
          onDismiss: @escaping () -> Void) {
         self.existing = existing
         self.draft = existing ?? SecretModel(title: "")
@@ -73,11 +79,18 @@ final class SecretEditorController: NSViewController {
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
+        self.announceError = announceError
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    deinit {
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+        }
+    }
 
     /// The field currently presenting the value. Exactly one of the twins is ever installed.
     private var activeValueField: NSTextField { isRevealed ? revealedField : valueField }
@@ -99,6 +112,8 @@ final class SecretEditorController: NSViewController {
         let valuePlaceholder = loc.s(existing == nil ? "editor.secret.placeholder" : "editor.secret.unchanged")
         valueField.placeholderString = valuePlaceholder
         revealedField.placeholderString = valuePlaceholder
+        valueField.delegate = self
+        revealedField.delegate = self
         tagsField.stringValue = draft.tags.joined(separator: ", ")
         enabledButton.title = loc.s("editor.enabled")
         enabledButton.state = draft.enabled ? .on : .off
@@ -151,10 +166,19 @@ final class SecretEditorController: NSViewController {
         header.alignment = .centerY
         header.spacing = 10
 
+        authSpinner.style = .spinning
+        authSpinner.controlSize = .small
+        authSpinner.isDisplayedWhenStopped = false
+        authSpinner.isHidden = true
+        authSpinner.translatesAutoresizingMaskIntoConstraints = false
+        authSpinner.setContentHuggingPriority(.required, for: .horizontal)
+        authSpinner.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         valueRow.orientation = .horizontal
-        valueRow.alignment = .firstBaseline
+        valueRow.alignment = .centerY
         valueRow.spacing = 8
         valueRow.addArrangedSubview(valueField)
+        valueRow.addArrangedSubview(authSpinner)
         valueRow.addArrangedSubview(revealButton)
         revealButton.setContentHuggingPriority(.required, for: .horizontal)
         revealButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -215,6 +239,23 @@ final class SecretEditorController: NSViewController {
         ])
     }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // Switching away from DevType must immediately re-conceal any revealed secret value.
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isRevealed else { return }
+            self.swapValueTwins()
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        updateUnchangedHintVisibility()
+    }
+
     /// Editing an existing secret never prefills its value, so Show had nothing to swap in: it
     /// flipped the caption over a blank field and claimed the value was on screen. Fetch it
     /// first — through the one gated resolver, so this surface cannot become the path around
@@ -238,12 +279,11 @@ final class SecretEditorController: NSViewController {
     private func authenticateThenReveal() {
         guard let existing, !isAuthenticating else { return }
         isAuthenticating = true
-        revealButton.isEnabled = false
-        errorLabel.stringValue = ""
+        applyRevealState()
+        setError("")
         revealStoredValue(existing.snippetAdapter) { [weak self] result in
             guard let self else { return }
             self.isAuthenticating = false
-            self.revealButton.isEnabled = true
             switch result {
             case .success(let value):
                 self.hasLoadedStoredValue = true
@@ -251,9 +291,10 @@ final class SecretEditorController: NSViewController {
                 self.valueField.stringValue = value
                 self.swapValueTwins()
             case .failure(let failure):
+                self.applyRevealState()
                 // A dismissed prompt is the user's own decision, already visible to them.
                 guard !failure.isSilent else { return }
-                self.errorLabel.stringValue = self.revealFailureMessage(failure)
+                self.setError(self.revealFailureMessage(failure))
             }
         }
     }
@@ -302,21 +343,43 @@ final class SecretEditorController: NSViewController {
     }
 
     private func applyRevealState() {
-        revealButton.title = loc.s(isRevealed ? "secrets.value.hide" : "secrets.value.show")
-        revealButton.setSymbol(isRevealed ? "eye.slash" : "eye")
+        if isAuthenticating {
+            revealButton.title = loc.s("secrets.value.authenticating")
+            revealButton.setSymbol(nil)
+            revealButton.isEnabled = false
+            authSpinner.isHidden = false
+            authSpinner.startAnimation(nil)
+        } else {
+            revealButton.title = loc.s(isRevealed ? "secrets.value.hide" : "secrets.value.show")
+            revealButton.setSymbol(isRevealed ? "eye.slash" : "eye")
+            revealButton.isEnabled = true
+            authSpinner.stopAnimation(nil)
+            authSpinner.isHidden = true
+        }
         revealNotice.isHidden = !isRevealed
+        updateUnchangedHintVisibility()
+    }
+
+    private func updateUnchangedHintVisibility() {
+        unchangedHint.isHidden = existing == nil || isRevealed || hasLoadedStoredValue || !secretValue.isEmpty
+    }
+
+    private func setError(_ message: String) {
+        errorLabel.stringValue = message
+        guard !message.isEmpty else { return }
+        announceError(message, .high)
     }
 
     @objc func saveTapped() {
         guard !isSaving else { return }
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 256 else {
-            errorLabel.stringValue = loc.s("secrets.name.required")
+            setError(loc.s("secrets.name.required"))
             return
         }
         let value = secretValue
         guard existing != nil || !value.isEmpty else {
-            errorLabel.stringValue = loc.s("editor.secret.placeholder")
+            setError(loc.s("editor.secret.placeholder"))
             return
         }
         var candidate = draft
@@ -349,7 +412,7 @@ final class SecretEditorController: NSViewController {
                 self.clearValueFields()
                 self.onDismiss()
             case .committedWithWarning:
-                self.errorLabel.stringValue = self.loc.s("editor.transaction.commitWarning.message")
+                self.setError(self.loc.s("editor.transaction.commitWarning.message"))
             case .failed(let failure):
                 let key: String
                 switch failure {
@@ -359,7 +422,7 @@ final class SecretEditorController: NSViewController {
                 case .persistence: key = "secrets.save.failed"
                 case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
                 }
-                self.errorLabel.stringValue = self.loc.s(key)
+                self.setError(self.loc.s(key))
             }
         }
     }
@@ -367,7 +430,7 @@ final class SecretEditorController: NSViewController {
     @objc func cancelTapped() {
         guard !isSaving else { return }
         guard transaction.cancel() == .clean else {
-            errorLabel.stringValue = loc.s("editor.transaction.rollbackFailed")
+            setError(loc.s("editor.transaction.rollbackFailed"))
             return
         }
         clearValueFields()

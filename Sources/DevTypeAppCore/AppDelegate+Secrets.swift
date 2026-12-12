@@ -6,6 +6,22 @@ import ServiceManagement
 extension AppDelegate {
     // MARK: - Secrets (mouse-only path for password fields)
 
+    func wireSecretClipboardAutoClear() {
+        SecretClipboard.shared.onAutoClear = { [weak self] outcome in
+            self?.handleSecretClipboardAutoClear(outcome)
+        }
+    }
+
+    func handleSecretClipboardAutoClear(_ outcome: SecretClipboard.ClearOutcome) {
+        assertMainThread()
+        rebuildSecretsMenu()
+        guard outcome == .cleared else { return }
+        ToastPanel.show(
+            loc.s("secret.clipboard.cleared.toast"),
+            symbol: "checkmark.shield.fill"
+        )
+    }
+
     func rebuildSecretsMenu() {
         assertMainThread()
         // Store/preference callbacks can arrive during menu tracking too.
@@ -20,6 +36,16 @@ extension AppDelegate {
         manage.target = self
         manage.image = DevTypeTheme.menuIcon("key.fill")
         secretsSubmenu.addItem(manage)
+        if SecretClipboard.shared.hasOutstandingSecret {
+            let clearClipboard = NSMenuItem(
+                title: loc.s("menu.clearSecretClipboard"),
+                action: #selector(clearSecretClipboard(_:)),
+                keyEquivalent: ""
+            )
+            clearClipboard.target = self
+            clearClipboard.image = DevTypeTheme.menuIcon("xmark.circle")
+            secretsSubmenu.addItem(clearClipboard)
+        }
         secretsSubmenu.addItem(.separator())
         let allEnabled = SnippetStore.shared.loadSecrets().filter(\.enabled)
         let secrets = SecretMenuFlow.secretMenuEntries(from: allEnabled.map(\.snippetAdapter))
@@ -150,6 +176,25 @@ extension AppDelegate {
     @objc private func copySecretFromMenu(_ sender: NSMenuItem) {
         guard let snippet = sender.representedObject as? SnippetModel else { return }
         copyToClipboard(snippet)
+    }
+
+    @objc func clearSecretClipboard(_ sender: Any?) {
+        let outcome = SecretClipboard.shared.clearIfStillOurs()
+        rebuildSecretsMenu()
+        switch outcome {
+        case .cleared:
+            ToastPanel.show(
+                loc.s("secret.clipboard.cleared.toast"),
+                symbol: "checkmark.shield.fill"
+            )
+        case .supersededByUser:
+            ToastPanel.show(
+                loc.s("secret.clipboard.superseded.toast"),
+                symbol: "doc.on.clipboard"
+            )
+        case .nothingToClear:
+            break
+        }
     }
 
     /// Palette in copy mode: search, pick, and the value lands on the clipboard instead of being
@@ -323,6 +368,7 @@ extension AppDelegate {
                 return
             }
             SnippetStore.shared.incrementUsage(for: snippet.id)
+            rebuildSecretsMenu()
             // Never an alert. A modal here made the user dismiss a dialog mid-task, and — because
             // an alert activates DevType — took focus off the very field they were about to paste
             // into. The toast neither activates the app nor takes the click.

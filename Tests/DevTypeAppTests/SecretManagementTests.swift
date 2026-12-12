@@ -432,6 +432,207 @@ final class SecretManagementTests: XCTestCase {
             .first { !$0.isEditable && $0.textColor == .systemRed }).stringValue
     }
 
+    func testAuthenticatingRevealShowsInlineSpinnerAndRestoresButtonTitle() throws {
+        let loc = LocalizationManager.shared
+        let secret = SecretModel(title: "Work login")
+        var pendingCompletion: ((Result<String, SecretMenuFlow.ResolveFailure>) -> Void)?
+        let editor = SecretEditorController(
+            existing: secret, store: try store(secrets: [secret]), resources: Values().access,
+            revealStoredValue: { _, completion in pendingCompletion = completion },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let spinner = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSProgressIndicator }.first)
+        XCTAssertTrue(spinner.isHidden)
+
+        try revealButton(editor).performClick(nil)
+
+        XCTAssertFalse(spinner.isHidden, "Spinner must be visible while authentication is in flight")
+        let authenticatingButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == loc.s("secrets.value.authenticating") })
+        XCTAssertFalse(authenticatingButton.isEnabled)
+
+        pendingCompletion?(.failure(.authenticationCancelled))
+        XCTAssertTrue(spinner.isHidden, "Spinner must hide after cancelled authentication")
+        let restoredShow = try revealButton(editor)
+        XCTAssertTrue(restoredShow.isEnabled)
+
+        restoredShow.performClick(nil)
+        XCTAssertFalse(spinner.isHidden)
+        pendingCompletion?(.success("synthetic-stored-value"))
+
+        XCTAssertTrue(spinner.isHidden, "Spinner must hide after successful authentication")
+        let hideButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == loc.s("secrets.value.hide") })
+        XCTAssertTrue(hideButton.isEnabled)
+    }
+
+    func testUnchangedHintAndRevealNoticeNeverAppearSimultaneously() throws {
+        let loc = LocalizationManager.shared
+        let secret = SecretModel(title: "Work login")
+        let editor = SecretEditorController(
+            existing: secret, store: try store(secrets: [secret]), resources: Values().access,
+            revealStoredValue: { _, completion in completion(.success("synthetic-stored-value")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let labels = descendants(editor.view).compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+        let unchangedHint = try XCTUnwrap(labels.first { $0.stringValue == loc.s("secrets.value.keep") })
+        let revealNotice = try XCTUnwrap(labels.first { $0.stringValue == loc.s("secrets.value.revealed") })
+
+        XCTAssertFalse(unchangedHint.isHidden)
+        XCTAssertTrue(revealNotice.isHidden)
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertTrue(unchangedHint.isHidden, "unchangedHint must hide while revealed")
+        XCTAssertFalse(revealNotice.isHidden, "revealNotice must show while revealed")
+
+        let hideButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == loc.s("secrets.value.hide") })
+        hideButton.performClick(nil)
+        XCTAssertTrue(revealNotice.isHidden)
+        XCTAssertTrue(unchangedHint.isHidden, "unchangedHint must remain hidden after stored value was loaded")
+
+        let typedEditor = SecretEditorController(
+            existing: secret, store: try store(secrets: [secret]), resources: Values().access,
+            onDismiss: {}
+        )
+        _ = typedEditor.view
+        let typedHint = try XCTUnwrap(descendants(typedEditor.view).compactMap { $0 as? NSTextField }
+            .first { !$0.isEditable && $0.stringValue == loc.s("secrets.value.keep") })
+        XCTAssertFalse(typedHint.isHidden)
+        typedEditor.valueField.stringValue = "typed-replacement"
+        typedEditor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: typedEditor.valueField))
+        XCTAssertTrue(typedHint.isHidden, "unchangedHint must hide when user enters a replacement value")
+    }
+
+    func testErrorsAreAnnouncedToVoiceOverAtHighPriority() throws {
+        let loc = LocalizationManager.shared
+        let secret = SecretModel(title: "Work login")
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        let editor = SecretEditorController(
+            existing: secret, store: try store(secrets: [secret]), resources: Values().access,
+            revealStoredValue: { _, completion in completion(.failure(.keychainLocked)) },
+            announceError: { message, priority in announced.append((message, priority)) },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced.first?.0, loc.s("secret.keychainLocked.message"))
+        XCTAssertEqual(announced.first?.1, .high)
+
+        editor.nameField.stringValue = ""
+        editor.saveTapped()
+        XCTAssertEqual(announced.count, 2)
+        XCTAssertEqual(announced.last?.0, loc.s("secrets.name.required"))
+        XCTAssertEqual(announced.last?.1, .high)
+    }
+
+    func testRevealedSecretConcealsOnApplicationDidResignActive() throws {
+        let secret = SecretModel(title: "Work login")
+        let editor = SecretEditorController(
+            existing: secret, store: try store(secrets: [secret]), resources: Values().access,
+            revealStoredValue: { _, completion in completion(.success("synthetic-plaintext")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-plaintext")
+        XCTAssertFalse(descendants(editor.view).compactMap { $0 as? NSTextField }
+            .filter(\.isEditable).contains { $0 is NSSecureTextField })
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+
+        let editableAfterResign = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editableAfterResign.count, 3)
+        XCTAssertTrue(editableAfterResign.contains { $0 is NSSecureTextField },
+                      "Resigning active must swap back to NSSecureTextField")
+        XCTAssertEqual(editor.revealedField.stringValue, "", "Plain twin must be cleared on resign active")
+        XCTAssertEqual(editor.valueField.stringValue, "synthetic-plaintext", "Unsaved value must be preserved concealed")
+        XCTAssertNoThrow(try revealButton(editor))
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertTrue(descendants(editor.view).compactMap { $0 as? NSTextField }
+            .filter(\.isEditable).contains { $0 is NSSecureTextField },
+                      "A second resign-active while already concealed must not re-reveal")
+    }
+
+    func testSecretManagerDisplaysStaticBiometryStatusSubtitle() throws {
+        let loc = LocalizationManager.shared
+        let suite = "SecretManagementTests.biometry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let enabledManager = SecretManagerViewController(
+            store: try store(), defaults: defaults,
+            biometryAvailability: { .biometry("Touch ID") },
+            onCopy: { _ in }, onRepair: {}
+        )
+        let enabledLabel = try XCTUnwrap(descendants(enabledManager.view).compactMap { $0 as? NSTextField }
+            .first { $0.identifier?.rawValue == "secrets.auth.status" })
+        XCTAssertEqual(enabledLabel.stringValue, loc.s("secrets.auth.enabled", "Touch ID"))
+
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+        let disabledManager = SecretManagerViewController(
+            store: try store(), defaults: defaults,
+            biometryAvailability: { .biometry("Touch ID") },
+            onCopy: { _ in }, onRepair: {}
+        )
+        let disabledLabel = try XCTUnwrap(descendants(disabledManager.view).compactMap { $0 as? NSTextField }
+            .first { $0.identifier?.rawValue == "secrets.auth.status" })
+        XCTAssertEqual(disabledLabel.stringValue, loc.s("secrets.auth.disabled", "Touch ID"))
+
+        defaults.removeObject(forKey: SecretPreferences.requireBiometryKey)
+        let passwordManager = SecretManagerViewController(
+            store: try store(), defaults: defaults,
+            biometryAvailability: { .passwordOnly },
+            onCopy: { _ in }, onRepair: {}
+        )
+        let passwordLabel = try XCTUnwrap(descendants(passwordManager.view).compactMap { $0 as? NSTextField }
+            .first { $0.identifier?.rawValue == "secrets.auth.status" })
+        XCTAssertEqual(passwordLabel.stringValue, loc.s("secrets.auth.enabled.generic"))
+    }
+
+    func testSecretsSubmenuShowsClearClipboardOnlyWhileSecretIsOutstanding() throws {
+        let loc = LocalizationManager.shared
+        let board = NSPasteboard(name: NSPasteboard.Name("devtype.tests.secret.menu.\(UUID())"))
+        defer {
+            _ = SecretClipboard.shared.clearIfStillOurs(pasteboard: board)
+            board.releaseGlobally()
+        }
+        _ = SecretClipboard.shared.clearIfStillOurs(pasteboard: board)
+
+        let appDelegate = AppDelegate()
+        appDelegate.rebuildMenuForTesting()
+        let submenu = try XCTUnwrap(appDelegate.secretsSubmenuForTesting)
+        let clearTitle = loc.s("menu.clearSecretClipboard")
+
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle },
+                       "Clear Secret Clipboard must not appear when no secret is on the clipboard")
+
+        XCTAssertTrue(SecretClipboard.shared.copyResult(
+            "synthetic-menu-secret",
+            pasteboard: board,
+            broker: nil,
+            schedule: { _, _ in }
+        ).didCopy)
+        appDelegate.updateDynamicMenuItemsForTesting()
+
+        let clearItem = try XCTUnwrap(submenu.items.first { $0.title == clearTitle })
+        XCTAssertEqual(clearItem.action, #selector(AppDelegate.clearSecretClipboard(_:)))
+        XCTAssertTrue(clearItem.target === appDelegate)
+
+        _ = SecretClipboard.shared.clearIfStillOurs(pasteboard: board)
+        appDelegate.updateDynamicMenuItemsForTesting()
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle },
+                       "Clear Secret Clipboard must disappear once cleared")
+    }
+
     // MARK: - Manager empty states and keyboard
 
     /// An empty library invites adding one; a search that matched nothing must not, because the

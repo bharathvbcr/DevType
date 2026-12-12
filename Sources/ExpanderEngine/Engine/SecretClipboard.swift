@@ -73,6 +73,21 @@ public final class SecretClipboard {
     private var nextOwnershipTicket: UInt64 = 0
     private var activeOwnership: Ownership?
     private var clearWorkItem: DispatchWorkItem?
+    private var _onAutoClear: ((ClearOutcome) -> Void)?
+
+    /// Optional callback dispatched on the main queue when a scheduled auto-clear finishes.
+    public var onAutoClear: ((ClearOutcome) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onAutoClear
+        }
+        set {
+            lock.lock()
+            _onAutoClear = newValue
+            lock.unlock()
+        }
+    }
 
     public init() {}
 
@@ -211,10 +226,20 @@ public final class SecretClipboard {
         }
 
         let clearAction = { [weak self] in
-            _ = self?.clearIfStillOurs(
+            guard let self else { return }
+            let outcome = self.clearIfStillOurs(
                 pasteboardWriter: writer,
                 expectedTicket: ticket
             )
+            if let callback = self.onAutoClear {
+                if Thread.isMainThread {
+                    callback(outcome)
+                } else {
+                    DispatchQueue.main.async {
+                        callback(outcome)
+                    }
+                }
+            }
         }
         let work = schedule == nil ? DispatchWorkItem(block: clearAction) : nil
 

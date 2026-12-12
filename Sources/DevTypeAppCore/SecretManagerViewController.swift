@@ -87,6 +87,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
     private let loc: LocalizationManager
+    private let defaults: UserDefaults
+    private let biometryAvailability: () -> BiometricGate.Availability
     private let search = NSSearchField()
     private let table = SecretTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
@@ -97,9 +99,13 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let emptyState = EmptyStateView(symbol: "key.fill", ctaIdentifier: "secrets.empty.cta")
 
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
+         defaults: UserDefaults = .standard,
+         biometryAvailability: @escaping () -> BiometricGate.Availability = { BiometricGate.shared.availability() },
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void) {
         self.store = store
         self.loc = loc
+        self.defaults = defaults
+        self.biometryAvailability = biometryAvailability
         self.onCopy = onCopy
         self.onRepair = onRepair
         super.init(nibName: nil, bundle: nil)
@@ -118,7 +124,19 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                                            font: DevTypeTheme.font(20, .semibold), color: DevTypeTheme.textPrimary)
         let hint = DevTypeTheme.makeLabel(loc.s("secrets.hint"),
                                           font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary, wrapping: true)
-        let headingText = NSStackView(views: [title, hint])
+        let availability = biometryAvailability()
+        let authNote = DevTypeTheme.makeLabel(
+            Self.biometryStatusText(
+                availability: availability,
+                requireBiometry: SecretPreferences.requireBiometry(defaults: defaults, availability: availability),
+                loc: loc
+            ),
+            font: DevTypeTheme.font(11),
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        authNote.identifier = .init("secrets.auth.status")
+        let headingText = NSStackView(views: [title, hint, authNote])
         headingText.orientation = .vertical
         headingText.alignment = .leading
         headingText.spacing = 2
@@ -293,6 +311,21 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private func refreshActions() {
         for button in selectionButtons { button.isEnabled = selection != nil }
         copyButton?.isEnabled = selection?.enabled == true
+    }
+
+    static func biometryStatusText(
+        availability: BiometricGate.Availability,
+        requireBiometry: Bool,
+        loc: LocalizationManager
+    ) -> String {
+        switch availability {
+        case .biometry(let name):
+            return loc.s(requireBiometry ? "secrets.auth.enabled" : "secrets.auth.disabled", name)
+        case .passwordOnly:
+            return loc.s(requireBiometry ? "secrets.auth.enabled.generic" : "secrets.auth.disabled.generic")
+        case .unavailable:
+            return loc.s("secrets.auth.disabled.generic")
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { refreshActions() }

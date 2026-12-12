@@ -1052,6 +1052,68 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
         XCTAssertEqual(writer.stringWrites, writesBeforeRestoreWouldRun)
     }
 
+    func testOnAutoClearDispatchesClearedOutcomeOnMainThread() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        let expectation = expectation(description: "onAutoClear called on main thread")
+        var receivedOutcome: SecretClipboard.ClearOutcome?
+        var wasMainThread = false
+
+        clipboard.onAutoClear = { outcome in
+            receivedOutcome = outcome
+            wasMainThread = Thread.isMainThread
+            expectation.fulfill()
+        }
+
+        var fire: (() -> Void)?
+        XCTAssertTrue(clipboard.copyResult(
+            "synthetic-secret",
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in fire = action }
+        ).didCopy)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            fire?()
+        }
+
+        wait(for: [expectation], timeout: 2)
+        XCTAssertEqual(receivedOutcome, .cleared)
+        XCTAssertTrue(wasMainThread)
+        XCTAssertNil(writer.currentString)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+    }
+
+    func testOnAutoClearReportsSupersededAndStaleTimerOutcomes() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        var outcomes: [SecretClipboard.ClearOutcome] = []
+        clipboard.onAutoClear = { outcome in
+            XCTAssertTrue(Thread.isMainThread)
+            outcomes.append(outcome)
+        }
+
+        var timers: [() -> Void] = []
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-one",
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in timers.append(action) }
+        ).didCopy)
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-two",
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in timers.append(action) }
+        ).didCopy)
+
+        timers[0]()
+        writer.simulateExternalCopy("user-copy")
+        timers[1]()
+
+        XCTAssertEqual(outcomes, [.nothingToClear, .supersededByUser])
+    }
+
     private func park(
         _ text: String,
         extra: [NSPasteboard.PasteboardType: Data] = [:]

@@ -502,6 +502,33 @@ final class LocalizationParityTests: XCTestCase {
         }
     }
 
+    func testSecretHardeningKeysResolveInAllLanguages() {
+        let expectedKeys = [
+            "secrets.value.authenticating",
+            "secret.clipboard.cleared.toast",
+            "secret.clipboard.superseded.toast",
+            "secrets.auth.enabled",
+            "secrets.auth.disabled",
+            "secrets.auth.enabled.generic",
+            "secrets.auth.disabled.generic",
+            "menu.clearSecretClipboard"
+        ]
+
+        for (language, table) in concrete {
+            for key in expectedKeys {
+                let value = table[key]
+                XCTAssertNotNil(value, "\(language.rawValue) missing secret hardening key: \(key)")
+                XCTAssertFalse(value?.isEmpty ?? true, "\(language.rawValue) has empty value for \(key)")
+                XCTAssertNotEqual(value, key, "\(language.rawValue) key \(key) must not fall back to key name")
+            }
+
+            let manager = LocalizationManager()
+            manager.language = language
+            XCTAssertTrue(manager.s("secrets.auth.enabled", "Touch ID").contains("Touch ID"))
+            XCTAssertTrue(manager.s("secrets.auth.disabled", "Touch ID").contains("Touch ID"))
+        }
+    }
+
     // MARK: - Signature helpers
 
     private struct Specifier: Equatable {

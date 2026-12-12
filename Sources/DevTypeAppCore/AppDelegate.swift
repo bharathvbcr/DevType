@@ -143,6 +143,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         wireRepetitionSuggestions()
         registerHotkeys()
         wireSecureClipboardPasteHint()
+        wireSecretClipboardAutoClear()
         presentLibraryHealthIfNeeded()
         startSecureInputMonitoring()
         LastExternalAppTracker.shared.start()
@@ -296,6 +297,7 @@ extension AppDelegate {
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
+    var secretsSubmenuForTesting: NSMenu? { secretsSubmenu }
     func rebuildMenuForTesting() { rebuildMenu() }
     func updateDynamicMenuItemsForTesting() { updateDynamicMenuItems() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
