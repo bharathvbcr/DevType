@@ -177,7 +177,6 @@
 "onboarding.done.incomplete" = "키보드 감지가 아직 활성화되지 않았습니다 — 지금 완료하고 자동 트리거는 나중에 켤 수 있습니다.";
 "onboarding.done.axOnly" = "기본 모드로 완료합니다 (터미널 및 커서 지원은 선택 사항).";
 "onboarding.done.finishBlockedAX" = "설정을 완료하려면 손쉬운 사용 설정에서 텍스트 대체를 켜세요.";
-"onboarding.done.finishBlockedHash" = "앱 설치를 아직 확인하는 중입니다 — 잠시 후 완료를 다시 눌러주세요.";
 "onboarding.done.finishBlockedGeneric" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다.";
 "onboarding.done.body.pending.withTrigger" = "텍스트 대체가 준비되면 바로 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: %@";
 "onboarding.sandbox.title" = "첫 번째 확장 체험하기";

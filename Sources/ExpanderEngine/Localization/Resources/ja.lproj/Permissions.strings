@@ -177,7 +177,6 @@
 "onboarding.done.incomplete" = "キーボード監視はまだ有効になっていません — 今すぐ完了し、自動トリガーはあとから有効にできます。";
 "onboarding.done.axOnly" = "基本モードで完了します（ターミナル・カーソル対応は任意）。";
 "onboarding.done.finishBlockedAX" = "セットアップを完了するには、アクセシビリティ設定でテキスト置換をオンにしてください。";
-"onboarding.done.finishBlockedHash" = "アプリのインストールを確認中です — 少し待ってからもう一度「完了」を押してください。";
 "onboarding.done.finishBlockedGeneric" = "セットアップを完了するにはテキスト置換が必要です。";
 "onboarding.done.body.pending.withTrigger" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: %@";
 "onboarding.sandbox.title" = "最初の展開を試す";

@@ -183,7 +183,6 @@
 "onboarding.done.incomplete" = "Keyboard Listening is not active yet — you can finish now and enable automatic triggers later.";
 "onboarding.done.axOnly" = "Finishing in basic mode (Terminal & Cursor Support is optional).";
 "onboarding.done.finishBlockedAX" = "Turn on Text Replacement in Accessibility settings to finish setup.";
-"onboarding.done.finishBlockedHash" = "Still verifying your app installation — try Finish again in a moment.";
 "onboarding.done.finishBlockedGeneric" = "Text Replacement is required before finishing setup.";
 "onboarding.done.body.pending.withTrigger" = "Finish becomes available as soon as Text Replacement is ready. Terminal & Cursor Support stays optional.\n\nSample trigger to try after Finish: %@";
 "onboarding.sandbox.title" = "Try Your First Expansion";
