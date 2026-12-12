@@ -1,8 +1,9 @@
 import Foundation
 
-/// Imports static Espanso matches (Tier A) into DevType snippet groups.
-/// `image_path` matches import as image snippets; dynamic vars, forms,
-/// HTML/markdown, and regex triggers are skipped.
+/// Imports Espanso matches into DevType snippet groups.
+/// Supports static matches, `image_path` snippets, `form:` / `form_fields:` fill-ins,
+/// local `vars:`, cross-file `global_vars:`, and `type: match` references.
+/// Shell/script variables, HTML, and regex triggers are skipped and recorded in diagnostics.
 public enum EspansoImporter {
 
     public struct ImportResult {
@@ -36,6 +37,8 @@ public enum EspansoImporter {
         /// batch continues with the remaining imports; a broken top-level entry file
         /// still fails the import outright.
         public var skippedParseFailed: Int = 0
+        /// Structured per-item diagnostics for the preview workbench and migration report.
+        public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         /// Validated in-memory payloads. Kept internal so callers can only
         /// receive persistent references after the canonical promotion step.
         internal var stagedAttachments: [SnippetImporter.StagedAttachment] = []
@@ -125,12 +128,14 @@ public enum EspansoImporter {
                 throw ImportError.noMatchFiles(url.path)
             }
             try processFile(url, groupName: makeGroupName(for: url, packageRoot: nil), forceInclude: true, imageStore: imageStore, into: &accumulator)
+            try processCollectedMatches(imageStore: imageStore, into: &accumulator)
             return try finish(accumulator, stageAttachments: stageAttachments)
         }
 
         // Package directory (has package.yml / _manifest.yml, or looks like a package tree).
         if looksLikePackageDirectory(url) {
             try importPackageDirectory(url, imageStore: imageStore, into: &accumulator)
+            try processCollectedMatches(imageStore: imageStore, into: &accumulator)
             return try finish(accumulator, stageAttachments: stageAttachments)
         }
 
@@ -202,6 +207,8 @@ public enum EspansoImporter {
             try processFile(file, groupName: name, forceInclude: false, imageStore: imageStore, into: &accumulator)
         }
 
+        try processCollectedMatches(imageStore: imageStore, into: &accumulator)
+
         if accumulator.groups.isEmpty && accumulator.snippetCount == 0 && accumulator.totalSkipped == 0 {
             throw ImportError.noMatchFiles(matchDir.path)
         }
@@ -269,6 +276,13 @@ public enum EspansoImporter {
         // ballooning memory in the YAML parser. Counted so the user is told.
         guard let sourceData = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: standardized) else {
             accumulator.skippedOversized += 1
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: groupName,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .oversizedItem
+            ))
             return
         }
         try accumulator.budget.consumeBytes(sourceData.count, from: standardized)
@@ -278,6 +292,15 @@ public enum EspansoImporter {
             root = try loadYAMLDictionary(data: sourceData)
         } catch {
             throw ImportError.parseFailed(standardized.path, error.localizedDescription)
+        }
+
+        // Collect top-level global_vars from every parsed YAML file in the tree.
+        if let rawGlobalVars = root["global_vars"] as? [Any] {
+            for entry in rawGlobalVars {
+                if let dict = entry as? [String: Any], let parsed = parseVar(dict) {
+                    accumulator.globalVars[parsed.name] = parsed
+                }
+            }
         }
 
         // Resolve imports first (relative to this file's directory).
@@ -292,6 +315,13 @@ public enum EspansoImporter {
                 guard isImportableYAMLName(raw),
                       let importedURL = containedURL(raw, relativeTo: baseDir) else {
                     accumulator.skippedUnsafeImports += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: "",
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .unsafeImportPath
+                    ))
                     continue
                 }
                 // Imports may target underscore-prefixed private match sets.
@@ -306,6 +336,13 @@ public enum EspansoImporter {
                     // batch — skip it, count it, keep processing siblings. The top-level
                     // entry file keeps its throwing contract (see `importFrom`).
                     accumulator.skippedParseFailed += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: importedGroup,
+                        groupName: importedGroup,
+                        severity: .skipped,
+                        reason: .malformedImportFile
+                    ))
                 }
             }
         }
@@ -314,26 +351,96 @@ public enum EspansoImporter {
         guard !matches.isEmpty else { return }
 
         let baseDir = standardized.deletingLastPathComponent()
-        var snippets: [SnippetModel] = accumulator.pendingSnippets[groupName] ?? []
-        for entry in matches {
-            guard let match = entry as? [String: Any] else {
-                try accumulator.budget.consumeSnippets()
-                accumulator.skippedVars += 1
-                continue
+        accumulator.collectedFiles.append(CollectedFile(
+            groupName: groupName,
+            baseDir: baseDir,
+            matches: matches
+        ))
+    }
+
+    /// Pass 2: once all files and `global_vars:` in the imported tree have been collected,
+    /// build the cross-file `type: match` dependency graph for cycle detection and emit snippets.
+    private static func processCollectedMatches(
+        imageStore: ImageAttachmentStore,
+        into accumulator: inout Accumulator
+    ) throws {
+        // Build trigger -> referenced match-triggers map for cross-file cycle detection.
+        var matchDeps: [String: Set<String>] = [:]
+        for file in accumulator.collectedFiles {
+            for entry in file.matches {
+                guard let match = entry as? [String: Any] else { continue }
+                let triggers = collectTriggers(from: match)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                guard !triggers.isEmpty else { continue }
+
+                var localVars: [String: EspansoVar] = [:]
+                if let rawVars = match["vars"] as? [Any] {
+                    for v in rawVars {
+                        if let dict = v as? [String: Any], let parsed = parseVar(dict) {
+                            localVars[parsed.name] = parsed
+                        }
+                    }
+                }
+                var targets: Set<String> = []
+                for v in localVars.values {
+                    if case .match(let target) = v.kind, !target.isEmpty {
+                        targets.insert(target)
+                    }
+                }
+                // Also inspect payload references to global_vars of type: match.
+                let rawPayload = (match["form"] as? String)
+                    ?? (match["replace"] as? String)
+                    ?? (match["markdown"] as? String)
+                    ?? ""
+                for ref in referencedVariableRoots(in: rawPayload) {
+                    if localVars[ref] == nil,
+                       let globalVar = accumulator.globalVars[ref],
+                       case .match(let target) = globalVar.kind,
+                       !target.isEmpty {
+                        targets.insert(target)
+                    }
+                }
+                if !targets.isEmpty {
+                    for trigger in triggers {
+                        matchDeps[trigger, default: []].formUnion(targets)
+                    }
+                }
             }
-            try appendSnippets(
-                from: match,
-                baseDir: baseDir,
-                imageStore: imageStore,
-                into: &snippets,
-                counters: &accumulator
-            )
         }
-        accumulator.pendingSnippets[groupName] = snippets
+        accumulator.triggerMatchDependencies = matchDeps
+
+        for file in accumulator.collectedFiles {
+            var snippets: [SnippetModel] = accumulator.pendingSnippets[file.groupName] ?? []
+            for entry in file.matches {
+                guard let match = entry as? [String: Any] else {
+                    try accumulator.budget.consumeSnippets()
+                    accumulator.skippedVars += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: "",
+                        groupName: file.groupName,
+                        severity: .skipped,
+                        reason: .unsupportedMatch
+                    ))
+                    continue
+                }
+                try appendSnippets(
+                    from: match,
+                    groupName: file.groupName,
+                    baseDir: file.baseDir,
+                    imageStore: imageStore,
+                    into: &snippets,
+                    counters: &accumulator
+                )
+            }
+            accumulator.pendingSnippets[file.groupName] = snippets
+        }
     }
 
     private static func appendSnippets(
         from match: [String: Any],
+        groupName: String,
         baseDir: URL,
         imageStore: ImageAttachmentStore,
         into snippets: inout [SnippetModel],
@@ -346,17 +453,28 @@ public enum EspansoImporter {
             declaredTriggerCount = 1
         }
         try counters.budget.consumeSnippets(declaredTriggerCount)
-        if match["regex"] != nil {
+
+        let rawTriggers = collectTriggers(from: match)
+        let primaryTrigger = rawTriggers.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = (match["label"] as? String) ?? ""
+        let diagnosticTitle = label.isEmpty ? primaryTrigger : label
+
+        if let rawRegex = match["regex"] {
             counters.skippedRegex += 1
-            return
-        }
-        if match["form"] != nil {
-            counters.skippedForm += 1
+            let regexTrigger = (rawRegex as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? primaryTrigger
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: regexTrigger,
+                title: label.isEmpty ? regexTrigger : label,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .regexTrigger
+            ))
             return
         }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
             try appendImageSnippets(
                 from: match,
+                groupName: groupName,
                 rawImagePath: rawImagePath,
                 baseDir: baseDir,
                 imageStore: imageStore,
@@ -365,16 +483,71 @@ public enum EspansoImporter {
             )
             return
         }
-        if let vars = match["vars"] as? [Any], !vars.isEmpty {
-            counters.skippedVars += 1
-            return
+
+        // Parse local vars (if any).
+        var localVars: [String: EspansoVar] = [:]
+        if let rawVars = match["vars"] as? [Any], !rawVars.isEmpty {
+            for entry in rawVars {
+                guard let dict = entry as? [String: Any], let parsed = parseVar(dict) else {
+                    counters.skippedVars += 1
+                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: primaryTrigger,
+                        title: diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .unsupportedVariable
+                    ))
+                    return
+                }
+                // Never execute shell or script commands — skip immediately with a specific reason.
+                switch parsed.kind {
+                case .shell:
+                    counters.skippedVars += 1
+                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: primaryTrigger,
+                        title: diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .shellVariable
+                    ))
+                    return
+                case .script:
+                    counters.skippedVars += 1
+                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: primaryTrigger,
+                        title: diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .scriptVariable
+                    ))
+                    return
+                case .unsupported:
+                    counters.skippedVars += 1
+                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: primaryTrigger,
+                        title: diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .unsupportedVariable
+                    ))
+                    return
+                default:
+                    localVars[parsed.name] = parsed
+                }
+            }
         }
 
+        // Determine raw payload: form:, replace:, markdown:, or html:.
         // `markdown:` imports losslessly as formatted Markdown (`isPlainText: false`).
         // Simple `html:` matches are converted to Markdown best-effort; complex HTML stays skipped.
         var isMarkdownFormatted = false
-        let payload: String
-        if let replace = match["replace"] as? String {
+        var translatedForm = false
+        var payload: String
+        if let formLayout = match["form"] as? String {
+            let fields = extractFormFields(match["form_fields"])
+            payload = translateForm(layout: formLayout, fields: fields)
+            translatedForm = true
+        } else if let replace = match["replace"] as? String {
             payload = replace
         } else if let markdown = match["markdown"] as? String {
             payload = markdown
@@ -382,37 +555,102 @@ public enum EspansoImporter {
         } else if let html = match["html"] as? String {
             guard let converted = MarkdownImportConverter.htmlToMarkdown(html) else {
                 counters.skippedHtml += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: primaryTrigger,
+                    title: diagnosticTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .htmlMatch
+                ))
                 return
             }
             payload = converted
             isMarkdownFormatted = true
         } else if match["html"] != nil {
             counters.skippedHtml += 1
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primaryTrigger,
+                title: diagnosticTitle,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .htmlMatch
+            ))
             return
         } else {
-            // No static payload (and not already counted above).
-            if match["form"] == nil && match["html"] == nil
-                && match["markdown"] == nil && match["image_path"] == nil {
-                counters.skippedVars += 1
-            }
+            counters.skippedVars += 1
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primaryTrigger,
+                title: diagnosticTitle,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .unsupportedMatch
+            ))
             return
         }
 
-        // §3.8: the old rule rejected the match on **any** `{{`, including literal braces the
-        // user wanted. Only an actual Espanso variable reference — `{{identifier}}` naming
+        let trimmedTriggers = rawTriggers
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let ownTriggerSet = Set(trimmedTriggers)
+
+        // Resolve local vars and cross-file global_vars into native DevType macros.
+        var translatedVar = false
+        var translatedMatchRef = false
+        if !localVars.isEmpty || !counters.globalVars.isEmpty || payload.contains("{{") {
+            let resolved = resolveEspansoVariables(
+                in: payload,
+                localVars: localVars,
+                globalVars: counters.globalVars,
+                ownTriggers: ownTriggerSet,
+                triggerMatchDependencies: counters.triggerMatchDependencies,
+                resolvingStack: [],
+                depth: 0
+            )
+            switch resolved {
+            case .success(let output, let didTranslateVar, let didTranslateForm, let didTranslateMatch):
+                payload = output
+                translatedVar = translatedVar || didTranslateVar
+                translatedForm = translatedForm || didTranslateForm
+                translatedMatchRef = translatedMatchRef || didTranslateMatch
+            case .skip(let reason):
+                counters.skippedVars += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: primaryTrigger,
+                    title: diagnosticTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: reason
+                ))
+                return
+            }
+        }
+
+        // §3.8: Only an actual Espanso variable reference — `{{identifier}}` naming
         // something DevType cannot resolve — is a reason to skip.
         if containsUnresolvableEspansoVariable(payload) {
             counters.skippedVars += 1
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primaryTrigger,
+                title: diagnosticTitle,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .unsupportedVariable
+            ))
             return
         }
 
-        let triggers = collectTriggers(from: match)
-        if triggers.isEmpty {
+        if rawTriggers.isEmpty {
             counters.skippedEmptyTrigger += 1
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: label,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .missingTrigger
+            ))
             return
         }
 
-        let label = (match["label"] as? String) ?? ""
         // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
         let word = boolValue(match["word"])
         let leftWord = boolValue(match["left_word"])
@@ -424,9 +662,13 @@ public enum EspansoImporter {
         // trigger shapes the output (`capitalize`, `capitalize_words`); DevType has no equivalent,
         // so those are counted and reported rather than adapted silently.
         let propagateCase = boolValue(match["propagate_case"])
+        let hasUnadaptedUppercaseStyle: Bool
         if propagateCase, let style = match["uppercase_style"] as? String,
            Self.unadaptedUppercaseStyles.contains(style) {
             counters.uppercaseStyleNotAdaptedCount += 1
+            hasUnadaptedUppercaseStyle = true
+        } else {
+            hasUnadaptedUppercaseStyle = false
         }
         // §3.8: `apps:` / `exclude_apps:` → SnippetModel.includeApps / excludeApps (§4.4).
         let includeApps = stringList(match["apps"])
@@ -436,16 +678,30 @@ public enum EspansoImporter {
         let tags = stringList(match["search_terms"])
         let replacement = payload.replacingOccurrences(of: "$|$", with: "{{cursor}}")
 
-        for trigger in triggers {
+        for trigger in rawTriggers {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
                 continue
             }
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trimmed, replacement: replacement
             ) {
                 counters.skippedOversized += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: label.isEmpty ? trimmed : label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
             let title = label.isEmpty ? trimmed : label
@@ -465,7 +721,545 @@ public enum EspansoImporter {
                 excludeApps: excludeApps
             ))
             counters.snippetCount += 1
+
+            if hasUnadaptedUppercaseStyle {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .uppercaseStyleNotAdapted
+                ))
+            }
+            if translatedForm {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .formTranslated
+                ))
+            } else if translatedMatchRef {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .matchReferenceTranslated
+                ))
+            } else if translatedVar {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .variableTranslated
+                ))
+            }
         }
+    }
+
+    // MARK: - Form & Variable Translation
+
+    private static let maxVariableResolutionDepth = 16
+
+    private enum EspansoVarKind {
+        case date(format: String?, offsetSeconds: Int?)
+        case clipboard
+        case random(choices: [String])
+        case choice(values: [String])
+        case echo(text: String)
+        case form(layout: String, fields: [String: [String: Any]])
+        case match(trigger: String)
+        case shell
+        case script
+        case unsupported(String)
+    }
+
+    private struct EspansoVar {
+        let name: String
+        let kind: EspansoVarKind
+    }
+
+    private struct CollectedFile {
+        let groupName: String
+        let baseDir: URL
+        let matches: [Any]
+    }
+
+    private enum VariableResolutionOutcome {
+        case success(String, translatedVar: Bool, translatedForm: Bool, translatedMatch: Bool)
+        case skip(SnippetImporter.ImportDiagnosticReason)
+    }
+
+    private static let formFieldPlaceholderRegex = try? NSRegularExpression(
+        pattern: "\\[\\[([^\\[\\]\\n]+)\\]\\]",
+        options: []
+    )
+
+    private static func parseVar(_ dict: [String: Any]) -> EspansoVar? {
+        guard let rawName = dict["name"] as? String else { return nil }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let type = (dict["type"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let params = dict["params"] as? [String: Any] ?? [:]
+
+        switch type {
+        case "date":
+            let format = params["format"] as? String
+            let offsetSeconds = intValue(params["offset"])
+            return EspansoVar(name: name, kind: .date(format: format, offsetSeconds: offsetSeconds))
+        case "clipboard":
+            return EspansoVar(name: name, kind: .clipboard)
+        case "random":
+            let choices = stringList(params["choices"])
+            return EspansoVar(name: name, kind: .random(choices: choices))
+        case "choice":
+            let values = extractChoiceValues(params["values"])
+            return EspansoVar(name: name, kind: .choice(values: values))
+        case "echo":
+            let text = (params["echo"] as? String) ?? ""
+            return EspansoVar(name: name, kind: .echo(text: text))
+        case "form":
+            let layout = (params["layout"] as? String) ?? ""
+            let fields = extractFormFields(params["fields"])
+            return EspansoVar(name: name, kind: .form(layout: layout, fields: fields))
+        case "match":
+            let trigger = (params["trigger"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return EspansoVar(name: name, kind: .match(trigger: trigger))
+        case "shell":
+            return EspansoVar(name: name, kind: .shell)
+        case "script":
+            return EspansoVar(name: name, kind: .script)
+        default:
+            return EspansoVar(name: name, kind: .unsupported(type))
+        }
+    }
+
+    private static func extractFormFields(_ raw: Any?) -> [String: [String: Any]] {
+        guard let dict = raw as? [String: Any] else { return [:] }
+        var result: [String: [String: Any]] = [:]
+        for (key, value) in dict {
+            if let fieldDict = value as? [String: Any] {
+                result[key.trimmingCharacters(in: .whitespacesAndNewlines)] = fieldDict
+            }
+        }
+        return result
+    }
+
+    private static func extractChoiceValues(_ raw: Any?) -> [String] {
+        if let single = raw as? String {
+            return single.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        guard let list = raw as? [Any] else { return [] }
+        var values: [String] = []
+        for item in list {
+            if let str = item as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { values.append(trimmed) }
+            } else if let obj = item as? [String: Any] {
+                let candidate = (obj["id"] as? String) ?? (obj["label"] as? String) ?? ""
+                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { values.append(trimmed) }
+            }
+        }
+        return values
+    }
+
+    private static func escapeMacroBodyComponent(_ text: String, stripColons: Bool) -> String {
+        var escaped = text.replacingOccurrences(of: "%", with: "%%")
+        if stripColons {
+            escaped = escaped.replacingOccurrences(of: ":", with: " ")
+        }
+        return escaped
+    }
+
+    private static func makeFillToken(name: String, field: [String: Any]?) -> String {
+        let safeName = escapeMacroBodyComponent(name, stripColons: true)
+        let fieldType = (field?["type"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let multiline = boolValue(field?["multiline"])
+        let defaultVal = (field?["default"] as? String) ?? ""
+        let escapedDefault = escapeMacroBodyComponent(defaultVal, stripColons: false)
+
+        if fieldType == "choice" || fieldType == "list" {
+            let options = extractChoiceValues(field?["values"])
+                .map { escapeMacroBodyComponent($0, stripColons: true) }
+                .filter { !$0.isEmpty }
+            if !options.isEmpty {
+                var body = "name=\(safeName):" + options.joined(separator: ":")
+                if !escapedDefault.isEmpty {
+                    body += ":default=\(escapedDefault)"
+                }
+                return "%fillpopup:\(body)%"
+            }
+        }
+
+        let keyword = multiline ? "fillarea" : "filltext"
+        if !escapedDefault.isEmpty {
+            return "%\(keyword):name=\(safeName):default=\(escapedDefault)%"
+        }
+        return "%\(keyword):name=\(safeName)%"
+    }
+
+    private static func translateForm(layout: String, fields: [String: [String: Any]]) -> String {
+        guard let regex = formFieldPlaceholderRegex else { return layout }
+        let ns = layout as NSString
+        let matches = regex.matches(in: layout, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return layout }
+
+        var output = ""
+        var cursor = 0
+        for match in matches where match.numberOfRanges >= 2 {
+            let fullRange = match.range(at: 0)
+            if fullRange.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
+            }
+            let fieldName = ns.substring(with: match.range(at: 1))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            output += makeFillToken(name: fieldName, field: fields[fieldName])
+            cursor = fullRange.location + fullRange.length
+        }
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return output
+    }
+
+    private static func referencedVariableRoots(in text: String) -> [String] {
+        guard text.contains("{{"), let regex = espansoVariableRegex else { return [] }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+        return matches.compactMap { match -> String? in
+            guard match.numberOfRanges >= 2 else { return nil }
+            let identifier = ns.substring(with: match.range(at: 1))
+            return identifier.components(separatedBy: ".").first
+        }
+    }
+
+    private static func resolveEspansoVariables(
+        in text: String,
+        localVars: [String: EspansoVar],
+        globalVars: [String: EspansoVar],
+        ownTriggers: Set<String>,
+        triggerMatchDependencies: [String: Set<String>],
+        resolvingStack: Set<String>,
+        depth: Int
+    ) -> VariableResolutionOutcome {
+        guard depth <= maxVariableResolutionDepth else {
+            return .skip(.circularVariableReference)
+        }
+        guard text.contains("{{"), let regex = espansoVariableRegex else {
+            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false)
+        }
+
+        let ns = text as NSString
+        let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false)
+        }
+
+        var output = ""
+        var cursor = 0
+        var didTranslateVar = false
+        var didTranslateForm = false
+        var didTranslateMatch = false
+
+        for match in matches where match.numberOfRanges >= 2 {
+            let fullRange = match.range(at: 0)
+            if fullRange.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
+            }
+            let fullTag = ns.substring(with: fullRange)
+            let identifier = ns.substring(with: match.range(at: 1))
+            let parts = identifier.components(separatedBy: ".")
+            let root = parts.first ?? identifier
+            let subField = parts.count > 1 ? parts.dropFirst().joined(separator: ".") : nil
+
+            let varDef = localVars[root] ?? globalVars[root]
+            guard let resolvedVar = varDef else {
+                if devTypeResolvableTags.contains(root.lowercased()) {
+                    output += fullTag
+                    cursor = fullRange.location + fullRange.length
+                    continue
+                }
+                return .skip(.unsupportedVariable)
+            }
+
+            if resolvingStack.contains(root) {
+                return .skip(.circularVariableReference)
+            }
+
+            let nextStack = resolvingStack.union([root])
+            let replacementPiece: String
+
+            switch resolvedVar.kind {
+            case .shell:
+                return .skip(.shellVariable)
+            case .script:
+                return .skip(.scriptVariable)
+            case .unsupported:
+                return .skip(.unsupportedVariable)
+            case .clipboard:
+                replacementPiece = "{{clipboard}}"
+                didTranslateVar = true
+            case .date(let format, let offsetSeconds):
+                replacementPiece = translateDateMacro(format: format, offsetSeconds: offsetSeconds)
+                didTranslateVar = true
+            case .random(let choices):
+                guard !choices.isEmpty else { return .skip(.unsupportedVariable) }
+                replacementPiece = translateRandomMacro(choices: choices)
+                didTranslateVar = true
+            case .choice(let values):
+                guard !values.isEmpty else { return .skip(.unsupportedVariable) }
+                let safeName = escapeMacroBodyComponent(resolvedVar.name, stripColons: true)
+                let options = values
+                    .map { escapeMacroBodyComponent($0, stripColons: true) }
+                    .filter { !$0.isEmpty }
+                guard !options.isEmpty else { return .skip(.unsupportedVariable) }
+                replacementPiece = "%fillpopup:name=\(safeName):\(options.joined(separator: ":"))%"
+                didTranslateVar = true
+            case .echo(let echoText):
+                let nested = resolveEspansoVariables(
+                    in: echoText,
+                    localVars: localVars,
+                    globalVars: globalVars,
+                    ownTriggers: ownTriggers,
+                    triggerMatchDependencies: triggerMatchDependencies,
+                    resolvingStack: nextStack,
+                    depth: depth + 1
+                )
+                switch nested {
+                case .success(let resolvedText, let subVar, let subForm, let subMatch):
+                    replacementPiece = resolvedText
+                    didTranslateVar = true || subVar
+                    didTranslateForm = didTranslateForm || subForm
+                    didTranslateMatch = didTranslateMatch || subMatch
+                case .skip(let reason):
+                    return .skip(reason)
+                }
+            case .form(let layout, let fields):
+                if let subField, !subField.isEmpty {
+                    replacementPiece = makeFillToken(name: subField, field: fields[subField])
+                    didTranslateForm = true
+                } else {
+                    let formTranslated = translateForm(layout: layout, fields: fields)
+                    let nested = resolveEspansoVariables(
+                        in: formTranslated,
+                        localVars: localVars,
+                        globalVars: globalVars,
+                        ownTriggers: ownTriggers,
+                        triggerMatchDependencies: triggerMatchDependencies,
+                        resolvingStack: nextStack,
+                        depth: depth + 1
+                    )
+                    switch nested {
+                    case .success(let resolvedText, let subVar, _, let subMatch):
+                        replacementPiece = resolvedText
+                        didTranslateForm = true
+                        didTranslateVar = didTranslateVar || subVar
+                        didTranslateMatch = didTranslateMatch || subMatch
+                    case .skip(let reason):
+                        return .skip(reason)
+                    }
+                }
+            case .match(let targetTrigger):
+                guard !targetTrigger.isEmpty else { return .skip(.unsupportedVariable) }
+                if hasMatchCycle(
+                    startingAt: targetTrigger,
+                    forbiddenTriggers: ownTriggers,
+                    dependencies: triggerMatchDependencies
+                ) {
+                    return .skip(.circularVariableReference)
+                }
+                let escapedTrigger = escapeMacroBodyComponent(targetTrigger, stripColons: false)
+                replacementPiece = "%snippet:\(escapedTrigger)%"
+                didTranslateMatch = true
+            }
+
+            output += replacementPiece
+            if output.count > SnippetImporter.SnippetImportLimits.maxReplacementCharacters {
+                return .skip(.oversizedItem)
+            }
+            cursor = fullRange.location + fullRange.length
+        }
+
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return .success(
+            output,
+            translatedVar: didTranslateVar,
+            translatedForm: didTranslateForm,
+            translatedMatch: didTranslateMatch
+        )
+    }
+
+    /// Detects direct or transitive cycles in `type: match` trigger references within a bounded depth.
+    private static func hasMatchCycle(
+        startingAt target: String,
+        forbiddenTriggers: Set<String>,
+        dependencies: [String: Set<String>]
+    ) -> Bool {
+        if forbiddenTriggers.contains(target) { return true }
+        var stack: [(trigger: String, path: Set<String>, depth: Int)] = [
+            (target, forbiddenTriggers.union([target]), 0)
+        ]
+        while let current = stack.popLast() {
+            if current.depth >= maxVariableResolutionDepth {
+                return true
+            }
+            guard let nextTargets = dependencies[current.trigger] else { continue }
+            for next in nextTargets {
+                if current.path.contains(next) {
+                    return true
+                }
+                stack.append((next, current.path.union([next]), current.depth + 1))
+            }
+        }
+        return false
+    }
+
+    private static func translateDateMacro(format: String?, offsetSeconds: Int?) -> String {
+        let pattern = format.map(convertStrftimeToDateFormat) ?? ""
+        let offsetSpec = offsetSeconds.flatMap(formatDateOffsetSpec)
+        switch (pattern.isEmpty, offsetSpec) {
+        case (true, .none):
+            return "{{date}}"
+        case (true, .some(let offset)):
+            return "{{date:\(offset)}}"
+        case (false, .none):
+            return "{{date:\(pattern)}}"
+        case (false, .some(let offset)):
+            return "{{date:\(pattern):\(offset)}}"
+        }
+    }
+
+    private static func formatDateOffsetSpec(_ seconds: Int) -> String? {
+        guard seconds != 0 else { return nil }
+        let sign = seconds >= 0 ? "+" : "-"
+        let magnitude = abs(seconds)
+        if magnitude % 86_400 == 0 {
+            let days = magnitude / 86_400
+            guard days <= 999_999 else { return nil }
+            return "\(sign)\(days)d"
+        }
+        if magnitude % 3_600 == 0 {
+            let hours = magnitude / 3_600
+            guard hours <= 999_999 else { return nil }
+            return "\(sign)\(hours)h"
+        }
+        if magnitude % 60 == 0 {
+            let minutes = magnitude / 60
+            guard minutes <= 999_999 else { return nil }
+            return "\(sign)\(minutes)m"
+        }
+        if magnitude <= 999_999 {
+            return "\(sign)\(magnitude)s"
+        }
+        let days = magnitude / 86_400
+        let rem = magnitude % 86_400
+        guard days <= 999_999 else { return nil }
+        return "\(sign)\(days)d\(sign)\(rem)s"
+    }
+
+    /// Converts common Espanso/chrono `strftime` format strings into UTS #35 `DateFormatter` patterns.
+    static func convertStrftimeToDateFormat(_ strftime: String) -> String {
+        var result = ""
+        var literalBuffer = ""
+
+        func flushLiteral() {
+            guard !literalBuffer.isEmpty else { return }
+            let needsQuoting = literalBuffer.contains { ($0 >= "A" && $0 <= "Z") || ($0 >= "a" && $0 <= "z") }
+            if needsQuoting {
+                let escaped = literalBuffer.replacingOccurrences(of: "'", with: "''")
+                result += "'\(escaped)'"
+            } else {
+                result += literalBuffer
+            }
+            literalBuffer = ""
+        }
+
+        var index = strftime.startIndex
+        while index < strftime.endIndex {
+            let ch = strftime[index]
+            if ch == "%" {
+                let next = strftime.index(after: index)
+                guard next < strftime.endIndex else {
+                    literalBuffer.append(ch)
+                    break
+                }
+                let code = strftime[next]
+                let mapped: String?
+                switch code {
+                case "Y": mapped = "yyyy"
+                case "y": mapped = "yy"
+                case "m": mapped = "MM"
+                case "d": mapped = "dd"
+                case "e": mapped = "d"
+                case "B": mapped = "MMMM"
+                case "b", "h": mapped = "MMM"
+                case "A": mapped = "EEEE"
+                case "a": mapped = "EEE"
+                case "H": mapped = "HH"
+                case "k": mapped = "H"
+                case "I": mapped = "hh"
+                case "l": mapped = "h"
+                case "M": mapped = "mm"
+                case "S": mapped = "ss"
+                case "p", "P": mapped = "a"
+                case "Z": mapped = "zzz"
+                case "z": mapped = "Z"
+                case "j": mapped = "DDD"
+                case "F": mapped = "yyyy-MM-dd"
+                case "T": mapped = "HH:mm:ss"
+                case "R": mapped = "HH:mm"
+                case "D": mapped = "MM/dd/yy"
+                case "%":
+                    literalBuffer.append("%")
+                    index = strftime.index(after: next)
+                    continue
+                default:
+                    mapped = nil
+                }
+                if let mapped {
+                    flushLiteral()
+                    result += mapped
+                } else {
+                    literalBuffer.append("%")
+                    literalBuffer.append(code)
+                }
+                index = strftime.index(after: next)
+                continue
+            }
+            literalBuffer.append(ch)
+            index = strftime.index(after: index)
+        }
+        flushLiteral()
+        return result
+    }
+
+    private static func translateRandomMacro(choices: [String]) -> String {
+        let sanitized = choices.map { $0.replacingOccurrences(of: "|", with: " ") }
+        let spec = sanitized.joined(separator: "|")
+        if spec.contains("}") {
+            let escaped = escapeMacroBodyComponent(spec, stripColons: false)
+            return "%random:\(escaped)%"
+        }
+        return "{{random:\(spec)}}"
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let i = value as? Int { return i }
+        if let n = value as? NSNumber { return n.intValue }
+        if let s = value as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
     }
 
     /// §3.8: Espanso variable syntax is `{{name}}` / `{{name.field}}` / `{{form.field}}`.
@@ -518,6 +1312,7 @@ public enum EspansoImporter {
     /// into the attachment store so the snippet survives the original config.
     private static func appendImageSnippets(
         from match: [String: Any],
+        groupName: String,
         rawImagePath: String,
         baseDir: URL,
         imageStore: ImageAttachmentStore,
@@ -527,8 +1322,16 @@ public enum EspansoImporter {
         // A match with no valid trigger can never produce a snippet. Validate
         // that first so image-only/no-trigger input performs zero image I/O.
         let triggers = collectTriggers(from: match)
+        let label = (match["label"] as? String) ?? ""
         if triggers.isEmpty {
             counters.skippedEmptyTrigger += 1
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: label,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .missingTrigger
+            ))
             return
         }
         var validTriggers: [String] = []
@@ -536,6 +1339,13 @@ public enum EspansoImporter {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
                 continue
             }
             guard !SnippetImporter.SnippetImportLimits.isOversized(
@@ -543,6 +1353,13 @@ public enum EspansoImporter {
                 replacement: ""
             ) else {
                 counters.skippedOversized += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: label.isEmpty ? trimmed : label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
             validTriggers.append(trimmed)
@@ -555,6 +1372,14 @@ public enum EspansoImporter {
         // primitive); they now count as skipped images like any other failure.
         guard let imageURL = containedURL(rawImagePath, relativeTo: baseDir) else {
             counters.skippedImage += 1
+            let primary = validTriggers[0]
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: label.isEmpty ? primary : label,
+                groupName: groupName,
+                severity: .skipped,
+                reason: .imageMissingOrUnsupported
+            ))
             return
         }
 
@@ -569,6 +1394,14 @@ public enum EspansoImporter {
                 prepared = try imageStore.prepareImage(from: imageURL)
             } catch {
                 counters.skippedImage += 1
+                let primary = validTriggers[0]
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: primary,
+                    title: label.isEmpty ? primary : label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .imageMissingOrUnsupported
+                ))
                 return
             }
             try counters.budget.consumeBytes(prepared.data.count, from: imageURL)
@@ -580,7 +1413,6 @@ public enum EspansoImporter {
             counters.stagedAttachments.append(staged)
         }
 
-        let label = (match["label"] as? String) ?? ""
         let word = boolValue(match["word"])
         let leftWord = boolValue(match["left_word"])
         let rightWord = boolValue(match["right_word"])
@@ -770,7 +1602,11 @@ public enum EspansoImporter {
         let budget: SnippetImporter.ResourceBudget
         let imageStore: ImageAttachmentStore
         var visited: Set<String> = []
+        var collectedFiles: [CollectedFile] = []
+        var globalVars: [String: EspansoVar] = [:]
+        var triggerMatchDependencies: [String: Set<String>] = [:]
         var pendingSnippets: [String: [SnippetModel]] = [:]
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedAttachmentBySource: [String: SnippetImporter.StagedAttachment] = [:]
         var inspectedPackageRoots: Set<String> = []
@@ -827,6 +1663,7 @@ public enum EspansoImporter {
                 skippedOversized: skippedOversized,
                 skippedUnsafeImports: skippedUnsafeImports,
                 skippedParseFailed: skippedParseFailed,
+                diagnostics: diagnostics,
                 stagedAttachments: stagedAttachments
             )
         }

@@ -98,6 +98,106 @@ public enum SnippetImporter {
         case dynamicPlaceholderNotAdapted(Int)
     }
 
+    /// Severity classification for per-item import diagnostics surfaced in the preview workbench.
+    public enum ImportDiagnosticSeverity: String, Equatable, Sendable {
+        /// Item was skipped and will not be imported.
+        case skipped
+        /// Item was imported with a lossy downgrade (e.g. rich text -> plain text, script -> literal text).
+        case downgraded
+        /// Item was imported with automatic translation into native DevType behavior.
+        case translated
+    }
+
+    /// Structured, content-free reason for a per-item import diagnostic.
+    public enum ImportDiagnosticReason: Equatable, Sendable {
+        // Skipped
+        case shellVariable
+        case scriptVariable
+        case unsupportedVariable
+        case circularVariableReference
+        case regexTrigger
+        case htmlMatch
+        case missingTrigger
+        case imageMissingOrUnsupported
+        case oversizedItem
+        case unsafeImportPath
+        case malformedImportFile
+        case unsupportedMatch
+        // Downgraded
+        case richTextDowngraded
+        case scriptImportedLiterally
+        case markdownImportedLiterally
+        case uppercaseStyleNotAdapted
+        // Translated
+        case formTranslated
+        case variableTranslated
+        case matchReferenceTranslated
+        case caseAdaptationPreserved
+
+        public var localizationKey: String {
+            switch self {
+            case .shellVariable: return "import.diagnostic.reason.shellVariable"
+            case .scriptVariable: return "import.diagnostic.reason.scriptVariable"
+            case .unsupportedVariable: return "import.diagnostic.reason.unsupportedVariable"
+            case .circularVariableReference: return "import.diagnostic.reason.circularVariableReference"
+            case .regexTrigger: return "import.diagnostic.reason.regexTrigger"
+            case .htmlMatch: return "import.diagnostic.reason.htmlMatch"
+            case .missingTrigger: return "import.diagnostic.reason.missingTrigger"
+            case .imageMissingOrUnsupported: return "import.diagnostic.reason.imageMissingOrUnsupported"
+            case .oversizedItem: return "import.diagnostic.reason.oversizedItem"
+            case .unsafeImportPath: return "import.diagnostic.reason.unsafeImportPath"
+            case .malformedImportFile: return "import.diagnostic.reason.malformedImportFile"
+            case .unsupportedMatch: return "import.diagnostic.reason.unsupportedMatch"
+            case .richTextDowngraded: return "import.diagnostic.reason.richTextDowngraded"
+            case .scriptImportedLiterally: return "import.diagnostic.reason.scriptImportedLiterally"
+            case .markdownImportedLiterally: return "import.diagnostic.reason.markdownImportedLiterally"
+            case .uppercaseStyleNotAdapted: return "import.diagnostic.reason.uppercaseStyleNotAdapted"
+            case .formTranslated: return "import.diagnostic.reason.formTranslated"
+            case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
+            case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
+            case .caseAdaptationPreserved: return "import.diagnostic.reason.caseAdaptationPreserved"
+            }
+        }
+
+        public func localizedDescription(using loc: LocalizationManager = .shared) -> String {
+            loc.s(localizationKey)
+        }
+    }
+
+    /// Per-item diagnostic surfaced in the pre-commit preview workbench and migration report.
+    /// Deliberately excludes private filesystem paths outside `groupName`.
+    public struct ImportDiagnostic: Equatable, Sendable {
+        public let trigger: String
+        public let title: String
+        public let groupName: String
+        public let severity: ImportDiagnosticSeverity
+        public let reason: ImportDiagnosticReason
+
+        public init(
+            trigger: String,
+            title: String = "",
+            groupName: String,
+            severity: ImportDiagnosticSeverity,
+            reason: ImportDiagnosticReason
+        ) {
+            self.trigger = trigger
+            self.title = title
+            self.groupName = groupName
+            self.severity = severity
+            self.reason = reason
+        }
+
+        public var displayTitle: String {
+            if !title.isEmpty { return title }
+            if !trigger.isEmpty { return trigger }
+            return groupName
+        }
+
+        public func localizedReason(using loc: LocalizationManager = .shared) -> String {
+            reason.localizedDescription(using: loc)
+        }
+    }
+
     /// A detected on-disk location the user can import from.
     public struct DetectedSource: Equatable {
         public let kind: SourceKind
@@ -113,6 +213,8 @@ public enum SnippetImporter {
         public let sourcePath: String
         /// Structured import details (rich-text downgrade, skipped matches, …).
         public let notes: [ImportNote]
+        /// Per-item diagnostics (skipped, downgraded, translated triggers).
+        public let diagnostics: [ImportDiagnostic]
         /// Items refused at the size boundary (`SnippetImportLimits`).
         public let skippedOversized: Int
 
@@ -135,6 +237,7 @@ public enum SnippetImporter {
         public var groupCount: Int { result.groupCount }
         public var sourcePath: String { result.sourcePath }
         public var notes: [ImportNote] { result.notes }
+        public var diagnostics: [ImportDiagnostic] { result.diagnostics }
         public var skippedOversized: Int { result.skippedOversized }
 
         fileprivate init(
@@ -152,6 +255,7 @@ public enum SnippetImporter {
                 imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: result.notes,
+                diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
             )
             self.stagedAttachments = stagedAttachments
@@ -181,6 +285,7 @@ public enum SnippetImporter {
                 imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: result.notes,
+                diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
             )
             return MaterializedImport(
@@ -588,6 +693,7 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
+                diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
             ), [])
 
@@ -631,6 +737,7 @@ public enum SnippetImporter {
                 imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: notes,
+                diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
             ), result.stagedAttachments)
 
@@ -656,6 +763,7 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
+                diagnostics: [],
                 skippedOversized: result.skippedOversized
             ), [])
 
@@ -678,6 +786,7 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
+                diagnostics: [],
                 skippedOversized: result.skippedOversized
             ), [])
 
@@ -700,6 +809,7 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
+                diagnostics: [],
                 skippedOversized: result.skippedOversized
             ), [])
 
@@ -725,8 +835,74 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
+                diagnostics: [],
                 skippedOversized: result.skippedOversized
             ), [])
         }
+    }
+
+    // MARK: - Sanitized Migration Report
+
+    /// Builds a plain-text migration summary for export via `NSSavePanel`.
+    /// Deliberately omits `sourcePath` and any private filesystem paths outside group names.
+    public static func formatMigrationReport(
+        for plan: ImportPlan,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        formatMigrationReport(for: plan.result, loc: loc)
+    }
+
+    /// Builds a plain-text migration summary from a parsed `ImportResult`.
+    /// Deliberately omits `sourcePath` and any private filesystem paths outside group names.
+    public static func formatMigrationReport(
+        for result: ImportResult,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        let skipped = result.diagnostics.filter { $0.severity == .skipped }
+        let downgraded = result.diagnostics.filter { $0.severity == .downgraded }
+        let translated = result.diagnostics.filter { $0.severity == .translated }
+
+        var lines: [String] = []
+        lines.append(loc.s("import.report.header"))
+        lines.append(loc.s("import.report.source", result.kind.rawValue))
+        lines.append(loc.s("import.report.importable", result.snippetCount, result.groupCount))
+        lines.append(loc.s(
+            "import.report.summary",
+            result.diagnostics.count,
+            skipped.count,
+            downgraded.count,
+            translated.count
+        ))
+
+        if result.diagnostics.isEmpty {
+            lines.append("")
+            lines.append(loc.s("import.report.empty"))
+        } else {
+            lines.append("")
+            for item in result.diagnostics {
+                let severityLabel: String
+                switch item.severity {
+                case .skipped: severityLabel = loc.s("import.preview.filter.skipped")
+                case .downgraded: severityLabel = loc.s("import.preview.filter.downgraded")
+                case .translated: severityLabel = loc.s("import.preview.filter.translated")
+                }
+                let triggerPart = item.trigger.isEmpty
+                    ? loc.s("import.diagnostic.noTrigger")
+                    : sanitizeReportField(item.trigger)
+                let titlePart = sanitizeReportField(item.displayTitle)
+                let groupPart = sanitizeReportField(item.groupName)
+                let reasonPart = sanitizeReportField(item.localizedReason(using: loc))
+                lines.append("[\(severityLabel)] \(triggerPart) | \(titlePart) | \(groupPart) | \(reasonPart)")
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func sanitizeReportField(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
