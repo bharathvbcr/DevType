@@ -25,10 +25,14 @@ final class PermissionOnboardingUXTests: XCTestCase {
     }
 
     private func makeControllerInWindow(
+        snapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         onFinished: @escaping (Bool) -> Void = { _ in }
     ) -> (PermissionOnboardingController, NSWindow) {
         _ = NSApplication.shared
-        let controller = PermissionOnboardingController(onFinished: onFinished)
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: snapshotProvider,
+            onFinished: onFinished
+        )
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.setContentSize(NSSize(width: 620, height: 640))
@@ -183,8 +187,268 @@ final class PermissionOnboardingUXTests: XCTestCase {
         }
     }
 
-    func testDoneStepShowsOptionalAIAndVaultCardsWithoutAddingSixthStep() throws {
-        XCTAssertEqual(PermissionOnboardingController.Step.allCases.count, 5)
+    func testDoneSandboxInactiveCopyFitsAtFixed620x640GeometryAcrossLanguages() {
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            _ = NSApplication.shared
+            let controller = PermissionOnboardingController(
+                permissionSnapshotProvider: {
+                    PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+                },
+                isTapRunningProvider: { false },
+                onFinished: { _ in }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.setContentSize(NSSize(width: 620, height: 640))
+            controller.setStepForTesting(.done)
+            window.contentView?.layoutSubtreeIfNeeded()
+            controller.view.layoutSubtreeIfNeeded()
+
+            let loc = LocalizationManager.shared
+            XCTAssertFalse(controller.sandboxFieldForTesting.isEnabled)
+            XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.inactiveHint"))
+            XCTAssertEqual(
+                controller.sandboxFieldForTesting.placeholderString,
+                loc.s("onboarding.sandbox.inactivePlaceholder")
+            )
+            XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
+            XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+            XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+
+            let visibleLabels = descendants(of: controller.view)
+                .compactMap { $0 as? NSTextField }
+                .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+
+            for label in visibleLabels where label.cell?.wraps == true {
+                let width = max(1, label.bounds.width)
+                let required = ceil(label.attributedStringValue.boundingRect(
+                    with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                ).height)
+                let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                XCTAssertGreaterThanOrEqual(
+                    label.bounds.height + cellDecoration,
+                    required,
+                    "[\(language.rawValue)] inactive Done sandbox label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                )
+            }
+        }
+    }
+
+    func testWizardHasFourFocusedStepsWithoutVerify() {
+        XCTAssertEqual(
+            PermissionOnboardingController.Step.allCases,
+            [.welcome, .inputMonitoring, .accessibilityAndPost, .done]
+        )
+    }
+
+    func testNextActionableStepSkipsGrantedSteps() {
+        let noneGranted = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        let bothGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted), .done)
+
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: noneGranted), .inputMonitoring)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: listenOnly), .accessibilityAndPost)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: axOnly), .inputMonitoring)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: bothGranted), .done)
+
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .inputMonitoring, snapshot: listenOnly), .accessibilityAndPost)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .inputMonitoring, snapshot: bothGranted), .done)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .accessibilityAndPost, snapshot: noneGranted), .done)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .done, snapshot: bothGranted), .done)
+    }
+
+    func testInitialPresentationRoutesDirectlyToDoneWhenPermissionsAlreadyGranted() {
+        let granted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { granted })
+
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+    }
+
+    func testWelcomeAdvancesPastGrantedInputMonitoringToAccessibility() {
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { listenOnly })
+
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+    }
+
+    func testLiveRefreshAutoAdvancesWhenActivePermissionTransitionsToGranted() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+    }
+
+    func testAppActivationAutoAdvancesWhenAccessibilityTransitionsToGranted() {
+        var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        controller.refreshFromAppActivation()
+
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+    }
+
+    func testBackPausesAutoAdvanceUntilPrimaryActionResumes() {
+        var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
+
+        // Even if the permission flickers denied -> granted while reviewing via Back, stay put.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        _ = controller.handleLiveRefreshTickForTesting()
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        XCTAssertFalse(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+
+        // Clicking Continue clears the manual-review pause and advances.
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+    }
+
+    func testRelaunchUtilityButtonAppearsOnPermissionAndDoneStepsWhenNeeded() {
+        let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { missingAll })
+        let relaunchTitle = LocalizationManager.shared.s("onboarding.relaunch")
+
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+
+        controller.setStepForTesting(.done)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+    }
+
+    func testStep3RevealsOpenHomeLimitedModeAfterAccessibilityDeclineAndPersistsDeferredState() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.onboarding.step3Defer.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var deferredCount = 0
+        var completedFlags: [Bool] = []
+        let deniedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { deniedSnapshot },
+            onDeferred: { deferredCount += 1 },
+            onFinished: { completed in completedFlags.append(completed) }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
+        // PR #108 shows Relaunch DevType in the utility slot on Step 3 while Accessibility is
+        // missing, so before a request attempt the slot is not empty: it must just not be the
+        // limited-mode deferral.
+        XCTAssertNotEqual(
+            utility.title,
+            LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
+            "Open Home (Limited Mode) stays hidden before an Accessibility request attempt"
+        )
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+        XCTAssertFalse(utility.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(utility.keyEquivalent.isEmpty, "utilityButton must keep an empty keyEquivalent")
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.requestAccessibility"))
+        XCTAssertEqual(controller.secondaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.openAccessibility"))
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeTextForTesting, LocalizationManager.shared.s("onboarding.ax.limitedModeNote"))
+
+        utility.performClick(nil)
+        XCTAssertEqual(deferredCount, 1)
+        XCTAssertEqual(completedFlags, [false])
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+    }
+
+    func testStep3LimitedModeCalloutFitsAtFixed620x640GeometryAcrossLanguages() {
+        _ = NSApplication.shared
+        let deniedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let controller = PermissionOnboardingController(
+                permissionSnapshotProvider: { deniedSnapshot },
+                onFinished: { _ in }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.setContentSize(NSSize(width: 620, height: 640))
+            controller.setStepForTesting(.accessibilityAndPost)
+            controller.setDidAttemptAccessibilityRequestForTesting(true)
+            window.contentView?.layoutSubtreeIfNeeded()
+            controller.view.layoutSubtreeIfNeeded()
+
+            XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            let visibleLabels = descendants(of: controller.view)
+                .compactMap { $0 as? NSTextField }
+                .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+
+            for label in visibleLabels where label.cell?.wraps == true {
+                let width = max(1, label.bounds.width)
+                let required = ceil(label.attributedStringValue.boundingRect(
+                    with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                ).height)
+                let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                XCTAssertGreaterThanOrEqual(
+                    label.bounds.height + cellDecoration,
+                    required,
+                    "[\(language.rawValue)] Step 3 limited-mode label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                )
+            }
+        }
+    }
+
+    func testDoneStepShowsOptionalAIAndVaultCardsWithoutAddingExtraStep() throws {
+        XCTAssertEqual(PermissionOnboardingController.Step.allCases.count, 4)
 
         let suiteName = "com.devtype.tests.onboardingCards.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -203,7 +467,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         window.setContentSize(NSSize(width: 620, height: 640))
 
         // Optional cards stay hidden before the Done step.
-        controller.setStepForTesting(.verify)
+        controller.setStepForTesting(.accessibilityAndPost)
         XCTAssertTrue(controller.optionalCapabilitiesSectionForTesting.isHidden)
 
         // Done step displays both cards with live OS/biometry status and unverified badges.

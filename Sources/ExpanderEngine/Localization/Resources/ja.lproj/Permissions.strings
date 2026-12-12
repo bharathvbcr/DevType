@@ -114,6 +114,7 @@
 "onboarding.requestPostEvents" = "イベント送信をリクエスト";
 "onboarding.openSettings" = "設定を開く";
 "onboarding.openAccessibility" = "アクセシビリティを開く";
+"onboarding.openHomeLimitedMode" = "ホームを開く（制限モード）";
 "onboarding.relaunch" = "DevType を再起動";
 "onboarding.testExpansion" = "展開をテスト";
 "onboarding.troubleshooting.title" = "トラブルシューティングの詳細";
@@ -126,13 +127,16 @@
 "onboarding.im.title" = "キーボード監視";
 "onboarding.im.body" = "キーボード監視を使うと、スニペットのショートカットを入力したときに DevType が反応できるようになります。\n\n「リクエスト」を押して macOS のダイアログに応答し、入力監視で DevType をオンにしてください（一覧にない場合はスクロールするか + を使います）。";
 "onboarding.im.granted" = "✓ キーボード監視が有効です";
+"onboarding.im.skipped" = "✓ キーボード監視はすでに許可済みのため、自動でスキップしました";
 "onboarding.im.missing" = "キーボード監視がまだ有効になっていません";
 "onboarding.im.stillMissing" = "キーボード監視がまだ有効ではありません — ダイアログを閉じた場合は「設定を開く」を押し、そのあと DevType を再起動してください。";
 "onboarding.ax.title" = "テキスト置換とカーソル対応";
 "onboarding.ax.body" = "テキスト置換（アクセシビリティ）は、入力中のアプリにスニペットを挿入するために必須です。\n\nターミナル・カーソル対応（イベント送信）は任意で、ターミナルでの貼り付けや展開後のカーソル位置調整を有効にします。\n\nまず「アクセシビリティをリクエスト」を押してください。「アクセシビリティを開く」はシステム設定を開きます。イベント送信は別の設定一覧ではなく macOS のダイアログから許可します。";
 "onboarding.ax.ok" = "✓ テキスト置換";
 "onboarding.ax.missing" = "✗ テキスト置換（必須）";
+"onboarding.ax.autoAdvance" = "テキスト置換が有効になると、このステップは自動で進みます。";
 "onboarding.ax.stillMissing" = "テキスト置換がまだ有効ではありません — アクセシビリティ設定で DevType をオンにしてから、DevType を再起動してください。";
+"onboarding.ax.limitedModeNote" = "まず DevType を試したい場合は、制限モードでホームを開いてスニペットを管理できます。テキスト置換はあとから権限の復旧で有効にできます。";
 "onboarding.post.ok" = "✓ ターミナル・カーソル対応";
 "onboarding.post.optional" = "○ ターミナル・カーソル対応（任意）";
 "onboarding.post.stillMissing" = "ターミナル・カーソル対応はまだオフです — DevType は基本モードで動作します。この権限には専用の設定一覧がないため、再起動後にもう一度「イベント送信をリクエスト」をお試しください。";
@@ -161,7 +165,7 @@
 "onboarding.verify.cannotContinue" = "続けるにはテキスト置換が必要です。アクセシビリティで DevType をオンにしてからもう一度お試しください。";
 "onboarding.done.title" = "セットアップ完了";
 "onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。キーボード監視は自動トリガーに推奨されますが、あとからでも有効にできます。\n\n「展開をテスト」を押すと DevType 内で安全にスニペットを試せます。";
-"onboarding.done.body.pending" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。";
+"onboarding.done.body.pending" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。";
 "onboarding.done.body.ready" = "完了の準備が整いました。セットアップ完了が記録されるため、このウィンドウは再表示されません。\n\n権限の設定はいつでも「権限の復旧（⌘⇧P）」から見直せます。";
 "onboarding.done.summary.allReady" = "すべての権限が有効です。";
 "onboarding.done.summary.readyOptional" = "テキスト置換とキーボード監視が有効です。";
@@ -173,14 +177,15 @@
 "onboarding.done.incomplete" = "キーボード監視はまだ有効になっていません — 今すぐ完了し、自動トリガーはあとから有効にできます。";
 "onboarding.done.axOnly" = "基本モードで完了します（ターミナル・カーソル対応は任意）。";
 "onboarding.done.finishBlockedAX" = "セットアップを完了するには、アクセシビリティ設定でテキスト置換をオンにしてください。";
-"onboarding.done.finishBlockedHash" = "アプリのインストールを確認中です — 少し待ってからもう一度「完了」を押してください。";
 "onboarding.done.finishBlockedGeneric" = "セットアップを完了するにはテキスト置換が必要です。";
-"onboarding.done.body.pending.withTrigger" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: %@";
+"onboarding.done.body.pending.withTrigger" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: %@";
 "onboarding.sandbox.title" = "最初の展開を試す";
 "onboarding.sandbox.hint" = "スタータートリガーをクリックするか下に入力してライブ展開を確認してください:";
 "onboarding.sandbox.empty" = "有効なスニペットのトリガーを下に入力してライブ展開を確認してください:";
+"onboarding.sandbox.inactiveHint" = "キーボード監視はまだ有効ではありません。ライブ入力には入力監視を有効にするか、DevType 内で展開をテストしてください。";
 "onboarding.sandbox.placeholder" = "ここにスニペットのトリガーを入力…";
 "onboarding.sandbox.placeholder.single" = "ここに %@ と入力してライブ展開を確認…";
+"onboarding.sandbox.inactivePlaceholder" = "ライブ入力を試すにはキーボード監視を有効にしてください…";
 "onboarding.sandbox.verified" = "展開を確認しました！";
 "onboarding.done.optional.title" = "任意：DevType のローカル機能を試す";
 "onboarding.ai.card.title" = "オンデバイス AI";
@@ -333,3 +338,20 @@
 "recovery.health.last.failed" = " · 直前の挿入: 失敗（ペーストが届きませんでした）";
 "recovery.stillMissing" = "まだ許可されていません — ダイアログを閉じた場合は設定を開くを押し、DevType を再起動してください。";
 "recovery.stillMissingPost" = "まだ許可されていません — もう一度リクエストしてください。イベント送信には専用の設定一覧がありません。";
+
+/* システム設定ディープリンク時のフローティングドラッグ補助パネル。 */
+"permission.dragCompanion.title.accessibility" = "アクセシビリティに DevType を追加";
+"permission.dragCompanion.title.inputMonitoring" = "入力監視に DevType を追加";
+"permission.dragCompanion.instruction.accessibility" = "このアイコンをアクセシビリティの一覧へドラッグし、DevType をオンにしてください。";
+"permission.dragCompanion.instruction.inputMonitoring" = "このアイコンを入力監視の一覧へドラッグし、DevType をオンにしてください。";
+"permission.dragCompanion.unpackaged.instruction" = "未パッケージのビルドではドラッグできません。DevType.app を /Applications に移動するか、「Finder で表示」をクリックしてこのバイナリを確認してください。";
+"permission.dragCompanion.status.waiting.accessibility" = "アクセシビリティを待機中…";
+"permission.dragCompanion.status.waiting.inputMonitoring" = "入力監視を待機中…";
+"permission.dragCompanion.status.granted.accessibility" = "アクセシビリティが許可されました";
+"permission.dragCompanion.status.granted.inputMonitoring" = "入力監視が許可されました";
+"permission.dragCompanion.status.unpackaged" = "/Applications にインストール";
+"permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
+"permission.dragCompanion.revealInFinder" = "Finder で表示";
+"permission.dragCompanion.close" = "閉じる";
+"permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグ";
+"permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";

@@ -1,4 +1,134 @@
 import AppKit
+import Carbon.HIToolbox
+
+/// Shared modifier-mask and responder-aware key routing for floating AI panels.
+///
+/// Masking only `[.command, .option, .control, .shift]` ignores transient flags like
+/// `.capsLock`, `.numericPad`, and `.function` so shortcuts stay reliable with Caps Lock
+/// enabled or when using the numeric keypad Enter key.
+enum FloatingPanelKeyRouter {
+    static let significantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+
+    static func normalizedModifiers(_ flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+        flags.intersection(significantModifiers)
+    }
+
+    static func isFocusedButtonOrPopup(_ responder: NSResponder?) -> Bool {
+        responder is NSButton
+    }
+
+    static func isControlFocused(_ control: NSControl?, in window: NSWindow?) -> Bool {
+        guard let control, let responder = window?.firstResponder else { return false }
+        return responder === control
+    }
+
+    static func hasMarkedText(_ responder: NSResponder?) -> Bool {
+        (responder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    enum PreviewKeyAction: Equatable {
+        case retry
+        case copyAll
+        case replaceAndCopy(NSEvent.ModifierFlags)
+        case cancel
+        case replace(NSEvent.ModifierFlags)
+        case activateFocusedControl
+        case passThrough
+    }
+
+    static func previewAction(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isRetryEnabled: Bool,
+        isCopyEnabled: Bool,
+        isReplaceAndCopyEnabled: Bool,
+        isReplaceEnabled: Bool,
+        hasTextSelection: Bool,
+        isActivableControlFocused: Bool
+    ) -> PreviewKeyAction {
+        let flags = normalizedModifiers(modifierFlags)
+        let key = charactersIgnoringModifiers?.lowercased()
+        let isReturn = keyCode == UInt16(kVK_Return) || keyCode == UInt16(kVK_ANSI_KeypadEnter)
+
+        if flags == .command, key == "r", isRetryEnabled {
+            return .retry
+        }
+
+        if flags == .command, key == "c" {
+            if hasTextSelection {
+                return .passThrough
+            }
+            return isCopyEnabled ? .copyAll : .passThrough
+        }
+
+        if flags == .option, isReturn, isReplaceAndCopyEnabled {
+            return .replaceAndCopy(flags)
+        }
+
+        if Int(keyCode) == kVK_Escape {
+            return .cancel
+        }
+
+        if isReturn, flags.isEmpty {
+            if isActivableControlFocused {
+                return .activateFocusedControl
+            }
+            return isReplaceEnabled ? .replace(flags) : .passThrough
+        }
+
+        return .passThrough
+    }
+
+    enum ActionPanelKeyAction: Equatable {
+        case quickPick(Int)
+        case moveSelection(Int)
+        case cancel
+        case confirmReturn
+        case activateSaveSelection
+        case passThrough
+    }
+
+    static func actionPanelAction(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        filteredActionCount: Int,
+        isEditingInstructionField: Bool,
+        hasMarkedText: Bool,
+        isSaveSelectionButtonFocused: Bool
+    ) -> ActionPanelKeyAction {
+        let flags = normalizedModifiers(modifierFlags)
+        let chars = charactersIgnoringModifiers ?? ""
+
+        if let num = Int(chars), num >= 1, num <= 9,
+           flags == .command || (!isEditingInstructionField && !hasMarkedText && flags.isEmpty) {
+            let idx = num - 1
+            if idx < filteredActionCount {
+                return .quickPick(idx)
+            }
+        }
+
+        switch Int(keyCode) {
+        case kVK_UpArrow:
+            return hasMarkedText ? .passThrough : .moveSelection(-1)
+        case kVK_DownArrow:
+            return hasMarkedText ? .passThrough : .moveSelection(1)
+        case kVK_Escape:
+            return .cancel
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if hasMarkedText {
+                return .passThrough
+            }
+            if flags.isEmpty {
+                return isSaveSelectionButtonFocused ? .activateSaveSelection : .confirmReturn
+            }
+            return .passThrough
+        default:
+            return .passThrough
+        }
+    }
+}
 
 /// A borderless panel that can still take key focus.
 ///
@@ -14,42 +144,75 @@ final class KeyablePanel: NSPanel {
     override var canBecomeMain: Bool { takesMainWindowStatus }
 }
 
-/// A borderless keyable panel for forms that mix single-line controls with multi-line
-/// `NSTextView` editors.
+/// A borderless keyable panel for modal forms and palettes backed by `ModalSheetKeyboardPolicy`.
 ///
-/// Return/Enter routing is resolved at the panel so view order does not matter:
-/// - `⌘Return` / `⌘Enter` invokes `submitHandler` from any focused control.
-/// - Plain `Return` / `Enter` inside a focused multi-line `NSTextView` (not a field editor,
-///   editable, and with no active IME composition) inserts a newline before a default
-///   button's `"\r"` key equivalent can swallow it.
-/// - Single-line fields (field editors) keep their `Return` → submit path.
+/// Return/Enter, Escape, inline-action fields, and IME marked-text gating are resolved
+/// centrally through `keyboardPolicy` so view order does not matter.
 class FormKeyablePanel: NSPanel {
     /// Set immediately after construction, before the panel is ordered front.
     var takesMainWindowStatus = true
 
-    /// Wired by the controller so `⌘Return` submits even while a multi-line editor holds focus.
+    /// Declarative keyboard, IME, and Escape policy for this panel.
+    var keyboardPolicy: ModalSheetKeyboardPolicy = .form
+
+    /// Wired by the controller so `⌘Return` (or plain Return in `.palette` mode) submits.
     var submitHandler: (() -> Void)?
+
+    /// Wired by the controller so Escape dismisses the panel when no inline edit or IME
+    /// composition is active.
+    var cancelHandler: (() -> Void)?
+
+    /// Wired by controllers with inline editors so Escape cancels inline editing first.
+    var inlineCancelHandler: (() -> Bool)?
+
+    private var inlineActionControls: [WeakModalActionControl] = []
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { takesMainWindowStatus }
 
+    /// Registers a control (such as an inline add-entry text field) whose plain Return runs
+    /// its own target/action instead of triggering the sheet's default button.
+    func registerInlineReturnAction(for control: NSControl) {
+        inlineActionControls.removeAll { $0.control == nil }
+        guard !inlineActionControls.contains(where: { $0.control === control }) else { return }
+        inlineActionControls.append(WeakModalActionControl(control))
+    }
+
+    private func makeHandlers() -> ModalSheetKeyboardHandlers {
+        ModalSheetKeyboardHandlers(
+            submit: submitHandler,
+            cancel: cancelHandler,
+            cancelInlineEdit: inlineCancelHandler,
+            inlineReturnAction: { [weak self] control in
+                guard let self else { return false }
+                self.inlineActionControls.removeAll { $0.control == nil }
+                guard self.inlineActionControls.contains(where: { $0.control === control }) else {
+                    return false
+                }
+                if let action = control.action {
+                    control.sendAction(action, to: control.target)
+                }
+                return true
+            }
+        )
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76 {
-            let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if significant == .command, let submitHandler {
-                submitHandler()
-                return true
-            }
-            if significant.isEmpty,
-               let textView = firstResponder as? NSTextView,
-               !textView.isFieldEditor,
-               textView.isEditable,
-               !textView.hasMarkedText() {
-                textView.insertNewline(nil)
-                return true
-            }
+        switch keyboardPolicy.resolveKeyEquivalent(event, in: self, handlers: makeHandlers()) {
+        case .handled:
+            return true
+        case .deferToTextInput:
+            return false
+        case .passthrough:
+            return super.performKeyEquivalent(with: event)
         }
-        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if keyboardPolicy.resolveCancelOperation(in: self, handlers: makeHandlers()) {
+            return
+        }
+        super.cancelOperation(sender)
     }
 }
 

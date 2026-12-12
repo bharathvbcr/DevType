@@ -16,6 +16,9 @@ final class HomeViewController: NSViewController {
     private let openSnippetManager: () -> Void
     private let openSnippetFilter: (SnippetFilterChip) -> Void
     private let openSnippet: (UUID) -> Void
+    private let permissionSnapshotProvider: () -> PermissionSnapshot
+    private let isTapRunningProvider: (() -> Bool)?
+    private let openPermissionRecovery: () -> Void
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
@@ -27,7 +30,12 @@ final class HomeViewController: NSViewController {
     private let scratchHintLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary, wrapping: true)
     private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
+    private let scratchRecoveryBtn = CapsuleButton(title: "", style: .secondary)
     private var selectedStarterTrigger: String?
+    private var isLiveExpansionReady = false
+    private var currentTapRunning: Bool {
+        isTapRunningProvider?() ?? engine.isTapRunning
+    }
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
     private let warningBanner = HomeInteractiveBannerButton()
@@ -70,6 +78,13 @@ final class HomeViewController: NSViewController {
         },
         openSnippet: @escaping (UUID) -> Void = { snippetID in
             (NSApp.delegate as? AppDelegate)?.openSnippetManager(selecting: snippetID)
+        },
+        permissionSnapshotProvider: @escaping () -> PermissionSnapshot = {
+            PermissionProbe().snapshot()
+        },
+        isTapRunningProvider: (() -> Bool)? = nil,
+        openPermissionRecovery: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
         }
     ) {
         self.store = store
@@ -80,6 +95,9 @@ final class HomeViewController: NSViewController {
         self.openSnippetManager = openSnippetManager
         self.openSnippetFilter = openSnippetFilter
         self.openSnippet = openSnippet
+        self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.isTapRunningProvider = isTapRunningProvider
+        self.openPermissionRecovery = openPermissionRecovery
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -463,11 +481,18 @@ final class HomeViewController: NSViewController {
         fieldRow.spacing = 8
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let bodyStack = NSStackView(views: [title, scratchHintLabel, starterChipsStack, fieldRow])
+        scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
+        scratchRecoveryBtn.target = self
+        scratchRecoveryBtn.action = #selector(scratchpadRecoveryTapped)
+        scratchRecoveryBtn.controlSize = .small
+        scratchRecoveryBtn.isHidden = true
+
+        let bodyStack = NSStackView(views: [title, scratchHintLabel, starterChipsStack, fieldRow, scratchRecoveryBtn])
         bodyStack.orientation = .vertical
         bodyStack.alignment = .leading
         bodyStack.spacing = 8
         bodyStack.setCustomSpacing(2, after: title)
+        bodyStack.detachesHiddenViews = true
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
 
         content.addSubview(bodyStack)
@@ -610,27 +635,28 @@ final class HomeViewController: NSViewController {
     // MARK: - Actions
 
     @objc private func statusActionTapped() {
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = permissionSnapshotProvider()
+        let tapRunning = currentTapRunning
         if !engine.isEnabled {
             engine.isEnabled = true
-            if !engine.isTapRunning {
+            if !tapRunning {
                 if snapshot.blocksDefaultEventTap {
-                    (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
+                    openPermissionRecovery()
                 } else {
                     resumeTap()
                 }
             }
-            if engine.isTapRunning {
+            if currentTapRunning {
                 DevTypeAccessibility.announce(loc.s("home.status.active"))
             }
         } else if EngineDisplayStatus.resolve(
             snapshot: snapshot,
-            isTapRunning: engine.isTapRunning,
+            isTapRunning: tapRunning,
             isEnabled: engine.isEnabled,
             isSecureInputActive: engine.isSecureInputActive,
             hasAttemptedTapStart: EventTapEngine.shared.hasAttemptedTapStart
         ).requiresAction {
-            (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
+            openPermissionRecovery()
         } else {
             engine.isEnabled = false
             DevTypeAccessibility.announce(loc.s("home.status.paused"))
@@ -641,7 +667,9 @@ final class HomeViewController: NSViewController {
 
     @objc private func clearScratchpad() {
         scratchField.stringValue = ""
-        view.window?.makeFirstResponder(scratchField)
+        if isLiveExpansionReady {
+            view.window?.makeFirstResponder(scratchField)
+        }
     }
 
     @objc private func dismissChecklistTapped() {
@@ -651,7 +679,38 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func focusScratchpadMilestoneTapped() {
-        view.window?.makeFirstResponder(scratchField)
+        if isLiveExpansionReady {
+            view.window?.makeFirstResponder(scratchField)
+        } else {
+            recoverLiveListening()
+        }
+    }
+
+    @objc private func scratchpadRecoveryTapped() {
+        recoverLiveListening()
+    }
+
+    private func recoverLiveListening() {
+        let snapshot = permissionSnapshotProvider()
+        if !engine.isEnabled {
+            engine.isEnabled = true
+            if !currentTapRunning {
+                if snapshot.blocksDefaultEventTap {
+                    openPermissionRecovery()
+                } else {
+                    resumeTap()
+                }
+            }
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            refresh()
+            return
+        }
+        if snapshot.blocksDefaultEventTap {
+            openPermissionRecovery()
+        } else if !currentTapRunning {
+            resumeTap()
+        }
+        refresh()
     }
 
     @objc private func openSearchPaletteTapped() {
@@ -690,6 +749,7 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
+        guard isLiveExpansionReady else { return }
         selectedStarterTrigger = sender.snippet.triggerKeyword
         for case let chip as StarterTriggerChipButton in starterChipsStack.arrangedSubviews {
             chip.isChipSelected = (chip.snippet.triggerKeyword == selectedStarterTrigger)
@@ -794,13 +854,17 @@ final class HomeViewController: NSViewController {
     // MARK: - Refresh
 
     func refresh() {
-        refreshChecklist()
-        refreshStarterTriggerChips()
+        let snapshot = permissionSnapshotProvider()
+        let tapRunning = currentTapRunning
+        let liveExpansionReady = snapshot.canListenTap && tapRunning && engine.isEnabled
+        isLiveExpansionReady = liveExpansionReady
+
+        refreshChecklist(liveListeningActive: liveExpansionReady)
+        refreshStarterTriggerChips(liveListeningActive: liveExpansionReady)
         refreshShortcutPresentation()
-        let snapshot = PermissionProbe().snapshot()
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
-            isTapRunning: engine.isTapRunning,
+            isTapRunning: tapRunning,
             isEnabled: engine.isEnabled,
             isSecureInputActive: engine.isSecureInputActive,
             hasAttemptedTapStart: EventTapEngine.shared.hasAttemptedTapStart
@@ -848,10 +912,11 @@ final class HomeViewController: NSViewController {
         )
     }
 
-    private func refreshChecklist() {
+    private func refreshChecklist(liveListeningActive: Bool? = nil) {
         let shouldShow = checklistStore.shouldShowChecklist
         gettingStartedCard?.isHidden = !shouldShow
         guard shouldShow else { return }
+        let isActive = liveListeningActive ?? isLiveExpansionReady
 
         let completed = checklistStore.completedCount
         let total = OnboardingChecklistStore.totalMilestoneCount
@@ -873,7 +938,9 @@ final class HomeViewController: NSViewController {
             actionButton: expansionDone
                 ? nil
                 : CapsuleButton(
-                    title: loc.s("home.checklist.action.tryNow"),
+                    title: isActive
+                        ? loc.s("home.checklist.action.tryNow")
+                        : loc.s("home.try.action.enableListening"),
                     style: .secondary,
                     target: self,
                     action: #selector(focusScratchpadMilestoneTapped)
@@ -1054,7 +1121,7 @@ final class HomeViewController: NSViewController {
         return row
     }
 
-    private func refreshStarterTriggerChips() {
+    private func refreshStarterTriggerChips(liveListeningActive: Bool) {
         let starters = StarterTriggers.select(from: store.loadSnippets(), limit: 4)
         starterChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
@@ -1069,17 +1136,27 @@ final class HomeViewController: NSViewController {
                 target: self,
                 action: #selector(starterChipTapped(_:))
             )
-            chip.isChipSelected = (snippet.triggerKeyword == selectedStarterTrigger)
+            chip.isEnabled = liveListeningActive
+            chip.isChipSelected = liveListeningActive && (snippet.triggerKeyword == selectedStarterTrigger)
             starterChipsStack.addArrangedSubview(chip)
         }
 
         starterChipsStack.isHidden = starters.isEmpty
+        scratchField.isEnabled = liveListeningActive
+        scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
+        scratchRecoveryBtn.isHidden = liveListeningActive
 
-        if starters.isEmpty {
+        if !liveListeningActive {
+            scratchHintLabel.stringValue = loc.s("home.try.hint.inactive")
+            scratchHintLabel.textColor = DevTypeTheme.statusOrange
+            scratchField.placeholderString = loc.s("home.try.placeholder.inactive")
+        } else if starters.isEmpty {
             scratchHintLabel.stringValue = loc.s("home.try.hint")
+            scratchHintLabel.textColor = DevTypeTheme.textSecondary
             scratchField.placeholderString = loc.s("home.try.placeholder")
         } else {
             scratchHintLabel.stringValue = loc.s("home.try.hint.dynamic")
+            scratchHintLabel.textColor = DevTypeTheme.textSecondary
             if let selected = selectedStarterTrigger {
                 scratchField.placeholderString = loc.s("home.try.placeholder.single", selected)
             } else {

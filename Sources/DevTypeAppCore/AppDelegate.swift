@@ -12,6 +12,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var menuRebuildPending = false
     var secretsSubmenu: NSMenu?
     var secretWindowController: NSWindowController?
+    var secretClipboard: SecretClipboard = .shared
+    var secretClipboardObserverToken: UUID?
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -139,6 +141,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         bindSnippetStore()
+        bindSecretClipboard()
         wireExpansionUsage()
         wireRepetitionSuggestions()
         registerHotkeys()
@@ -261,7 +264,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Before anything else can fail: quitting must not be the way a copied secret outlives
         // its clear timer, which dies with the process. Still guarded by change-count ownership,
         // so quitting never wipes something the user copied after us.
-        SecretClipboard.shared.clearIfStillOurs()
+        if let secretClipboardObserverToken {
+            secretClipboard.removeObserver(secretClipboardObserverToken)
+            self.secretClipboardObserverToken = nil
+        }
+        secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
         // and leave the snippet there in place of the user's clipboard.
         PasteboardBroker.shared.restorePendingClipboardForTermination()

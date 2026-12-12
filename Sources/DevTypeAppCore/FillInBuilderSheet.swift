@@ -1,19 +1,8 @@
 import AppKit
 import ExpanderEngine
 
-private final class FillInBuilderKeyablePanel: NSPanel {
-    var saveHandler: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
+final class FillInBuilderKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.keyCode == 36, event.modifierFlags.contains(.command) {
-            saveHandler?()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
 }
 
 /// Visual Fill-In Builder sheet presented from `SnippetEditorSheet` to create or edit
@@ -21,11 +10,9 @@ private final class FillInBuilderKeyablePanel: NSPanel {
 enum FillInBuilderSheet {
     static let panelSize = NSSize(width: 460, height: 470)
 
-    private static var activePanel: NSPanel?
-    private static var activeController: FillInBuilderController?
-    private static var activeHost: NSWindow?
+    private static let presenter = ModalSheetPresenter(context: "FillInBuilder")
 
-    static var isOpen: Bool { activePanel != nil }
+    static var isOpen: Bool { presenter.isOpen }
 
     static func present(
         from hostWindow: NSWindow?,
@@ -34,7 +21,7 @@ enum FillInBuilderSheet {
         loc: LocalizationManager = .shared,
         onSave: @escaping (String) -> Void
     ) {
-        if activePanel != nil { return }
+        if presenter.isOpen { return }
 
         let panel = FillInBuilderKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
@@ -42,6 +29,7 @@ enum FillInBuilderSheet {
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
         if hostWindow != nil {
             panel.level = .normal
@@ -53,46 +41,30 @@ enum FillInBuilderSheet {
             isEditing: isEditing,
             loc: loc,
             onSave: { token in
-                dismiss()
-                onSave(token)
+                presenter.dismiss {
+                    onSave(token)
+                }
             },
             onCancel: {
-                dismiss()
+                presenter.dismiss()
             }
         )
         panel.contentView = controller.view
         panel.dtLockContentSize(panelSize)
-        panel.saveHandler = { [weak controller] in
+        panel.submitHandler = { [weak controller] in
             controller?.saveFromKeyboard()
         }
-
-        activePanel = panel
-        activeController = controller
-        activeHost = hostWindow
-
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "FillInBuilder")
-            NSApp.activate(ignoringOtherApps: true)
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelTapped()
         }
-        DispatchQueue.main.async { controller.focusNameField() }
+
+        presenter.present(window: panel, controller: controller, from: hostWindow) {
+            DispatchQueue.main.async { controller.focusNameField() }
+        }
     }
 
     static func dismiss() {
-        guard let panel = activePanel else { return }
-        let controller = activeController
-        let host = activeHost
-        activePanel = nil
-        activeController = nil
-        activeHost = nil
-
-        if let host, panel.isSheet {
-            host.endSheet(panel)
-        }
-        panel.close()
-        DispatchQueue.main.async { _ = controller }
+        presenter.dismiss()
     }
 }
 
