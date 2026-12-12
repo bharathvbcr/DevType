@@ -178,6 +178,9 @@ extension AppDelegate {
                 NSWorkspace.shared.open(url)
             }
         }
+        hotkeyManager.onRunAITransform = { [weak self] argument in
+            self?.runAITransformHotkey(argument: argument)
+        }
         // §4.2: `RegisterEventHotKey` failure used to be a log line and nothing
         // else, so a shortcut another app had claimed just never worked.
         hotkeyManager.onRegistrationFailed = { [weak self] label, status in
@@ -269,7 +272,12 @@ extension AppDelegate {
             guard let self else { return }
             switch pick {
             case .snippet(let snippet, let action):
-                self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
+                self.handlePaletteSnippetAction(
+                    snippet,
+                    action: action,
+                    sourceApp: sourceApp,
+                    selection: selection
+                )
             case .command(let command, let insertText):
                 self.handlePaletteCommand(
                     command,
@@ -284,11 +292,12 @@ extension AppDelegate {
     func handlePaletteSnippetAction(
         _ snippet: SnippetModel,
         action: InlineSearchPanel.SnippetAction,
-        sourceApp: NSRunningApplication?
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome = .failure(.noFocusedElement)
     ) {
         switch action {
         case .expand:
-            expandFromSearch(snippet, sourceApp: sourceApp)
+            expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
         case .copy:
             copyToClipboard(snippet)
         case .edit:
@@ -298,6 +307,61 @@ extension AppDelegate {
         case .delete:
             confirmDeleteSnippetFromPalette(snippet)
         }
+    }
+
+    func runAITransformHotkey(argument: String) {
+        guard !HotkeyPreferences.shortcutsDisabled else { return }
+        let groups = SnippetStore.shared.loadGroups()
+        switch AICommandRegistry.resolveHotkeyArgument(argument, in: groups) {
+        case .builtIn(let kind):
+            AITransformFlow.presentFromDirectHotkey(
+                selection: AIActionSelection(kind: kind),
+                loc: loc,
+                nestedSnippetLookup: { [weak self] in
+                    self?.nestedSnippetLookup() ?? { _ in nil }
+                },
+                onInject: { [weak self] text, app, replacing in
+                    self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+                }
+            )
+        case .snippet(let snippet, _):
+            guard let picked = AIActionSelection.forSnippet(snippet) else {
+                showMissingAIHotkeyToast()
+                return
+            }
+            AITransformFlow.presentFromDirectHotkey(
+                selection: picked,
+                loc: loc,
+                nestedSnippetLookup: { [weak self] in
+                    self?.nestedSnippetLookup() ?? { _ in nil }
+                },
+                onSnippetUsed: { [weak self] snippetID in
+                    self?.recordAISnippetUsed(snippetID: snippetID, fallback: snippet)
+                },
+                onInject: { [weak self] text, app, replacing in
+                    self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+                }
+            )
+        case .missingOrDisabledSnippet, .invalidReference:
+            showMissingAIHotkeyToast()
+        }
+    }
+
+    func recordAISnippetUsed(snippetID: UUID, fallback: SnippetModel?) {
+        SnippetStore.shared.incrementUsage(for: snippetID)
+        if let snippet = fallback
+            ?? SnippetStore.shared.loadGroups().flatMap(\.snippets).first(where: { $0.id == snippetID }) {
+            recordRecent(snippet)
+        }
+    }
+
+    private func showMissingAIHotkeyToast() {
+        ToastPanel.show(
+            loc.s("ai.hotkey.missing.title"),
+            detail: loc.s("ai.hotkey.missing.message"),
+            symbol: "exclamationmark.triangle.fill",
+            preempt: true
+        )
     }
 
     private func editSnippetFromPalette(_ snippet: SnippetModel) {

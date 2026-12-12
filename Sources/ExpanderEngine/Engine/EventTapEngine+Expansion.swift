@@ -108,7 +108,8 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 quiescence: quiescence,
-                armedFocusPID: armedFocusPID
+                armedFocusPID: armedFocusPID,
+                clipboardSnapshot: mainProbe.clipboard
             )
             return
         }
@@ -231,7 +232,8 @@ extension EventTapEngine {
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
         quiescence: InputQuiescenceGuard,
-        armedFocusPID: pid_t?
+        armedFocusPID: pid_t?,
+        clipboardSnapshot: String?
     ) {
         guard let kind = AITransformKind.named(snippet.aiTransform) else {
             refuseAfterSwallow(
@@ -248,10 +250,34 @@ extension EventTapEngine {
         // the guarded erase, alongside the unknown-kind guard) is what keeps the user's trigger
         // on screen instead of erasing it to run the model on nothing. `AITextTransformer`
         // refuses the same case for callers that get this far.
-        let customInstructions: String? = kind == .custom
-            ? AIActionSelection.normalized(snippet.replacementText)
-            : nil
-        if kind == .custom, customInstructions == nil {
+        guard kind == .custom else {
+            continueTypedAITransformExpand(
+                kind: kind,
+                customInstructions: nil,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
+            )
+            return
+        }
+
+        let lookup = matchSnapshot.nestedResolver.lookup
+        switch AIPromptTemplateRenderer.prepare(
+            template: snippet.replacementText,
+            lookup: lookup,
+            clipboardText: clipboardSnapshot
+        ) {
+        case .ready(let expandedInstructions):
+            continueTypedAITransformExpand(
+                kind: kind,
+                customInstructions: expandedInstructions,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
+            )
+        case .empty:
             refuseAfterSwallow(
                 reason: "Custom AI transform has no instructions",
                 drop: .aiTransformRefused,
@@ -265,8 +291,110 @@ extension EventTapEngine {
                     Self.aiCustomInstructionsMissingHintKey
                 )
             }
-            return
+        case .failed(let failure):
+            refuseAfterSwallow(
+                reason: failure.message,
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+        case .needsFillIn(let fields, let renderContext):
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let targetApp = armedFocusPID.flatMap { NSRunningApplication(processIdentifier: $0) }
+                    ?? NSWorkspace.shared.frontmostApplication
+                guard let presenter = self.presentFillIn else {
+                    self.processingQueue.async {
+                        self.refuseAfterSwallow(
+                            reason: "Fill-in required but no presenter wired",
+                            drop: .fillInAborted,
+                            erasePlan: erasePlan,
+                            swallowed: swallowed
+                        )
+                    }
+                    return
+                }
+                let preview: ([Int: String]) -> FillInPreview = { values in
+                    AIPromptTemplateRenderer.preview(
+                        template: snippet.replacementText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboardSnapshot,
+                        context: renderContext
+                    )
+                }
+                presenter(snippet.displayTitle, fields, preview) { values in
+                    guard let values else {
+                        self.processingQueue.async {
+                            self.refuseAfterSwallow(
+                                reason: "Fill-in cancelled",
+                                drop: .fillInAborted,
+                                erasePlan: erasePlan,
+                                swallowed: swallowed
+                            )
+                        }
+                        return
+                    }
+                    Self.reactivateFillInTarget(
+                        targetPID: armedFocusPID,
+                        isTerminated: { targetApp?.isTerminated ?? true },
+                        activate: { targetApp?.activate() }
+                    ) {
+                        self.processingQueue.async {
+                            let postPanel = self.inputClock.arm()
+                            switch AIPromptTemplateRenderer.resolve(
+                                template: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext
+                            ) {
+                            case .ready(let expandedInstructions):
+                                self.continueTypedAITransformExpand(
+                                    kind: kind,
+                                    customInstructions: expandedInstructions,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed,
+                                    quiescence: postPanel,
+                                    armedFocusPID: armedFocusPID
+                                )
+                            case .empty:
+                                self.refuseAfterSwallow(
+                                    reason: "Custom AI transform has no instructions",
+                                    drop: .aiTransformRefused,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed
+                                )
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self else { return }
+                                    self.presentAITransformHint?(
+                                        Self.aiRefusedHintTitleKey,
+                                        Self.aiCustomInstructionsMissingHintKey
+                                    )
+                                }
+                            case .failed(let failure):
+                                self.refuseAfterSwallow(
+                                    reason: failure.message,
+                                    drop: .renderFailed,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private func continueTypedAITransformExpand(
+        kind: AITransformKind,
+        customInstructions: String?,
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?
+    ) {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

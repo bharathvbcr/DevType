@@ -3,9 +3,9 @@ import Carbon
 import Carbon.HIToolbox
 import ExpanderEngine
 
-/// Optional hotkey macro (insertText / openURL only — no shell/AppleScript).
+/// Optional hotkey macro (insertText / openURL / aiTransform — no shell/AppleScript).
 struct HotkeyMacroAction: Equatable {
-    enum Kind: String { case insertText, openURL }
+    enum Kind: String { case insertText, openURL, aiTransform }
     var id: UInt32
     var keyCode: UInt32
     var modifiers: UInt32
@@ -29,6 +29,7 @@ final class HotkeyManager {
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
+    var onRunAITransform: ((String) -> Void)?
     /// §4.2: `RegisterEventHotKey` failure used to be logged and dropped, so a
     /// shortcut claimed by another app silently did nothing forever. Preferences
     /// (and the app delegate) hook this to tell the user.
@@ -300,9 +301,11 @@ final class HotkeyManager {
         }
         if let macro = macroByID[id] {
             DispatchQueue.main.async { [weak self] in
+                guard !HotkeyPreferences.shortcutsDisabled else { return }
                 switch macro.kind {
                 case .insertText: self?.onInsertText?(macro.argument)
                 case .openURL: self?.onOpenURL?(macro.argument)
+                case .aiTransform: self?.onRunAITransform?(macro.argument)
                 }
             }
         }

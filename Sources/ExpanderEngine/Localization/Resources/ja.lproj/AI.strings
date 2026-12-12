@@ -154,3 +154,7 @@
 "ai.palette.row.axLabel" = "%@、%@";
 "ai.palette.row.axHelp" = "Return で実行。%@ でクイック選択。";
 "ai.palette.row.axHelpNoShortcut" = "Return で実行。";
+"ai.palette.savedBadge" = "保存済み";
+"ai.palette.saveCommand" = "コマンドとして保存…";
+"ai.hotkey.missing.title" = "AI コマンドを利用できません";
+"ai.hotkey.missing.message" = "このショートカットに割り当てられた AI スニペットは削除または無効化されています。環境設定 → ショートカットで削除または再割り当てしてください。";

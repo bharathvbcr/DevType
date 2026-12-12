@@ -91,6 +91,10 @@
 "prefs.hotkeys.macros.kind" = "動作";
 "prefs.hotkeys.macros.kind.insertText" = "テキストを挿入";
 "prefs.hotkeys.macros.kind.openURL" = "URL を開く";
+"prefs.hotkeys.macros.kind.aiTransform" = "AI 変換";
+"prefs.hotkeys.macros.aiTarget" = "AI コマンド";
+"prefs.hotkeys.macros.ai.savedItem" = "保存済み: %@";
+"prefs.hotkeys.macros.ai.stale" = "AI コマンドが見つからないか無効です — 削除して整理してください";
 "prefs.hotkeys.macros.argument" = "テキストまたは URL";
 "prefs.hotkeys.macros.shortcut" = "ショートカット";
 "prefs.hotkeys.failed.title" = "ショートカットを登録できませんでした";

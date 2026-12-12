@@ -154,3 +154,7 @@
 "ai.palette.row.axLabel" = "%@, %@";
 "ai.palette.row.axHelp" = "Press Return to run. Press %@ for quick pick.";
 "ai.palette.row.axHelpNoShortcut" = "Press Return to run.";
+"ai.palette.savedBadge" = "Saved";
+"ai.palette.saveCommand" = "Save Command…";
+"ai.hotkey.missing.title" = "AI Command Unavailable";
+"ai.hotkey.missing.message" = "The AI snippet bound to this shortcut was deleted or disabled. Remove or rebind it in Preferences → Hotkeys.";
