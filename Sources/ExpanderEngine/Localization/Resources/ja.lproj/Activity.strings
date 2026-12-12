@@ -137,9 +137,12 @@
 "home.try.title" = "入力テスト";
 "home.try.hint" = "下のフィールドに有効なスニペットのトリガーを入力して展開をテストしてください:";
 "home.try.hint.dynamic" = "スタータートリガーを入力またはクリックして展開をライブテストしてください:";
+"home.try.hint.inactive" = "キーボード監視が現在停止しています。ここでライブ展開を試すには監視を有効にするか再開してください。";
 "home.try.placeholder" = "ここにスニペットのトリガーを入力…";
 "home.try.placeholder.triggers" = "%@ などを入力…";
 "home.try.placeholder.single" = "ここに %@ と入力してライブ展開をテスト…";
+"home.try.placeholder.inactive" = "ライブ入力を試すにはキーボード監視を有効にしてください…";
+"home.try.action.enableListening" = "監視を有効にする";
 "home.try.aiAction" = "テキストに AI を試す";
 "home.try.aiSample" = "**DevType** はスニペットとオンデバイス文章作成ツールを高速・プライベートにローカルで実行します。";
 "home.checklist.title" = "はじめに";

@@ -149,13 +149,37 @@ extension AppDelegate {
         if status.tapRunning {
             lastTapStartFailed = false
         }
+        let identity = ProcessIdentity.shared
+        if ProcessIdentity.promoteDeferredOnboardingIfReady(
+            canUseAX: status.snapshot.canUseAX,
+            cdHash: identity.cachedCodeDirectoryHash,
+            path: identity.bundlePath,
+            designatedRequirement: identity.cachedDesignatedRequirementString,
+            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
+        ) {
+            DevTypeLog.permission.info(
+                "[Permission] deferred onboarding promoted to completed after live status refresh"
+            )
+        }
         refreshStatusItemUI()
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {
         let snapshot = PermissionProbe().snapshot()
         let identity = ProcessIdentity.shared
+        if ProcessIdentity.promoteDeferredOnboardingIfReady(
+            canUseAX: snapshot.canUseAX,
+            cdHash: identity.cachedCodeDirectoryHash,
+            path: identity.bundlePath,
+            designatedRequirement: identity.cachedDesignatedRequirementString,
+            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
+        ) {
+            DevTypeLog.permission.info(
+                "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
+            )
+        }
         let onboardingDone = ProcessIdentity.isOnboardingCompleted()
+        let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()
         let identityChanged = ProcessIdentity.shouldReOnboardForIdentityChange(
             currentCDHash: identity.cachedCodeDirectoryHash,
             currentPath: identity.bundlePath,
@@ -163,10 +187,10 @@ extension AppDelegate {
         )
 
         DevTypeLog.permission.info(
-            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) identityChanged=\(identityChanged, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
+            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
         )
 
-        if !onboardingDone {
+        if !onboardingDone && !onboardingDeferred {
             // Avoid double-scheduling from launch + CDHash callback on the same run loop.
             if isOnboardingVisible || onboardingPresentationInFlight {
                 DevTypeLog.permission.debug(
@@ -185,6 +209,21 @@ extension AppDelegate {
             onboardingPresentationInFlight = true
             DispatchQueue.main.async { [weak self] in
                 self?.openOnboarding()
+            }
+        } else if !onboardingDone && onboardingDeferred {
+            if onboardingDismissedThisLaunch {
+                DevTypeLog.permission.info(
+                    "[Permission] UI → onboarding deferred this launch; keeping Home in focus"
+                )
+                return
+            }
+            if snapshot.blocksDefaultEventTap {
+                DevTypeLog.permission.info(
+                    "[Permission] UI → onboarding deferred; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                )
+                DispatchQueue.main.async { [weak self] in
+                    self?.openPermissionRecovery(nil)
+                }
             }
         } else if identityChanged {
             // Path or designated-requirement change. If Listen+AX still preflight granted

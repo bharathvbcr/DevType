@@ -554,4 +554,287 @@ final class SecretManagementTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Biometric lock status & clipboard feedback
+
+    func testSecretManagerDisplaysLockStatusBadgeCountdownAndResetsOnInvalidate() throws {
+        let suite = "SecretManagementTests.biometric.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let gate = BiometricGate(authenticator: stub, clock: { now }, defaults: defaults)
+        let manager = SecretManagerViewController(
+            store: try store(),
+            biometricGate: gate,
+            secretClipboard: SecretClipboard(),
+            clock: { now },
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.required", "Touch ID")
+        )
+        XCTAssertFalse(manager.isCountdownTimerActiveForTesting)
+
+        manager.viewDidAppear()
+        gate.authorize(reason: "reveal") { _ in }
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.unlocked", "30")
+        )
+        XCTAssertTrue(manager.isCountdownTimerActiveForTesting)
+
+        now = now.addingTimeInterval(6)
+        manager.refreshLockStatus()
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.unlocked", "24")
+        )
+
+        manager.viewWillDisappear()
+        XCTAssertFalse(manager.isCountdownTimerActiveForTesting)
+
+        manager.viewDidAppear()
+        XCTAssertTrue(manager.isCountdownTimerActiveForTesting)
+
+        gate.invalidate()
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.required", "Touch ID")
+        )
+        XCTAssertFalse(manager.isCountdownTimerActiveForTesting)
+    }
+
+    func testSecretManagerShowsConditionalClearClipboardButtonAndClearsOnClick() throws {
+        let board = NSPasteboard(name: NSPasteboard.Name("devtype.tests.manager.clipboard.\(UUID())"))
+        defer { board.releaseGlobally() }
+        let clipboard = SecretClipboard()
+        var clearClicks = 0
+        let manager = SecretManagerViewController(
+            store: try store(),
+            biometricGate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+            secretClipboard: clipboard,
+            onCopy: { _ in },
+            onRepair: {},
+            onClearClipboard: {
+                clearClicks += 1
+                _ = clipboard.clearIfStillOurs(pasteboard: board)
+            }
+        )
+        _ = manager.view
+        XCTAssertFalse(manager.isClearClipboardButtonVisibleForTesting)
+
+        XCTAssertTrue(clipboard.copyResult(
+            "synthetic-secret",
+            pasteboard: board,
+            broker: nil,
+            schedule: { _, _ in }
+        ).didCopy)
+        XCTAssertTrue(manager.isClearClipboardButtonVisibleForTesting)
+
+        let clearButton = try XCTUnwrap(descendants(manager.view).compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secrets.clearClipboard" })
+        clearButton.performClick(nil)
+
+        XCTAssertEqual(clearClicks, 1)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertFalse(manager.isClearClipboardButtonVisibleForTesting)
+    }
+
+    func testEditorShowsAuthenticatingProgressAndRestoresButtonOnCancelAndSuccess() throws {
+        let secret = SecretModel(title: "Work login")
+        var pendingCompletion: ((Result<String, SecretMenuFlow.ResolveFailure>) -> Void)?
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in pendingCompletion = completion },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        let spinner = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSProgressIndicator }.first)
+        let authButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == LocalizationManager.shared.s("secrets.value.authenticating") })
+        XCTAssertFalse(spinner.isHidden)
+        XCTAssertFalse(authButton.isEnabled)
+
+        pendingCompletion?(.failure(.authenticationCancelled))
+        XCTAssertTrue(spinner.isHidden)
+        XCTAssertTrue(authButton.isEnabled)
+        XCTAssertEqual(authButton.title, LocalizationManager.shared.s("secrets.value.show"))
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertFalse(spinner.isHidden)
+        pendingCompletion?(.success("synthetic-secret"))
+        XCTAssertTrue(spinner.isHidden)
+        XCTAssertTrue(authButton.isEnabled)
+        XCTAssertEqual(authButton.title, LocalizationManager.shared.s("secrets.value.hide"))
+    }
+
+    func testEditorKeepsUnchangedHintAndRevealNoticeMutuallyExclusive() throws {
+        let secret = SecretModel(title: "Work login")
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in completion(.success("synthetic-stored")) },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let labels = descendants(editor.view).compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+        let unchangedHint = try XCTUnwrap(labels.first { $0.stringValue == LocalizationManager.shared.s("secrets.value.keep") })
+        let revealNotice = try XCTUnwrap(labels.first { $0.stringValue == LocalizationManager.shared.s("secrets.value.revealed") })
+
+        XCTAssertFalse(unchangedHint.isHidden)
+        XCTAssertTrue(revealNotice.isHidden)
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertTrue(unchangedHint.isHidden, "unchangedHint must hide once revealed")
+        XCTAssertFalse(revealNotice.isHidden)
+
+        let hideButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == LocalizationManager.shared.s("secrets.value.hide") })
+        hideButton.performClick(nil)
+        XCTAssertTrue(unchangedHint.isHidden, "unchangedHint must remain hidden after stored value was loaded")
+        XCTAssertTrue(revealNotice.isHidden)
+    }
+
+    func testEditorAnnouncesErrorsAtHighPriorityAndRevealTransitionsAtMediumPriority() throws {
+        let secret = SecretModel(title: "Work login")
+        var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in completion(.failure(.keychainLocked)) },
+            announce: { announcements.append(($0, $1)) },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(announcements.last?.0, LocalizationManager.shared.s("secret.keychainLocked.message"))
+        XCTAssertEqual(announcements.last?.1, .high)
+
+        editor.nameField.stringValue = ""
+        editor.saveTapped()
+        XCTAssertEqual(announcements.last?.0, LocalizationManager.shared.s("secrets.name.required"))
+        XCTAssertEqual(announcements.last?.1, .high)
+
+        editor.valueField.stringValue = "typed-secret"
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(announcements.last?.0, LocalizationManager.shared.s("secrets.value.revealed"))
+        XCTAssertEqual(announcements.last?.1, .medium)
+
+        let hideButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == LocalizationManager.shared.s("secrets.value.hide") })
+        hideButton.performClick(nil)
+        XCTAssertEqual(announcements.last?.0, LocalizationManager.shared.s("secrets.value.concealed"))
+        XCTAssertEqual(announcements.last?.1, .medium)
+    }
+
+    func testEditorConcealsRevealedValueWhenAppResignsActive() throws {
+        let center = NotificationCenter()
+        var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+        let editor = SecretEditorController(
+            existing: nil,
+            store: try store(),
+            resources: Values().access,
+            announce: { announcements.append(($0, $1)) },
+            notificationCenter: center,
+            onDismiss: {}
+        )
+        _ = editor.view
+        editor.valueField.stringValue = "synthetic-resign-secret"
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-resign-secret")
+
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(editor.valueField.stringValue, "synthetic-resign-secret")
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        let editable = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editable.count, 3)
+        XCTAssertTrue(editable.contains { $0 is NSSecureTextField })
+        XCTAssertEqual(announcements.last?.0, LocalizationManager.shared.s("secrets.value.concealed"))
+        XCTAssertEqual(announcements.last?.1, .medium)
+    }
+
+    func testAppDelegateSecretsMenuAndToastsReflectSecretClipboardLifecycle() {
+        let board = NSPasteboard(name: NSPasteboard.Name("devtype.tests.appdelegate.clipboard.\(UUID())"))
+        defer { board.releaseGlobally() }
+
+        let delegate = AppDelegate()
+        let clipboard = SecretClipboard()
+        let submenu = NSMenu(title: "Secrets")
+        delegate.secretClipboard = clipboard
+        delegate.secretsSubmenu = submenu
+
+        var toasts: [(String, String)] = []
+        delegate.bindSecretClipboard { message, symbol in
+            toasts.append((message, symbol))
+        }
+        defer {
+            if let token = delegate.secretClipboardObserverToken {
+                clipboard.removeObserver(token)
+            }
+        }
+
+        delegate.rebuildSecretsMenu()
+        let clearTitle = LocalizationManager.shared.s("secrets.clearClipboard")
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
+
+        var fireAutoClear: (() -> Void)?
+        XCTAssertTrue(clipboard.copyResult(
+            "synthetic-secret",
+            pasteboard: board,
+            broker: nil,
+            schedule: { action, _ in fireAutoClear = action }
+        ).didCopy)
+        XCTAssertTrue(submenu.items.contains { $0.title == clearTitle })
+
+        // Auto-clear that removes our secret shows a toast and hides the menu item.
+        fireAutoClear?()
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
+        XCTAssertEqual(toasts.count, 1)
+        XCTAssertEqual(toasts.first?.0, LocalizationManager.shared.s("secret.clipboard.autoCleared.toast"))
+
+        // Auto-clear superseded by user must stay silent (no disruptive toast).
+        var fireSuperseded: (() -> Void)?
+        XCTAssertTrue(clipboard.copyResult(
+            "synthetic-secret-2",
+            pasteboard: board,
+            broker: nil,
+            schedule: { action, _ in fireSuperseded = action }
+        ).didCopy)
+        board.clearContents()
+        board.setString("user-copy", forType: .string)
+        fireSuperseded?()
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
+        XCTAssertEqual(toasts.count, 1, "Auto-clear supersededByUser must not show a toast.")
+
+        // Manual clear confirms via toast and hides the menu item.
+        XCTAssertTrue(clipboard.copyResult(
+            "synthetic-secret-3",
+            pasteboard: board,
+            broker: nil,
+            schedule: { _, _ in }
+        ).didCopy)
+        XCTAssertTrue(submenu.items.contains { $0.title == clearTitle })
+        delegate.clearSecretClipboard(pasteboard: board) { message, symbol in
+            toasts.append((message, symbol))
+        }
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
+        XCTAssertEqual(toasts.count, 2)
+        XCTAssertEqual(toasts.last?.0, LocalizationManager.shared.s("secret.clipboard.cleared.toast"))
+    }
 }

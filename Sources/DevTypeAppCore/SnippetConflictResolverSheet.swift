@@ -7,31 +7,63 @@ import ExpanderEngine
 /// UUID against the store's latest state so a sheet left open cannot write its stale projection
 /// back over a newer library.
 final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private static let presenter = ModalSheetPresenter(context: "SnippetConflict")
+
+    static var isOpen: Bool { presenter.isOpen }
+
     public static func present(
         from window: NSWindow?,
         store: SnippetStore = .shared,
         completion: (() -> Void)? = nil
     ) {
-        let controller = SnippetConflictResolverSheet(store: store, completion: completion)
-        let sheetWindow = NSWindow(contentViewController: controller)
+        if presenter.isOpen { return }
+
+        var didComplete = false
+        let finishOnce = {
+            guard !didComplete else { return }
+            didComplete = true
+            completion?()
+        }
+
+        let controller = SnippetConflictResolverSheet(
+            store: store,
+            completion: finishOnce,
+            onDismiss: {
+                presenter.dismiss {
+                    finishOnce()
+                }
+            }
+        )
+        let sheetWindow = ModalSheetWindow(contentViewController: controller)
+        sheetWindow.keyboardPolicy = .inlineEditableSheet
         let title = LocalizationManager.shared.s("conflict.resolver.title")
         sheetWindow.title = title
         sheetWindow.styleMask = [.titled, .closable, .resizable]
         sheetWindow.setContentSize(NSSize(width: 680, height: 520))
         sheetWindow.minSize = NSSize(width: 540, height: 360)
         DevTypeTheme.styleWindow(sheetWindow, title: title)
-
-        if let window {
-            window.beginSheet(sheetWindow)
-        } else {
-            sheetWindow.center()
-            WindowOrdering.makeKeyAndOrderFront(sheetWindow, context: "SnippetConflict")
-            NSApp.activate(ignoringOtherApps: true)
+        sheetWindow.inlineCancelHandler = { [weak controller] in
+            controller?.cancelActiveInlineRenameIfNeeded() ?? false
         }
+        sheetWindow.cancelHandler = { [weak controller] in
+            controller?.closeTapped()
+        }
+
+        presenter.present(
+            window: sheetWindow,
+            controller: controller,
+            from: window,
+            onExternalClose: finishOnce
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 
     private let store: SnippetStore
     private let completion: (() -> Void)?
+    private let onDismiss: (() -> Void)?
     private let loc = LocalizationManager.shared
     private let tableView = NSTableView()
     private let summaryLabel = DevTypeTheme.makeLabel(
@@ -48,9 +80,14 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private var snapshot = ConflictResolverSnapshot(groups: [], detectionEnabled: true)
     private var activeInlineRename: InlineRenameSelection?
 
-    init(store: SnippetStore = .shared, completion: (() -> Void)? = nil) {
+    init(
+        store: SnippetStore = .shared,
+        completion: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.store = store
         self.completion = completion
+        self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -145,13 +182,24 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         tableView.reloadData()
     }
 
-    @objc private func closeTapped() {
+    @objc func closeTapped() {
+        if let onDismiss {
+            onDismiss()
+            return
+        }
         if let window = view.window, let sheetParent = window.sheetParent {
             sheetParent.endSheet(window)
         } else {
             view.window?.close()
         }
         completion?()
+    }
+
+    @discardableResult
+    func cancelActiveInlineRenameIfNeeded() -> Bool {
+        guard activeInlineRename != nil else { return false }
+        cancelInlineRename()
+        return true
     }
 
     // MARK: - Table
@@ -226,25 +274,44 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private func toggleInlineRename(row: Int, target: SnippetStore.TriggerConflictTarget) {
         let selection = InlineRenameSelection(rowIndex: row, target: target)
         let previousRow = activeInlineRename?.rowIndex
-        activeInlineRename = (activeInlineRename == selection) ? nil : selection
+        let isCollapsing = activeInlineRename == selection
+        activeInlineRename = isCollapsing ? nil : selection
         var affected = IndexSet(integer: row)
         if let previousRow, snapshot.rows.indices.contains(previousRow) {
             affected.insert(previousRow)
         }
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        if isCollapsing {
+            restoreRowFocus(row: row, target: target)
+        }
     }
 
     private func cancelInlineRename() {
-        guard let previousRow = activeInlineRename?.rowIndex else { return }
+        guard let active = activeInlineRename else { return }
         activeInlineRename = nil
-        guard snapshot.rows.indices.contains(previousRow) else {
+        guard snapshot.rows.indices.contains(active.rowIndex) else {
             tableView.reloadData()
+            view.window?.makeFirstResponder(tableView)
             return
         }
-        let affected = IndexSet(integer: previousRow)
+        let affected = IndexSet(integer: active.rowIndex)
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        restoreRowFocus(row: active.rowIndex, target: active.target)
+    }
+
+    private func restoreRowFocus(row: Int, target: SnippetStore.TriggerConflictTarget) {
+        guard let window = view.window else { return }
+        if snapshot.rows.indices.contains(row) {
+            tableView.layoutSubtreeIfNeeded()
+            if let rowView = tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? ConflictRowView,
+               let renameButton = rowView.renameButton(for: target),
+               window.makeFirstResponder(renameButton) {
+                return
+            }
+        }
+        window.makeFirstResponder(tableView)
     }
 
     private func editSnippet(_ item: ConflictResolverSnapshot.Item) {
@@ -374,6 +441,11 @@ private final class ConflictRowView: NSView {
     private let onDelete: (ConflictResolverSnapshot.Item) -> Void
     private let loc = LocalizationManager.shared
     private var actionTargets: [ConflictSnippetActionTarget] = []
+    private var renameButtons: [(target: SnippetStore.TriggerConflictTarget, button: NSButton)] = []
+
+    func renameButton(for target: SnippetStore.TriggerConflictTarget) -> NSButton? {
+        renameButtons.first { $0.target == target }?.button
+    }
 
     init(
         row: ConflictResolverSnapshot.Row,
@@ -556,6 +628,7 @@ private final class ConflictRowView: NSView {
         )
         renameButton.controlSize = .small
         renameButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.rename", title))
+        renameButtons.append((target: item.target, button: renameButton))
 
         let editTarget = ConflictSnippetActionTarget(target: item.target) { [onEdit, item] _ in
             onEdit(item)
@@ -764,6 +837,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         textView: NSTextView,
         doCommandBy commandSelector: Selector
     ) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             saveTapped()
             return true

@@ -137,9 +137,12 @@
 "home.try.title" = "입력해 보기";
 "home.try.hint" = "아래 입력창에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 테스트해 보세요:";
 "home.try.hint.dynamic" = "시작 트리거를 입력하거나 클릭해 실시간 확장을 테스트해 보세요:";
+"home.try.hint.inactive" = "현재 키보드 감지가 활성화되어 있지 않습니다. 여기서 실시간 스니펫 확장을 테스트하려면 감지를 켜거나 재개하세요.";
 "home.try.placeholder" = "여기에 스니펫 트리거 입력…";
 "home.try.placeholder.triggers" = "%@ 등을 입력해 보세요…";
 "home.try.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 테스트…";
+"home.try.placeholder.inactive" = "실시간 입력을 테스트하려면 키보드 감지를 켜세요…";
+"home.try.action.enableListening" = "키보드 감지 켜기";
 "home.try.aiAction" = "텍스트에 AI 적용해 보기";
 "home.try.aiSample" = "**DevType**은 스니펫과 온디바이스 글쓰기 도구를 빠르고 안전하게 로컬에서 실행합니다.";
 "home.checklist.title" = "시작하기";
