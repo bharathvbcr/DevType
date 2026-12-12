@@ -18,6 +18,13 @@ public protocol SpeechSynthesizingBackend: Sendable {
     func resume() -> Bool
     @discardableResult
     func stopImmediately() -> Bool
+    func resetForRouteChange()
+}
+
+public extension SpeechSynthesizingBackend {
+    func resetForRouteChange() {
+        _ = stopImmediately()
+    }
 }
 
 /// Live `AVFAudio` backend wrapping `AVSpeechSynthesizer`.
@@ -26,7 +33,7 @@ public protocol SpeechSynthesizingBackend: Sendable {
 /// so delegate callbacks carry the exact generation that produced them.
 public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBackend, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private let lock = UnfairLock()
-    private let synthesizer = AVSpeechSynthesizer()
+    private var synthesizer = AVSpeechSynthesizer()
     private var eventHandler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
     private var utteranceGenerations: [ObjectIdentifier: SessionGeneration] = [:]
 
@@ -62,24 +69,43 @@ public final class AVSpeechSynthesizerBackend: NSObject, SpeechSynthesizingBacke
         utterance.pitchMultiplier = Self.clamped(pitchMultiplier, min: 0.5, max: 2.0, fallback: 1.0)
         utterance.volume = Self.clamped(volume, min: 0.0, max: 1.0, fallback: 1.0)
 
-        lock.withLock {
+        let currentSynthesizer: AVSpeechSynthesizer = lock.withLock {
             utteranceGenerations[ObjectIdentifier(utterance)] = generation
+            return synthesizer
         }
-        synthesizer.speak(utterance)
+        currentSynthesizer.speak(utterance)
         return true
     }
 
     public func pause() -> Bool {
-        synthesizer.pauseSpeaking(at: .immediate)
+        let currentSynthesizer = lock.withLock { synthesizer }
+        return currentSynthesizer.pauseSpeaking(at: .immediate)
     }
 
     public func resume() -> Bool {
-        synthesizer.continueSpeaking()
+        let currentSynthesizer = lock.withLock { synthesizer }
+        return currentSynthesizer.continueSpeaking()
     }
 
     @discardableResult
     public func stopImmediately() -> Bool {
-        synthesizer.stopSpeaking(at: .immediate)
+        let currentSynthesizer = lock.withLock { synthesizer }
+        return currentSynthesizer.stopSpeaking(at: .immediate)
+    }
+
+    /// Stops any stalled utterance and recreates the underlying `AVSpeechSynthesizer`
+    /// so Core Audio binds the resumed utterance to the new system default output device.
+    public func resetForRouteChange() {
+        let oldSynthesizer: AVSpeechSynthesizer = lock.withLock {
+            let old = synthesizer
+            utteranceGenerations.removeAll()
+            let replacement = AVSpeechSynthesizer()
+            replacement.delegate = self
+            synthesizer = replacement
+            return old
+        }
+        oldSynthesizer.delegate = nil
+        oldSynthesizer.stopSpeaking(at: .immediate)
     }
 
     // MARK: - AVSpeechSynthesizerDelegate

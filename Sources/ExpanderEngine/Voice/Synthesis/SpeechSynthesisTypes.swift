@@ -104,6 +104,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
     case noPermittedVoice
     case voiceNotPermitted
     case synthesizerUnavailable
+    case outputDeviceUnavailable
+    case routeRecoveryExhausted
     case invalidState
 
     public var failureCode: FailureCode {
@@ -118,6 +120,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return .synthesisInputTooLarge
         case .privacyRouteDenied, .noPermittedVoice, .voiceNotPermitted:
             return .synthesisVoiceNotPermitted
+        case .outputDeviceUnavailable, .routeRecoveryExhausted:
+            return .deviceChangeInterrupted
         case .emptyText, .synthesizerUnavailable, .invalidState:
             return .synthesisFailed
         }
@@ -125,10 +129,10 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
 
     public var recoverability: VoiceTerminalDiagnostic.Recoverability {
         switch self {
-        case .disabled, .noPermittedVoice, .voiceNotPermitted:
+        case .disabled, .noPermittedVoice, .voiceNotPermitted, .outputDeviceUnavailable:
             return .userActionRequired
         case .secretRefused, .secureInputActive, .exceedsByteLimit, .emptyText,
-             .privacyRouteDenied, .synthesizerUnavailable, .invalidState:
+             .privacyRouteDenied, .synthesizerUnavailable, .routeRecoveryExhausted, .invalidState:
             return .notRecoverable
         }
     }
@@ -145,7 +149,8 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return "voice.error.synthesisInputTooLarge"
         case .privacyRouteDenied, .noPermittedVoice, .voiceNotPermitted:
             return "voice.error.synthesisVoiceNotPermitted"
-        case .emptyText, .synthesizerUnavailable, .invalidState:
+        case .emptyText, .synthesizerUnavailable, .outputDeviceUnavailable,
+             .routeRecoveryExhausted, .invalidState:
             return "voice.error.synthesisFailed"
         }
     }
