@@ -48,12 +48,10 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
         AIUndoStore.handleActivatedApplication(pid: sourcePID)
         XCTAssertTrue(AIUndoStore.hasUndo, "stashed selection should survive source-app reactivation")
 
-        NSWorkspace.shared.notificationCenter.post(
-            name: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]
-        )
-        drainMainQueue()
+        // DevType reactivating itself. Drive the PID seam directly: under `swift test` the
+        // runner is not an application, so NSRunningApplication.current reports pid -1 and a
+        // posted workspace notification would look like a third app.
+        AIUndoStore.handleActivatedApplication(pid: ProcessInfo.processInfo.processIdentifier)
 
         XCTAssertTrue(AIUndoStore.hasUndo, "stashed selection should survive DevType activation")
         XCTAssertEqual(AIUndoStore.stashedOriginal(), "selected text")
