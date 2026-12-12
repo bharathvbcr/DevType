@@ -124,6 +124,30 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.plainText.contains("[not link](https://evil.test)"))
     }
 
+    /// A bare URL or `www.` host in a substituted value is not autolinked, while the same
+    /// value used as an authored link's destination keeps its exact characters.
+    func testLiteralURLsAreNotAutolinkedButAuthoredLinkDestinationsSurvive() throws {
+        let bare = MacroRenderer.expand(
+            content: "See {{clipboard}} now",
+            clipboardText: "https://evil.test/a_b or www.evil.test"
+        )
+        let bareCompiled = MarkdownRichTextCompiler.compile(bare.text, literalRanges: bare.literalRanges)
+        let bareHTML = try XCTUnwrap(String(data: bareCompiled.html, encoding: .utf8))
+        XCTAssertFalse(bareHTML.contains("<a "), bareHTML)
+        XCTAssertEqual(bareCompiled.plainText, "See https://evil.test/a_b or www.evil.test now")
+
+        let authored = MacroRenderer.expand(
+            content: "[Open]({{clipboard}})",
+            clipboardText: "https://example.test/a_b"
+        )
+        let authoredCompiled = MarkdownRichTextCompiler.compile(
+            authored.text,
+            literalRanges: authored.literalRanges
+        )
+        let authoredHTML = try XCTUnwrap(String(data: authoredCompiled.html, encoding: .utf8))
+        XCTAssertTrue(authoredHTML.contains("<a href=\"https://example.test/a_b\">Open</a>"), authoredHTML)
+    }
+
     func testCompilationLatencyUnder15Milliseconds() {
         let typical = """
         Thanks for reaching out, **Alex**!

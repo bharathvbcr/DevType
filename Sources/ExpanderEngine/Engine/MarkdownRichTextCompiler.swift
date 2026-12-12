@@ -94,15 +94,36 @@ public enum MarkdownRichTextCompiler {
 
     public static func escapeMarkdownString(_ value: String) -> String {
         guard !value.isEmpty else { return value }
+        let chars = Array(value)
         var escaped = ""
         escaped.reserveCapacity(value.count)
-        for ch in value {
-            if escapableCharacters.contains(ch) {
+        for (index, ch) in chars.enumerated() {
+            if escapableCharacters.contains(ch) || startsAutolink(chars, at: index) {
                 escaped.append("\\")
             }
             escaped.append(ch)
         }
         return escaped
+    }
+
+    /// Foundation's Markdown parser turns a bare `scheme://…` or `www.…` into a link (GFM
+    /// autolinks), so a URL in the clipboard or a fill-in value would become a live link in the
+    /// pasted rich text. Escaping the `:` of `://` and the `.` of `www.` stops both triggers
+    /// while the parser still unescapes them, so the literal text and an authored link
+    /// destination such as `[Open]({{clipboard}})` keep their exact characters. Only those two
+    /// positions are escaped, so ordinary colons and periods stay untouched.
+    private static func startsAutolink(_ chars: [Character], at index: Int) -> Bool {
+        switch chars[index] {
+        case ":":
+            return index + 2 < chars.count && chars[index + 1] == "/" && chars[index + 2] == "/"
+        case ".":
+            guard index >= 3 else { return false }
+            let prefix = String(chars[(index - 3)..<index]).lowercased()
+            let boundary = index == 3 || !(chars[index - 4].isLetter || chars[index - 4].isNumber)
+            return prefix == "www" && boundary
+        default:
+            return false
+        }
     }
 
     // MARK: - Compilation
