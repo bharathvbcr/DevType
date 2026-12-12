@@ -8,7 +8,10 @@ enum KeyboardNavigation {
     /// Returns `true` when `event` is a pure Command-modified keystroke matching `character`
     /// (with `keyCode` fallback when `charactersIgnoringModifiers` is unavailable).
     static func matchesCommandKey(_ event: NSEvent, character: String, keyCode: Int) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Only the chord-forming modifiers count: `.deviceIndependentFlagsMask` also carries
+        // Caps Lock (and the numeric-pad / function bits), so ⌘F with Caps Lock on would
+        // otherwise stop matching.
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard modifiers == .command else { return false }
         if let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty {
             return chars == character.lowercased()

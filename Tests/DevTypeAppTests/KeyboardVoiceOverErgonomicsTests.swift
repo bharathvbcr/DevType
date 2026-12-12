@@ -209,6 +209,55 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertEqual(posted.count, 3)
     }
 
+    // MARK: - KeyboardNavigation
+
+    private func keyDown(
+        _ character: String,
+        keyCode: Int,
+        modifiers: NSEvent.ModifierFlags
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: character,
+            charactersIgnoringModifiers: character,
+            isARepeat: false,
+            keyCode: UInt16(keyCode)
+        ))
+    }
+
+    /// Caps Lock is not a chord modifier: ⌘F / ⌘N / ⌘C must still match with it on, while a
+    /// real extra modifier (⌥, ⇧, ⌃) still rejects the shortcut.
+    func testCommandShortcutsMatchWithCapsLockOn() throws {
+        let capsCommand: NSEvent.ModifierFlags = [.command, .capsLock]
+        XCTAssertTrue(KeyboardNavigation.matchesCommandKey(
+            try keyDown("f", keyCode: kVK_ANSI_F, modifiers: capsCommand),
+            character: "f",
+            keyCode: kVK_ANSI_F
+        ))
+        XCTAssertTrue(KeyboardNavigation.isNewItemShortcut(
+            try keyDown("n", keyCode: kVK_ANSI_N, modifiers: capsCommand)
+        ))
+        XCTAssertTrue(KeyboardNavigation.isCopyShortcut(
+            try keyDown("c", keyCode: kVK_ANSI_C, modifiers: capsCommand)
+        ))
+        XCTAssertTrue(KeyboardNavigation.isCopyShortcut(
+            try keyDown("c", keyCode: kVK_ANSI_C, modifiers: [.command, .numericPad, .function])
+        ))
+        for extra: NSEvent.ModifierFlags in [.option, .shift, .control] {
+            XCTAssertFalse(KeyboardNavigation.isCopyShortcut(
+                try keyDown("c", keyCode: kVK_ANSI_C, modifiers: [.command, .capsLock, extra])
+            ))
+        }
+        XCTAssertFalse(KeyboardNavigation.isCopyShortcut(
+            try keyDown("c", keyCode: kVK_ANSI_C, modifiers: [.capsLock])
+        ))
+    }
+
     // MARK: - KeyViewLoop & SecretEditorController
 
     func testKeyViewLoopConnectsVisibleViewsCircularly() {
