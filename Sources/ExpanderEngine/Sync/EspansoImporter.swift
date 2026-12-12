@@ -454,22 +454,55 @@ public enum EspansoImporter {
         }
         try counters.budget.consumeSnippets(declaredTriggerCount)
 
-        let rawTriggers = collectTriggers(from: match)
-        let primaryTrigger = rawTriggers.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var rawTriggers = collectTriggers(from: match)
+        var primaryTrigger = rawTriggers.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let label = (match["label"] as? String) ?? ""
-        let diagnosticTitle = label.isEmpty ? primaryTrigger : label
+        var diagnosticTitle = label.isEmpty ? primaryTrigger : label
+        var isRegexTrigger = false
+        var regexCaptureNames: Set<String> = []
 
         if let rawRegex = match["regex"] {
-            counters.skippedRegex += 1
-            let regexTrigger = (rawRegex as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? primaryTrigger
-            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                trigger: regexTrigger,
-                title: label.isEmpty ? regexTrigger : label,
-                groupName: groupName,
-                severity: .skipped,
-                reason: .regexTrigger
-            ))
-            return
+            guard let regexString = rawRegex as? String else {
+                counters.skippedRegex += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: primaryTrigger,
+                    title: diagnosticTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .regexTrigger
+                ))
+                return
+            }
+            let regexTrigger = regexString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !regexTrigger.isEmpty else {
+                counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                return
+            }
+            switch LinearRegex.compile(pattern: regexTrigger) {
+            case .success(let compiled):
+                isRegexTrigger = true
+                regexCaptureNames = Set(compiled.captureGroupNames)
+                rawTriggers = [regexTrigger]
+                primaryTrigger = regexTrigger
+                diagnosticTitle = label.isEmpty ? regexTrigger : label
+            case .failure:
+                counters.skippedRegex += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: regexTrigger,
+                    title: label.isEmpty ? regexTrigger : label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .regexTrigger
+                ))
+                return
+            }
         }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
             try appendImageSnippets(
@@ -604,7 +637,8 @@ public enum EspansoImporter {
                 ownTriggers: ownTriggerSet,
                 triggerMatchDependencies: counters.triggerMatchDependencies,
                 resolvingStack: [],
-                depth: 0
+                depth: 0,
+                allowedCaptureNames: regexCaptureNames
             )
             switch resolved {
             case .success(let output, let didTranslateVar, let didTranslateForm, let didTranslateMatch):
@@ -627,7 +661,7 @@ public enum EspansoImporter {
 
         // §3.8: Only an actual Espanso variable reference — `{{identifier}}` naming
         // something DevType cannot resolve — is a reason to skip.
-        if containsUnresolvableEspansoVariable(payload) {
+        if containsUnresolvableEspansoVariable(payload, allowedCaptureNames: regexCaptureNames) {
             counters.skippedVars += 1
             counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: primaryTrigger,
@@ -710,7 +744,7 @@ public enum EspansoImporter {
                 label: label,
                 triggerKeyword: trimmed,
                 replacementText: replacement,
-                isCaseSensitive: false,
+                isCaseSensitive: isRegexTrigger ? !propagateCase : false,
                 propagateCase: propagateCase,
                 requireWordBoundary: requireWordBoundary,
                 delimiterModeOverride: requireWordBoundary ? .keepDelimiter : nil,
@@ -719,7 +753,8 @@ public enum EspansoImporter {
                 enabled: true,
                 tags: tags,
                 includeApps: includeApps,
-                excludeApps: excludeApps
+                excludeApps: excludeApps,
+                isRegexTrigger: isRegexTrigger
             ))
             counters.snippetCount += 1
 
@@ -951,7 +986,8 @@ public enum EspansoImporter {
         ownTriggers: Set<String>,
         triggerMatchDependencies: [String: Set<String>],
         resolvingStack: Set<String>,
-        depth: Int
+        depth: Int,
+        allowedCaptureNames: Set<String> = []
     ) -> VariableResolutionOutcome {
         guard depth <= maxVariableResolutionDepth else {
             return .skip(.circularVariableReference)
@@ -985,7 +1021,8 @@ public enum EspansoImporter {
 
             let varDef = localVars[root] ?? globalVars[root]
             guard let resolvedVar = varDef else {
-                if devTypeResolvableTags.contains(root.lowercased()) {
+                if devTypeResolvableTags.contains(root.lowercased())
+                    || (subField == nil && allowedCaptureNames.contains(root)) {
                     output += fullTag
                     cursor = fullRange.location + fullRange.length
                     continue
@@ -1034,7 +1071,8 @@ public enum EspansoImporter {
                     ownTriggers: ownTriggers,
                     triggerMatchDependencies: triggerMatchDependencies,
                     resolvingStack: nextStack,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    allowedCaptureNames: allowedCaptureNames
                 )
                 switch nested {
                 case .success(let resolvedText, let subVar, let subForm, let subMatch):
@@ -1058,7 +1096,8 @@ public enum EspansoImporter {
                         ownTriggers: ownTriggers,
                         triggerMatchDependencies: triggerMatchDependencies,
                         resolvingStack: nextStack,
-                        depth: depth + 1
+                        depth: depth + 1,
+                        allowedCaptureNames: allowedCaptureNames
                     )
                     switch nested {
                     case .success(let resolvedText, let subVar, _, let subMatch):
@@ -1268,12 +1307,19 @@ public enum EspansoImporter {
     /// Literal text such as `{{ hello }}`, `{{1}}`, or a Handlebars snippet the user is
     /// deliberately expanding is **not** variable syntax and must survive the import. DevType's
     /// own mustache tags are also fine — they resolve at expansion time.
-    static func containsUnresolvableEspansoVariable(_ text: String) -> Bool {
+    static func containsUnresolvableEspansoVariable(
+        _ text: String,
+        allowedCaptureNames: Set<String> = []
+    ) -> Bool {
         guard text.contains("{{"), let regex = espansoVariableRegex else { return false }
         let ns = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
         for match in matches where match.numberOfRanges >= 2 {
-            let identifier = ns.substring(with: match.range(at: 1)).lowercased()
+            let rawIdentifier = ns.substring(with: match.range(at: 1))
+            if !rawIdentifier.contains("."), allowedCaptureNames.contains(rawIdentifier) {
+                continue
+            }
+            let identifier = rawIdentifier.lowercased()
             let root = identifier.components(separatedBy: ".").first ?? identifier
             if !devTypeResolvableTags.contains(root) { return true }
         }

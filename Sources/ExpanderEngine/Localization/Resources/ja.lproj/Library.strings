@@ -207,8 +207,12 @@
 "editor.enabled" = "有効";
 "editor.caseSensitive" = "大文字小文字を区別";
 "editor.propagateCase" = "トリガーの大文字小文字に合わせる";
+"editor.regex" = "正規表現";
+"editor.regex.help" = "線形時間の正規表現でこのトリガーを照合します。(?P<name>...) と (?<name>...) キャプチャに対応し、安定した低遅延のため先読み・後読みと後方参照は無効です。";
 "editor.wordBoundary" = "単語境界";
 "editor.wordBoundary.inert" = "このトリガーでは使用されません — 「%@」で始まるため、入力した瞬間に実行されます。接頭辞がすでに境界として機能します。";
+"editor.trigger.regexRule" = "線形時間の正規表現トリガーです。(?P<id>\\d+) のような名前付きグループは {{id}} として展開されます。";
+"editor.trigger.regexCaptures" = "本文で使用できる正規表現キャプチャ: %@";
 "editor.save" = "スニペットを保存";
 "editor.saving" = "変更を保存中…";
 "editor.saving.button" = "保存中…";
@@ -216,6 +220,8 @@
 "editor.error.emptyTrigger" = "保存するにはトリガーを入力してください。";
 "editor.error.emptyReplacement" = "このスニペットが展開されるテキストを入力してください。";
 "editor.error.customInstructions" = "カスタム AI 操作では、このテキストがモデルへの指示になります。何をさせるかを書くか、別の AI 操作を選んでください。";
+"editor.error.regex.unsupported" = "%@ — DevType は線形時間の正規表現エンジンを使用しています（先読み・後読みと後方参照は非対応です）。";
+"editor.error.regex.invalid" = "無効な正規表現パターン: %@";
 "editor.error.conflict" = "「%@」は既存のトリガー「%@」と競合しています。";
 "editor.error.conflict.duplicate" = "「%@」はすでに使用されています。一意のトリガーを選んでください。";
 "editor.error.conflict.caseShadow" = "大文字小文字を無視すると「%@」が既存のトリガーと重なります。トリガーを変更するか、異なる正確な大文字小文字表記を使用してください。";

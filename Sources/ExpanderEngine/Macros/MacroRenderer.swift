@@ -58,18 +58,27 @@ public final class MacroRenderContext {
     public let operationID: UUID
     public let now: Date
     public let clipboardText: String
+    public let captures: [String: String]
     public let environment: MacroEnvironment
     private let compileLock = NSLock()
     private var compiled: (source: String, tokens: Result<[MacroToken], MacroRenderFailure>)?
 
-    public init(clipboardText: String, now: Date = Date(), environment: MacroEnvironment = .default) {
+    public init(
+        clipboardText: String,
+        now: Date = Date(),
+        environment: MacroEnvironment = .default,
+        captures: [String: String] = [:]
+    ) {
         let id = UUID()
         operationID = id
         self.now = now
         self.clipboardText = clipboardText
+        let resolvedCaptures = captures.isEmpty ? environment.regexCaptures : captures
+        self.captures = resolvedCaptures
         var scoped = environment
         scoped.memoSalt = id.uuidString
         scoped.volatileValues = MacroVolatileStore()
+        scoped.regexCaptures = resolvedCaptures
         self.environment = scoped
     }
     func tokens(for source: String, lookup: (String) -> String?) -> Result<[MacroToken], MacroRenderFailure> {
@@ -120,7 +129,8 @@ public enum MacroRenderer {
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> MacroExpansionResult {
         expand(
             content: content,
@@ -131,7 +141,8 @@ public enum MacroRenderer {
             templateEngine: templateEngine,
             environment: .default,
             context: context,
-            caseShape: caseShape
+            caseShape: caseShape,
+            captures: captures
         )
     }
 
@@ -146,14 +157,17 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> MacroExpansionResult {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
         }
         let context = context ?? MacroRenderContext(
             clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
-            now: now, environment: environment
+            now: now,
+            environment: environment,
+            captures: captures
         )
         let clipboardSnapshot = context.clipboardText
         let now = context.now
@@ -209,7 +223,8 @@ public enum MacroRenderer {
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> FillInPreview {
         preview(
             content: content,
@@ -220,7 +235,8 @@ public enum MacroRenderer {
             templateEngine: templateEngine,
             environment: .default,
             context: context,
-            caseShape: caseShape
+            caseShape: caseShape,
+            captures: captures
         )
     }
 
@@ -233,7 +249,8 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> FillInPreview {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return FillInPreview(text: "", failure: .sizeLimit)
@@ -241,7 +258,8 @@ public enum MacroRenderer {
         let context = context ?? MacroRenderContext(
             clipboardText: clipboardText ?? "",
             now: now,
-            environment: environment
+            environment: environment,
+            captures: captures
         )
         let tokens: [MacroToken]
         switch context.tokens(for: content, lookup: lookup) {
