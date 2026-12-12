@@ -15,13 +15,15 @@ struct GroupDraft: Equatable {
     /// §4.4 at group level. Applies to every snippet in the group, composed with each
     /// snippet's own scope — see `SnippetStore.expandableSnippets`.
     var scope: SnippetAppScope = .unscoped
+    /// Group-level default expansion policy inherited by snippets without an explicit override.
+    var expansionPolicy: ExpansionPolicy? = nil
 }
 
 /// Glass sheet for creating / editing a snippet group: name, SF-symbol icon,
-/// color tag, and enable toggle. Validation errors render inline (crimson label).
+/// color tag, enable toggle, and default expansion policy. Validation errors render inline (crimson label).
 enum GroupEditorSheet {
     /// Sized once here so the panel, its glass container and the size lock can never disagree.
-    static let panelSize = NSSize(width: 400, height: 476)
+    static let panelSize = NSSize(width: 400, height: 636)
 
     private static var activePanel: NSPanel?
     private static var activeController: GroupEditorController?
@@ -267,6 +269,15 @@ private final class GroupEditorController: NSViewController {
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
     private weak var scopeButton: NSButton?
+    private let expansionModeControl = NSSegmentedControl()
+    private let delimiterSetControl = NSSegmentedControl()
+    private let customDelimitersField = GlassTextField()
+    private let delimiterHelpLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(10.5, .regular),
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     private var iconButtons: [IconChoiceButton] = []
     private var swatchButtons: [ColorSwatchButton] = []
 
@@ -434,6 +445,82 @@ private final class GroupEditorController: NSViewController {
         toggleRow.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(toggleRow)
 
+        // Expansion policy section
+        let policyHairline = DevTypeTheme.makeHairline()
+        root.addSubview(policyHairline)
+
+        let modeCaption = caption(loc.s("groupeditor.expansionMode"))
+        root.addSubview(modeCaption)
+
+        expansionModeControl.segmentCount = 3
+        expansionModeControl.trackingMode = .selectOne
+        expansionModeControl.segmentDistribution = .fillEqually
+        expansionModeControl.controlSize = .small
+        expansionModeControl.setLabel(loc.s("groupeditor.expansionMode.immediate"), forSegment: 0)
+        expansionModeControl.setLabel(loc.s("groupeditor.expansionMode.keepDelimiter"), forSegment: 1)
+        expansionModeControl.setLabel(loc.s("groupeditor.expansionMode.abandonDelimiter"), forSegment: 2)
+        expansionModeControl.target = self
+        expansionModeControl.action = #selector(expansionPolicyChanged)
+        expansionModeControl.translatesAutoresizingMaskIntoConstraints = false
+        expansionModeControl.setAccessibilityLabel(loc.s("ax.groupeditor.expansionMode"))
+        root.addSubview(expansionModeControl)
+
+        let delimiterCaption = caption(loc.s("groupeditor.delimiterSet"))
+        root.addSubview(delimiterCaption)
+
+        delimiterSetControl.segmentCount = 3
+        delimiterSetControl.trackingMode = .selectOne
+        delimiterSetControl.segmentDistribution = .fillEqually
+        delimiterSetControl.controlSize = .small
+        delimiterSetControl.setLabel(loc.s("groupeditor.delimiterSet.allNonWord"), forSegment: 0)
+        delimiterSetControl.setLabel(loc.s("groupeditor.delimiterSet.whitespaceOnly"), forSegment: 1)
+        delimiterSetControl.setLabel(loc.s("groupeditor.delimiterSet.custom"), forSegment: 2)
+        delimiterSetControl.target = self
+        delimiterSetControl.action = #selector(expansionPolicyChanged)
+        delimiterSetControl.translatesAutoresizingMaskIntoConstraints = false
+        delimiterSetControl.setAccessibilityLabel(loc.s("ax.groupeditor.delimiterSet"))
+        root.addSubview(delimiterSetControl)
+
+        customDelimitersField.translatesAutoresizingMaskIntoConstraints = false
+        customDelimitersField.font = DevTypeTheme.mono(12, .medium)
+        customDelimitersField.placeholderAttributedString = NSAttributedString(
+            string: loc.s("groupeditor.delimiterSet.custom.placeholder"),
+            attributes: [
+                .foregroundColor: DevTypeTheme.textTertiary,
+                .font: DevTypeTheme.font(11.5)
+            ]
+        )
+        customDelimitersField.setAccessibilityLabel(loc.s("ax.groupeditor.customDelimiters"))
+
+        delimiterHelpLabel.translatesAutoresizingMaskIntoConstraints = false
+        delimiterHelpLabel.maximumNumberOfLines = 2
+        delimiterHelpLabel.lineBreakMode = .byWordWrapping
+        delimiterHelpLabel.preferredMaxLayoutWidth = GroupEditorSheet.panelSize.width - 40
+
+        let delimiterDetailsStack = NSStackView(views: [customDelimitersField, delimiterHelpLabel])
+        delimiterDetailsStack.orientation = .vertical
+        delimiterDetailsStack.alignment = .leading
+        delimiterDetailsStack.spacing = 5
+        delimiterDetailsStack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(delimiterDetailsStack)
+
+        let initialPolicy = existing?.effectiveExpansionPolicy ?? .default
+        switch initialPolicy.delimiterMode {
+        case .immediate: expansionModeControl.selectedSegment = 0
+        case .keepDelimiter: expansionModeControl.selectedSegment = 1
+        case .abandonDelimiter: expansionModeControl.selectedSegment = 2
+        }
+        switch initialPolicy.delimiterSet {
+        case .allNonWord:
+            delimiterSetControl.selectedSegment = 0
+        case .whitespaceOnly:
+            delimiterSetControl.selectedSegment = 1
+        case .custom(let chars):
+            delimiterSetControl.selectedSegment = 2
+            customDelimitersField.stringValue = chars
+        }
+        refreshExpansionPolicyControls()
+
         // Inline error
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorLabel.isHidden = true
@@ -496,8 +583,30 @@ private final class GroupEditorController: NSViewController {
 
             toggleRow.topAnchor.constraint(equalTo: swatchRow.bottomAnchor, constant: 14),
             toggleRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
+            toggleRow.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
 
-            errorLabel.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 8),
+            policyHairline.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 12),
+            policyHairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            policyHairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
+            modeCaption.topAnchor.constraint(equalTo: policyHairline.bottomAnchor, constant: 10),
+            modeCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
+            expansionModeControl.topAnchor.constraint(equalTo: modeCaption.bottomAnchor, constant: 5),
+            expansionModeControl.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            expansionModeControl.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+
+            delimiterCaption.topAnchor.constraint(equalTo: expansionModeControl.bottomAnchor, constant: 10),
+            delimiterCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
+            delimiterSetControl.topAnchor.constraint(equalTo: delimiterCaption.bottomAnchor, constant: 5),
+            delimiterSetControl.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            delimiterSetControl.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+
+            delimiterDetailsStack.topAnchor.constraint(equalTo: delimiterSetControl.bottomAnchor, constant: 6),
+            delimiterDetailsStack.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            delimiterDetailsStack.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+            customDelimitersField.widthAnchor.constraint(equalTo: delimiterDetailsStack.widthAnchor),
+
+            errorLabel.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 8),
             errorLabel.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
             errorLabel.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
 
@@ -583,6 +692,47 @@ private final class GroupEditorController: NSViewController {
         refreshPickers()
     }
 
+    @objc private func expansionPolicyChanged() {
+        refreshExpansionPolicyControls()
+    }
+
+    private func selectedDelimiterMode() -> ExpansionDelimiterMode {
+        switch expansionModeControl.selectedSegment {
+        case 0: return .immediate
+        case 2: return .abandonDelimiter
+        default: return .keepDelimiter
+        }
+    }
+
+    private func selectedDelimiterSet() -> DelimiterSet {
+        switch delimiterSetControl.selectedSegment {
+        case 1: return .whitespaceOnly
+        case 2: return .custom(customDelimitersField.stringValue)
+        default: return .allNonWord
+        }
+    }
+
+    private func refreshExpansionPolicyControls() {
+        let isImmediate = selectedDelimiterMode() == .immediate
+        delimiterSetControl.isEnabled = !isImmediate
+        let isCustom = !isImmediate && delimiterSetControl.selectedSegment == 2
+        customDelimitersField.isHidden = !isCustom
+        customDelimitersField.isEnabled = isCustom
+
+        if isImmediate {
+            delimiterHelpLabel.stringValue = loc.s("groupeditor.delimiterSet.help.immediate")
+        } else {
+            switch delimiterSetControl.selectedSegment {
+            case 1:
+                delimiterHelpLabel.stringValue = loc.s("groupeditor.delimiterSet.help.whitespaceOnly")
+            case 2:
+                delimiterHelpLabel.stringValue = loc.s("groupeditor.delimiterSet.help.custom")
+            default:
+                delimiterHelpLabel.stringValue = loc.s("groupeditor.delimiterSet.help.allNonWord")
+            }
+        }
+    }
+
     @objc private func cancelTapped() { onFinish(nil) }
 
     @objc private func saveTapped() {
@@ -595,12 +745,17 @@ private final class GroupEditorController: NSViewController {
             showError(conflict)
             return
         }
+        let policy = ExpansionPolicy(
+            delimiterMode: selectedDelimiterMode(),
+            delimiterSet: selectedDelimiterSet()
+        )
         onFinish(GroupDraft(
             name: name,
             symbol: selectedSymbol,
             colorHex: selectedColorHex,
             enabled: enabledSwitch.state == .on,
-            scope: groupScope
+            scope: groupScope,
+            expansionPolicy: policy
         ))
     }
 

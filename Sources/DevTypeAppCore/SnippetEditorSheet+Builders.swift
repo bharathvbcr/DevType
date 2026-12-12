@@ -53,6 +53,123 @@ extension SnippetEditorController {
         acceptance?.groupSelectionChangedManually()
         groupSuggestionChip?.isOn = false
         groupSelectionBeforeSuggestion = nil
+        refreshDelimiterModePopup()
+        triggerDidChange()
+    }
+
+    func configureDelimiterModePopup(selectedOverride: ExpansionDelimiterMode?) {
+        delimiterModePopup.translatesAutoresizingMaskIntoConstraints = false
+        delimiterModePopup.pullsDown = false
+        delimiterModePopup.controlSize = .small
+        delimiterModePopup.font = DevTypeTheme.font(12, .medium)
+        delimiterModePopup.lineBreakMode = .byTruncatingTail
+        delimiterModePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        delimiterModePopup.setAccessibilityLabel(loc.s("ax.editor.delimiterMode"))
+        delimiterModePopup.target = self
+        delimiterModePopup.action = #selector(delimiterModePopupChanged)
+
+        rebuildDelimiterModeMenu(selecting: selectedOverride)
+        refreshDelimiterInheritedBadge()
+    }
+
+    func refreshDelimiterModePopup() {
+        rebuildDelimiterModeMenu(selecting: selectedDelimiterModeOverride)
+        refreshDelimiterInheritedBadge()
+    }
+
+    private func rebuildDelimiterModeMenu(selecting override: ExpansionDelimiterMode?) {
+        let inheritedLabel = localizedDelimiterModeName(inheritedGroupDelimiterMode())
+        let menu = NSMenu()
+
+        let inheritItem = NSMenuItem(
+            title: loc.s("editor.delimiterMode.inherit", inheritedLabel),
+            action: nil,
+            keyEquivalent: ""
+        )
+        inheritItem.representedObject = ""
+        menu.addItem(inheritItem)
+
+        for mode in [ExpansionDelimiterMode.immediate, .keepDelimiter, .abandonDelimiter] {
+            let item = NSMenuItem(
+                title: localizedDelimiterModeName(mode),
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.representedObject = mode.rawValue
+            menu.addItem(item)
+        }
+        delimiterModePopup.menu = menu
+
+        if let override,
+           let index = [ExpansionDelimiterMode.immediate, .keepDelimiter, .abandonDelimiter].firstIndex(of: override) {
+            delimiterModePopup.selectItem(at: index + 1)
+        } else {
+            delimiterModePopup.selectItem(at: 0)
+        }
+    }
+
+    @objc private func delimiterModePopupChanged() {
+        refreshDelimiterInheritedBadge()
+        triggerDidChange()
+    }
+
+    func refreshDelimiterInheritedBadge() {
+        delimiterInheritedBadge.isHidden = selectedDelimiterModeOverride != nil
+    }
+
+    var selectedDelimiterModeOverride: ExpansionDelimiterMode? {
+        guard let raw = delimiterModePopup.selectedItem?.representedObject as? String,
+              !raw.isEmpty else {
+            return nil
+        }
+        return ExpansionDelimiterMode(rawValue: raw)
+    }
+
+    var selectedGroup: SnippetGroup? {
+        guard let id = selectedGroupID else { return groups.first }
+        return groups.first { $0.id == id } ?? groups.first
+    }
+
+    func inheritedGroupDelimiterMode() -> ExpansionDelimiterMode {
+        if let group = selectedGroup, let policy = group.expansionPolicy {
+            return policy.delimiterMode
+        }
+        let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = trigger.first, !AbbreviationMatcher.isWordCharacter(first) {
+            return .immediate
+        }
+        let legacyBoundary = seed?.requireWordBoundary ?? true
+        return legacyBoundary ? .keepDelimiter : .immediate
+    }
+
+    func effectiveDelimiterModeForDraft() -> ExpansionDelimiterMode {
+        selectedDelimiterModeOverride ?? inheritedGroupDelimiterMode()
+    }
+
+    func effectiveDelimiterSetForDraft() -> DelimiterSet {
+        selectedGroup?.effectiveExpansionPolicy.delimiterSet ?? .allNonWord
+    }
+
+    func localizedDelimiterModeName(_ mode: ExpansionDelimiterMode) -> String {
+        switch mode {
+        case .immediate:
+            return loc.s("groupeditor.expansionMode.immediate")
+        case .keepDelimiter:
+            return loc.s("groupeditor.expansionMode.keepDelimiter")
+        case .abandonDelimiter:
+            return loc.s("groupeditor.expansionMode.abandonDelimiter")
+        }
+    }
+
+    func localizedDelimiterSetName(_ set: DelimiterSet) -> String {
+        switch set {
+        case .allNonWord:
+            return loc.s("groupeditor.delimiterSet.allNonWord")
+        case .whitespaceOnly:
+            return loc.s("groupeditor.delimiterSet.whitespaceOnly")
+        case .custom:
+            return loc.s("groupeditor.delimiterSet.custom")
+        }
     }
 
     func configureAITransformPopup(selectedRaw: String) {

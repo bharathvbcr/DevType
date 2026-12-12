@@ -217,13 +217,13 @@ extension SnippetStore {
                 // while the same duplicate/case/empty warning immediately returned.
                 guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                 let trigger = snippet.triggerKeyword
-                let punctuationStarted = trigger.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
+                let resolvedMode = snippet.resolvedDelimiterMode(in: group)
                 let entry = Entry(
                     id: snippet.id,
                     groupName: group.name,
                     trigger: trigger,
                     caseSensitive: snippet.isCaseSensitive,
-                    firesWithoutTerminator: punctuationStarted || !snippet.requireWordBoundary
+                    firesWithoutTerminator: resolvedMode == .immediate
                 )
                 if trigger.isEmpty {
                     empties.append(entry)
@@ -355,13 +355,18 @@ extension SnippetStore {
     public static func triggerConflict(
         for candidate: SnippetModel,
         excludingID: UUID? = nil,
-        in groups: [SnippetGroup]
+        in groups: [SnippetGroup],
+        groupID: UUID? = nil
     ) -> TriggerConflict? {
         guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
 
-        let candidateGroupName = groups.first(where: \.enabled)?.name
-            ?? groups.first?.name
-            ?? SnippetDocument.defaultGroupName
+        // The group the candidate would live in decides its inherited `ExpansionPolicy`. An
+        // explicit target that is disabled keeps the candidate out of the matcher altogether,
+        // exactly as `triggerConflicts(in:)` skips disabled groups.
+        let targetGroup = groupID.flatMap { id in groups.first { $0.id == id } }
+        if let targetGroup, !targetGroup.enabled { return nil }
+        let candidateGroup = targetGroup ?? groups.first(where: \.enabled) ?? groups.first
+        let candidateGroupName = candidateGroup?.name ?? SnippetDocument.defaultGroupName
         let candidateTrigger = candidate.triggerKeyword
 
         if candidateTrigger.isEmpty {
@@ -397,10 +402,7 @@ extension SnippetStore {
         }
 
         let candidateLower = candidateTrigger.lowercased()
-        let candidateFiresWithoutTerminator = Self.triggerFiresWithoutTerminator(
-            trigger: candidateTrigger,
-            requireWordBoundary: candidate.requireWordBoundary
-        )
+        let candidateFiresWithoutTerminator = candidate.resolvedDelimiterMode(in: candidateGroup) == .immediate
 
         var duplicateIDs: [UUID] = []
         var duplicateGroups: [String] = []
@@ -456,10 +458,7 @@ extension SnippetStore {
                     ))
                 }
 
-                let existingFiresWithoutTerminator = Self.triggerFiresWithoutTerminator(
-                    trigger: trigger,
-                    requireWordBoundary: snippet.requireWordBoundary
-                )
+                let existingFiresWithoutTerminator = snippet.resolvedDelimiterMode(in: group) == .immediate
                 if existingFiresWithoutTerminator,
                    Self.prefixShadows(
                        shadowerTrigger: trigger,
@@ -573,13 +572,6 @@ extension SnippetStore {
         return nil
     }
 
-    private static func triggerFiresWithoutTerminator(
-        trigger: String,
-        requireWordBoundary: Bool
-    ) -> Bool {
-        let punctuationStarted = trigger.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
-        return punctuationStarted || !requireWordBoundary
-    }
 
     private static func prefixShadows(
         shadowerTrigger: String,

@@ -17,10 +17,13 @@ extension SnippetEditorController {
             return
         }
         let caseSensitive = caseChip.isOn
+        let effectiveMode = effectiveDelimiterModeForDraft()
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trigger,
             caseSensitive: caseSensitive,
-            requireWordBoundary: boundaryChip.isOn,
+            requireWordBoundary: effectiveMode.requiresDelimiter,
+            delimiterModeOverride: selectedDelimiterModeOverride,
+            groupID: selectedGroupID,
             enabled: enabledChip.isOn,
             excludingID: existing?.id,
             groups: groups
@@ -87,7 +90,8 @@ extension SnippetEditorController {
 
         snippet.isCaseSensitive = caseSensitive
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
-        snippet.requireWordBoundary = boundaryChip.isOn
+        snippet.delimiterModeOverride = selectedDelimiterModeOverride
+        snippet.requireWordBoundary = effectiveMode.requiresDelimiter
         snippet.isPlainText = plainChip.isOn
         snippet.contentFormat = plainChip.isOn ? nil : .markdown
         snippet.enabled = enabledChip.isOn

@@ -489,6 +489,8 @@ enum SnippetTriggerAuthoringValidator {
         trigger: String,
         caseSensitive: Bool,
         requireWordBoundary: Bool,
+        delimiterModeOverride: ExpansionDelimiterMode? = nil,
+        groupID: UUID? = nil,
         enabled: Bool = true,
         excludingID: UUID?,
         groups: [SnippetGroup],
@@ -501,12 +503,14 @@ enum SnippetTriggerAuthoringValidator {
             replacementText: "Editor draft",
             isCaseSensitive: caseSensitive,
             requireWordBoundary: requireWordBoundary,
+            delimiterModeOverride: delimiterModeOverride,
             enabled: enabled
         )
         return conflict(
             for: candidate,
             excludingID: excludingID,
             groups: groups,
+            groupID: groupID,
             detectionEnabled: detectionEnabled
         )
     }
@@ -515,10 +519,16 @@ enum SnippetTriggerAuthoringValidator {
         for candidate: SnippetModel,
         excludingID: UUID?,
         groups: [SnippetGroup],
+        groupID: UUID? = nil,
         detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
     ) -> SnippetStore.TriggerConflict? {
         guard detectionEnabled else { return nil }
-        return SnippetStore.triggerConflict(for: candidate, excludingID: excludingID, in: groups)
+        return SnippetStore.triggerConflict(
+            for: candidate,
+            excludingID: excludingID,
+            in: groups,
+            groupID: groupID
+        )
     }
 }
 

@@ -8,15 +8,11 @@ extension SnippetEditorController {
     /// hero chip, the guide's live rule sentence, and validation.
     func triggerDidChange() {
         let raw = triggerField.stringValue
-        stage.updateTrigger(raw)
-        // Rule (1): a punctuation-started trigger fires the moment it is typed and never
-        // consults `requireWordBoundary`, so the chip must not present itself as live.
-        let firstChar = raw.trimmingCharacters(in: .whitespacesAndNewlines).first
-        let firesInstantly = firstChar.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
-        boundaryChip?.inertReason = firesInstantly
-            ? loc.s("editor.wordBoundary.inert", String(firstChar ?? " "))
-            : nil
-        guideView?.update(trigger: raw, requireWordBoundary: boundaryChip?.isOn ?? true)
+        refreshDelimiterModePopup()
+        let effectiveMode = effectiveDelimiterModeForDraft()
+        let effectiveSet = effectiveDelimiterSetForDraft()
+        stage.updateTrigger(raw, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
+        guideView?.update(trigger: raw, requireWordBoundary: effectiveMode.requiresDelimiter)
         validateTriggerLive()
     }
 
@@ -48,10 +44,13 @@ extension SnippetEditorController {
             setTriggerRule(message, isError: true)
             return
         }
+        let effectiveMode = effectiveDelimiterModeForDraft()
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trigger,
             caseSensitive: caseChip?.isOn ?? false,
-            requireWordBoundary: boundaryChip?.isOn ?? true,
+            requireWordBoundary: effectiveMode.requiresDelimiter,
+            delimiterModeOverride: selectedDelimiterModeOverride,
+            groupID: selectedGroupID,
             enabled: enabledChip?.isOn ?? true,
             excludingID: existing?.id,
             groups: groups
@@ -71,16 +70,23 @@ extension SnippetEditorController {
             triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))
             stage.setInvalid(false)
             setError(nil)
-            // §1: the rule that only README ever stated, rendered against the
-            // trigger the user actually typed.
-            setTriggerRule(
-                TriggerRuleDescription.text(
-                    for: trigger,
-                    requireWordBoundary: boundaryChip?.isOn ?? true,
-                    loc: loc
-                ),
-                isError: false
-            )
+            if selectedDelimiterModeOverride == nil, let group = selectedGroup, let policy = group.expansionPolicy {
+                let modeName = localizedDelimiterModeName(policy.delimiterMode)
+                let setName = localizedDelimiterSetName(policy.delimiterSet)
+                let ruleText = policy.delimiterMode.requiresDelimiter
+                    ? loc.s("editor.trigger.inheritsWithSet", modeName, setName, group.name)
+                    : loc.s("editor.trigger.inherits", modeName, group.name)
+                setTriggerRule(ruleText, isError: false)
+            } else {
+                setTriggerRule(
+                    TriggerRuleDescription.text(
+                        for: trigger,
+                        requireWordBoundary: effectiveMode.requiresDelimiter,
+                        loc: loc
+                    ),
+                    isError: false
+                )
+            }
         }
     }
 

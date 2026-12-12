@@ -9,21 +9,31 @@ import UniformTypeIdentifiers
 final class ExpansionStageView: NSView {
     private let chip = NSView()
     private let chipLabel: NSTextField
+    private let delimiterPlusLabel: NSTextField
+    private let delimiterChip = NSView()
+    private let delimiterChipLabel: NSTextField
     private let caret = NSView()
     private let arrowView = NSImageView()
     private let previewLabel: NSTextField
+    private let keptDelimiterChip = NSView()
+    private let keptDelimiterLabel: NSTextField
     private let fillPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
 
     // §4: the stage conveys everything through position, tint and a blinking
-    // caret. These three keep a text equivalent so the strip has an AX value.
+    // caret. These keep a text equivalent so the strip has an AX value.
     private var currentTrigger = ""
     private var currentPreview = ""
     private var currentFillIns: String?
     private var currentlyInvalid = false
+    private var currentDelimiterMode: ExpansionDelimiterMode = .immediate
+    private var currentDelimiterSet: DelimiterSet = .allNonWord
 
     override init(frame frameRect: NSRect) {
         chipLabel = DevTypeTheme.makeLabel(":trigger", font: DevTypeTheme.mono(12, .bold), color: DevTypeTheme.textTertiary)
+        delimiterPlusLabel = DevTypeTheme.makeLabel("+", font: DevTypeTheme.font(11, .semibold), color: DevTypeTheme.textTertiary)
+        delimiterChipLabel = DevTypeTheme.makeLabel("Space", font: DevTypeTheme.mono(10.5, .medium), color: DevTypeTheme.textSecondary)
         previewLabel = DevTypeTheme.makeLabel("—", font: DevTypeTheme.mono(11.5), color: DevTypeTheme.textTertiary)
+        keptDelimiterLabel = DevTypeTheme.makeLabel("Space", font: DevTypeTheme.mono(10, .medium), color: DevTypeTheme.textTertiary)
         super.init(frame: frameRect)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -38,6 +48,35 @@ final class ExpansionStageView: NSView {
         chipLabel.lineBreakMode = .byTruncatingTail
         chipLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         chip.addSubview(chipLabel)
+
+        delimiterPlusLabel.translatesAutoresizingMaskIntoConstraints = false
+        delimiterPlusLabel.isHidden = true
+
+        delimiterChip.wantsLayer = true
+        delimiterChip.translatesAutoresizingMaskIntoConstraints = false
+        delimiterChip.layer?.cornerRadius = 6
+        delimiterChip.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+        delimiterChip.layer?.borderWidth = 1
+        delimiterChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        delimiterChip.isHidden = true
+        delimiterChipLabel.translatesAutoresizingMaskIntoConstraints = false
+        delimiterChip.addSubview(delimiterChipLabel)
+
+        keptDelimiterChip.wantsLayer = true
+        keptDelimiterChip.translatesAutoresizingMaskIntoConstraints = false
+        keptDelimiterChip.layer?.cornerRadius = 5
+        keptDelimiterChip.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
+        keptDelimiterChip.layer?.borderWidth = 1
+        keptDelimiterChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        keptDelimiterChip.isHidden = true
+        keptDelimiterLabel.translatesAutoresizingMaskIntoConstraints = false
+        keptDelimiterChip.addSubview(keptDelimiterLabel)
+
+        let triggerGroup = NSStackView(views: [chip, delimiterPlusLabel, delimiterChip, caret])
+        triggerGroup.orientation = .horizontal
+        triggerGroup.alignment = .centerY
+        triggerGroup.spacing = 5
+        triggerGroup.translatesAutoresizingMaskIntoConstraints = false
 
         caret.wantsLayer = true
         caret.translatesAutoresizingMaskIntoConstraints = false
@@ -56,36 +95,49 @@ final class ExpansionStageView: NSView {
         // and truncated instead; `lineBreakMode` above is what makes that read correctly.
         previewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        keptDelimiterChip.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let previewGroup = NSStackView(views: [previewLabel, keptDelimiterChip])
+        previewGroup.orientation = .horizontal
+        previewGroup.alignment = .centerY
+        previewGroup.spacing = 6
+        previewGroup.translatesAutoresizingMaskIntoConstraints = false
         fillPill.isHidden = true
 
-        addSubview(chip)
-        addSubview(caret)
+        addSubview(triggerGroup)
         addSubview(arrowView)
-        addSubview(previewLabel)
+        addSubview(previewGroup)
         addSubview(fillPill)
 
         NSLayoutConstraint.activate([
-            chip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            chip.centerYAnchor.constraint(equalTo: centerYAnchor),
+            triggerGroup.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            triggerGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             chipLabel.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 9),
             chipLabel.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -9),
             chipLabel.topAnchor.constraint(equalTo: chip.topAnchor, constant: 5),
             chipLabel.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -5),
 
-            caret.leadingAnchor.constraint(equalTo: chip.trailingAnchor, constant: 5),
-            caret.centerYAnchor.constraint(equalTo: centerYAnchor),
+            delimiterChipLabel.leadingAnchor.constraint(equalTo: delimiterChip.leadingAnchor, constant: 6),
+            delimiterChipLabel.trailingAnchor.constraint(equalTo: delimiterChip.trailingAnchor, constant: -6),
+            delimiterChipLabel.topAnchor.constraint(equalTo: delimiterChip.topAnchor, constant: 4),
+            delimiterChipLabel.bottomAnchor.constraint(equalTo: delimiterChip.bottomAnchor, constant: -4),
+
             caret.widthAnchor.constraint(equalToConstant: 2),
             caret.heightAnchor.constraint(equalToConstant: 16),
 
-            arrowView.leadingAnchor.constraint(equalTo: caret.trailingAnchor, constant: 9),
+            arrowView.leadingAnchor.constraint(equalTo: triggerGroup.trailingAnchor, constant: 9),
             arrowView.centerYAnchor.constraint(equalTo: centerYAnchor),
             arrowView.widthAnchor.constraint(equalToConstant: 13),
             arrowView.heightAnchor.constraint(equalToConstant: 13),
 
-            previewLabel.leadingAnchor.constraint(equalTo: arrowView.trailingAnchor, constant: 9),
-            previewLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            previewGroup.leadingAnchor.constraint(equalTo: arrowView.trailingAnchor, constant: 9),
+            previewGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
+            previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+
+            keptDelimiterLabel.leadingAnchor.constraint(equalTo: keptDelimiterChip.leadingAnchor, constant: 5),
+            keptDelimiterLabel.trailingAnchor.constraint(equalTo: keptDelimiterChip.trailingAnchor, constant: -5),
+            keptDelimiterLabel.topAnchor.constraint(equalTo: keptDelimiterChip.topAnchor, constant: 3),
+            keptDelimiterLabel.bottomAnchor.constraint(equalTo: keptDelimiterChip.bottomAnchor, constant: -3),
 
             fillPill.topAnchor.constraint(equalTo: topAnchor, constant: 7),
             fillPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
@@ -112,14 +164,52 @@ final class ExpansionStageView: NSView {
         applyAppearance()
     }
 
-    func updateTrigger(_ trigger: String) {
+    func updateTrigger(
+        _ trigger: String,
+        delimiterMode: ExpansionDelimiterMode? = nil,
+        delimiterSet: DelimiterSet? = nil
+    ) {
         let trimmed = trigger.trimmingCharacters(in: .whitespaces)
         let empty = trimmed.isEmpty
         chipLabel.stringValue = empty ? ":trigger" : trimmed
         chipLabel.textColor = empty ? DevTypeTheme.textTertiary : DevTypeTheme.accentBright
         currentTrigger = trimmed
         applyChipAppearance()
+        if let delimiterMode { currentDelimiterMode = delimiterMode }
+        if let delimiterSet { currentDelimiterSet = delimiterSet }
+        refreshDelimiterBadges()
         refreshAccessibility()
+    }
+
+    private func sampleDelimiterTitle() -> String {
+        switch currentDelimiterSet {
+        case .allNonWord, .whitespaceOnly:
+            return LocalizationManager.shared.s("editor.stage.delimiter.space")
+        case .custom(let chars):
+            if let first = chars.first {
+                switch first {
+                case " ": return LocalizationManager.shared.s("editor.stage.delimiter.space")
+                case "\t": return "Tab"
+                case "\n", "\r": return "↩"
+                default: return String(first)
+                }
+            }
+            return LocalizationManager.shared.s("editor.stage.delimiter.space")
+        }
+    }
+
+    private func refreshDelimiterBadges() {
+        let showTriggerDelimiter = !currentTrigger.isEmpty && currentDelimiterMode.requiresDelimiter
+        let sample = sampleDelimiterTitle()
+        delimiterChipLabel.stringValue = sample
+        delimiterPlusLabel.isHidden = !showTriggerDelimiter
+        delimiterChip.isHidden = !showTriggerDelimiter
+
+        let showKeptDelimiter = !currentTrigger.isEmpty
+            && !currentPreview.isEmpty
+            && currentDelimiterMode == .keepDelimiter
+        keptDelimiterLabel.stringValue = sample
+        keptDelimiterChip.isHidden = !showKeptDelimiter
     }
 
     func updatePreview(_ rendered: String, fillInsText: String?) {
@@ -138,6 +228,7 @@ final class ExpansionStageView: NSView {
         }
         currentPreview = rendered
         currentFillIns = fillInsText
+        refreshDelimiterBadges()
         refreshAccessibility()
     }
 

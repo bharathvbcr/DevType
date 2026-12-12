@@ -29,6 +29,10 @@
 "ax.groupeditor.color" = "Group colour tag";
 "ax.groupeditor.name" = "Group name";
 "ax.groupeditor.enabled" = "Group enabled";
+"ax.groupeditor.expansionMode" = "Default expansion mode";
+"ax.groupeditor.delimiterSet" = "Delimiter characters";
+"ax.groupeditor.customDelimiters" = "Custom delimiter characters";
+"ax.editor.delimiterMode" = "Delimiter mode";
 "ax.fillin.form" = "Fill-in fields";
 
 /* §5.1: SF Symbol accessibility descriptions. */

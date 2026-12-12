@@ -72,6 +72,7 @@ struct SnippetDuplicationPlanner {
             isCaseSensitive: source.isCaseSensitive,
             propagateCase: source.propagateCase,
             requireWordBoundary: source.requireWordBoundary,
+            delimiterModeOverride: source.delimiterModeOverride,
             isPlainText: source.isPlainText,
             contentFormat: isSecretDraft ? nil : source.contentFormat,
             enabled: isSecretDraft ? false : source.enabled,
