@@ -1,8 +1,7 @@
 import AppKit
 import ExpanderEngine
 
-private final class AppScopeKeyablePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+final class AppScopeKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
 }
 
@@ -34,8 +33,9 @@ enum SnippetAppScopeSheet {
     /// Sized once here so the panel, its glass container and the size lock can never disagree.
     static let panelSize = NSSize(width: 420, height: 380)
 
-    private static var activePanel: NSPanel?
-    private static var activeController: AppScopeController?
+    private static let presenter = ModalSheetPresenter(context: "SnippetAppScope")
+
+    static var isOpen: Bool { presenter.isOpen }
 
     static func present(
         from hostWindow: NSWindow?,
@@ -44,43 +44,42 @@ enum SnippetAppScopeSheet {
         completion: @escaping (SnippetAppScope?) -> Void
     ) {
         // Same single-instance contract as `GroupEditorSheet.present`.
-        if activePanel != nil { return }
+        if presenter.isOpen { return }
         let panel = AppScopeKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
 
         let controller = AppScopeController(
             scope: scope,
             loc: loc,
             onFinish: { result in
-                if let host = hostWindow, panel.isSheet {
-                    host.endSheet(panel)
+                presenter.dismiss {
+                    completion(result)
                 }
-                panel.close()
-                activePanel = nil
-                activeController = nil
-                completion(result)
             }
         )
         panel.contentView = controller.view
         // Fixed-size sheet: validation feedback quoting a bundle identifier must wrap inside it,
         // never resize it. See `dtLockContentSize`.
         panel.dtLockContentSize(panelSize)
-
-        activePanel = panel
-        activeController = controller
-
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "SnippetAppScope")
-            NSApp.activate(ignoringOtherApps: true)
+        panel.registerInlineReturnAction(for: controller.bundleField)
+        panel.submitHandler = { [weak controller] in
+            controller?.submitFromKeyboard()
         }
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+
+        presenter.present(window: panel, controller: controller, from: hostWindow)
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 }
 
@@ -105,7 +104,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private var mode: Mode = .only
     private let modeControl = NSSegmentedControl()
     private let tableView = NSTableView()
-    private let bundleField = GlassTextField()
+    let bundleField = GlassTextField()
     private let summaryLabel = DevTypeTheme.makeLabel(
         "", font: DevTypeTheme.font(10.5), color: DevTypeTheme.textTertiary, wrapping: true
     )
@@ -315,6 +314,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         validationFeedback = nil
         refresh()
     }
+
+    func cancelFromKeyboard() { cancelTapped() }
+
+    func submitFromKeyboard() { doneTapped() }
 
     @objc private func cancelTapped() { onFinish(nil) }
 
