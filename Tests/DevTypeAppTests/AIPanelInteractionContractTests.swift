@@ -126,7 +126,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 charactersIgnoringModifiers: "\r",
                 modifierFlags: [.capsLock],
                 filteredActionCount: 5,
-                isEditingInstructionField: false,
+                isEditingTextField: false,
                 hasMarkedText: false,
                 isSaveSelectionButtonFocused: false
             ),
@@ -138,7 +138,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 charactersIgnoringModifiers: "2",
                 modifierFlags: [.capsLock],
                 filteredActionCount: 5,
-                isEditingInstructionField: false,
+                isEditingTextField: false,
                 hasMarkedText: false,
                 isSaveSelectionButtonFocused: false
             ),
@@ -195,6 +195,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
         for keyCode in [
             UInt16(kVK_UpArrow),
             UInt16(kVK_DownArrow),
+            UInt16(kVK_Escape),
             UInt16(kVK_Return),
             UInt16(kVK_ANSI_KeypadEnter)
         ] {
@@ -204,7 +205,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
                     charactersIgnoringModifiers: nil,
                     modifierFlags: [],
                     filteredActionCount: 5,
-                    isEditingInstructionField: false,
+                    isEditingTextField: false,
                     hasMarkedText: true,
                     isSaveSelectionButtonFocused: false
                 ),
@@ -213,11 +214,23 @@ final class AIPanelInteractionContractTests: XCTestCase {
         }
         XCTAssertEqual(
             FloatingPanelKeyRouter.actionPanelAction(
+                keyCode: UInt16(kVK_Escape),
+                charactersIgnoringModifiers: "\u{1B}",
+                modifierFlags: [],
+                filteredActionCount: 5,
+                isEditingTextField: false,
+                hasMarkedText: false,
+                isSaveSelectionButtonFocused: false
+            ),
+            .cancel
+        )
+        XCTAssertEqual(
+            FloatingPanelKeyRouter.actionPanelAction(
                 keyCode: UInt16(kVK_ANSI_1),
                 charactersIgnoringModifiers: "1",
                 modifierFlags: [],
                 filteredActionCount: 5,
-                isEditingInstructionField: false,
+                isEditingTextField: false,
                 hasMarkedText: true,
                 isSaveSelectionButtonFocused: false
             ),
@@ -229,11 +242,100 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 charactersIgnoringModifiers: "\r",
                 modifierFlags: [],
                 filteredActionCount: 5,
-                isEditingInstructionField: false,
+                isEditingTextField: false,
                 hasMarkedText: false,
                 isSaveSelectionButtonFocused: true
             ),
             .activateSaveSelection
+        )
+    }
+
+    func testActionPanelKeyRouterPassesThroughBareDigitsWhileEditingTextFieldAndKeepsCommandQuickPick() {
+        let digitKeys: [(UInt16, String, Int)] = [
+            (UInt16(kVK_ANSI_1), "1", 0),
+            (UInt16(kVK_ANSI_2), "2", 1),
+            (UInt16(kVK_ANSI_3), "3", 2),
+            (UInt16(kVK_ANSI_4), "4", 3),
+            (UInt16(kVK_ANSI_5), "5", 4),
+            (UInt16(kVK_ANSI_6), "6", 5),
+            (UInt16(kVK_ANSI_7), "7", 6),
+            (UInt16(kVK_ANSI_8), "8", 7),
+            (UInt16(kVK_ANSI_9), "9", 8)
+        ]
+
+        for (keyCode, digit, expectedIndex) in digitKeys {
+            XCTAssertEqual(
+                FloatingPanelKeyRouter.actionPanelAction(
+                    keyCode: keyCode,
+                    charactersIgnoringModifiers: digit,
+                    modifierFlags: [],
+                    filteredActionCount: 9,
+                    isEditingTextField: true,
+                    hasMarkedText: false,
+                    isSaveSelectionButtonFocused: false
+                ),
+                .passThrough
+            )
+            XCTAssertEqual(
+                FloatingPanelKeyRouter.actionPanelAction(
+                    keyCode: keyCode,
+                    charactersIgnoringModifiers: digit,
+                    modifierFlags: .command,
+                    filteredActionCount: 9,
+                    isEditingTextField: true,
+                    hasMarkedText: false,
+                    isSaveSelectionButtonFocused: false
+                ),
+                .quickPick(expectedIndex)
+            )
+            XCTAssertEqual(
+                FloatingPanelKeyRouter.actionPanelAction(
+                    keyCode: keyCode,
+                    charactersIgnoringModifiers: digit,
+                    modifierFlags: [],
+                    filteredActionCount: 9,
+                    isEditingTextField: false,
+                    hasMarkedText: false,
+                    isSaveSelectionButtonFocused: false
+                ),
+                .quickPick(expectedIndex)
+            )
+        }
+    }
+
+    func testInlineSearchKeyRouterPassesThroughNavigationConfirmAndEscapeDuringIMEComposition() {
+        for keyCode in [
+            UInt16(kVK_UpArrow),
+            UInt16(kVK_DownArrow),
+            UInt16(kVK_Escape),
+            UInt16(kVK_Return),
+            UInt16(kVK_ANSI_KeypadEnter)
+        ] {
+            XCTAssertTrue(
+                FloatingPanelKeyRouter.shouldPassThroughInlineSearchKeyForIME(
+                    keyCode: keyCode,
+                    hasMarkedText: true
+                )
+            )
+            XCTAssertFalse(
+                FloatingPanelKeyRouter.shouldPassThroughInlineSearchKeyForIME(
+                    keyCode: keyCode,
+                    hasMarkedText: false
+                )
+            )
+        }
+
+        XCTAssertFalse(
+            FloatingPanelKeyRouter.shouldPassThroughInlineSearchKeyForIME(
+                keyCode: UInt16(kVK_ANSI_E),
+                hasMarkedText: true
+            )
+        )
+        XCTAssertFalse(
+            FloatingPanelKeyRouter.shouldPassThroughInlineSearchKeyForIME(
+                keyCode: UInt16(kVK_ANSI_1),
+                hasMarkedText: true
+            )
         )
     }
 
@@ -420,5 +522,61 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 "Row descendants must be hidden from AX so VoiceOver reads one grouped row"
             )
         }
+    }
+
+    func testActionPanelAllowsTypingBareDigitsInFocusedSearchFieldAndKeepsCommandQuickPick() throws {
+        var picked: [AIActionSelection] = []
+        AIActionPanel.present(
+            input: "Some selected text",
+            source: .live,
+            loc: LocalizationManager.shared,
+            modelUnavailable: .appleIntelligenceNotEnabled,
+            onPick: { selection, _ in
+                picked.append(selection)
+            }
+        )
+
+        spin(0.05)
+        let panel = try openKeyablePanel()
+        let content = try XCTUnwrap(panel.contentView)
+        let searchField = try XCTUnwrap(
+            descendants(of: content).compactMap { $0 as? NSSearchField }.first
+        )
+        panel.makeFirstResponder(searchField)
+        XCTAssertNotNil(searchField.currentEditor())
+
+        let bareDigitEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            characters: "1",
+            charactersIgnoringModifiers: "1",
+            isARepeat: false,
+            keyCode: UInt16(kVK_ANSI_1)
+        ))
+        NSApp.sendEvent(bareDigitEvent)
+
+        XCTAssertTrue(picked.isEmpty, "Bare digit in focused searchField must not trigger quick-pick")
+        XCTAssertTrue(AIActionPanel.isOpen)
+
+        let commandDigitEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            characters: "1",
+            charactersIgnoringModifiers: "1",
+            isARepeat: false,
+            keyCode: UInt16(kVK_ANSI_1)
+        ))
+        NSApp.sendEvent(commandDigitEvent)
+
+        XCTAssertEqual(picked.count, 1, "Command-1 must still trigger quick-pick while searchField is focused")
+        XCTAssertFalse(AIActionPanel.isOpen)
     }
 }

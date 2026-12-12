@@ -94,7 +94,7 @@ enum FloatingPanelKeyRouter {
         charactersIgnoringModifiers: String?,
         modifierFlags: NSEvent.ModifierFlags,
         filteredActionCount: Int,
-        isEditingInstructionField: Bool,
+        isEditingTextField: Bool,
         hasMarkedText: Bool,
         isSaveSelectionButtonFocused: Bool
     ) -> ActionPanelKeyAction {
@@ -102,7 +102,7 @@ enum FloatingPanelKeyRouter {
         let chars = charactersIgnoringModifiers ?? ""
 
         if let num = Int(chars), num >= 1, num <= 9,
-           flags == .command || (!isEditingInstructionField && !hasMarkedText && flags.isEmpty) {
+           flags == .command || (!isEditingTextField && !hasMarkedText && flags.isEmpty) {
             let idx = num - 1
             if idx < filteredActionCount {
                 return .quickPick(idx)
@@ -115,7 +115,7 @@ enum FloatingPanelKeyRouter {
         case kVK_DownArrow:
             return hasMarkedText ? .passThrough : .moveSelection(1)
         case kVK_Escape:
-            return .cancel
+            return hasMarkedText ? .passThrough : .cancel
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if hasMarkedText {
                 return .passThrough
@@ -126,6 +126,19 @@ enum FloatingPanelKeyRouter {
             return .passThrough
         default:
             return .passThrough
+        }
+    }
+
+    static func shouldPassThroughInlineSearchKeyForIME(
+        keyCode: UInt16,
+        hasMarkedText: Bool
+    ) -> Bool {
+        guard hasMarkedText else { return false }
+        switch Int(keyCode) {
+        case kVK_UpArrow, kVK_DownArrow, kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter:
+            return true
+        default:
+            return false
         }
     }
 }
