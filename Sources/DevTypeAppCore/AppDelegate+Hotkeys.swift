@@ -128,8 +128,14 @@ extension AppDelegate {
                 message: self.loc.s(messageKey)
             )
         }
-        EventTapEngine.shared.onEscapeKey = {
-            VoiceDictationController.shared.cancelActiveDictationIfNeeded()
+        EventTapEngine.shared.onEscapeKey = { [weak self] in
+            if VoiceDictationController.shared.cancelActiveDictationIfNeeded() {
+                return true
+            }
+            if VoiceSpeechController.shared.cancelActiveSpeechIfNeeded() {
+                return true
+            }
+            return self?.speechController.cancelActivePlaybackIfNeeded() ?? false
         }
     }
 

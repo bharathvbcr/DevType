@@ -180,6 +180,73 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(backend.stopCount, 1)
     }
 
+    func testCancelActiveSpeechIfNeededReturnsFalseWhenIdle() {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(speechController.cancelActiveSpeechIfNeeded())
+        XCTAssertEqual(backend.stopCount, 0)
+        XCTAssertFalse(hud.isVisible)
+    }
+
+    func testCancelActiveSpeechIfNeededStopsActiveSpeechDismissesHUDAndPassesSecondEscapeThrough() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let speakTask = speechController.speak("Cancel via Escape")
+        await speakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        XCTAssertTrue(
+            speechController.cancelActiveSpeechIfNeeded(),
+            "First bare Escape while speaking must stop playback and consume the key"
+        )
+        XCTAssertFalse(
+            speechController.isSpeaking,
+            "Active playback state must clear synchronously so a rapid second Escape is not swallowed"
+        )
+        XCTAssertFalse(
+            speechController.cancelActiveSpeechIfNeeded(),
+            "Rapid second Escape must pass through once cancellation is already in flight"
+        )
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+        XCTAssertFalse(hud.isVisible, "HUD must dismiss cleanly after Escape stops playback")
+    }
+
     func testSecretSnippetRefusalShowsErrorNoticeWithoutInvokingSynthesizer() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()

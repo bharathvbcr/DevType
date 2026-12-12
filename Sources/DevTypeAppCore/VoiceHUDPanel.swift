@@ -590,7 +590,7 @@ public final class VoiceHUDPanel: NSPanel {
             DevTypeAccessibility.isVoiceCaptureActive = false
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
-            applyModePresentation(isCaptureActive: false, showEscHint: false)
+            applyModePresentation(isCaptureActive: false, showEscHint: true)
             canonicalTranscript = text
             currentModelName = voiceName
             stopTimer()

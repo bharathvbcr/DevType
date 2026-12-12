@@ -91,6 +91,16 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertTrue(hud.lockButtonForTesting.isHidden)
         XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
 
+        // Speaking hides mode badge and Lock button, keeps Esc hint.
+        hud.updateState(.speaking(
+            text: "Hello offline speech",
+            progress: SpeechSynthesisProgress(),
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
+        XCTAssertTrue(hud.lockButtonForTesting.isHidden)
+        XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+
         // Terminal state hides mode badge, Lock button, and Esc hint.
         hud.updateState(.success(text: "Hello"))
         XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
