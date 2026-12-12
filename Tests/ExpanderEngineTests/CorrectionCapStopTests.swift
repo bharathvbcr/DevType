@@ -1248,6 +1248,12 @@ final class CorrectionCapStopTests: XCTestCase {
                 "buildLacksSpeechAnalyzer",
                 "microphoneStalled",
                 "captureProtocolViolation",
+                // PR #91's speech-synthesis actor reports its own refusals and failures.
+                "synthesisDisabled",
+                "synthesisSecretRefused",
+                "synthesisInputTooLarge",
+                "synthesisVoiceNotPermitted",
+                "synthesisFailed",
             ]
         )
     }
