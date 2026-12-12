@@ -381,19 +381,65 @@ enum AIPreviewWordDiff {
         }.joined()
     }
 
+    private static let highContrastDeleteColor = DevTypeTheme.dynamic(
+        "diffDeleteHighContrast",
+        light: NSColor(calibratedRed: 0.65, green: 0.04, blue: 0.04, alpha: 1.0),
+        dark: NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.54, alpha: 1.0)
+    )
+
+    private static let highContrastInsertColor = DevTypeTheme.dynamic(
+        "diffInsertHighContrast",
+        light: NSColor(calibratedRed: 0.04, green: 0.42, blue: 0.14, alpha: 1.0),
+        dark: NSColor(calibratedRed: 0.46, green: 0.96, blue: 0.58, alpha: 1.0)
+    )
+
+    static func baseAttributes(pointSize: CGFloat = 13) -> [NSAttributedString.Key: Any] {
+        [
+            .font: DevTypeTheme.font(pointSize),
+            .foregroundColor: DevTypeTheme.textPrimary
+        ]
+    }
+
+    static func deletedAttributes(pointSize: CGFloat = 13) -> [NSAttributedString.Key: Any] {
+        let increaseContrast = DevTypeAccessibility.increaseContrast
+        let differentiate = DevTypeAccessibility.differentiateWithoutColor
+        let foreground = increaseContrast ? highContrastDeleteColor : NSColor.systemRed
+        let backgroundAlpha: CGFloat = increaseContrast ? 0.26 : 0.14
+        let strikeStyle: NSUnderlineStyle = differentiate ? .thick : .single
+        return [
+            .font: DevTypeTheme.font(pointSize),
+            .foregroundColor: foreground,
+            .backgroundColor: NSColor.systemRed.withAlphaComponent(backgroundAlpha),
+            .strikethroughStyle: strikeStyle.rawValue,
+            .strikethroughColor: foreground
+        ]
+    }
+
+    static func insertedAttributes(pointSize: CGFloat = 13) -> [NSAttributedString.Key: Any] {
+        let increaseContrast = DevTypeAccessibility.increaseContrast
+        let differentiate = DevTypeAccessibility.differentiateWithoutColor
+        let foreground = increaseContrast ? highContrastInsertColor : NSColor.systemGreen
+        let backgroundAlpha: CGFloat = increaseContrast ? 0.26 : 0.14
+        let underlineStyle: NSUnderlineStyle = differentiate ? .thick : .single
+        let font = differentiate ? DevTypeTheme.font(pointSize, .semibold) : DevTypeTheme.font(pointSize)
+        return [
+            .font: font,
+            .foregroundColor: foreground,
+            .backgroundColor: NSColor.systemGreen.withAlphaComponent(backgroundAlpha),
+            .underlineStyle: underlineStyle.rawValue,
+            .underlineColor: foreground
+        ]
+    }
+
+    static func legendAttributed(_ text: String, isInsertion: Bool) -> NSAttributedString {
+        let attributes = isInsertion ? insertedAttributes(pointSize: 11) : deletedAttributes(pointSize: 11)
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
     static func attributed(from original: String, to updated: String) -> NSAttributedString {
-        let base: [NSAttributedString.Key: Any] = [.font: DevTypeTheme.font(12)]
-        let deleted: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12),
-            .foregroundColor: NSColor.systemRed,
-            .backgroundColor: NSColor.systemRed.withAlphaComponent(0.12),
-            .strikethroughStyle: NSUnderlineStyle.single.rawValue
-        ]
-        let inserted: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12),
-            .foregroundColor: NSColor.systemGreen,
-            .backgroundColor: NSColor.systemGreen.withAlphaComponent(0.12)
-        ]
+        let base = baseAttributes()
+        let deleted = deletedAttributes()
+        let inserted = insertedAttributes()
         let out = NSMutableAttributedString()
         for change in changes(from: original, to: updated) {
             switch change {
@@ -405,7 +451,55 @@ enum AIPreviewWordDiff {
                 out.append(NSAttributedString(string: text, attributes: inserted))
             case .replace(let old, let new):
                 out.append(NSAttributedString(string: old, attributes: deleted))
+                let needsSeparator = !(old.last?.isWhitespace ?? false) && !(new.first?.isWhitespace ?? false)
+                if needsSeparator {
+                    out.append(NSAttributedString(string: " ", attributes: base))
+                }
                 out.append(NSAttributedString(string: new, attributes: inserted))
+            }
+        }
+        if out.length == 0 {
+            out.append(NSAttributedString(string: updated, attributes: base))
+        }
+        return out
+    }
+
+    static func attributedOriginal(from original: String, to updated: String) -> NSAttributedString {
+        let base = baseAttributes()
+        let deleted = deletedAttributes()
+        let out = NSMutableAttributedString()
+        for change in changes(from: original, to: updated) {
+            switch change {
+            case .equal(let text):
+                out.append(NSAttributedString(string: text, attributes: base))
+            case .delete(let text):
+                out.append(NSAttributedString(string: text, attributes: deleted))
+            case .replace(let old, _):
+                out.append(NSAttributedString(string: old, attributes: deleted))
+            case .insert:
+                break
+            }
+        }
+        if out.length == 0 {
+            out.append(NSAttributedString(string: original, attributes: base))
+        }
+        return out
+    }
+
+    static func attributedUpdated(from original: String, to updated: String) -> NSAttributedString {
+        let base = baseAttributes()
+        let inserted = insertedAttributes()
+        let out = NSMutableAttributedString()
+        for change in changes(from: original, to: updated) {
+            switch change {
+            case .equal(let text):
+                out.append(NSAttributedString(string: text, attributes: base))
+            case .insert(let text):
+                out.append(NSAttributedString(string: text, attributes: inserted))
+            case .replace(_, let new):
+                out.append(NSAttributedString(string: new, attributes: inserted))
+            case .delete:
+                break
             }
         }
         if out.length == 0 {
@@ -474,14 +568,34 @@ private final class AIPreviewController: NSViewController {
     private var generation: UInt64 = 0
     /// The request a still-unwinding predecessor left behind, consumed by the next start.
     private var supersededHandle: AITransformDiscardHandle?
+    private enum DiffMode: Int {
+        case unified = 0
+        case split = 1
+    }
+
     private var resultText = ""
     private var keyMonitor: Any?
+    private var displayOptionsObserver: NSObjectProtocol?
+    private var splitScrollObservers: [NSObjectProtocol] = []
+    private var isSyncingSplitScroll = false
     private var showingDiff = false
+    private var diffMode: DiffMode = .unified
 
     private let spinner = NSProgressIndicator()
     private let waitingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12), color: DevTypeTheme.textTertiary)
+    private let diffToolbar = NSView()
+    private var diffModeControl: NSSegmentedControl!
+    private let removedLegendLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textPrimary)
+    private let addedLegendLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textPrimary)
     private let textView = NSTextView()
     private var scrollView = NSScrollView()
+    private let splitContainer = NSView()
+    private let originalScrollView = NSScrollView()
+    private let originalTextView = NSTextView()
+    private let transformedScrollView = NSScrollView()
+    private let transformedTextView = NSTextView()
+    private var scrollViewTopToHeaderConstraint: NSLayoutConstraint!
+    private var scrollViewTopToToolbarConstraint: NSLayoutConstraint!
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
 
@@ -527,6 +641,12 @@ private final class AIPreviewController: NSViewController {
 
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
+        }
+        for observer in splitScrollObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     /// Stops generation and returns the request that was abandoned, so the next preview can
@@ -538,6 +658,14 @@ private final class AIPreviewController: NSViewController {
         supersededHandle = nil
         abandoned?.discard()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+        if let displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
+            self.displayOptionsObserver = nil
+        }
+        for observer in splitScrollObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        splitScrollObservers.removeAll()
         return abandoned
     }
 
@@ -635,20 +763,89 @@ private final class AIPreviewController: NSViewController {
         root.addSubview(spinner)
         root.addSubview(waitingLabel)
 
-        scrollView = NSScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-        scrollView.isHidden = true
+        diffToolbar.translatesAutoresizingMaskIntoConstraints = false
+        diffToolbar.isHidden = true
 
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.drawsBackground = false
-        textView.font = DevTypeTheme.font(13)
-        textView.textColor = DevTypeTheme.textPrimary
-        textView.textContainerInset = NSSize(width: 4, height: 4)
+        diffModeControl = NSSegmentedControl(
+            labels: [loc.s("ai.preview.mode.unified"), loc.s("ai.preview.mode.split")],
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(diffModeChanged(_:))
+        )
+        diffModeControl.translatesAutoresizingMaskIntoConstraints = false
+        diffModeControl.controlSize = .small
+        diffModeControl.font = DevTypeTheme.font(11, .medium)
+        diffModeControl.selectedSegment = diffMode.rawValue
+        diffModeControl.setAccessibilityLabel(loc.s("ai.preview.diff.mode"))
+
+        let removedDot = ThemedSurfaceView(
+            background: { NSColor.systemRed },
+            cornerRadius: 3,
+            masksToBounds: true
+        )
+        removedDot.translatesAutoresizingMaskIntoConstraints = false
+        removedDot.setAccessibilityElement(false)
+        NSLayoutConstraint.activate([
+            removedDot.widthAnchor.constraint(equalToConstant: 6),
+            removedDot.heightAnchor.constraint(equalToConstant: 6)
+        ])
+
+        let addedDot = ThemedSurfaceView(
+            background: { NSColor.systemGreen },
+            cornerRadius: 3,
+            masksToBounds: true
+        )
+        addedDot.translatesAutoresizingMaskIntoConstraints = false
+        addedDot.setAccessibilityElement(false)
+        NSLayoutConstraint.activate([
+            addedDot.widthAnchor.constraint(equalToConstant: 6),
+            addedDot.heightAnchor.constraint(equalToConstant: 6)
+        ])
+
+        removedLegendLabel.translatesAutoresizingMaskIntoConstraints = false
+        removedLegendLabel.lineBreakMode = .byTruncatingTail
+        removedLegendLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addedLegendLabel.translatesAutoresizingMaskIntoConstraints = false
+        addedLegendLabel.lineBreakMode = .byTruncatingTail
+        addedLegendLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        refreshDiffLegend()
+
+        let removedLegendItem = NSStackView(views: [removedDot, removedLegendLabel])
+        removedLegendItem.orientation = .horizontal
+        removedLegendItem.alignment = .centerY
+        removedLegendItem.spacing = 4
+
+        let addedLegendItem = NSStackView(views: [addedDot, addedLegendLabel])
+        addedLegendItem.orientation = .horizontal
+        addedLegendItem.alignment = .centerY
+        addedLegendItem.spacing = 4
+
+        let legendStack = NSStackView(views: [removedLegendItem, addedLegendItem])
+        legendStack.orientation = .horizontal
+        legendStack.alignment = .centerY
+        legendStack.spacing = 10
+        legendStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let toolbarHairline = DevTypeTheme.makeHairline()
+        diffToolbar.addSubview(diffModeControl)
+        diffToolbar.addSubview(legendStack)
+        diffToolbar.addSubview(toolbarHairline)
+        NSLayoutConstraint.activate([
+            diffModeControl.leadingAnchor.constraint(equalTo: diffToolbar.leadingAnchor),
+            diffModeControl.topAnchor.constraint(equalTo: diffToolbar.topAnchor, constant: 2),
+            diffModeControl.bottomAnchor.constraint(equalTo: toolbarHairline.topAnchor, constant: -6),
+            legendStack.trailingAnchor.constraint(equalTo: diffToolbar.trailingAnchor),
+            legendStack.centerYAnchor.constraint(equalTo: diffModeControl.centerYAnchor),
+            legendStack.leadingAnchor.constraint(greaterThanOrEqualTo: diffModeControl.trailingAnchor, constant: 8),
+            toolbarHairline.leadingAnchor.constraint(equalTo: diffToolbar.leadingAnchor),
+            toolbarHairline.trailingAnchor.constraint(equalTo: diffToolbar.trailingAnchor),
+            toolbarHairline.bottomAnchor.constraint(equalTo: diffToolbar.bottomAnchor)
+        ])
+        root.addSubview(diffToolbar)
+
+        scrollView = NSScrollView()
+        configureScrollView(scrollView, documentView: textView)
+        scrollView.isHidden = true
         // A scroll view does not size its document view — the document view has to be told
         // to follow the viewport. `NSTextView()` starts at a zero frame, and without this
         // the width AppKit happens to give it when the scroll view is first tiled is the
@@ -657,22 +854,82 @@ private final class AIPreviewController: NSViewController {
         // `AXTextArea [0x277]` holding the whole result, so the answer was present,
         // announced to VoiceOver and insertable by Replace — with nowhere to draw.
         // This is the same setup every other text view in the app already uses.
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
+        configureReadOnlyTextView(
+            textView,
+            initialWidth: AIPreviewPanel.panelSize.width - 28,
+            accessibilityLabel: loc.s("ai.preview.result")
         )
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.containerSize = NSSize(
-            width: AIPreviewPanel.panelSize.width - 28,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.textContainer?.widthTracksTextView = true
-        textView.setAccessibilityLabel(loc.s("ai.preview.result"))
-        scrollView.documentView = textView
         root.addSubview(scrollView)
+
+        splitContainer.translatesAutoresizingMaskIntoConstraints = false
+        splitContainer.isHidden = true
+
+        let originalHeader = DevTypeTheme.makeLabel(
+            loc.s("ai.preview.diff.original"),
+            font: DevTypeTheme.font(11, .semibold),
+            color: DevTypeTheme.textTertiary
+        )
+        originalHeader.translatesAutoresizingMaskIntoConstraints = false
+        originalHeader.lineBreakMode = .byTruncatingTail
+        originalHeader.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let transformedHeader = DevTypeTheme.makeLabel(
+            loc.s("ai.preview.diff.transformed"),
+            font: DevTypeTheme.font(11, .semibold),
+            color: DevTypeTheme.textTertiary
+        )
+        transformedHeader.translatesAutoresizingMaskIntoConstraints = false
+        transformedHeader.lineBreakMode = .byTruncatingTail
+        transformedHeader.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let splitHalfWidth = (AIPreviewPanel.panelSize.width - 28 - 17) / 2
+        configureScrollView(originalScrollView, documentView: originalTextView)
+        configureReadOnlyTextView(
+            originalTextView,
+            initialWidth: splitHalfWidth,
+            accessibilityLabel: loc.s("ai.preview.diff.original")
+        )
+
+        configureScrollView(transformedScrollView, documentView: transformedTextView)
+        configureReadOnlyTextView(
+            transformedTextView,
+            initialWidth: splitHalfWidth,
+            accessibilityLabel: loc.s("ai.preview.diff.transformed")
+        )
+
+        let splitDivider = DevTypeTheme.makeHairline(axis: .vertical)
+        splitContainer.addSubview(originalHeader)
+        splitContainer.addSubview(originalScrollView)
+        splitContainer.addSubview(splitDivider)
+        splitContainer.addSubview(transformedHeader)
+        splitContainer.addSubview(transformedScrollView)
+
+        NSLayoutConstraint.activate([
+            originalHeader.topAnchor.constraint(equalTo: splitContainer.topAnchor),
+            originalHeader.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor, constant: 4),
+            originalHeader.trailingAnchor.constraint(lessThanOrEqualTo: splitDivider.leadingAnchor, constant: -8),
+
+            originalScrollView.topAnchor.constraint(equalTo: originalHeader.bottomAnchor, constant: 4),
+            originalScrollView.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
+            originalScrollView.trailingAnchor.constraint(equalTo: splitDivider.leadingAnchor, constant: -8),
+            originalScrollView.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor),
+
+            splitDivider.topAnchor.constraint(equalTo: splitContainer.topAnchor),
+            splitDivider.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor),
+
+            transformedHeader.topAnchor.constraint(equalTo: splitContainer.topAnchor),
+            transformedHeader.leadingAnchor.constraint(equalTo: splitDivider.trailingAnchor, constant: 12),
+            transformedHeader.trailingAnchor.constraint(lessThanOrEqualTo: splitContainer.trailingAnchor, constant: -4),
+
+            transformedScrollView.topAnchor.constraint(equalTo: transformedHeader.bottomAnchor, constant: 4),
+            transformedScrollView.leadingAnchor.constraint(equalTo: splitDivider.trailingAnchor, constant: 8),
+            transformedScrollView.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
+            transformedScrollView.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor),
+
+            originalScrollView.widthAnchor.constraint(equalTo: transformedScrollView.widthAnchor)
+        ])
+        installSplitScrollSynchronization()
+        root.addSubview(splitContainer)
 
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorLabel.isHidden = true
@@ -759,6 +1016,9 @@ private final class AIPreviewController: NSViewController {
         root.addSubview(secondaryActions)
         root.addSubview(primaryActions)
 
+        scrollViewTopToHeaderConstraint = scrollView.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14)
+        scrollViewTopToToolbarConstraint = scrollView.topAnchor.constraint(equalTo: diffToolbar.bottomAnchor, constant: 8)
+
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
@@ -773,10 +1033,19 @@ private final class AIPreviewController: NSViewController {
             waitingLabel.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 10),
             waitingLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
 
-            scrollView.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+            diffToolbar.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
+            diffToolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            diffToolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+
+            scrollViewTopToHeaderConstraint,
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             scrollView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
+
+            splitContainer.topAnchor.constraint(equalTo: diffToolbar.bottomAnchor, constant: 8),
+            splitContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            splitContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            splitContainer.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
 
             errorLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             errorLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
@@ -807,6 +1076,10 @@ private final class AIPreviewController: NSViewController {
             glass.widthAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.width),
             glass.heightAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.height)
         ])
+
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.refreshDiffPresentationIfNeeded()
+        }
 
         view = glass
     }
@@ -842,8 +1115,13 @@ private final class AIPreviewController: NSViewController {
         partialCoalescer.cancel()
         resultText = ""
         showingDiff = false
-        textView.string = ""
-        textView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        diffToolbar.isHidden = true
+        splitContainer.isHidden = true
+        scrollViewTopToToolbarConstraint.isActive = false
+        scrollViewTopToHeaderConstraint.isActive = true
+        setPlainResultText("")
+        originalTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        transformedTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
         scrollView.isHidden = true
         spinner.isHidden = false
         waitingLabel.isHidden = false
@@ -971,8 +1249,13 @@ private final class AIPreviewController: NSViewController {
         switch Self.normalized(result) {
         case .success(let text):
             resultText = text
+            showingDiff = false
+            diffToolbar.isHidden = true
+            splitContainer.isHidden = true
+            scrollViewTopToToolbarConstraint.isActive = false
+            scrollViewTopToHeaderConstraint.isActive = true
             scrollView.isHidden = false
-            textView.string = text
+            setPlainResultText(text)
             replaceButton.isEnabled = true
             replaceAndCopyButton.isEnabled = true
             copyButton.isEnabled = true
@@ -983,9 +1266,13 @@ private final class AIPreviewController: NSViewController {
             if error == .refusal {
                 refusalGeneration = generation
                 resultText = ""
-                textView.string = ""
+                setPlainResultText("")
                 scrollView.isHidden = true
                 showingDiff = false
+                diffToolbar.isHidden = true
+                splitContainer.isHidden = true
+                scrollViewTopToToolbarConstraint.isActive = false
+                scrollViewTopToHeaderConstraint.isActive = true
                 wordsDeltaPill.isHidden = true
                 charsDeltaPill.isHidden = true
             } else if let unshownPartial, partialGeneration == generation {
@@ -1146,17 +1433,183 @@ private final class AIPreviewController: NSViewController {
     @objc private func diffTapped() {
         guard !resultText.isEmpty else { return }
         showingDiff.toggle()
+        updateDiffViewState(resetScroll: true)
+        announceDiffState()
+    }
+
+    @objc private func diffModeChanged(_ sender: NSSegmentedControl) {
+        let nextMode: DiffMode = sender.selectedSegment == DiffMode.split.rawValue ? .split : .unified
+        guard nextMode != diffMode else { return }
+        diffMode = nextMode
         if showingDiff {
-            diffButton.title = loc.s("ai.preview.result")
-            textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
-        } else {
-            diffButton.title = loc.s("ai.preview.diff")
-            textView.string = resultText
+            updateDiffViewState(resetScroll: true)
+            announceDiffState()
         }
     }
 
     @objc private func cancelTapped() {
         onCancel()
+    }
+
+    private func configureScrollView(_ sv: NSScrollView, documentView: NSTextView) {
+        sv.translatesAutoresizingMaskIntoConstraints = false
+        sv.hasVerticalScroller = true
+        sv.autohidesScrollers = true
+        sv.borderType = .noBorder
+        sv.drawsBackground = false
+        sv.documentView = documentView
+    }
+
+    private func configureReadOnlyTextView(
+        _ tv: NSTextView,
+        initialWidth: CGFloat,
+        accessibilityLabel: String
+    ) {
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.font = DevTypeTheme.font(13)
+        tv.textColor = DevTypeTheme.textPrimary
+        tv.typingAttributes = AIPreviewWordDiff.baseAttributes()
+        tv.textContainerInset = NSSize(width: 4, height: 4)
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.containerSize = NSSize(
+            width: initialWidth,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        tv.textContainer?.widthTracksTextView = true
+        tv.setAccessibilityLabel(accessibilityLabel)
+    }
+
+    private func installSplitScrollSynchronization() {
+        originalScrollView.contentView.postsBoundsChangedNotifications = true
+        transformedScrollView.contentView.postsBoundsChangedNotifications = true
+
+        let leftObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: originalScrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.syncSplitScroll(from: self.originalScrollView.contentView, to: self.transformedScrollView)
+        }
+        let rightObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: transformedScrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.syncSplitScroll(from: self.transformedScrollView.contentView, to: self.originalScrollView)
+        }
+        splitScrollObservers = [leftObserver, rightObserver]
+    }
+
+    private func syncSplitScroll(from sourceClip: NSClipView, to targetScrollView: NSScrollView) {
+        guard !isSyncingSplitScroll else { return }
+        isSyncingSplitScroll = true
+        defer { isSyncingSplitScroll = false }
+
+        let targetClip = targetScrollView.contentView
+        let maxY = max(0, (targetScrollView.documentView?.frame.height ?? 0) - targetClip.bounds.height)
+        let clampedY = min(max(0, sourceClip.bounds.origin.y), maxY)
+        if abs(targetClip.bounds.origin.y - clampedY) > 0.5 {
+            targetClip.scroll(to: NSPoint(x: targetClip.bounds.origin.x, y: clampedY))
+            targetScrollView.reflectScrolledClipView(targetClip)
+        }
+    }
+
+    private func setPlainResultText(_ text: String) {
+        let attributes = AIPreviewWordDiff.baseAttributes()
+        textView.typingAttributes = attributes
+        textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+    }
+
+    private func refreshDiffLegend() {
+        removedLegendLabel.attributedStringValue = AIPreviewWordDiff.legendAttributed(
+            loc.s("ai.preview.diff.removed"),
+            isInsertion: false
+        )
+        addedLegendLabel.attributedStringValue = AIPreviewWordDiff.legendAttributed(
+            loc.s("ai.preview.diff.added"),
+            isInsertion: true
+        )
+    }
+
+    private func refreshDiffPresentationIfNeeded() {
+        refreshDiffLegend()
+        guard showingDiff, !resultText.isEmpty else { return }
+        renderActiveDiffContent(resetScroll: false)
+    }
+
+    private func updateDiffViewState(resetScroll: Bool) {
+        if showingDiff {
+            diffButton.title = loc.s("ai.preview.result")
+            diffModeControl.selectedSegment = diffMode.rawValue
+            refreshDiffLegend()
+            diffToolbar.isHidden = false
+            scrollViewTopToHeaderConstraint.isActive = false
+            scrollViewTopToToolbarConstraint.isActive = true
+            switch diffMode {
+            case .unified:
+                scrollView.isHidden = false
+                splitContainer.isHidden = true
+            case .split:
+                scrollView.isHidden = true
+                splitContainer.isHidden = false
+            }
+            renderActiveDiffContent(resetScroll: resetScroll)
+        } else {
+            diffButton.title = loc.s("ai.preview.diff")
+            diffToolbar.isHidden = true
+            splitContainer.isHidden = true
+            scrollViewTopToToolbarConstraint.isActive = false
+            scrollViewTopToHeaderConstraint.isActive = true
+            scrollView.isHidden = resultText.isEmpty
+            setPlainResultText(resultText)
+        }
+    }
+
+    private func renderActiveDiffContent(resetScroll: Bool) {
+        switch diffMode {
+        case .unified:
+            textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
+            if resetScroll {
+                textView.scroll(.zero)
+            }
+        case .split:
+            originalTextView.textStorage?.setAttributedString(
+                AIPreviewWordDiff.attributedOriginal(from: input, to: resultText)
+            )
+            transformedTextView.textStorage?.setAttributedString(
+                AIPreviewWordDiff.attributedUpdated(from: input, to: resultText)
+            )
+            if resetScroll {
+                isSyncingSplitScroll = true
+                originalTextView.scroll(.zero)
+                transformedTextView.scroll(.zero)
+                isSyncingSplitScroll = false
+            }
+        }
+    }
+
+    private func announceDiffState() {
+        if !showingDiff {
+            DevTypeAccessibility.announce(loc.s("ai.preview.diff.announced.hidden"))
+            return
+        }
+        switch diffMode {
+        case .unified:
+            DevTypeAccessibility.announce(loc.s("ai.preview.diff.announced.unified"))
+        case .split:
+            DevTypeAccessibility.announce(loc.s("ai.preview.diff.announced.split"))
+        }
     }
 
     private static func diffAttributed(from original: String, to updated: String) -> NSAttributedString {

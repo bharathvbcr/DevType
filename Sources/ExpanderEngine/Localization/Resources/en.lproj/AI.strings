@@ -131,6 +131,14 @@
 "ai.preview.delta.chars" = "%d chars";
 "ai.preview.mode.split" = "Side by Side";
 "ai.preview.mode.unified" = "Unified Diff";
+"ai.preview.diff.mode" = "Diff view mode";
+"ai.preview.diff.removed" = "Removed";
+"ai.preview.diff.added" = "Added";
+"ai.preview.diff.original" = "Original";
+"ai.preview.diff.transformed" = "Transformed";
+"ai.preview.diff.announced.unified" = "Showing Unified Diff";
+"ai.preview.diff.announced.split" = "Showing Side by Side Diff";
+"ai.preview.diff.announced.hidden" = "Showing Transformed Text";
 "ai.preview.replaceAndCopy" = "Replace & Copy";
 "ai.preview.undoToast" = "AI transform applied. ⌘Z in source app or Undo in menu to revert.";
 "ai.preview.tone.label" = "Tone / Style:";
