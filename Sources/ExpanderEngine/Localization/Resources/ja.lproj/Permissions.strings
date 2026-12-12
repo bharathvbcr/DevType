@@ -179,8 +179,10 @@
 "onboarding.sandbox.title" = "最初の展開を試す";
 "onboarding.sandbox.hint" = "スタータートリガーをクリックするか下に入力してライブ展開を確認してください:";
 "onboarding.sandbox.empty" = "有効なスニペットのトリガーを下に入力してライブ展開を確認してください:";
+"onboarding.sandbox.inactiveHint" = "キーボード監視はまだ有効ではありません。ライブ入力には入力監視を有効にするか、DevType 内で展開をテストしてください。";
 "onboarding.sandbox.placeholder" = "ここにスニペットのトリガーを入力…";
 "onboarding.sandbox.placeholder.single" = "ここに %@ と入力してライブ展開を確認…";
+"onboarding.sandbox.inactivePlaceholder" = "ライブ入力を試すにはキーボード監視を有効にしてください…";
 "onboarding.sandbox.verified" = "展開を確認しました！";
 "onboarding.identity.bundleID" = "バンドル ID: %@";
 "onboarding.identity.path" = "パス: %@";

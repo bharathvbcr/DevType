@@ -185,8 +185,10 @@
 "onboarding.sandbox.title" = "Try Your First Expansion";
 "onboarding.sandbox.hint" = "Click a starter trigger or type it below to verify live expansion:";
 "onboarding.sandbox.empty" = "Type any enabled snippet trigger below to verify live expansion:";
+"onboarding.sandbox.inactiveHint" = "Keyboard Listening is not active yet. Enable Input Monitoring for live typing, or use Test Expansion inside DevType.";
 "onboarding.sandbox.placeholder" = "Type a snippet trigger here…";
 "onboarding.sandbox.placeholder.single" = "Type %@ here to watch it expand live…";
+"onboarding.sandbox.inactivePlaceholder" = "Enable Keyboard Listening to test live typing…";
 "onboarding.sandbox.verified" = "Expansion verified!";
 "onboarding.identity.bundleID" = "Bundle ID: %@";
 "onboarding.identity.path" = "Path: %@";
