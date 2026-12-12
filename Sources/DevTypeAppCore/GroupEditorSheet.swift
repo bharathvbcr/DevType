@@ -143,6 +143,7 @@ private final class IconChoiceButton: NSButton {
     }
 
     private func applyAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             if isChoiceSelected {
                 layer?.backgroundColor = selectedTint.withAlphaComponent(0.22).cgColor
@@ -154,6 +155,7 @@ private final class IconChoiceButton: NSButton {
                 layer?.borderColor = nil
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
 }
@@ -227,6 +229,7 @@ private final class ColorSwatchButton: NSButton {
     }
 
     private func applyAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             let swatchColor = DevTypeTheme.colorFromHex(colorHex)
             layer?.backgroundColor = (swatchColor ?? NSColor.clear).cgColor
@@ -242,6 +245,7 @@ private final class ColorSwatchButton: NSButton {
                 layer?.borderColor = DevTypeTheme.textTertiary.cgColor
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }
 

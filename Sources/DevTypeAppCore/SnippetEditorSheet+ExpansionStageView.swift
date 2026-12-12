@@ -10,12 +10,24 @@ final class ExpansionStageView: NSView {
     private let chip = NSView()
     private let chipLabel: NSTextField
     private let delimiterPlusLabel: NSTextField
-    private let delimiterChip = NSView()
+    private let delimiterChip = ThemedSurfaceView(
+        background: { DevTypeTheme.subtleControlFill },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 6,
+        observesDisplayOptions: true
+    )
     private let delimiterChipLabel: NSTextField
     private let caret = NSView()
     private let arrowView = NSImageView()
     private let previewLabel: NSTextField
-    private let keptDelimiterChip = NSView()
+    private let keptDelimiterChip = ThemedSurfaceView(
+        background: { DevTypeTheme.subtleControlFill },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 5,
+        observesDisplayOptions: true
+    )
     private let keptDelimiterLabel: NSTextField
     private let fillPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
 
@@ -54,22 +66,14 @@ final class ExpansionStageView: NSView {
         delimiterPlusLabel.translatesAutoresizingMaskIntoConstraints = false
         delimiterPlusLabel.isHidden = true
 
-        delimiterChip.wantsLayer = true
         delimiterChip.translatesAutoresizingMaskIntoConstraints = false
-        delimiterChip.layer?.cornerRadius = 6
-        delimiterChip.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-        delimiterChip.layer?.borderWidth = 1
-        delimiterChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        delimiterChip.identifier = NSUserInterfaceItemIdentifier("editor.stage.delimiterChip")
         delimiterChip.isHidden = true
         delimiterChipLabel.translatesAutoresizingMaskIntoConstraints = false
         delimiterChip.addSubview(delimiterChipLabel)
 
-        keptDelimiterChip.wantsLayer = true
         keptDelimiterChip.translatesAutoresizingMaskIntoConstraints = false
-        keptDelimiterChip.layer?.cornerRadius = 5
-        keptDelimiterChip.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
-        keptDelimiterChip.layer?.borderWidth = 1
-        keptDelimiterChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        keptDelimiterChip.identifier = NSUserInterfaceItemIdentifier("editor.stage.keptDelimiterChip")
         keptDelimiterChip.isHidden = true
         keptDelimiterLabel.translatesAutoresizingMaskIntoConstraints = false
         keptDelimiterChip.addSubview(keptDelimiterLabel)
@@ -251,15 +255,18 @@ final class ExpansionStageView: NSView {
     }
 
     private func applyAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             layer?.backgroundColor = DevTypeTheme.editorWellBackgroundStrong.cgColor
             layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
             caret.layer?.backgroundColor = DevTypeTheme.accentBright.cgColor
         }
+        // swiftlint:enable no_raw_layer_cgcolor
         applyChipAppearance()
     }
 
     private func applyChipAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             if currentlyInvalid {
                 chip.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
@@ -274,6 +281,7 @@ final class ExpansionStageView: NSView {
                 ).cgColor
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     /// §4: the whole strip speaks as one static-text element. Before this it was

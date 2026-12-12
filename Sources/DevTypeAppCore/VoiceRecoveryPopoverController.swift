@@ -518,7 +518,11 @@ private final class RecoveryPopoverContainerView: NSView {
     }
 
     func refreshAppearanceColors() {
-        insetBoxView?.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
-        insetBoxView?.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            insetBoxView?.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
+            insetBoxView?.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }

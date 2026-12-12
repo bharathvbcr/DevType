@@ -361,10 +361,8 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         root.addSubview(formScroll)
 
         // Optional right-hand live preview pane.
-        let verticalDivider = NSView()
-        verticalDivider.wantsLayer = true
-        verticalDivider.translatesAutoresizingMaskIntoConstraints = false
-        verticalDivider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
+        let verticalDivider = HairlineView(axis: .vertical)
+        verticalDivider.identifier = NSUserInterfaceItemIdentifier("fillin.verticalDivider")
 
         let previewCaption = DevTypeTheme.makeLabel(
             loc.s("fillin.preview"),
@@ -374,13 +372,15 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         previewCaption.translatesAutoresizingMaskIntoConstraints = false
         previewCaption.setAccessibilityElement(false)
 
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
+        let previewBox = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
         previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer?.cornerRadius = 10
-        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        previewBox.identifier = NSUserInterfaceItemIdentifier("fillin.previewBox")
 
         if showsPreview {
             let previewScroll = NSScrollView()
@@ -522,7 +522,6 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
                 verticalDivider.topAnchor.constraint(equalTo: headerHairline.bottomAnchor),
                 verticalDivider.bottomAnchor.constraint(equalTo: hairline.topAnchor),
                 verticalDivider.leadingAnchor.constraint(equalTo: formScroll.trailingAnchor, constant: 16),
-                verticalDivider.widthAnchor.constraint(equalToConstant: 1),
 
                 previewCaption.topAnchor.constraint(equalTo: headerHairline.bottomAnchor, constant: 14),
                 previewCaption.leadingAnchor.constraint(equalTo: verticalDivider.trailingAnchor, constant: 18),

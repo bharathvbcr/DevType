@@ -207,13 +207,15 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         }
 
         // Token preview bar
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
+        let previewBox = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
         previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer?.cornerRadius = 8
-        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        previewBox.identifier = NSUserInterfaceItemIdentifier("fillin.builder.previewBox")
 
         tokenPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
         tokenPreviewLabel.lineBreakMode = .byTruncatingTail
@@ -476,13 +478,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         initialText: String,
         accessibilityLabel: String
     ) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
+        let box = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
         box.translatesAutoresizingMaskIntoConstraints = false
-        box.layer?.cornerRadius = 10
-        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

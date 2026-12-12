@@ -187,6 +187,7 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
     }
 
     private func applyAppearance(for snapshot: ThemeSnapshot) {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             if isOpaqueFallback {
                 layer?.backgroundColor = opaqueBackgroundProvider().cgColor
@@ -213,6 +214,7 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
                 layer?.borderWidth = borderColor == nil ? 0 : borderWidthProvider(snapshot)
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     private func pin(_ child: NSView, to parent: NSView) -> [NSLayoutConstraint] {

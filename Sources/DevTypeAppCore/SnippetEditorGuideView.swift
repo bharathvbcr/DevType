@@ -282,10 +282,12 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
     }
 
     private func applyThemeColors() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
             layer?.borderColor = DevTypeTheme.hairline.cgColor
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     /// Small ghost capsule shared by the dismiss and starter affordances.
