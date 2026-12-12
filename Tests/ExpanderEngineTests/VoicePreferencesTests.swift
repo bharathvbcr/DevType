@@ -310,4 +310,60 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
         XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
     }
+
+    func testSpeechVoiceIdentifierRejectsThirdPartyWritesAndSanitizesLegacyValues() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+
+        // Writing a third-party identifier via speechVoiceIdentifier clears the shared key.
+        VoicePreferences.speechVoiceIdentifier = "com.example.neuraltts.voice.alice"
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        // Writing a third-party or malformed identifier via speechSynthesisVoiceIdentifier also clears the key.
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.example.thirdparty.Voice"
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple."
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice/bad"
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        // Legacy persisted third-party values are sanitized to nil and removed on read.
+        UserDefaults.standard.set("com.vendor.audiounit.Voice", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        UserDefaults.standard.set("com.vendor.audiounit.Voice", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+    }
+
+    func testResolveVoiceIdentifierRejectsUnpermittedVoicesEvenFromUnfilteredSynthesizer() {
+        final class UnfilteredStubSynthesizer: SpeechSynthesizing {
+            var isSpeaking: Bool = false
+            var onSpeakingStateChanged: ((Bool) -> Void)?
+            let voices: [SpeechVoiceDescriptor]
+            init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
+            func availableVoices() -> [SpeechVoiceDescriptor] { voices }
+            func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool { true }
+            func stop() { isSpeaking = false }
+        }
+
+        let unfilteredVoices = [
+            SpeechVoiceDescriptor(identifier: "com.apple.voice.en", name: "Samantha", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.thirdparty.Voice", name: "ThirdParty", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.apple.", name: "Malformed", language: "en-US")
+        ]
+        let synth = UnfilteredStubSynthesizer(voices: unfilteredVoices)
+
+        XCTAssertEqual(synth.resolveVoiceIdentifier("com.apple.voice.en", in: unfilteredVoices), "com.apple.voice.en")
+        XCTAssertNil(synth.resolveVoiceIdentifier("com.thirdparty.Voice", in: unfilteredVoices))
+        XCTAssertNil(synth.resolveVoiceIdentifier("com.apple.", in: unfilteredVoices))
+    }
 }

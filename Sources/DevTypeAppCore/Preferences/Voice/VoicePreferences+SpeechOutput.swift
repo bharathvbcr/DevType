@@ -145,7 +145,9 @@ extension VoicePreferencesViewController {
     }
 
     func reloadSpeechOutputControls() {
-        let voices = speechSynthesizer.availableVoices()
+        let voices = speechSynthesizer.availableVoices().filter {
+            OnDeviceVoiceFilter.isPermittedIdentifier($0.identifier, privacyRoute: .onDeviceOnly)
+        }
         voiceSpeechAvailableVoices = voices
 
         voiceSpeechVoicePopup.removeAllItems()
@@ -157,12 +159,16 @@ extension VoicePreferencesViewController {
             voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
         }
 
+        let storedID = VoicePreferences.speechVoiceIdentifier
         if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
-            VoicePreferences.speechVoiceIdentifier,
+            storedID,
             in: voices
         ), let matchIndex = voices.firstIndex(where: { $0.identifier == resolvedID }) {
             voiceSpeechVoicePopup.selectItem(at: matchIndex + 1)
         } else {
+            if storedID != nil || UserDefaults.standard.object(forKey: VoicePreferences.speechVoiceIdentifierKey) != nil {
+                VoicePreferences.speechVoiceIdentifier = nil
+            }
             voiceSpeechVoicePopup.selectItem(at: 0)
         }
 
@@ -213,7 +219,17 @@ extension VoicePreferencesViewController {
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
         let selectedIdentifier = sender.selectedItem?.representedObject as? String
-        VoicePreferences.speechVoiceIdentifier = selectedIdentifier
+        guard let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
+            selectedIdentifier,
+            in: voiceSpeechAvailableVoices
+        ) else {
+            VoicePreferences.speechVoiceIdentifier = nil
+            if sender.numberOfItems > 0 {
+                sender.selectItem(at: 0)
+            }
+            return
+        }
+        VoicePreferences.speechVoiceIdentifier = resolvedID
     }
 
     @objc func voiceSpeechRateSliderChanged(_ sender: NSSlider) {
