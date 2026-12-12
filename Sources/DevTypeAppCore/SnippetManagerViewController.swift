@@ -98,6 +98,10 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     }
     /// `SnippetStore.libraryRevision` that `groups` was loaded at.
     var groupsRevision: UInt64?
+    /// Set while `reloadGroups` re-selects the sidebar row itself. The outline's selection
+    /// callback would otherwise re-filter the table without the mutation clamp (and clear the
+    /// pending clamp) before `reloadGroups` applies it, dropping the selection after a delete.
+    var isSyncingGroupOutline = false
     var selectedGroupID: UUID?
     var snippets: [SnippetModel] = []
     var statsPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)

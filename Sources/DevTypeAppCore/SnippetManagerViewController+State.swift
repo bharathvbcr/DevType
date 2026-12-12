@@ -214,6 +214,7 @@ extension SnippetManagerViewController {
             selectedGroupID = first.id
             hasResolvedInitialGroupSelection = true
         }
+        isSyncingGroupOutline = true
         groupOutline.reloadData()
         if let id = selectedGroupID,
            let index = groups.firstIndex(where: { $0.id == id }) {
@@ -222,6 +223,7 @@ extension SnippetManagerViewController {
             selectedGroupID = nil
             groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
+        isSyncingGroupOutline = false
         applyFilterAndReloadTable(clampSelectionOnRemoval: shouldClamp)
     }
 

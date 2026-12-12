@@ -431,6 +431,9 @@ extension SnippetManagerViewController {
         let row = groupOutline.selectedRow
         guard row >= 0 else { return }
         hasResolvedInitialGroupSelection = true
+        // `reloadGroups` set `selectedGroupID` to match and re-filters the table itself, with
+        // the mutation clamp; re-filtering here first would lose the selection it clamps.
+        guard !isSyncingGroupOutline else { return }
         pendingMutationSelectionClamp = false
         if row == 0 {
             selectedGroupID = nil
