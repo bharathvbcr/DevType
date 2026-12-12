@@ -42,6 +42,13 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         @discardableResult
+        func cancelActivePlaybackIfNeeded() -> Bool {
+            guard isSpeaking else { return false }
+            stop()
+            return true
+        }
+
+        @discardableResult
         func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
             let token = UUID()
             observers[token] = observer
@@ -173,5 +180,44 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testSpeechPlaybackControllerCancelActivePlaybackIfNeededReturnsFalseWhenIdle() {
+        let controller = SpeechPlaybackController()
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertFalse(controller.cancelActivePlaybackIfNeeded())
+    }
+
+    func testEscapeKeyWiringCancelsActiveSpeechPlaybackAndPassesSecondEscapeThrough() throws {
+        let savedOnExpansionSucceeded = EventTapEngine.shared.onExpansionSucceeded
+        let savedPresentFillIn = EventTapEngine.shared.presentFillIn
+        let savedPresentAITransform = EventTapEngine.shared.presentAITransform
+        let savedPresentAITransformHint = EventTapEngine.shared.presentAITransformHint
+        let savedOnEscapeKey = EventTapEngine.shared.onEscapeKey
+        defer {
+            EventTapEngine.shared.onExpansionSucceeded = savedOnExpansionSucceeded
+            EventTapEngine.shared.presentFillIn = savedPresentFillIn
+            EventTapEngine.shared.presentAITransform = savedPresentAITransform
+            EventTapEngine.shared.presentAITransformHint = savedPresentAITransformHint
+            EventTapEngine.shared.onEscapeKey = savedOnEscapeKey
+        }
+
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.wireExpansionUsage()
+
+        let onEscapeKey = try XCTUnwrap(EventTapEngine.shared.onEscapeKey)
+        XCTAssertFalse(onEscapeKey(), "Escape must pass through when dictation and speech are idle")
+
+        speech.speak("Auditioning snippet body")
+        XCTAssertTrue(speech.isSpeaking)
+
+        XCTAssertTrue(onEscapeKey(), "First Escape must stop active SpeechPlaybackController playback")
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(speech.isSpeaking)
+
+        XCTAssertFalse(onEscapeKey(), "Second Escape must pass through once playback has stopped")
+        XCTAssertEqual(speech.stopCount, 1)
     }
 }

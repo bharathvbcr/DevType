@@ -173,6 +173,32 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
     }
 
+    /// Cancels active speech synthesis if playback is currently running.
+    ///
+    /// Safe to call synchronously from the event-tap thread: returns `false` immediately when idle
+    /// so Escape passes through untouched, clears active playback state atomically so a rapid
+    /// second Escape press is not swallowed, and dispatches coordinator/HUD cleanup asynchronously.
+    @discardableResult
+    public func cancelActiveSpeechIfNeeded() -> Bool {
+        let wasActive = lock.withLock { () -> Bool in
+            guard isActivePlayback else { return false }
+            isActivePlayback = false
+            activeGeneration = nil
+            activeText = ""
+            return true
+        }
+        guard wasActive else { return false }
+
+        Task { [weak self] in
+            guard let self else { return }
+            await self.coordinator.stop()
+            await MainActor.run {
+                self.hudProvider()?.hide()
+            }
+        }
+        return true
+    }
+
     /// Awaits full stop of active speech synthesis before dictation opens the microphone.
     public func stopForDictationHandoff() async {
         await stopAndClearHUD()
