@@ -99,6 +99,11 @@
 "ax.groupRow.help" = "Return으로 이 그룹을 편집하고 Delete로 삭제합니다.";
 "ax.noTrigger" = "트리거 없음";
 "ax.preferences.tabs" = "환경설정 섹션";
+"ax.announce.resultsCount" = "결과 %d개";
+"ax.announce.bulkModeEntered" = "일괄 작업 막대 표시됨, %d개 선택됨";
+"ax.announce.bulkModeExited" = "일괄 작업 막대 숨겨짐";
+"ax.announce.actionsOpened" = "작업 메뉴 열림, %d개 항목. %@";
+"ax.announce.actionsClosed" = "작업 메뉴 닫힘";
 "onboarding.title" = "DevType 설정";
 "onboarding.subtitle" = "권한을 허용하여 즉시 확장을 사용하세요";
 "onboarding.step" = "%d / %d 단계";

@@ -51,6 +51,7 @@ extension SnippetManagerViewController {
         _ body: @escaping (inout [SnippetGroup]) -> Bool
     ) {
         let store = library
+        pendingMutationSelectionClamp = true
         store.mutationQueue.async { [weak self] in
             let result = store.mutateGroups(body)
             let cleanupOutcome = SnippetManagerMutationCommitter.finish(
@@ -141,7 +142,8 @@ extension SnippetManagerViewController {
             assertionFailure("Mutation result and cleanup projection diverged")
         }
 
-        reloadGroups()
+        reloadGroups(clampSelectionOnRemoval: true)
+        pendingMutationSelectionClamp = false
     }
 
     static func deleteManagedImage(
@@ -308,7 +310,7 @@ extension SnippetManagerViewController {
                             )
                         }
                         self.groups = after
-                        self.reloadGroups()
+                        self.reloadGroups(clampSelectionOnRemoval: true)
                         if existing == nil {
                             OnboardingChecklistStore.shared.markCustomSnippetCreated()
                         }

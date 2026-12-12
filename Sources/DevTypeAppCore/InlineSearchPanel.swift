@@ -781,12 +781,15 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
                 self.refreshHits()
             }
         }
+        hasLoadedInitialHits = false
         refreshHits()
+        hasLoadedInitialHits = true
         installKeyMonitor()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        announcementCoordinator.reset(clearHistory: true)
         // Closed without a pick or a cancel (focus lost, hotkey toggled it shut): the user
         // left the palette, which is a cancel for the pending routing decision.
         if !didFinish {
@@ -918,6 +921,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
     private var emptyTitleLabel: NSTextField?
     private var emptySubtitleLabel: NSTextField?
+    private let announcementCoordinator = VoiceOverAnnouncementCoordinator()
+    private var hasLoadedInitialHits = false
 
     private func refreshHits() {
         refreshClipboardCache()
@@ -983,6 +988,18 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         }
         countLabel.stringValue = loc.s("search.count", selectableCount, totalSnippets)
         updateFooterActionsVisibility()
+        if hasLoadedInitialHits {
+            if selectableCount == 0 {
+                let title = emptyTitleLabel?.stringValue ?? ""
+                let subtitle = emptySubtitleLabel?.stringValue ?? ""
+                let emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
+                announcementCoordinator.announceCoalesced(emptyAnnouncement)
+            } else {
+                announcementCoordinator.announceCoalesced(
+                    loc.s("ax.announce.resultsCount", selectableCount)
+                )
+            }
+        }
     }
 
     /// Prefer range reloads over full `reloadData` once the catalogue is large (D3).
@@ -1024,6 +1041,12 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         actionPopover.configure(actions: actions, mode: mode, loc: loc)
         actionPopover.isHidden = false
         actionsButton.isPopoverOpen = true
+        if let selected = actionPopover.selectedAction {
+            let actionTitle = PaletteActionPopoverView.title(for: selected, loc: loc)
+            announcementCoordinator.announceImmediate(
+                loc.s("ax.announce.actionsOpened", actions.count, actionTitle)
+            )
+        }
     }
 
     private func closeActionPopover(restoreFocus: Bool) {
@@ -1032,6 +1055,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         actionsButton.isPopoverOpen = false
         if restoreFocus {
             focusSearch()
+            announcementCoordinator.announceImmediate(loc.s("ax.announce.actionsClosed"))
         }
     }
 
@@ -1071,10 +1095,18 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             if self.isActionPopoverOpen {
                 switch code {
                 case kVK_UpArrow:
-                    self.actionPopover.moveSelection(delta: -1)
+                    if let action = self.actionPopover.moveSelection(delta: -1) {
+                        self.announcementCoordinator.announceImmediate(
+                            PaletteActionPopoverView.title(for: action, loc: self.loc)
+                        )
+                    }
                     return nil
                 case kVK_DownArrow:
-                    self.actionPopover.moveSelection(delta: 1)
+                    if let action = self.actionPopover.moveSelection(delta: 1) {
+                        self.announcementCoordinator.announceImmediate(
+                            PaletteActionPopoverView.title(for: action, loc: self.loc)
+                        )
+                    }
                     return nil
                 case kVK_Escape:
                     self.closeActionPopover(restoreFocus: true)
@@ -1508,16 +1540,20 @@ private final class PaletteActionPopoverView: NSView {
         updateRowSelection()
     }
 
-    func moveSelection(delta: Int) {
-        guard !actions.isEmpty else { return }
+    @discardableResult
+    func moveSelection(delta: Int) -> InlineSearchPanel.SnippetAction? {
+        guard !actions.isEmpty else { return nil }
         let next = max(0, min(actions.count - 1, selectedIndex + delta))
-        setSelectedIndex(next)
+        guard setSelectedIndex(next) else { return nil }
+        return actions[next]
     }
 
-    private func setSelectedIndex(_ index: Int) {
-        guard actions.indices.contains(index), selectedIndex != index else { return }
+    @discardableResult
+    private func setSelectedIndex(_ index: Int) -> Bool {
+        guard actions.indices.contains(index), selectedIndex != index else { return false }
         selectedIndex = index
         updateRowSelection()
+        return true
     }
 
     private func updateRowSelection() {
@@ -1526,7 +1562,7 @@ private final class PaletteActionPopoverView: NSView {
         }
     }
 
-    private static func title(for action: InlineSearchPanel.SnippetAction, loc: LocalizationManager) -> String {
+    static func title(for action: InlineSearchPanel.SnippetAction, loc: LocalizationManager) -> String {
         switch action {
         case .expand: return loc.s("palette.action.run")
         case .copy: return loc.s("palette.action.copy")

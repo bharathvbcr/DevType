@@ -431,6 +431,7 @@ extension SnippetManagerViewController {
         let row = groupOutline.selectedRow
         guard row >= 0 else { return }
         hasResolvedInitialGroupSelection = true
+        pendingMutationSelectionClamp = false
         if row == 0 {
             selectedGroupID = nil
         } else if row - 1 < groups.count {

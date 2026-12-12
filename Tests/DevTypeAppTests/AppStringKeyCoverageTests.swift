@@ -192,4 +192,37 @@ final class AppStringKeyCoverageTests: XCTestCase {
             }
         }
     }
+
+    func testKeyboardAndVoiceOverAnnouncementKeysResolve() {
+        let countKeys = [
+            "ax.announce.resultsCount",
+            "ax.announce.bulkModeEntered"
+        ]
+        for key in countKeys {
+            assertResolves(key, origin: "VoiceOverAnnouncementCoordinator")
+            for (language, table) in tables {
+                guard let format = table[key] else { continue }
+                XCTAssertTrue(
+                    format.contains("%d"),
+                    "\(key) in \(language.rawValue) must include a %d placeholder"
+                )
+            }
+        }
+
+        assertResolves("ax.announce.actionsOpened", origin: "InlineSearchPanel")
+        for (language, table) in tables {
+            guard let format = table["ax.announce.actionsOpened"] else { continue }
+            XCTAssertTrue(
+                format.contains("%d") && format.contains("%@"),
+                "ax.announce.actionsOpened in \(language.rawValue) must include %d and %@ placeholders"
+            )
+        }
+
+        for key in [
+            "ax.announce.bulkModeExited",
+            "ax.announce.actionsClosed"
+        ] {
+            assertResolves(key, origin: "VoiceOverAnnouncementCoordinator")
+        }
+    }
 }
