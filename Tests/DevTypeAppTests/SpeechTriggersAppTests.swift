@@ -174,4 +174,219 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
     }
+
+    // MARK: - SpeechPlaybackController Admission Gate & Voice Filter
+
+    private final class StubSpeechSynthesizer: SpeechSynthesizing {
+        var voices: [SpeechVoiceDescriptor] = [
+            SpeechVoiceDescriptor(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            )
+        ]
+        var shouldSucceedSpeak = true
+        private(set) var isSpeaking = false
+        var onSpeakingStateChanged: ((Bool) -> Void)?
+        private(set) var spokenCalls: [(text: String, configuration: SpeechOutputConfiguration)] = []
+        private(set) var stopCount = 0
+
+        func availableVoices() -> [SpeechVoiceDescriptor] {
+            voices
+        }
+
+        @discardableResult
+        func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
+            spokenCalls.append((text: text, configuration: configuration))
+            guard shouldSucceedSpeak else {
+                return false
+            }
+            isSpeaking = true
+            onSpeakingStateChanged?(true)
+            return true
+        }
+
+        func stop() {
+            stopCount += 1
+            let wasSpeaking = isSpeaking
+            isSpeaking = false
+            if wasSpeaking {
+                onSpeakingStateChanged?(false)
+            }
+        }
+
+        func simulateFinish() {
+            guard isSpeaking else { return }
+            isSpeaking = false
+            onSpeakingStateChanged?(false)
+        }
+    }
+
+    func testSpeechPlaybackControllerRefusesOversizedInputExceeding32KiB() {
+        let synthesizer = StubSpeechSynthesizer()
+        var refusals: [SpeechSynthesisFailure] = []
+        var observedStates: [Bool] = []
+        let controller = SpeechPlaybackController(
+            synthesizer: synthesizer,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isSpeechSynthesisEnabled: { true },
+            configurationProvider: { .defaults },
+            refusalNotifier: { refusals.append($0) }
+        )
+        _ = controller.addStateObserver { observedStates.append($0) }
+
+        let oversized = String(repeating: "a", count: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1)
+        controller.speak(oversized)
+
+        XCTAssertTrue(synthesizer.spokenCalls.isEmpty)
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertEqual(
+            refusals,
+            [
+                .exceedsByteLimit(
+                    byteCount: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1,
+                    limit: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes
+                )
+            ]
+        )
+        XCTAssertEqual(observedStates, [false])
+    }
+
+    func testSpeechPlaybackControllerRefusesPlaybackWhenSecureInputIsActive() {
+        let synthesizer = StubSpeechSynthesizer()
+        var refusals: [SpeechSynthesisFailure] = []
+        var observedStates: [Bool] = []
+        let controller = SpeechPlaybackController(
+            synthesizer: synthesizer,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isSpeechSynthesisEnabled: { true },
+            configurationProvider: { .defaults },
+            refusalNotifier: { refusals.append($0) }
+        )
+        _ = controller.addStateObserver { observedStates.append($0) }
+
+        controller.speak("Sensitive password field text")
+
+        XCTAssertTrue(synthesizer.spokenCalls.isEmpty)
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertEqual(refusals, [.secureInputActive])
+        XCTAssertEqual(observedStates, [false])
+    }
+
+    func testSpeechPlaybackControllerHonorsDisabledSpeechSynthesisPreference() {
+        let synthesizer = StubSpeechSynthesizer()
+        var refusals: [SpeechSynthesisFailure] = []
+        var observedStates: [Bool] = []
+        let controller = SpeechPlaybackController(
+            synthesizer: synthesizer,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isSpeechSynthesisEnabled: { false },
+            configurationProvider: { .defaults },
+            refusalNotifier: { refusals.append($0) }
+        )
+        _ = controller.addStateObserver { observedStates.append($0) }
+
+        controller.speak("Hello DevType")
+
+        XCTAssertTrue(synthesizer.spokenCalls.isEmpty)
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertEqual(refusals, [.disabled])
+        XCTAssertEqual(observedStates, [false])
+    }
+
+    func testSpeechPlaybackControllerFailsClosedWhenSynthesizerRejectsVoiceAndResetsSnippetEditor() throws {
+        let synthesizer = StubSpeechSynthesizer()
+        synthesizer.shouldSucceedSpeak = false
+        var refusals: [SpeechSynthesisFailure] = []
+        let speechController = SpeechPlaybackController(
+            synthesizer: synthesizer,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isSpeechSynthesisEnabled: { true },
+            configurationProvider: {
+                SpeechOutputConfiguration(voiceIdentifier: "com.example.thirdparty.Voice")
+            },
+            refusalNotifier: { refusals.append($0) }
+        )
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let listenButton = try XCTUnwrap(editor.listenButton)
+        editor.replacementView.string = "Audition with blocked voice"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.replacementView))
+
+        listenButton.performClick(nil)
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(editor.isAuditioningSpeech, "Listen button state must reset when playback is refused.")
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+        XCTAssertEqual(refusals, [.voiceNotPermitted])
+    }
+
+    func testSpeechPlaybackControllerSpeaksAdmittedTextWithCurrentConfigurationAndFinishes() {
+        let synthesizer = StubSpeechSynthesizer()
+        var refusals: [SpeechSynthesisFailure] = []
+        var observedStates: [Bool] = []
+        let expectedConfig = SpeechOutputConfiguration(
+            voiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+            rate: 0.65,
+            pitch: 1.2,
+            volume: 0.9
+        )
+        let controller = SpeechPlaybackController(
+            synthesizer: synthesizer,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isSpeechSynthesisEnabled: { true },
+            configurationProvider: { expectedConfig },
+            refusalNotifier: { refusals.append($0) }
+        )
+        _ = controller.addStateObserver { observedStates.append($0) }
+
+        controller.speak("Hello permitted playback")
+
+        XCTAssertTrue(refusals.isEmpty)
+        XCTAssertTrue(controller.isSpeaking)
+        XCTAssertEqual(synthesizer.spokenCalls.count, 1)
+        XCTAssertEqual(synthesizer.spokenCalls[0].text, "Hello permitted playback")
+        XCTAssertEqual(synthesizer.spokenCalls[0].configuration, expectedConfig)
+        XCTAssertEqual(observedStates, [true])
+
+        synthesizer.simulateFinish()
+
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertEqual(observedStates, [true, false])
+    }
+
+    func testDictationHandoffStopsSpeechPlaybackController() async {
+        let synthesizer = StubSpeechSynthesizer()
+        let controller = SpeechPlaybackController(
+            synthesizer: synthesizer,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isSpeechSynthesisEnabled: { true },
+            configurationProvider: { .defaults },
+            refusalNotifier: { _ in }
+        )
+
+        controller.speak("Reading before dictation starts")
+        XCTAssertTrue(controller.isSpeaking)
+
+        let dictationController = VoiceDictationController(speechHandoff: {
+            await MainActor.run {
+                controller.stop()
+            }
+        })
+        await dictationController.performSpeechHandoff()
+
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertEqual(synthesizer.stopCount, 1)
+    }
 }
