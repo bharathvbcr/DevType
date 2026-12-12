@@ -487,4 +487,170 @@ final class AIMarkdownStripperTests: XCTestCase {
             XCTAssertEqual(AIMarkdownStripper.policy(for: kind, enabled: false), .preserve, "\(kind.rawValue)")
         }
     }
+
+    // MARK: - 7. Precomputed constructs overload
+
+    /// `strip(_:policy:preservedConstructs:)` must produce the exact same result as
+    /// `strip(_:policy:original:)` across every policy, construct combination, and
+    /// source/output pair.
+    func testPrecomputedConstructsMatchesOriginalAcrossPoliciesAndConstructSets() {
+        let originals = [
+            "",
+            "just plain prose without any markdown",
+            "## Heading\n\nRun the **installer** first.",
+            "- first item\n- second item",
+            "* bullet\n> quote\n`code`\n[link](https://example.com)",
+            "~~old~~\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```swift\nlet x = 1\n```"
+        ]
+        let outputs = [
+            "## Q3 Summary\n\nThe **launch** shipped on _time_.\n\n* Revenue up `12%`\n* See [the deck](https://example.com)\n\n> Quoted\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n~~old~~\n\n```\nlet x = 1\n```",
+            "Plain text with **bold** and `code`",
+            "# Heading\n\n---\n\n**bold** line\n\n```\nfenced\n```",
+            "user_id and __init__ with *italic*"
+        ]
+
+        for original in originals {
+            let precomputed = AIMarkdownStripper.constructs(in: original)
+            for output in outputs {
+                for policy in AIMarkdownPolicy.allCases {
+                    XCTAssertEqual(
+                        AIMarkdownStripper.strip(output, policy: policy, preservedConstructs: precomputed),
+                        AIMarkdownStripper.strip(output, policy: policy, original: original),
+                        "Mismatch for policy=\(policy), constructs=\(precomputed), original=\(original.debugDescription)"
+                    )
+                }
+            }
+        }
+
+        // Individual construct subsets and `.all` fast exit.
+        let sample = "## Title\n\n**bold** ~~gone~~ `code` [link](https://x.y)\n> quote\n* item"
+        for policy in AIMarkdownPolicy.allCases {
+            XCTAssertEqual(
+                AIMarkdownStripper.strip(sample, policy: policy, preservedConstructs: .all),
+                sample,
+                "Preserving .all must return text untouched for policy=\(policy)"
+            )
+            for construct in AIMarkdownConstruct.individually {
+                let withConstruct = AIMarkdownStripper.strip(
+                    sample,
+                    policy: policy,
+                    preservedConstructs: construct
+                )
+                XCTAssertLessThanOrEqual(withConstruct.count, sample.count)
+                if policy == .preserve {
+                    XCTAssertEqual(withConstruct, sample)
+                }
+            }
+        }
+    }
+
+    /// Post-conditions and size guards in `strip(_:policy:preservedConstructs:)` must match
+    /// `strip(_:policy:original:)` on empty, whitespace, oversized, markdown-only, and
+    /// layout-preserving edge cases.
+    func testPrecomputedConstructsPreservesGuardsAndPostConditions() {
+        // Empty and whitespace-only inputs.
+        for emptyCase in ["", "   \n\t "] {
+            for policy in AIMarkdownPolicy.allCases {
+                XCTAssertEqual(
+                    AIMarkdownStripper.strip(emptyCase, policy: policy, preservedConstructs: []),
+                    emptyCase
+                )
+            }
+        }
+
+        // Oversized text guard (`maximumInputBytes`).
+        let huge = String(repeating: "**bold** ", count: 80_000)
+        XCTAssertGreaterThan(huge.utf8.count, AIMarkdownStripper.maximumInputBytes)
+        XCTAssertEqual(
+            AIMarkdownStripper.strip(huge, policy: .strip, preservedConstructs: []),
+            huge
+        )
+
+        // Oversized `original` yields empty constructs; both overloads agree.
+        let hugeOriginal = String(repeating: "## Heading **bold**\n", count: 30_000)
+        XCTAssertGreaterThan(hugeOriginal.utf8.count, AIMarkdownStripper.maximumInputBytes)
+        XCTAssertEqual(AIMarkdownStripper.constructs(in: hugeOriginal), [])
+        XCTAssertEqual(
+            AIMarkdownStripper.strip("**bold**", policy: .strip, preservedConstructs: AIMarkdownStripper.constructs(in: hugeOriginal)),
+            AIMarkdownStripper.strip("**bold**", policy: .strip, original: hugeOriginal)
+        )
+
+        // Never-empties post-condition on markdown-only inputs.
+        let markdownOnly = ["**", "***", "# ", "> ", "- ", "|---|", "```", "~~~", "___", "==="]
+        for text in markdownOnly {
+            for policy in [AIMarkdownPolicy.strip, .stripPreservingLayout] {
+                let viaPrecomputed = AIMarkdownStripper.strip(text, policy: policy, preservedConstructs: [])
+                let viaOriginal = AIMarkdownStripper.strip(text, policy: policy, original: "")
+                XCTAssertEqual(viaPrecomputed, viaOriginal)
+                XCTAssertFalse(
+                    viaPrecomputed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "\(text.debugDescription) stripped to empty under \(policy)"
+                )
+            }
+        }
+
+        // Layout-preserving post-condition keeps exact line count.
+        let layoutSample = "# Heading\n\n---\n\n**bold** line\n\n```\nfenced\n```"
+        let layoutResult = AIMarkdownStripper.strip(
+            layoutSample,
+            policy: .stripPreservingLayout,
+            preservedConstructs: [.heading]
+        )
+        XCTAssertEqual(
+            layoutResult.filter(\.isNewline).count,
+            layoutSample.filter(\.isNewline).count
+        )
+        XCTAssertTrue(layoutResult.hasPrefix("# Heading"), "Preserved heading must remain")
+        XCTAssertFalse(layoutResult.contains("**"), "Unpreserved emphasis must be stripped")
+    }
+
+    /// Streaming transforms strip dozens of partial snapshots against one unchanged source.
+    /// Precomputing `constructs(in:)` once must be substantially faster than re-probing
+    /// `original` on every snapshot while producing identical output.
+    func testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput() {
+        let largeInput = String(
+            repeating: "The quick brown fox jumps over the lazy dog in plain prose.\n",
+            count: 150
+        )
+        let snapshots = (1...30).map { index in
+            "## Summary \(index)\n\nThe **quick** brown fox _jumps_ over `code`."
+        }
+
+        let precomputedOnce = AIMarkdownStripper.constructs(in: largeInput)
+        let precomputedResults = snapshots.map {
+            AIMarkdownStripper.strip($0, policy: .strip, preservedConstructs: precomputedOnce)
+        }
+        let repeatedResults = snapshots.map {
+            AIMarkdownStripper.strip($0, policy: .strip, original: largeInput)
+        }
+        XCTAssertEqual(precomputedResults, repeatedResults)
+
+        let times = BenchmarkGate.interleaved(
+            warmup: 1,
+            rounds: 3,
+            {
+                let preserved = AIMarkdownStripper.constructs(in: largeInput)
+                for snapshot in snapshots {
+                    _ = AIMarkdownStripper.strip(snapshot, policy: .strip, preservedConstructs: preserved)
+                }
+            },
+            {
+                for snapshot in snapshots {
+                    _ = AIMarkdownStripper.strip(snapshot, policy: .strip, original: largeInput)
+                }
+            }
+        )
+
+        // 30 snapshots re-probe `largeInput` 30x (300 passes) vs 1x (10 passes), so the
+        // precomputed path should easily beat a 4x speedup margin even under CI load.
+        let speedup = times.b / max(times.a, 0.001)
+        XCTAssertGreaterThan(
+            speedup,
+            4.0,
+            String(
+                format: "Precomputed constructs should be >4x faster across %d snapshots (precomputed %.2f ms vs repeated %.2f ms, %.1fx)",
+                snapshots.count, times.a, times.b, speedup
+            )
+        )
+    }
 }

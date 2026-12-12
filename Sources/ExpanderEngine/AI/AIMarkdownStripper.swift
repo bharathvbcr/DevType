@@ -124,8 +124,29 @@ public enum AIMarkdownStripper {
     ) -> String {
         guard policy != .preserve else { return text }
         guard !text.isEmpty, text.utf8.count <= maximumInputBytes else { return text }
+        return strip(text, policy: policy, preservedConstructs: constructs(in: original))
+    }
 
-        let allowed = AIMarkdownConstruct.all.subtracting(constructs(in: original))
+    /// Precomputed-constructs variant of `strip(_:policy:original:)`.
+    ///
+    /// Callers that strip multiple outputs against one unchanged source text (such as
+    /// streaming snapshots and retries) compute `constructs(in: original)` once and reuse
+    /// the resulting set here rather than re-probing `original` on every call.
+    ///
+    /// - Parameters:
+    ///   - text: the model's answer.
+    ///   - policy: how much may be removed.
+    ///   - preservedConstructs: constructs already used by the source text, typically
+    ///     obtained from `constructs(in:)`, which will be left untouched.
+    public static func strip(
+        _ text: String,
+        policy: AIMarkdownPolicy = .strip,
+        preservedConstructs: AIMarkdownConstruct
+    ) -> String {
+        guard policy != .preserve else { return text }
+        guard !text.isEmpty, text.utf8.count <= maximumInputBytes else { return text }
+
+        let allowed = AIMarkdownConstruct.all.subtracting(preservedConstructs)
         guard !allowed.isEmpty else { return text }
 
         var budget = max(scanBudgetFloor, text.count * scanBudgetPerCharacter)
@@ -161,11 +182,10 @@ public enum AIMarkdownStripper {
     /// the author's own Markdown or refuse to strip the model's. `snake_case` is not
     /// emphasis here for exactly the same reason it is not emphasis there.
     ///
-    /// Ten linear passes over the source text, recomputed on every `strip` — including
-    /// once per streamed partial, where the source does not change. Left uncached on
-    /// purpose: it is a few tens of thousands of character comparisons against a token
-    /// of on-device model inference, and shared mutable state on this path would need a
-    /// lock to buy nothing measurable.
+    /// Ten linear passes over the source text, with no shared mutable cache. Callers that
+    /// strip many outputs against one unchanged source (such as `AITextTransformer`'s
+    /// streaming snapshots and retries) compute this once up front and pass the result to
+    /// `strip(_:policy:preservedConstructs:)`.
     public static func constructs(in text: String) -> AIMarkdownConstruct {
         guard !text.isEmpty, text.utf8.count <= maximumInputBytes else { return [] }
 
