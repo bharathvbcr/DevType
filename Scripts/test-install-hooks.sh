@@ -26,6 +26,10 @@ cat > "${REPO}/Scripts/ci-release-fixtures.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 touch "${FIXTURE_MARKER}"
+# Record the Git environment the hook hands to the fixtures. The real fixtures
+# create throwaway repositories and commit in them; an inherited GIT_INDEX_FILE,
+# GIT_DIR or GIT_WORK_TREE would point those commits at the caller's repository.
+printf '%s|%s|%s\n' "\${GIT_INDEX_FILE-unset}" "\${GIT_DIR-unset}" "\${GIT_WORK_TREE-unset}" > "${FIXTURE_MARKER}.env"
 EOF
 chmod +x "${REPO}/Scripts/ci-release-fixtures.sh"
 
@@ -111,6 +115,14 @@ if [[ -f "${FIXTURE_MARKER}" ]]; then
   PASS=$((PASS + 1))
 else
   echo "FAIL: release fixtures did not run for Scripts/ commit" >&2
+  FAIL=$((FAIL + 1))
+fi
+fixture_env="$(cat "${FIXTURE_MARKER}.env" 2>/dev/null || echo missing)"
+if [[ "${fixture_env}" == "unset|unset|unset" ]]; then
+  echo "ok: release fixtures run without the commit's GIT_INDEX_FILE/GIT_DIR/GIT_WORK_TREE"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: release fixtures inherited Git repository environment: ${fixture_env}" >&2
   FAIL=$((FAIL + 1))
 fi
 

@@ -54,7 +54,11 @@ while IFS= read -r file; do
 done < <(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)
 
 if [[ "${run_release_fixtures}" -eq 1 && -f "./Scripts/ci-release-fixtures.sh" ]]; then
-  if ! ./Scripts/ci-release-fixtures.sh; then
+  # git exports GIT_INDEX_FILE (and may export GIT_DIR/GIT_WORK_TREE) to hooks.
+  # The fixtures create and commit in throwaway repositories; inheriting these
+  # would point those commits at this repository's index. Clear them for the
+  # fixtures only, after the staged-file scan above has used them.
+  if ! (unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE; ./Scripts/ci-release-fixtures.sh); then
     echo "error: release and installer fixtures failed" >&2
     echo "hint: re-run and fix failures with: ./Scripts/ci-release-fixtures.sh" >&2
     exit 1
