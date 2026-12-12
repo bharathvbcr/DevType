@@ -18,6 +18,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var activeGeneration: SessionGeneration?
     private var isActivePlayback = false
     private var isCoordinatorWired = false
+    private var stateObservers: [UUID: (Bool) -> Void] = [:]
 
     private convenience init() {
         self.init(
@@ -40,6 +41,23 @@ public final class VoiceSpeechController: @unchecked Sendable {
     /// True while speech synthesis is preparing, speaking, or paused.
     public var isSpeaking: Bool {
         lock.withLock { isActivePlayback }
+    }
+
+    /// Registers a state observer invoked on the main thread whenever speaking state changes.
+    @discardableResult
+    public func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        let token = UUID()
+        lock.withLock {
+            stateObservers[token] = observer
+        }
+        return token
+    }
+
+    /// Removes a previously registered state observer.
+    public func removeStateObserver(_ token: UUID) {
+        lock.withLock {
+            stateObservers.removeValue(forKey: token)
+        }
     }
 
     // MARK: - Playback Entry Points
@@ -68,9 +86,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     volume: volume,
                     privacyRoute: .onDeviceOnly
                 )
-                self.lock.withLock {
+                let becameActive = self.lock.withLock { () -> Bool in
+                    let wasActive = self.isActivePlayback
                     self.activeGeneration = generation
                     self.isActivePlayback = true
+                    return !wasActive
+                }
+                if becameActive {
+                    self.notifyStateObservers(true)
                 }
             } catch let failure as SpeechSynthesisFailure {
                 await self.handleFailure(failure)
@@ -107,9 +130,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     volume: volume,
                     privacyRoute: .onDeviceOnly
                 )
-                self.lock.withLock {
+                let becameActive = self.lock.withLock { () -> Bool in
+                    let wasActive = self.isActivePlayback
                     self.activeGeneration = generation
                     self.isActivePlayback = true
+                    return !wasActive
+                }
+                if becameActive {
+                    self.notifyStateObservers(true)
                 }
             } catch let failure as SpeechSynthesisFailure {
                 await self.handleFailure(failure)
@@ -188,6 +216,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
         await coordinator.stop()
         if wasActive {
+            notifyStateObservers(false)
             await MainActor.run {
                 hudProvider()?.hide()
             }
@@ -212,16 +241,25 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private func handleCoordinatorState(_ state: SpeechSynthesisState, voiceName: String) {
         switch state {
         case .preparing(let generation):
-            lock.withLock {
+            let becameActive = lock.withLock { () -> Bool in
+                let wasActive = isActivePlayback
                 activeGeneration = generation
                 isActivePlayback = true
+                return !wasActive
+            }
+            if becameActive {
+                notifyStateObservers(true)
             }
 
         case .speaking(let generation, let progress):
-            let text = lock.withLock { () -> String in
+            let (text, becameActive) = lock.withLock { () -> (String, Bool) in
+                let wasActive = isActivePlayback
                 activeGeneration = generation
                 isActivePlayback = true
-                return activeText
+                return (activeText, !wasActive)
+            }
+            if becameActive {
+                notifyStateObservers(true)
             }
             Task { @MainActor [weak self] in
                 guard let self, let hud = self.hudProvider() else { return }
@@ -235,10 +273,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
 
         case .paused(let generation, let progress):
-            let text = lock.withLock { () -> String in
+            let (text, becameActive) = lock.withLock { () -> (String, Bool) in
+                let wasActive = isActivePlayback
                 activeGeneration = generation
                 isActivePlayback = true
-                return activeText
+                return (activeText, !wasActive)
+            }
+            if becameActive {
+                notifyStateObservers(true)
             }
             Task { @MainActor [weak self] in
                 guard let self, let hud = self.hudProvider() else { return }
@@ -263,6 +305,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 return active
             }
             if wasActive {
+                notifyStateObservers(false)
                 Task { @MainActor [weak self] in
                     self?.hudProvider()?.hide()
                 }
@@ -276,9 +319,38 @@ public final class VoiceSpeechController: @unchecked Sendable {
             activeGeneration = nil
             activeText = ""
         }
+        notifyStateObservers(false)
         let message = localization.s(failure.localizationKey)
         await MainActor.run {
             hudProvider()?.updateState(.error(message: message))
         }
+    }
+
+    private func notifyStateObservers(_ speaking: Bool) {
+        let deliver: () -> Void = { [weak self] in
+            guard let self else { return }
+            let observers = self.lock.withLock { Array(self.stateObservers.values) }
+            for observer in observers {
+                observer(speaking)
+            }
+        }
+        if Thread.isMainThread {
+            deliver()
+        } else {
+            DispatchQueue.main.async(execute: deliver)
+        }
+    }
+}
+
+extension VoiceSpeechController: SpeechPlaybackControlling {
+    @_disfavoredOverload
+    func speak(_ text: String) {
+        _ = speak(
+            text,
+            voiceIdentifier: nil,
+            rate: nil,
+            pitchMultiplier: nil,
+            volume: nil
+        )
     }
 }

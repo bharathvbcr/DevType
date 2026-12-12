@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -173,5 +174,81 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    // MARK: - Unified VoiceSpeechController Wiring
+
+    func testDefaultSpeechControllersUseVoiceSpeechControllerShared() {
+        let delegate = AppDelegate()
+        XCTAssertTrue(
+            delegate.speechController === VoiceSpeechController.shared,
+            "AppDelegate.speechController must default to VoiceSpeechController.shared."
+        )
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        XCTAssertTrue(
+            editor.speechController === VoiceSpeechController.shared,
+            "SnippetEditorController.speechController must default to VoiceSpeechController.shared."
+        )
+    }
+
+    func testAppDelegateBindSpeechControllerSyncsMenuBarAndStopAction() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        defer {
+            if let token = delegate.speechObserverToken {
+                speech.removeStateObserver(token)
+                delegate.speechObserverToken = nil
+            }
+        }
+
+        let stopItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopItem.isHidden)
+
+        speech.speak("Menu bar speaking status sync")
+        XCTAssertTrue(delegate.isSpeaking)
+        XCTAssertFalse(stopItem.isHidden)
+        XCTAssertNotNil(delegate.stopSpeakingHandler)
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(speech.isSpeaking)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopItem.isHidden)
+    }
+
+    func testAppDelegateLaunchBindsSpeechObserverStopsOnSleepAndRetiresLegacyController() throws {
+        let delegateSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
+        let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: delegateSource)
+        XCTAssertTrue(
+            launchBody.contains("bindSpeechController()"),
+            "applicationDidFinishLaunching must subscribe AppDelegate to speechController state updates."
+        )
+        XCTAssertTrue(
+            launchBody.contains("self?.speechController.stop()"),
+            "voiceLifecycleObserver must stop active speech playback on system sleep or screen lock."
+        )
+
+        let protocolSource = try SourceTree.text("Sources/DevTypeAppCore/SpeechPlaybackController.swift")
+        XCTAssertFalse(
+            protocolSource.contains("NSSpeechSynthesizer"),
+            "Legacy NSSpeechSynthesizer wrapper must be removed from SpeechPlaybackController.swift."
+        )
+        XCTAssertFalse(
+            protocolSource.contains("class SpeechPlaybackController"),
+            "Legacy SpeechPlaybackController class must be retired."
+        )
     }
 }
