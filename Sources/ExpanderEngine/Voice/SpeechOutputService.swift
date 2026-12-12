@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 
 /// Descriptor for an installed local macOS speech synthesis voice.
@@ -52,14 +51,14 @@ public struct SpeechOutputConfiguration: Equatable, Sendable {
 }
 
 /// Testable seam for local on-device speech synthesis.
-public protocol SpeechSynthesizing: AnyObject {
+public protocol SpeechSynthesizing: AnyObject, Sendable {
     var isSpeaking: Bool { get }
-    var onSpeakingStateChanged: ((Bool) -> Void)? { get set }
+    var onSpeakingStateChanged: (@MainActor @Sendable (Bool) -> Void)? { get set }
 
-    func availableVoices() -> [SpeechVoiceDescriptor]
+    func availableVoices() async -> [SpeechVoiceDescriptor]
     @discardableResult
-    func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool
-    func stop()
+    func speak(_ text: String, configuration: SpeechOutputConfiguration) async throws -> Bool
+    func stop() async
 }
 
 public extension SpeechSynthesizing {
@@ -77,45 +76,73 @@ public extension SpeechSynthesizing {
     }
 }
 
-/// Strictly on-device speech synthesis service backed by `AVSpeechSynthesizer` (macOS 14+).
-public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
-    private let lock = NSLock()
+/// Strictly on-device speech synthesis adapter backed by a dedicated `SpeechSynthesisCoordinator`.
+///
+/// Uses an isolated coordinator instance (never `SpeechSynthesisCoordinator.shared`) configured
+/// with `isEnabledProvider: { true }` so Preferences voice discovery and preview share the same
+/// `OnDeviceVoiceFilter` and `SpeechSynthesizingBackend` pipeline as production playback without
+/// interacting with `VoiceHUDPanel` or `VoiceSpeechController`.
+public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendable {
+    private let coordinator: SpeechSynthesisCoordinator
+    private let lock = UnfairLock()
     private var speaking = false
-    private var activeUtteranceID: ObjectIdentifier?
-    private var stateHandler: ((Bool) -> Void)?
+    private var isCoordinatorWired = false
+    private var stateHandler: (@MainActor @Sendable (Bool) -> Void)?
 
-    public override init() {
-        super.init()
-        synthesizer.delegate = self
+    public static func makePreviewCoordinator(
+        backend: any SpeechSynthesizingBackend = AVSpeechSynthesizerBackend(),
+        admissionGate: SpeechSynthesisAdmissionGate = .live(),
+        diagnosticsRecorder: VoiceDiagnosticsRecorder = .shared,
+        preferredLanguageProvider: @escaping @Sendable () -> String = { Locale.current.identifier }
+    ) -> SpeechSynthesisCoordinator {
+        SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: admissionGate,
+            diagnosticsRecorder: diagnosticsRecorder,
+            providerDescriptor: OnDeviceVoiceFilter.providerDescriptor,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: preferredLanguageProvider
+        )
+    }
+
+    public static func makePreviewService() -> AVSpeechOutputService {
+        AVSpeechOutputService(coordinator: makePreviewCoordinator())
+    }
+
+    public init(
+        coordinator: SpeechSynthesisCoordinator = AVSpeechOutputService.makePreviewCoordinator()
+    ) {
+        self.coordinator = coordinator
     }
 
     deinit {
         lock.withLock {
             stateHandler = nil
-            activeUtteranceID = nil
             speaking = false
         }
-        synthesizer.delegate = nil
-        synthesizer.stopSpeaking(at: .immediate)
+        let coordinator = self.coordinator
+        Task {
+            await coordinator.setOnStateChange(nil)
+            await coordinator.stop()
+        }
     }
 
     public var isSpeaking: Bool {
         lock.withLock { speaking }
     }
 
-    public var onSpeakingStateChanged: ((Bool) -> Void)? {
+    public var onSpeakingStateChanged: (@MainActor @Sendable (Bool) -> Void)? {
         get { lock.withLock { stateHandler } }
         set { lock.withLock { stateHandler = newValue } }
     }
 
-    public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .map { voice in
+    public func availableVoices() async -> [SpeechVoiceDescriptor] {
+        await coordinator.availableVoices(privacyRoute: .onDeviceOnly)
+            .map { candidate in
                 SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
+                    identifier: candidate.identifier,
+                    name: candidate.name,
+                    language: candidate.language
                 )
             }
             .sorted { lhs, rhs in
@@ -131,86 +158,68 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
     }
 
     @discardableResult
-    public func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
+    public func speak(_ text: String, configuration: SpeechOutputConfiguration) async throws -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if let voiceID = configuration.voiceIdentifier,
-           let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-            utterance.voice = voice
-        } else {
-            utterance.voice = nil
-        }
-        utterance.rate = VoicePreferences.clampSpeechRate(configuration.rate)
-        utterance.pitchMultiplier = VoicePreferences.clampSpeechPitch(configuration.pitch)
-        utterance.volume = VoicePreferences.clampSpeechVolume(configuration.volume)
-
-        let (needsStop, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let wasActive = speaking || activeUtteranceID != nil
-            activeUtteranceID = ObjectIdentifier(utterance)
-            speaking = true
-            return (wasActive, stateHandler)
-        }
-
-        if needsStop {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        synthesizer.speak(utterance)
-        notifyStateChanged(true, handler: handler)
+        await ensureCoordinatorWired()
+        // Pass an empty string when `voiceIdentifier` is `nil` so `SpeechSynthesisCoordinator`
+        // resolves System Default instead of falling back to `VoicePreferences`.
+        let requestedVoiceIdentifier = configuration.voiceIdentifier ?? ""
+        _ = try await coordinator.speak(
+            trimmed,
+            voiceIdentifier: requestedVoiceIdentifier,
+            rate: VoicePreferences.clampSpeechRate(configuration.rate),
+            pitchMultiplier: VoicePreferences.clampSpeechPitch(configuration.pitch),
+            volume: VoicePreferences.clampSpeechVolume(configuration.volume),
+            privacyRoute: .onDeviceOnly
+        )
         return true
     }
 
-    public func stop() {
-        let (wasSpeaking, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let previouslySpeaking = speaking
-            activeUtteranceID = nil
+    public func stop() async {
+        await coordinator.stop()
+        let handler: (@MainActor @Sendable (Bool) -> Void)? = lock.withLock {
+            guard speaking else { return nil }
             speaking = false
-            return (previouslySpeaking, stateHandler)
+            return stateHandler
         }
-        synthesizer.stopSpeaking(at: .immediate)
-        if wasSpeaking {
-            notifyStateChanged(false, handler: handler)
-        }
-    }
-
-    // MARK: - AVSpeechSynthesizerDelegate
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didFinish utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didCancel utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    private func completeUtterance(_ utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
-        let (didEndActive, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            guard activeUtteranceID == utteranceID else { return (false, nil) }
-            activeUtteranceID = nil
-            speaking = false
-            return (true, stateHandler)
-        }
-        if didEndActive {
-            notifyStateChanged(false, handler: handler)
-        }
-    }
-
-    private func notifyStateChanged(_ isSpeaking: Bool, handler: ((Bool) -> Void)?) {
-        guard let handler else { return }
-        if Thread.isMainThread {
-            handler(isSpeaking)
-        } else {
-            DispatchQueue.main.async {
-                handler(isSpeaking)
+        if let handler {
+            await MainActor.run {
+                handler(false)
             }
+        }
+    }
+
+    private func ensureCoordinatorWired() async {
+        if lock.withLock({ isCoordinatorWired }) {
+            return
+        }
+        await coordinator.setOnStateChange { [weak self] state, _ in
+            self?.handleCoordinatorState(state)
+        }
+        lock.withLock {
+            isCoordinatorWired = true
+        }
+    }
+
+    private func handleCoordinatorState(_ state: SpeechSynthesisState) {
+        let nowSpeaking: Bool
+        switch state {
+        case .preparing, .speaking, .paused:
+            nowSpeaking = true
+        case .idle, .stopping:
+            nowSpeaking = false
+        }
+
+        let handler: (@MainActor @Sendable (Bool) -> Void)? = lock.withLock {
+            guard speaking != nowSpeaking else { return nil }
+            speaking = nowSpeaking
+            return stateHandler
+        }
+        guard let handler else { return }
+        Task { @MainActor in
+            handler(nowSpeaking)
         }
     }
 }

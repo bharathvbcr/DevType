@@ -145,7 +145,42 @@ extension VoicePreferencesViewController {
     }
 
     func reloadSpeechOutputControls() {
-        let voices = speechSynthesizer.availableVoices()
+        if voiceSpeechVoicePopup.numberOfItems == 0 {
+            voiceSpeechVoicePopup.addItem(withTitle: loc.s("prefs.voice.speech.voice.systemDefault"))
+            voiceSpeechVoicePopup.lastItem?.representedObject = nil
+            voiceSpeechVoicePopup.selectItem(at: 0)
+        }
+
+        let rate = VoicePreferences.speechRate
+        voiceSpeechRateSlider.doubleValue = Double(rate)
+        voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(rate)
+
+        let pitch = VoicePreferences.speechPitch
+        voiceSpeechPitchSlider.doubleValue = Double(pitch)
+        voiceSpeechPitchValueLabel.stringValue = Self.formatSpeechPitch(pitch)
+
+        let volume = VoicePreferences.speechVolume
+        voiceSpeechVolumeSlider.doubleValue = Double(volume)
+        voiceSpeechVolumeValueLabel.stringValue = Self.formatSpeechVolume(volume)
+
+        updateSpeechPreviewButton(isSpeaking: speechSynthesizer.isSpeaking)
+
+        voiceSpeechVoiceLoadGeneration &+= 1
+        let loadGeneration = voiceSpeechVoiceLoadGeneration
+        voiceSpeechLoadTask?.cancel()
+        let synthesizer = speechSynthesizer
+        voiceSpeechLoadTask = Task { @MainActor [weak self] in
+            let voices = await synthesizer.availableVoices()
+            guard let self,
+                  !Task.isCancelled,
+                  self.voiceSpeechVoiceLoadGeneration == loadGeneration else {
+                return
+            }
+            self.applyLoadedSpeechVoices(voices)
+        }
+    }
+
+    func applyLoadedSpeechVoices(_ voices: [SpeechVoiceDescriptor]) {
         voiceSpeechAvailableVoices = voices
 
         voiceSpeechVoicePopup.removeAllItems()
@@ -165,25 +200,18 @@ extension VoicePreferencesViewController {
         } else {
             voiceSpeechVoicePopup.selectItem(at: 0)
         }
-
-        let rate = VoicePreferences.speechRate
-        voiceSpeechRateSlider.doubleValue = Double(rate)
-        voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(rate)
-
-        let pitch = VoicePreferences.speechPitch
-        voiceSpeechPitchSlider.doubleValue = Double(pitch)
-        voiceSpeechPitchValueLabel.stringValue = Self.formatSpeechPitch(pitch)
-
-        let volume = VoicePreferences.speechVolume
-        voiceSpeechVolumeSlider.doubleValue = Double(volume)
-        voiceSpeechVolumeValueLabel.stringValue = Self.formatSpeechVolume(volume)
-
-        updateSpeechPreviewButton(isSpeaking: speechSynthesizer.isSpeaking)
     }
 
     func stopSpeechPreview() {
-        speechSynthesizer.stop()
+        voiceSpeechPreviewGeneration &+= 1
+        voiceSpeechPreviewTask?.cancel()
+        voiceSpeechPreviewTask = nil
         updateSpeechPreviewButton(isSpeaking: false)
+
+        let synthesizer = speechSynthesizer
+        voiceSpeechStopTask = Task {
+            await synthesizer.stop()
+        }
     }
 
     func updateSpeechPreviewButton(isSpeaking: Bool) {
@@ -238,7 +266,7 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechPreviewButtonTapped() {
-        if speechSynthesizer.isSpeaking {
+        if speechSynthesizer.isSpeaking || voiceSpeechPreviewTask != nil {
             stopSpeechPreview()
             return
         }
@@ -253,11 +281,43 @@ extension VoicePreferencesViewController {
             pitch: VoicePreferences.speechPitch,
             volume: VoicePreferences.speechVolume
         )
-        let started = speechSynthesizer.speak(
-            loc.s("prefs.voice.speech.samplePhrase"),
-            configuration: configuration
-        )
-        updateSpeechPreviewButton(isSpeaking: started && speechSynthesizer.isSpeaking)
+        let samplePhrase = loc.s("prefs.voice.speech.samplePhrase")
+        let synthesizer = speechSynthesizer
+        voiceSpeechPreviewGeneration &+= 1
+        let previewGeneration = voiceSpeechPreviewGeneration
+
+        voiceSpeechPreviewTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.voiceSpeechPreviewGeneration == previewGeneration {
+                    self.voiceSpeechPreviewTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let started = try await synthesizer.speak(
+                    samplePhrase,
+                    configuration: configuration
+                )
+                guard let self else {
+                    if started {
+                        await synthesizer.stop()
+                    }
+                    return
+                }
+                if Task.isCancelled || self.voiceSpeechPreviewGeneration != previewGeneration {
+                    if started {
+                        await synthesizer.stop()
+                    }
+                    return
+                }
+                self.updateSpeechPreviewButton(isSpeaking: started && synthesizer.isSpeaking)
+            } catch {
+                guard let self, self.voiceSpeechPreviewGeneration == previewGeneration else {
+                    return
+                }
+                self.updateSpeechPreviewButton(isSpeaking: false)
+            }
+        }
     }
 
     @objc func voiceSpeechResetButtonTapped() {

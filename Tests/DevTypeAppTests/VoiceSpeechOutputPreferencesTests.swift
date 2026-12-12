@@ -3,13 +3,13 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
-private final class MockSpeechSynthesizer: SpeechSynthesizing {
+private final class MockSpeechSynthesizer: SpeechSynthesizing, @unchecked Sendable {
+    private let lock = UnfairLock()
     var voices: [SpeechVoiceDescriptor]
-    private(set) var isSpeaking: Bool = false
-    var onSpeakingStateChanged: ((Bool) -> Void)?
-
-    private(set) var spokenUtterances: [(text: String, configuration: SpeechOutputConfiguration)] = []
-    private(set) var stopCallCount = 0
+    private var speakingStorage = false
+    private var stateHandlerStorage: (@MainActor @Sendable (Bool) -> Void)?
+    private var spokenUtterancesStorage: [(text: String, configuration: SpeechOutputConfiguration)] = []
+    private var stopCallCountStorage = 0
 
     init(voices: [SpeechVoiceDescriptor] = [
         SpeechVoiceDescriptor(identifier: "com.apple.voice.en-US.Samantha", name: "Samantha", language: "en-US"),
@@ -18,32 +18,127 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         self.voices = voices
     }
 
-    func availableVoices() -> [SpeechVoiceDescriptor] {
+    var isSpeaking: Bool {
+        lock.withLock { speakingStorage }
+    }
+
+    var onSpeakingStateChanged: (@MainActor @Sendable (Bool) -> Void)? {
+        get { lock.withLock { stateHandlerStorage } }
+        set { lock.withLock { stateHandlerStorage = newValue } }
+    }
+
+    var spokenUtterances: [(text: String, configuration: SpeechOutputConfiguration)] {
+        lock.withLock { spokenUtterancesStorage }
+    }
+
+    var stopCallCount: Int {
+        lock.withLock { stopCallCountStorage }
+    }
+
+    func availableVoices() async -> [SpeechVoiceDescriptor] {
         voices
     }
 
     @discardableResult
-    func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
+    func speak(_ text: String, configuration: SpeechOutputConfiguration) async throws -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        spokenUtterances.append((text: text, configuration: configuration))
-        isSpeaking = true
-        onSpeakingStateChanged?(true)
+        let handler = lock.withLock { () -> (@MainActor @Sendable (Bool) -> Void)? in
+            spokenUtterancesStorage.append((text: text, configuration: configuration))
+            speakingStorage = true
+            return stateHandlerStorage
+        }
+        if let handler {
+            await MainActor.run {
+                handler(true)
+            }
+        }
         return true
     }
 
-    func stop() {
-        stopCallCount += 1
-        let wasSpeaking = isSpeaking
-        isSpeaking = false
-        if wasSpeaking {
-            onSpeakingStateChanged?(false)
+    func stop() async {
+        let (wasSpeaking, handler) = lock.withLock { () -> (Bool, (@MainActor @Sendable (Bool) -> Void)?) in
+            stopCallCountStorage += 1
+            let active = speakingStorage
+            speakingStorage = false
+            return (active, stateHandlerStorage)
+        }
+        if wasSpeaking, let handler {
+            await MainActor.run {
+                handler(false)
+            }
         }
     }
 
+    @MainActor
     func simulateFinish() {
-        guard isSpeaking else { return }
-        isSpeaking = false
-        onSpeakingStateChanged?(false)
+        let handler = lock.withLock { () -> (@MainActor @Sendable (Bool) -> Void)? in
+            guard speakingStorage else { return nil }
+            speakingStorage = false
+            return stateHandlerStorage
+        }
+        handler?(false)
+    }
+}
+
+private final class PreferencesFakeSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    struct SpokenCall: Equatable, Sendable {
+        let text: String
+        let voiceIdentifier: String
+        let generation: SessionGeneration
+    }
+
+    private let lock = UnfairLock()
+    private let voices: [SynthesisVoiceCandidate]
+    private var eventHandler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+    private var spokenCallsStorage: [SpokenCall] = []
+    private var stopCountStorage = 0
+
+    init(voices: [SynthesisVoiceCandidate]) {
+        self.voices = voices
+    }
+
+    var spokenCalls: [SpokenCall] {
+        lock.withLock { spokenCallsStorage }
+    }
+
+    var stopCount: Int {
+        lock.withLock { stopCountStorage }
+    }
+
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+        lock.withLock { eventHandler = handler }
+    }
+
+    func availableVoices() -> [SynthesisVoiceCandidate] {
+        voices
+    }
+
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        generation: SessionGeneration
+    ) -> Bool {
+        _ = (rate, pitchMultiplier, volume)
+        lock.withLock {
+            spokenCallsStorage.append(
+                SpokenCall(text: text, voiceIdentifier: voiceIdentifier, generation: generation)
+            )
+        }
+        return true
+    }
+
+    func pause() -> Bool { true }
+    func resume() -> Bool { true }
+
+    @discardableResult
+    func stopImmediately() -> Bool {
+        lock.withLock {
+            stopCountStorage += 1
+            return true
+        }
     }
 }
 
@@ -65,28 +160,41 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         super.tearDown()
     }
 
-    func testVoicePopupFallsBackToSystemDefaultWhenStoredVoiceIsMissing() {
+    private func makeIsolatedRecorder() -> VoiceDiagnosticsRecorder {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-prefs-tts-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return VoiceDiagnosticsRecorder(
+            traceURL: dir.appendingPathComponent("voice-trace.jsonl"),
+            terminalManifestURL: dir.appendingPathComponent("voice-terminal-manifest.json")
+        )
+    }
+
+    func testVoicePopupFallsBackToSystemDefaultWhenStoredVoiceIsMissing() async {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
         controller.reload()
+        await controller.voiceSpeechLoadTask?.value
 
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
         XCTAssertNil(controller.voiceSpeechVoicePopup.selectedItem?.representedObject)
 
         controller.voiceSpeechPreviewButtonTapped()
+        await controller.voiceSpeechPreviewTask?.value
 
         XCTAssertEqual(mock.spokenUtterances.count, 1)
         XCTAssertNil(mock.spokenUtterances[0].configuration.voiceIdentifier)
         XCTAssertTrue(mock.isSpeaking)
     }
 
-    func testVoiceSelectionAndSlidersPersistClampedValuesAndUpdateReadouts() {
+    func testVoiceSelectionAndSlidersPersistClampedValuesAndUpdateReadouts() async {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
         controller.reload()
+        await controller.voiceSpeechLoadTask?.value
 
         controller.voiceSpeechVoicePopup.selectItem(at: 2)
         controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
@@ -111,17 +219,19 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let reopened = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = reopened.view
         reopened.reload()
+        await reopened.voiceSpeechLoadTask?.value
         XCTAssertEqual(reopened.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
         XCTAssertEqual(reopened.voiceSpeechRateSlider.doubleValue, 0.75, accuracy: 0.001)
         XCTAssertEqual(reopened.voiceSpeechPitchSlider.doubleValue, 1.5, accuracy: 0.001)
         XCTAssertEqual(reopened.voiceSpeechVolumeSlider.doubleValue, 0.4, accuracy: 0.001)
     }
 
-    func testPreviewButtonTogglesPlayStopAndResetsOnCompletion() throws {
+    func testPreviewButtonTogglesPlayStopAndResetsOnCompletion() async throws {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
         controller.reload()
+        await controller.voiceSpeechLoadTask?.value
 
         let previewButton = try XCTUnwrap(controller.voiceSpeechPreviewButton)
         let loc = LocalizationManager.shared
@@ -129,6 +239,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
 
         controller.voiceSpeechPreviewButtonTapped()
+        await controller.voiceSpeechPreviewTask?.value
         XCTAssertTrue(mock.isSpeaking)
         XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.stopPreview"))
         XCTAssertEqual(mock.spokenUtterances.last?.text, loc.s("prefs.voice.speech.samplePhrase"))
@@ -139,17 +250,19 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
         // Clicking again stops playback immediately.
         controller.voiceSpeechPreviewButtonTapped()
+        await controller.voiceSpeechStopTask?.value
         XCTAssertFalse(mock.isSpeaking)
         XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
 
         // Starting again and letting playback finish naturally resets the button title.
         controller.voiceSpeechPreviewButtonTapped()
+        await controller.voiceSpeechPreviewTask?.value
         XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.stopPreview"))
         mock.simulateFinish()
         XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
     }
 
-    func testResetToDefaultsStopsPreviewAndRestoresFactoryCadence() throws {
+    func testResetToDefaultsStopsPreviewAndRestoresFactoryCadence() async throws {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.en-US.Samantha"
         VoicePreferences.speechRate = 0.85
         VoicePreferences.speechPitch = 1.6
@@ -159,11 +272,15 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
         controller.reload()
+        await controller.voiceSpeechLoadTask?.value
 
         controller.voiceSpeechPreviewButtonTapped()
+        await controller.voiceSpeechPreviewTask?.value
         XCTAssertTrue(mock.isSpeaking)
 
         controller.voiceSpeechResetButtonTapped()
+        await controller.voiceSpeechStopTask?.value
+        await controller.voiceSpeechLoadTask?.value
 
         XCTAssertFalse(mock.isSpeaking)
         XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
@@ -177,18 +294,21 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
     }
 
-    func testRetireLiveOperationsAndDeinitStopActiveSpeechPreview() {
+    func testRetireLiveOperationsAndDeinitStopActiveSpeechPreview() async {
         let mock = MockSpeechSynthesizer()
         var controller: VoicePreferencesViewController? = VoicePreferencesViewController(
             speechSynthesizer: mock
         )
         _ = controller?.view
         controller?.reload()
+        await controller?.voiceSpeechLoadTask?.value
 
         controller?.voiceSpeechPreviewButtonTapped()
+        await controller?.voiceSpeechPreviewTask?.value
         XCTAssertTrue(mock.isSpeaking)
 
         controller?.retireLiveOperations()
+        await controller?.voiceSpeechStopTask?.value
         XCTAssertFalse(mock.isSpeaking)
         XCTAssertEqual(
             controller?.voiceSpeechPreviewButton?.title,
@@ -196,34 +316,148 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
 
         controller?.voiceSpeechPreviewButtonTapped()
+        await controller?.voiceSpeechPreviewTask?.value
         XCTAssertTrue(mock.isSpeaking)
         let stopCountBeforeDeinit = mock.stopCallCount
 
         controller = nil
+        for _ in 0..<50 where mock.stopCallCount <= stopCountBeforeDeinit {
+            await Task.yield()
+        }
         XCTAssertFalse(mock.isSpeaking)
         XCTAssertGreaterThan(mock.stopCallCount, stopCountBeforeDeinit)
     }
 
-    func testSwitchingAwayFromVoiceTabAndLocalizationReplacementStopSpeechPreview() throws {
+    func testSwitchingAwayFromVoiceTabAndLocalizationReplacementStopSpeechPreview() async throws {
         let mock = MockSpeechSynthesizer()
         let host = PreferencesViewController(hotkeyManager: nil, speechSynthesizer: mock)
         _ = host.view
         host.select(.voice)
 
         let voice = try XCTUnwrap(host.children.compactMap { $0 as? VoicePreferencesViewController }.first)
+        await voice.voiceSpeechLoadTask?.value
         voice.voiceSpeechPreviewButtonTapped()
+        await voice.voiceSpeechPreviewTask?.value
         XCTAssertTrue(mock.isSpeaking)
 
         host.select(.general)
+        await voice.voiceSpeechStopTask?.value
         XCTAssertFalse(mock.isSpeaking)
 
         host.select(.voice)
+        await voice.voiceSpeechLoadTask?.value
         voice.voiceSpeechPreviewButtonTapped()
+        await voice.voiceSpeechPreviewTask?.value
         XCTAssertTrue(mock.isSpeaking)
         XCTAssertFalse(host.blocksLocalizationReplacement)
 
         host.prepareForLocalizationReplacement()
+        await voice.voiceSpeechStopTask?.value
         XCTAssertFalse(mock.isSpeaking)
+    }
+
+    func testCoordinatorBackedPreferencesFiltersThirdPartyVoicesAndCleansLegacyPreference() async throws {
+        UserDefaults.standard.set(
+            "com.thirdparty.audiounit.voice.Alice",
+            forKey: VoicePreferences.ttsVoiceIdentifierKey
+        )
+
+        let backend = PreferencesFakeSpeechBackend(voices: [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.thirdparty.audiounit.voice.Alice",
+                name: "Alice ThirdParty",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                name: "Kyoko",
+                language: "ja-JP"
+            )
+        ])
+        let coordinator = AVSpeechOutputService.makePreviewCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(coordinator: coordinator)
+        let controller = VoicePreferencesViewController(speechSynthesizer: service)
+        _ = controller.view
+        controller.reload()
+        await controller.voiceSpeechLoadTask?.value
+
+        XCTAssertEqual(controller.voiceSpeechAvailableVoices.map(\.identifier), [
+            "com.apple.voice.compact.ja-JP.Kyoko",
+            "com.apple.voice.compact.en-US.Samantha"
+        ])
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.numberOfItems, 3)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        // Preview works even when global speech playback is disabled, without affecting shared HUD playback.
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        controller.voiceSpeechPreviewButtonTapped()
+        await controller.voiceSpeechPreviewTask?.value
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertTrue(service.isSpeaking)
+        XCTAssertFalse(VoiceSpeechController.shared.isSpeaking)
+
+        // Switching away cancels/stops the preview coordinator cleanly.
+        controller.retireLiveOperations()
+        await controller.voiceSpeechStopTask?.value
+        XCTAssertFalse(service.isSpeaking)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            LocalizationManager.shared.s("prefs.voice.speech.preview")
+        )
+    }
+
+    func testCoordinatorBackedPreviewFailsClosedOnThirdPartyIdentifier() async {
+        let backend = PreferencesFakeSpeechBackend(voices: [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.thirdparty.audiounit.voice.Alice",
+                name: "Alice ThirdParty",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            )
+        ])
+        let coordinator = AVSpeechOutputService.makePreviewCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(coordinator: coordinator)
+
+        do {
+            _ = try await service.speak(
+                "Sample phrase",
+                configuration: SpeechOutputConfiguration(
+                    voiceIdentifier: "com.thirdparty.audiounit.voice.Alice"
+                )
+            )
+            XCTFail("Expected voiceNotPermitted failure")
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .voiceNotPermitted)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+        XCTAssertFalse(service.isSpeaking)
     }
 
     func testSpeechOutputControlsHaveExplicitAccessibilityLabels() throws {

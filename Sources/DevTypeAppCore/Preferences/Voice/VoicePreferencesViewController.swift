@@ -130,6 +130,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     // Speech Output controls
     let speechSynthesizer: SpeechSynthesizing
+    var voiceSpeechLoadTask: Task<Void, Never>?
+    var voiceSpeechPreviewTask: Task<Void, Never>?
+    var voiceSpeechStopTask: Task<Void, Never>?
+    var voiceSpeechVoiceLoadGeneration: UInt64 = 0
+    var voiceSpeechPreviewGeneration: UInt64 = 0
     let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
     let voiceSpeechRateSlider = NSSlider()
@@ -156,7 +161,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     init(
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService.makePreviewService()
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
@@ -176,8 +181,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         if let operationCenterObserverToken {
             operationCenter.removeObserver(operationCenterObserverToken)
         }
-        speechSynthesizer.onSpeakingStateChanged = nil
-        speechSynthesizer.stop()
+        voiceSpeechLoadTask?.cancel()
+        voiceSpeechPreviewTask?.cancel()
+        let synthesizer = speechSynthesizer
+        synthesizer.onSpeakingStateChanged = nil
+        Task {
+            await synthesizer.stop()
+        }
         appleSpeechReadinessTask?.cancel()
         whisperReadinessTask?.cancel()
         whisperServerStartTask?.cancel()
@@ -189,6 +199,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     /// downloads (Whisper model download and Apple Speech install) deliberately survive
     /// closing Preferences and remain observable from the menu bar and reopened Preferences.
     func retireLiveOperations() {
+        voiceSpeechVoiceLoadGeneration &+= 1
+        voiceSpeechLoadTask?.cancel()
+        voiceSpeechLoadTask = nil
         stopSpeechPreview()
         appleSpeechReadinessTask?.cancel()
         appleSpeechReadinessTask = nil

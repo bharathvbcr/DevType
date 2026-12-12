@@ -101,6 +101,11 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
             return true
         }
     }
+
+    func emit(_ event: SpeechSynthesisDelegateEvent, generation: SessionGeneration) {
+        let handler = lock.withLock { eventHandler }
+        handler?(generation, event)
+    }
 }
 
 final class SpeechSynthesisTests: XCTestCase {
@@ -428,5 +433,178 @@ final class SpeechSynthesisTests: XCTestCase {
         VoicePreferences.resetAllForTesting()
         XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
         XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+    }
+
+    // MARK: - Coordinator-Backed AVSpeechOutputService Adapter
+
+    func testAVSpeechOutputServiceEnumeratesOnlyAdmittedAppleVoicesSorted() async {
+        let backend = FakeSpeechSynthesizerBackend(voices: [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.thirdparty.audiounit.Alice",
+                name: "Alice ThirdParty",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                name: "Kyoko",
+                language: "ja-JP"
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neural.Zoe",
+                name: "Zoe Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            )
+        ])
+        let coordinator = AVSpeechOutputService.makePreviewCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(coordinator: coordinator)
+
+        let voices = await service.availableVoices()
+        XCTAssertEqual(voices.map(\.identifier), [
+            "com.apple.voice.compact.ja-JP.Kyoko",
+            "com.apple.voice.compact.en-US.Samantha"
+        ])
+    }
+
+    func testAVSpeechOutputServicePreviewsWhenGlobalSpeechSynthesisDisabled() async throws {
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = AVSpeechOutputService.makePreviewCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(coordinator: coordinator)
+
+        let started = try await service.speak(
+            "Preview sample",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: nil)
+        )
+        XCTAssertTrue(started)
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertTrue(service.isSpeaking)
+
+        await service.stop()
+        XCTAssertFalse(service.isSpeaking)
+    }
+
+    func testAVSpeechOutputServiceFailsClosedForThirdPartyVoiceIdentifier() async {
+        let backend = FakeSpeechSynthesizerBackend(voices: [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.thirdparty.audiounit.Alice",
+                name: "Alice",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            )
+        ])
+        let coordinator = AVSpeechOutputService.makePreviewCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(coordinator: coordinator)
+
+        do {
+            _ = try await service.speak(
+                "Should fail closed",
+                configuration: SpeechOutputConfiguration(
+                    voiceIdentifier: "com.thirdparty.audiounit.Alice"
+                )
+            )
+            XCTFail("Expected voiceNotPermitted failure for third-party voice")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .voiceNotPermitted)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+        XCTAssertFalse(service.isSpeaking)
+    }
+
+    func testAVSpeechOutputServicePropagatesSpeakingStateChangesToMainActor() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = AVSpeechOutputService.makePreviewCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(coordinator: coordinator)
+
+        final class RecordedStatesBox: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var entries: [(isSpeaking: Bool, isMainThread: Bool)] = []
+
+            func append(isSpeaking: Bool, isMainThread: Bool) {
+                lock.withLock {
+                    entries.append((isSpeaking: isSpeaking, isMainThread: isMainThread))
+                }
+            }
+
+            func snapshot() -> [(isSpeaking: Bool, isMainThread: Bool)] {
+                lock.withLock { entries }
+            }
+        }
+
+        let recordedStates = RecordedStatesBox()
+        service.onSpeakingStateChanged = { isSpeaking in
+            recordedStates.append(isSpeaking: isSpeaking, isMainThread: Thread.isMainThread)
+        }
+
+        let started = try await service.speak("Hello preview", configuration: SpeechOutputConfiguration())
+        XCTAssertTrue(started)
+        let activeGeneration = try XCTUnwrap(backend.spokenCalls.first?.generation)
+        backend.emit(.didFinish, generation: activeGeneration)
+
+        for _ in 0..<50 {
+            if recordedStates.snapshot().count >= 2 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let snapshot = recordedStates.snapshot()
+        XCTAssertEqual(snapshot.map(\.isSpeaking), [true, false])
+        XCTAssertTrue(snapshot.allSatisfy(\.isMainThread))
+        XCTAssertFalse(service.isSpeaking)
+    }
+
+    func testLegacyThirdPartyVoicePreferenceSanitizesAndCoordinatorResolvesLocalVoice() async throws {
+        UserDefaults.standard.set(
+            "com.thirdparty.audiounit.LegacyVoice",
+            forKey: VoicePreferences.ttsVoiceIdentifierKey
+        )
+
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        _ = try await coordinator.speak("Hello after legacy cleanup")
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 }
