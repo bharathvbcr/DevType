@@ -360,14 +360,24 @@
 "manager.bulk.moveToGroup" = "グループへ移動…";
 "manager.bulk.duplicate" = "複製";
 "manager.bulk.delete" = "削除";
+"manager.bulk.delete.confirm.title" = "%d個のスニペットを削除しますか？";
+"manager.bulk.delete.confirm.message" = "選択した%d個のスニペットがライブラリから削除されます。";
 "manager.bulk.export" = "エクスポート…";
 "manager.bulk.prefixSuffix" = "トリガー一括編集…";
 "manager.bulk.selectAll" = "すべて選択";
 "manager.moreActions" = "その他";
 "manager.bulk.actions" = "操作";
 "manager.bulk.prefixSuffix.title" = "トリガーにプレフィックス/サフィックスを追加";
+"manager.bulk.prefixSuffix.informative" = "選択したトリガーの先頭または末尾にテキストを追加します。下のチェックを外さない限り、トリガーがないスニペットは変更されません。";
 "manager.bulk.prefixSuffix.prefix" = "プレフィックス（例: : または ;）:";
 "manager.bulk.prefixSuffix.suffix" = "サフィックス:";
+"manager.bulk.prefixSuffix.skipEmpty" = "トリガーがないスニペットをスキップ";
+"manager.bulk.prefixSuffix.preview.empty" = "プレフィックスまたはサフィックスを入力するとプレビューが表示されます。";
+"manager.bulk.prefixSuffix.preview.noChanges" = "変更されるスニペットはありません。";
+"manager.bulk.prefixSuffix.preview.format" = "プレビュー: %@";
+"manager.bulk.prefixSuffix.preview.more" = "（ほか%d件）";
+"manager.bulk.prefixSuffix.preview.skipped" = "トリガーなし%d件をスキップ";
+"manager.bulk.prefixSuffix.preview.none" = "（なし）";
 "manager.bulk.prefixSuffix.apply" = "%d個のスニペットに適用";
 
 /* Conflict Resolution */

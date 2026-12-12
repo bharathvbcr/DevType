@@ -291,4 +291,45 @@ final class AppStringKeyCoverageTests: XCTestCase {
             assertResolves(key, origin: "AIPreviewPanel")
         }
     }
+
+    func testBulkDialogAndEmptyFilterKeysResolve() {
+        for key in [
+            "snippets.filter.empty",
+            "manager.bulk.delete.confirm.title",
+            "manager.bulk.delete.confirm.message",
+            "manager.bulk.prefixSuffix.informative",
+            "manager.bulk.prefixSuffix.skipEmpty",
+            "manager.bulk.prefixSuffix.preview.empty",
+            "manager.bulk.prefixSuffix.preview.noChanges",
+            "manager.bulk.prefixSuffix.preview.format",
+            "manager.bulk.prefixSuffix.preview.more",
+            "manager.bulk.prefixSuffix.preview.skipped",
+            "manager.bulk.prefixSuffix.preview.none"
+        ] {
+            assertResolves(key, origin: "SnippetManagerViewController")
+        }
+
+        for countKey in [
+            "manager.bulk.delete.confirm.title",
+            "manager.bulk.delete.confirm.message",
+            "manager.bulk.prefixSuffix.preview.more",
+            "manager.bulk.prefixSuffix.preview.skipped"
+        ] {
+            for (language, table) in tables {
+                guard let format = table[countKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%d"),
+                    "\(countKey) in \(language.rawValue) must include a %d placeholder"
+                )
+            }
+        }
+
+        for (language, table) in tables {
+            guard let format = table["manager.bulk.prefixSuffix.preview.format"] else { continue }
+            XCTAssertTrue(
+                format.contains("%@"),
+                "manager.bulk.prefixSuffix.preview.format in \(language.rawValue) must include a %@ placeholder"
+            )
+        }
+    }
 }

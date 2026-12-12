@@ -360,14 +360,24 @@
 "manager.bulk.moveToGroup" = "그룹으로 이동…";
 "manager.bulk.duplicate" = "복제";
 "manager.bulk.delete" = "삭제";
+"manager.bulk.delete.confirm.title" = "%d개 스니펫을 삭제할까요?";
+"manager.bulk.delete.confirm.message" = "선택한 %d개 스니펫이 라이브러리에서 삭제됩니다.";
 "manager.bulk.export" = "내보내기…";
 "manager.bulk.prefixSuffix" = "트리거 일괄 수정…";
 "manager.bulk.selectAll" = "모두 선택";
 "manager.moreActions" = "더 보기";
 "manager.bulk.actions" = "작업";
 "manager.bulk.prefixSuffix.title" = "트리거에 접두사 / 접미사 추가";
+"manager.bulk.prefixSuffix.informative" = "선택한 트리거의 시작 또는 끝에 텍스트를 추가합니다. 아래 선택을 해제하지 않으면 트리거가 없는 스니펫은 변경되지 않습니다.";
 "manager.bulk.prefixSuffix.prefix" = "접두사 (예: : 또는 ;):";
 "manager.bulk.prefixSuffix.suffix" = "접미사:";
+"manager.bulk.prefixSuffix.skipEmpty" = "트리거가 없는 스니펫 건너뛰기";
+"manager.bulk.prefixSuffix.preview.empty" = "변경 사항을 미리 보려면 접두사 또는 접미사를 입력하세요.";
+"manager.bulk.prefixSuffix.preview.noChanges" = "변경되는 스니펫이 없습니다.";
+"manager.bulk.prefixSuffix.preview.format" = "미리보기: %@";
+"manager.bulk.prefixSuffix.preview.more" = "(외 %d개)";
+"manager.bulk.prefixSuffix.preview.skipped" = "트리거 없음 %d개 건너뜀";
+"manager.bulk.prefixSuffix.preview.none" = "(없음)";
 "manager.bulk.prefixSuffix.apply" = "%d개 스니펫에 적용";
 
 /* Conflict Resolution */

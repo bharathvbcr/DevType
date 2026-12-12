@@ -377,14 +377,24 @@
 "manager.bulk.moveToGroup" = "Move to Group…";
 "manager.bulk.duplicate" = "Duplicate";
 "manager.bulk.delete" = "Delete";
+"manager.bulk.delete.confirm.title" = "Delete %d Snippets?";
+"manager.bulk.delete.confirm.message" = "%d selected snippets will be removed from your library.";
 "manager.bulk.export" = "Export…";
 "manager.bulk.prefixSuffix" = "Edit Triggers…";
 "manager.bulk.selectAll" = "Select All";
 "manager.moreActions" = "More";
 "manager.bulk.actions" = "Actions";
 "manager.bulk.prefixSuffix.title" = "Add Prefix / Suffix to Triggers";
+"manager.bulk.prefixSuffix.informative" = "Adds text to the start or end of selected triggers. Snippets without a trigger stay unchanged unless unchecked below.";
 "manager.bulk.prefixSuffix.prefix" = "Prefix (e.g. : or ;):";
 "manager.bulk.prefixSuffix.suffix" = "Suffix:";
+"manager.bulk.prefixSuffix.skipEmpty" = "Skip snippets without a trigger";
+"manager.bulk.prefixSuffix.preview.empty" = "Enter a prefix or suffix to preview changes.";
+"manager.bulk.prefixSuffix.preview.noChanges" = "No snippets will be modified.";
+"manager.bulk.prefixSuffix.preview.format" = "Preview: %@";
+"manager.bulk.prefixSuffix.preview.more" = "(+%d more)";
+"manager.bulk.prefixSuffix.preview.skipped" = "%d without trigger skipped";
+"manager.bulk.prefixSuffix.preview.none" = "(none)";
 "manager.bulk.prefixSuffix.apply" = "Apply to %d Snippets";
 
 /* Conflict Resolution */
