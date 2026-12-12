@@ -2,10 +2,9 @@ import Foundation
 
 /// Persistence for the update checker (`devtype.updates.*`).
 ///
-/// **Automatic checking defaults to off.** DevType's posture is that no network request is made
-/// unless the user asked for it, so `automaticCheckEnabled` follows the same shape as
-/// `AIPreferences.isEnabled`: `UserDefaults.bool` is `false` when unset, and nothing contacts
-/// GitHub until the user turns it on in Preferences. A manual "Check for Updates…" from the menu
+/// Automatic checking defaults to on so users are notified of notarized updates once per day,
+/// while preserving an explicit opt-out switch in General Preferences. Turning the switch off
+/// persists `false` and stops background checks. A manual "Check for Updates…" from the menu
 /// is an explicit request and runs regardless of this flag.
 public enum UpdatePreferences {
 
@@ -28,9 +27,13 @@ public enum UpdatePreferences {
 
     // MARK: - Master enable
 
-    /// Whether DevType may check for updates on its own. Off unless the user opts in.
+    /// Whether DevType may check for updates on its own. Defaults to `true` when unset;
+    /// users can opt out in General Preferences.
     public static var automaticCheckEnabled: Bool {
-        get { defaults.bool(forKey: automaticCheckEnabledKey) }
+        get {
+            guard defaults.object(forKey: automaticCheckEnabledKey) != nil else { return true }
+            return defaults.bool(forKey: automaticCheckEnabledKey)
+        }
         set { defaults.set(newValue, forKey: automaticCheckEnabledKey) }
     }
 
@@ -102,7 +105,7 @@ public enum UpdatePreferences {
         skippedVersion = version.rawValue
     }
 
-    /// Whether an automatic check is due. False when the user has not opted in.
+    /// Whether an automatic check is due. False when the user has opted out.
     public static func isAutomaticCheckDue(now: Date = Date()) -> Bool {
         guard automaticCheckEnabled else { return false }
         guard let last = lastSuccessfulCheck else { return true }

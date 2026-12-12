@@ -452,8 +452,15 @@ if ! grep -Fq 'git -C "${ROOT}" diff --quiet HEAD --' "${PACKAGE_APP}" \
   echo "error: version-stamp git diff --quiet / git describe lines changed" >&2
   exit 1
 fi
-if ! grep -Fq "DEVTYPE_SKIP_NOTARIZE: '1'" "${ROOT}/.github/workflows/release.yml"; then
-  echo "error: release workflow no longer sets DEVTYPE_SKIP_NOTARIZE=1" >&2
+if grep -Fq "DEVTYPE_SKIP_NOTARIZE" "${ROOT}/.github/workflows/release.yml" \
+  || grep -Fq "DEVTYPE_SKIP_AUTO_CERT" "${ROOT}/.github/workflows/release.yml" \
+  || grep -Fq "DEVTYPE_ALLOW_UNTRUSTED_RELEASE" "${ROOT}/.github/workflows/release.yml"; then
+  echo "error: release workflow must not bypass Developer ID signing or notarization" >&2
+  exit 1
+fi
+if ! grep -Fq "DEVTYPE_NOTARY_PROFILE: DevTypeNotary" "${ROOT}/.github/workflows/release.yml" \
+  || ! grep -Fq 'xcrun notarytool store-credentials "DevTypeNotary"' "${ROOT}/.github/workflows/release.yml"; then
+  echo "error: release workflow must configure Apple notarization credentials" >&2
   exit 1
 fi
 # shellcheck disable=SC2016 # literal bash source line in release.sh

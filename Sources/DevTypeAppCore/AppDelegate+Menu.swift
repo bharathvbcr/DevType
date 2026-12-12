@@ -384,6 +384,7 @@ extension AppDelegate {
         guard let checkForUpdatesMenuItem else { return }
         let isChecking = MainActor.assumeIsolated {
             AsyncOperationCenter.shared.isRunning(.updateCheck)
+                || AsyncOperationCenter.shared.isRunning(.updateInstall)
         }
         checkForUpdatesMenuItem.isEnabled = !isChecking
         checkForUpdatesMenuItem.title = loc.s(

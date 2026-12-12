@@ -17,6 +17,7 @@
 "updates.checking.title" = "Checking for Updates";
 "updates.available.title" = "DevType %@ is Available";
 "updates.available.message" = "You are running %@. Opening the release page lets you download and install the update.";
+"updates.available.installableMessage" = "You are running %@. DevType can download, verify, and install this update and relaunch automatically.";
 "updates.releaseNotes.title" = "Release Notes";
 "updates.releaseNotes.empty" = "No release notes were provided for this release.";
 "updates.upToDate.title" = "You're Up to Date";
@@ -26,9 +27,15 @@
 "updates.failed.message" = "%@ DevType could not confirm whether a newer version exists.";
 "updates.unknownVersion.title" = "Version Unknown";
 "updates.unknownVersion.message" = "DevType could not determine which version it is running, so it cannot compare against the latest release. This is expected for `swift run` builds; packaged builds carry a stamped version.";
+"updates.button.installAndRelaunch" = "Install and Relaunch";
 "updates.button.viewRelease" = "View Release";
 "updates.button.skipVersion" = "Skip This Version";
 "updates.button.later" = "Later";
+"updates.install.failed.title" = "Update Installation Failed";
+"updates.install.failed.message" = "%@ Your current version of DevType was not modified.";
+"updates.install.readOnly.title" = "Verified Disk Image Opened";
+"updates.install.readOnly.translocatedMessage" = "DevType is running from an App Translocation path and cannot replace itself in place. The verified disk image has been opened in Finder — drag DevType to Applications to finish updating.";
+"updates.install.readOnly.nonWritableMessage" = "DevType is running from a read-only or locked location and cannot replace itself in place. The verified disk image has been opened in Finder — drag DevType to Applications to finish updating.";
 
 /* §6.1: window titles (were hardcoded at AppDelegate.swift:715/740/776). */
 "window.snippets" = "DevType — Snippets";

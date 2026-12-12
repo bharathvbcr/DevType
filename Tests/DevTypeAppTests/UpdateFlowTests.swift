@@ -197,4 +197,131 @@ final class UpdateFlowTests: XCTestCase {
         UpdateFlow.present(.updateAvailable(release), window: nil, silentWhenNothingToReport: false)
         callback?(2) // exercises default: break
     }
+
+    func testPresentUpdateAvailableWithInstallableAssetsUsesInstallPrimaryAndViewReleaseFallback() throws {
+        let release = ReleaseInfo(
+            version: try XCTUnwrap(AppVersion("2.1.0")),
+            tagName: "v2.1.0",
+            name: "DevType v2.1.0",
+            notes: "Notarized release",
+            releaseURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v2.1.0")),
+            publishedAt: Date(),
+            dmgDownloadURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.1.0/DevType-2.1.0.dmg")),
+            checksumDownloadURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.1.0/DevType-2.1.0.dmg.sha256"))
+        )
+
+        var capturedButtons: [String]?
+        var capturedCallback: ((Int) -> Void)?
+        DevTypeAlert.scrollablePresenterOverride = { _, _, _, _, _, buttons, _, handler in
+            capturedButtons = buttons
+            capturedCallback = handler
+        }
+
+        let center = AsyncOperationCenter()
+        let installCalled = expectation(description: "installer invoked on primary action")
+        UpdateFlow.present(
+            .updateAvailable(release),
+            window: nil,
+            silentWhenNothingToReport: false,
+            operationCenter: center
+        ) { targetRelease, progress in
+            XCTAssertEqual(targetRelease, release)
+            progress(.downloadingDMG(fraction: 0.5))
+            installCalled.fulfill()
+            return .relaunchScheduled(targetBundlePath: "/Applications/DevType.app")
+        }
+
+        XCTAssertEqual(
+            capturedButtons,
+            [
+                LocalizationManager.shared.s("updates.button.installAndRelaunch"),
+                LocalizationManager.shared.s("updates.button.skipVersion"),
+                LocalizationManager.shared.s("updates.button.later"),
+                LocalizationManager.shared.s("updates.button.viewRelease")
+            ]
+        )
+
+        capturedCallback?(0)
+        wait(for: [installCalled], timeout: 1.0)
+    }
+
+    func testInstallUpdateReportsProgressAndFailureOffersRetryAndViewRelease() throws {
+        let release = ReleaseInfo(
+            version: try XCTUnwrap(AppVersion("2.2.0")),
+            tagName: "v2.2.0",
+            name: "DevType v2.2.0",
+            notes: "Notes",
+            releaseURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v2.2.0")),
+            publishedAt: Date(),
+            dmgDownloadURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.2.0/DevType-2.2.0.dmg")),
+            checksumDownloadURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.2.0/DevType-2.2.0.dmg.sha256"))
+        )
+
+        let center = AsyncOperationCenter()
+        let sawInstallOp = expectation(description: "observed active updateInstall operation")
+        let sawFailureAlert = expectation(description: "observed install failure alert")
+        var observedFailureButtons: [String] = []
+
+        var fulfilledOp = false
+        let token = center.addObserver(deliverInitial: false) { ops in
+            if !fulfilledOp, ops.contains(where: { $0.kind == .updateInstall }) {
+                fulfilledOp = true
+                sawInstallOp.fulfill()
+            }
+        }
+        defer { center.removeObserver(token) }
+
+        DevTypeAlert.presenterOverride = { _, _, style, buttons, _, _ in
+            XCTAssertEqual(style, .warning)
+            observedFailureButtons = buttons
+            sawFailureAlert.fulfill()
+        }
+
+        UpdateFlow.installUpdate(release, window: nil, operationCenter: center) { _, progress in
+            progress(.downloadingDMG(fraction: 0.25))
+            progress(.verifyingChecksum)
+            throw UpdateInstallError.checksumMismatch(expected: "aaa", actual: "bbb")
+        }
+
+        wait(for: [sawInstallOp, sawFailureAlert], timeout: 1.0)
+        XCTAssertEqual(
+            observedFailureButtons,
+            [
+                LocalizationManager.shared.s("common.retry"),
+                LocalizationManager.shared.s("updates.button.viewRelease"),
+                LocalizationManager.shared.s("common.cancel")
+            ]
+        )
+        XCTAssertFalse(center.isRunning(.updateInstall))
+    }
+
+    func testInstallUpdateShowsReadOnlyFallbackAlert() throws {
+        let release = ReleaseInfo(
+            version: try XCTUnwrap(AppVersion("2.3.0")),
+            tagName: "v2.3.0",
+            name: "DevType v2.3.0",
+            notes: "Notes",
+            releaseURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v2.3.0")),
+            publishedAt: Date(),
+            dmgDownloadURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.3.0/DevType-2.3.0.dmg")),
+            checksumDownloadURL: try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v2.3.0/DevType-2.3.0.dmg.sha256"))
+        )
+
+        let center = AsyncOperationCenter()
+        let alertShown = expectation(description: "read-only fallback alert shown")
+        var capturedTitle: String?
+
+        DevTypeAlert.presenterOverride = { title, _, style, _, _, _ in
+            XCTAssertEqual(style, .informational)
+            capturedTitle = title
+            alertShown.fulfill()
+        }
+
+        UpdateFlow.installUpdate(release, window: nil, operationCenter: center) { _, _ in
+            .openedVerifiedDMG(dmgPath: "/tmp/DevType-2.3.0.dmg", reason: .appTranslocated)
+        }
+
+        wait(for: [alertShown], timeout: 1.0)
+        XCTAssertEqual(capturedTitle, LocalizationManager.shared.s("updates.install.readOnly.title"))
+    }
 }

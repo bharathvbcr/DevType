@@ -145,7 +145,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
 
-        // Updates (§7.5). Off by default — the toggle governs only whether DevType checks on
+        // Updates (§7.5). On by default — the toggle governs whether DevType checks on
         // its own; the menu bar's "Check for Updates…" works regardless.
         let updatesCard = makeCard(title: loc.s("prefs.general.updates"), symbol: "arrow.down.circle")
         let updatesRow = makeToggleRow(
@@ -217,7 +217,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     private func refreshUpdateCheckButton() {
         guard let checkNowButton else { return }
-        let checking = operationCenter.isRunning(.updateCheck)
+        let checking = operationCenter.isRunning(.updateCheck) || operationCenter.isRunning(.updateInstall)
         checkNowButton.isEnabled = !checking
         checkNowButton.title = loc.s(
             checking ? "prefs.general.updates.checking" : "prefs.general.updates.checkNow"

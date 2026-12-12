@@ -63,14 +63,55 @@ jobs:
         # the remaining publication-specific gate.
         run: ./Scripts/ci-release-fixtures.sh
 
+      - name: Import Developer ID certificate & notarization credentials
+        env:
+          DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in DEVELOPER_ID_CERTIFICATE_P12 DEVELOPER_ID_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_NOTARY_PASSWORD; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "::error::missing required signing/notarization secret: ${var}"
+              exit 1
+            fi
+          done
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/devtype-signing.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/devtype-developer-id.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+
+          printf '%s' "${DEVELOPER_ID_CERTIFICATE_P12}" | base64 --decode > "${CERT_PATH}"
+          trap 'rm -f "${CERT_PATH}"' EXIT
+
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 3600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" \
+            -k "${KEYCHAIN_PATH}" \
+            -f pkcs12 \
+            -P "${DEVELOPER_ID_CERTIFICATE_PASSWORD}" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "${KEYCHAIN_PASSWORD}" \
+            "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          security default-keychain -s "${KEYCHAIN_PATH}"
+
+          xcrun notarytool store-credentials "DevTypeNotary" \
+            --keychain "${KEYCHAIN_PATH}" \
+            --apple-id "${APPLE_ID}" \
+            --team-id "${APPLE_TEAM_ID}" \
+            --password "${APPLE_NOTARY_PASSWORD}"
+
       - name: Build & Package DMG
         env:
-          # This project cannot use Developer ID/notarization credentials. The
-          # explicit opt-in publishes a development-signed, unnotarized DMG;
-          # release notes and the README warn users that Gatekeeper may reject it.
-          DEVTYPE_ALLOW_UNTRUSTED_RELEASE: '1'
-          DEVTYPE_SKIP_AUTO_CERT: '1'
-          DEVTYPE_SKIP_NOTARIZE: '1'
+          DEVTYPE_NOTARY_PROFILE: DevTypeNotary
           DEVTYPE_RELEASE_TAG: ${{ github.ref_name }}
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
         run: |
@@ -81,3 +122,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/devtype-developer-id.p12"
+          if [[ -f "${RUNNER_TEMP}/devtype-signing.keychain-db" ]]; then
+            security delete-keychain "${RUNNER_TEMP}/devtype-signing.keychain-db" || true
+          fi
