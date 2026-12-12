@@ -50,6 +50,7 @@ final class SecretEditorController: NSViewController {
     private let existing: SecretModel?
     private let draft: SecretModel
     private let store: SnippetStore
+    private let checklistStore: OnboardingChecklistStore
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
@@ -66,10 +67,12 @@ final class SecretEditorController: NSViewController {
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
+         checklistStore: OnboardingChecklistStore = .shared,
          onDismiss: @escaping () -> Void) {
         self.existing = existing
         self.draft = existing ?? SecretModel(title: "")
         self.store = store
+        self.checklistStore = checklistStore
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
@@ -346,9 +349,11 @@ final class SecretEditorController: NSViewController {
             self.saveButton?.isEnabled = true
             switch outcome {
             case .committed:
+                self.checklistStore.markSecretVaultConfigured()
                 self.clearValueFields()
                 self.onDismiss()
             case .committedWithWarning:
+                self.checklistStore.markSecretVaultConfigured()
                 self.errorLabel.stringValue = self.loc.s("editor.transaction.commitWarning.message")
             case .failed(let failure):
                 let key: String

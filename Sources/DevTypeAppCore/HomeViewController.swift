@@ -16,6 +16,11 @@ final class HomeViewController: NSViewController {
     private let openSnippetManager: () -> Void
     private let openSnippetFilter: (SnippetFilterChip) -> Void
     private let openSnippet: (UUID) -> Void
+    private let openSecretManager: () -> Void
+    private let aiAvailabilityProvider: () -> AIModelAvailability
+    private let biometricAvailabilityProvider: () -> BiometricGate.Availability
+    private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
+    private let launchAISandbox: ((String, @escaping (String) -> Void) -> Void)?
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
@@ -46,6 +51,7 @@ final class HomeViewController: NSViewController {
         text: HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " "),
         tint: DevTypeTheme.accent
     )
+    private var aiShortcutButton: HomeShortcutPillButton?
     private let voiceShortcutPill = PillBadgeView(
         text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
         tint: DevTypeTheme.accent
@@ -53,6 +59,7 @@ final class HomeViewController: NSViewController {
 
     private var statusObserver: NSObjectProtocol?
     private var checklistObserver: NSObjectProtocol?
+    private var isRefreshingChecklist = false
 
     init(
         store: SnippetStore = .shared,
@@ -70,7 +77,20 @@ final class HomeViewController: NSViewController {
         },
         openSnippet: @escaping (UUID) -> Void = { snippetID in
             (NSApp.delegate as? AppDelegate)?.openSnippetManager(selecting: snippetID)
-        }
+        },
+        openSecretManager: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
+        },
+        aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
+            AITextTransformSupport.availability
+        },
+        biometricAvailabilityProvider: @escaping () -> BiometricGate.Availability = {
+            BiometricGate.shared.availability()
+        },
+        requireBiometryProvider: @escaping (BiometricGate.Availability) -> Bool = { availability in
+            SecretPreferences.requireBiometry(availability: availability)
+        },
+        launchAISandbox: ((String, @escaping (String) -> Void) -> Void)? = nil
     ) {
         self.store = store
         self.checklistStore = checklistStore
@@ -80,6 +100,11 @@ final class HomeViewController: NSViewController {
         self.openSnippetManager = openSnippetManager
         self.openSnippetFilter = openSnippetFilter
         self.openSnippet = openSnippet
+        self.openSecretManager = openSecretManager
+        self.aiAvailabilityProvider = aiAvailabilityProvider
+        self.biometricAvailabilityProvider = biometricAvailabilityProvider
+        self.requireBiometryProvider = requireBiometryProvider
+        self.launchAISandbox = launchAISandbox
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -377,6 +402,15 @@ final class HomeViewController: NSViewController {
         )
         openSnippetsBtn.identifier = NSUserInterfaceItemIdentifier("home.quickActions.openSnippets")
 
+        let openVaultBtn = CapsuleButton(
+            title: loc.s("home.quickActions.openVault"),
+            symbol: "key.fill",
+            style: .secondary,
+            target: self,
+            action: #selector(openSecretVaultTapped)
+        )
+        openVaultBtn.identifier = NSUserInterfaceItemIdentifier("home.quickActions.openVault")
+
         let tplBtn = CapsuleButton(
             title: loc.s("home.quickActions.templates"),
             symbol: "sparkles",
@@ -393,7 +427,7 @@ final class HomeViewController: NSViewController {
             action: #selector(importTapped)
         )
 
-        let primaryRow = NSStackView(views: [newBtn, openSnippetsBtn])
+        let primaryRow = NSStackView(views: [newBtn, openSnippetsBtn, openVaultBtn])
         primaryRow.orientation = .horizontal
         primaryRow.spacing = 8
         primaryRow.translatesAutoresizingMaskIntoConstraints = false
@@ -458,7 +492,16 @@ final class HomeViewController: NSViewController {
             action: #selector(clearScratchpad)
         )
 
-        let fieldRow = NSStackView(views: [scratchField, clearBtn])
+        let tryAIBtn = CapsuleButton(
+            title: loc.s("home.try.aiAction"),
+            symbol: "sparkles",
+            style: .secondary,
+            target: self,
+            action: #selector(tryAISandboxTapped)
+        )
+        tryAIBtn.identifier = NSUserInterfaceItemIdentifier("home.try.aiAction")
+
+        let fieldRow = NSStackView(views: [scratchField, clearBtn, tryAIBtn])
         fieldRow.orientation = .horizontal
         fieldRow.spacing = 8
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
@@ -504,7 +547,15 @@ final class HomeViewController: NSViewController {
         searchStack.spacing = 6
 
         let aiLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.ai"), font: DevTypeTheme.font(12), color: DevTypeTheme.textSecondary)
-        let aiStack = NSStackView(views: [aiShortcutPill, aiLabel])
+        let aiPillButton = HomeShortcutPillButton(
+            pill: aiShortcutPill,
+            tooltip: loc.s("home.hotkeys.ai.tooltip"),
+            target: self,
+            action: #selector(tryAISandboxTapped)
+        )
+        aiPillButton.identifier = NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
+        self.aiShortcutButton = aiPillButton
+        let aiStack = NSStackView(views: [aiPillButton, aiLabel])
         aiStack.orientation = .horizontal
         aiStack.spacing = 6
 
@@ -656,6 +707,42 @@ final class HomeViewController: NSViewController {
 
     @objc private func openSearchPaletteTapped() {
         (NSApp.delegate as? AppDelegate)?.toggleInlineSearch(nil)
+    }
+
+    @objc private func tryAISandboxTapped() {
+        let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inputText: String
+        if trimmed.isEmpty {
+            let sample = loc.s("home.try.aiSample")
+            scratchField.stringValue = sample
+            inputText = sample
+        } else {
+            inputText = scratchField.stringValue
+        }
+        view.window?.makeFirstResponder(scratchField)
+
+        let applyResult: (String) -> Void = { [weak self] transformed in
+            guard let self else { return }
+            self.scratchField.stringValue = transformed
+            self.view.window?.makeFirstResponder(self.scratchField)
+            self.checklistStore.markAITransformCompleted()
+            self.refreshChecklist()
+        }
+
+        if let launchAISandbox {
+            launchAISandbox(inputText, applyResult)
+        } else {
+            AITransformFlow.presentFromSandbox(
+                input: inputText,
+                loc: loc,
+                checklistStore: checklistStore,
+                onComplete: applyResult
+            )
+        }
+    }
+
+    @objc private func openSecretVaultTapped() {
+        openSecretManager()
     }
 
     @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
@@ -818,6 +905,14 @@ final class HomeViewController: NSViewController {
     }
 
     private func refreshChecklist() {
+        guard !isRefreshingChecklist else { return }
+        isRefreshingChecklist = true
+        defer { isRefreshingChecklist = false }
+
+        if !checklistStore.isSecretVaultConfigured && !store.loadSecrets().isEmpty {
+            checklistStore.markSecretVaultConfigured()
+        }
+
         let shouldShow = checklistStore.shouldShowChecklist
         gettingStartedCard?.isHidden = !shouldShow
         guard shouldShow else { return }
@@ -890,7 +985,53 @@ final class HomeViewController: NSViewController {
             rowAction: #selector(openSearchPaletteTapped)
         )
 
-        let rows = [expansionRow, snippetRow, paletteRow]
+        let aiDone = checklistStore.isAITransformCompleted
+        let aiActionButton: NSButton?
+        if aiDone {
+            aiActionButton = nil
+        } else {
+            let btn = CapsuleButton(
+                title: loc.s("home.checklist.action.tryNow"),
+                style: .secondary,
+                target: self,
+                action: #selector(tryAISandboxTapped)
+            )
+            btn.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            aiActionButton = btn
+        }
+        let aiRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.aiTransform"),
+            subtitle: nil,
+            detailSubtitle: aiReadinessSubtitle(),
+            completed: aiDone,
+            actionButton: aiActionButton,
+            rowAction: #selector(tryAISandboxTapped)
+        )
+
+        let vaultDone = checklistStore.isSecretVaultConfigured
+        let vaultActionButton: NSButton?
+        if vaultDone {
+            vaultActionButton = nil
+        } else {
+            let btn = CapsuleButton(
+                title: loc.s("home.checklist.action.setUp"),
+                style: .secondary,
+                target: self,
+                action: #selector(openSecretVaultTapped)
+            )
+            btn.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
+            vaultActionButton = btn
+        }
+        let vaultRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.secretVault"),
+            subtitle: nil,
+            detailSubtitle: vaultReadinessSubtitle(),
+            completed: vaultDone,
+            actionButton: vaultActionButton,
+            rowAction: #selector(openSecretVaultTapped)
+        )
+
+        let rows = [expansionRow, snippetRow, paletteRow, aiRow, vaultRow]
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 let divider = NSView()
@@ -908,9 +1049,43 @@ final class HomeViewController: NSViewController {
         }
     }
 
+    private func aiReadinessSubtitle() -> String {
+        switch aiAvailabilityProvider() {
+        case .available:
+            return loc.s("home.checklist.ai.status.ready")
+        case .unavailable(.unsupportedOS):
+            return loc.s("home.checklist.ai.status.requiresMacOS26")
+        case .unavailable(let reason):
+            return loc.s(
+                "home.checklist.ai.status.localOnly",
+                AITransformFlow.localizedAvailability(reason, loc: loc)
+            )
+        }
+    }
+
+    private func vaultReadinessSubtitle() -> String {
+        let availability = biometricAvailabilityProvider()
+        let required = requireBiometryProvider(availability)
+        switch availability {
+        case .biometry(let name):
+            return required
+                ? loc.s("home.checklist.vault.status.biometryEnabled", name)
+                : loc.s("home.checklist.vault.status.biometryDisabled", name)
+        case .passwordOnly:
+            return loc.s(
+                required
+                    ? "home.checklist.vault.status.passwordEnabled"
+                    : "home.checklist.vault.status.passwordDisabled"
+            )
+        case .unavailable:
+            return loc.s("home.checklist.vault.status.unavailable")
+        }
+    }
+
     private func makeChecklistRow(
         title: String,
         subtitle: String?,
+        detailSubtitle: String? = nil,
         completed: Bool,
         actionButton: NSButton?,
         rowAction: Selector
@@ -942,11 +1117,11 @@ final class HomeViewController: NSViewController {
         }
         titleButton.attributedTitle = NSAttributedString(string: title, attributes: attrs)
 
-        let leftStack = NSStackView(views: [icon, titleButton])
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 8
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
+        let titleLine = NSStackView(views: [titleButton])
+        titleLine.orientation = .horizontal
+        titleLine.alignment = .centerY
+        titleLine.spacing = 6
+        titleLine.translatesAutoresizingMaskIntoConstraints = false
 
         if let subtitle, !subtitle.isEmpty {
             let subLabel = DevTypeTheme.makeLabel(
@@ -954,8 +1129,33 @@ final class HomeViewController: NSViewController {
                 font: DevTypeTheme.font(11.5),
                 color: DevTypeTheme.textTertiary
             )
-            leftStack.addArrangedSubview(subLabel)
+            titleLine.addArrangedSubview(subLabel)
         }
+
+        let textContent: NSView
+        if let detailSubtitle, !detailSubtitle.isEmpty {
+            let detailLabel = DevTypeTheme.makeLabel(
+                detailSubtitle,
+                font: DevTypeTheme.font(11),
+                color: DevTypeTheme.textSecondary,
+                wrapping: true
+            )
+            detailLabel.translatesAutoresizingMaskIntoConstraints = false
+            let textStack = NSStackView(views: [titleLine, detailLabel])
+            textStack.orientation = .vertical
+            textStack.alignment = .leading
+            textStack.spacing = 2
+            textStack.translatesAutoresizingMaskIntoConstraints = false
+            textContent = textStack
+        } else {
+            textContent = titleLine
+        }
+
+        let leftStack = NSStackView(views: [icon, textContent])
+        leftStack.orientation = .horizontal
+        leftStack.alignment = .centerY
+        leftStack.spacing = 8
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
 
         row.addSubview(leftStack)
 
@@ -1028,10 +1228,12 @@ final class HomeViewController: NSViewController {
             text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
             tint: tint
         )
+        let aiShortcutText = HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " ")
         aiShortcutPill.update(
-            text: HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " "),
+            text: aiShortcutText,
             tint: tint
         )
+        aiShortcutButton?.setAccessibilityLabel("\(loc.s("home.hotkeys.ai")) (\(aiShortcutText))")
         voiceShortcutPill.update(
             text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
             tint: tint
@@ -1218,6 +1420,67 @@ final class HomeSnippetRowButton: NSButton {
     private func updateAppearance() {
         layer?.backgroundColor = hovering
             ? DevTypeTheme.contrastOverlay(0.08).cgColor
+            : NSColor.clear.cgColor
+    }
+}
+
+/// Interactive wrapper around `PillBadgeView` so the AI shortcut badge launches the Home
+/// sandbox transform on click while keeping its embedded shortcut label intact.
+final class HomeShortcutPillButton: NSButton {
+    private var hovering = false { didSet { updateAppearance() } }
+
+    init(
+        pill: PillBadgeView,
+        tooltip: String,
+        target: AnyObject?,
+        action: Selector?
+    ) {
+        super.init(frame: .zero)
+        isBordered = false
+        title = ""
+        wantsLayer = true
+        focusRingType = .exterior
+        translatesAutoresizingMaskIntoConstraints = false
+        self.target = target
+        self.action = action
+        self.toolTip = tooltip
+        layer?.cornerRadius = 10
+        updateAppearance()
+
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.setAccessibilityElement(false)
+        addSubview(pill)
+
+        NSLayoutConstraint.activate([
+            pill.topAnchor.constraint(equalTo: topAnchor),
+            pill.bottomAnchor.constraint(equalTo: bottomAnchor),
+            pill.leadingAnchor.constraint(equalTo: leadingAnchor),
+            pill.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
+
+        setAccessibilityRole(.button)
+        setAccessibilityHelp(tooltip)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    private func updateAppearance() {
+        layer?.backgroundColor = hovering
+            ? DevTypeTheme.contrastOverlay(0.10).cgColor
             : NSColor.clear.cgColor
     }
 }
