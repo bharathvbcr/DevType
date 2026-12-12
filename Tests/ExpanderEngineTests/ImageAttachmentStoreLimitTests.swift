@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ImageIO
 import XCTest
 @testable import ExpanderEngine
@@ -972,5 +973,189 @@ final class ImageAttachmentStoreLimitTests: XCTestCase {
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: storeDirA.path).count, iterations)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: storeDirB.path).count, iterations)
+    }
+
+    func testLoadImageRejectsFilesAboveByteCapAndLoadsValidImages() throws {
+        let cap = ImageAttachmentStore.maxImportedImageBytes
+        defer { ImageAttachmentStore.maxImportedImageBytes = cap }
+
+        let storeDir = try makeTempDir("load-cap-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let legacyDir = try makeTempDir("load-cap-legacy")
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        let store = ImageAttachmentStore(directory: storeDir)
+
+        let png = try TestPNG.makePNGData()
+        let storedURL = storeDir.appendingPathComponent("stored.png")
+        try png.write(to: storedURL)
+        let legacyURL = legacyDir.appendingPathComponent("legacy.png")
+        try png.write(to: legacyURL)
+
+        // Files at or under the cap load normally via relative name, legacy absolute path, and URL.
+        ImageAttachmentStore.maxImportedImageBytes = png.count
+        XCTAssertNotNil(store.loadImage(path: "stored.png"))
+        XCTAssertNotNil(store.loadImage(path: legacyURL.path))
+        XCTAssertNotNil(store.loadImage(at: storedURL))
+
+        // Lowering the cap below the file size rejects loads before metadata inspection or decode.
+        ImageAttachmentStore.maxImportedImageBytes = png.count - 1
+        XCTAssertNil(store.loadImage(path: "stored.png"))
+        XCTAssertNil(store.loadImage(path: legacyURL.path))
+        XCTAssertNil(store.loadImage(at: storedURL))
+
+        let counter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: storedURL,
+            inspectMetadata: counter.inspectMetadata,
+            decode: counter.decode
+        ))
+        XCTAssertEqual(counter.metadata, 0)
+        XCTAssertEqual(counter.decodes, 0)
+    }
+
+    func testLoadImageRejectsPNGExceedingDimensionOrPixelLimitsBeforeDecode() throws {
+        let originalPixelCap = ImageAttachmentStore.maxImportedImagePixels
+        defer { ImageAttachmentStore.maxImportedImagePixels = originalPixelCap }
+
+        let storeDir = try makeTempDir("load-dim-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let store = ImageAttachmentStore(directory: storeDir)
+
+        let tooWideURL = storeDir.appendingPathComponent("too-wide.png")
+        try makePNGData(
+            claimingWidth: UInt32(ImageAttachmentStore.maxImportedImageDimension + 1),
+            height: 1
+        ).write(to: tooWideURL)
+
+        XCTAssertNil(store.loadImage(path: "too-wide.png"))
+        XCTAssertNil(store.loadImage(at: tooWideURL))
+        let wideCounter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: tooWideURL,
+            inspectMetadata: wideCounter.inspectMetadata,
+            decode: wideCounter.decode
+        ))
+        XCTAssertEqual(wideCounter.metadata, 1)
+        XCTAssertEqual(wideCounter.decodes, 0)
+
+        let validURL = storeDir.appendingPathComponent("normal.png")
+        try TestPNG.makePNGData().write(to: validURL)
+
+        ImageAttachmentStore.maxImportedImagePixels = 15
+        XCTAssertNil(store.loadImage(path: "normal.png"))
+        XCTAssertNil(store.loadImage(at: validURL))
+        let pixelCounter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: validURL,
+            inspectMetadata: pixelCounter.inspectMetadata,
+            decode: pixelCounter.decode
+        ))
+        XCTAssertEqual(pixelCounter.metadata, 1)
+        XCTAssertEqual(pixelCounter.decodes, 0)
+
+        ImageAttachmentStore.maxImportedImagePixels = originalPixelCap
+        XCTAssertNotNil(store.loadImage(path: "normal.png"))
+    }
+
+    func testLoadImageRejectsMultiFrameTIFFExceedingFrameCountOrAggregatePixels() throws {
+        let originalPixelCap = ImageAttachmentStore.maxImportedImagePixels
+        defer { ImageAttachmentStore.maxImportedImagePixels = originalPixelCap }
+
+        let storeDir = try makeTempDir("load-tiff-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let store = ImageAttachmentStore(directory: storeDir)
+
+        let tooManyFrames = try makeMultiFrameTIFFData(
+            frameSizes: Array(
+                repeating: (width: 1, height: 1),
+                count: ImageAttachmentStore.maxImportedImageFrameCount + 1
+            )
+        )
+        let tooManyFramesURL = storeDir.appendingPathComponent("many-frames.tiff")
+        try tooManyFrames.write(to: tooManyFramesURL)
+
+        XCTAssertNil(store.loadImage(path: "many-frames.tiff"))
+        let frameCounter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: tooManyFramesURL,
+            inspectMetadata: frameCounter.inspectMetadata,
+            decode: frameCounter.decode
+        ))
+        XCTAssertEqual(frameCounter.metadata, 1)
+        XCTAssertEqual(frameCounter.decodes, 0)
+
+        ImageAttachmentStore.maxImportedImagePixels = 16
+        XCTAssertEqual(ImageAttachmentStore.maxImportedImageAggregatePixels, 32)
+
+        let overAggregate = try makeMultiFrameTIFFData(frameSizes: [
+            (width: 4, height: 4),
+            (width: 4, height: 4),
+            (width: 4, height: 4),
+        ])
+        let overAggregateURL = storeDir.appendingPathComponent("over-aggregate.tiff")
+        try overAggregate.write(to: overAggregateURL)
+        XCTAssertNil(store.loadImage(path: "over-aggregate.tiff"))
+        let aggregateCounter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: overAggregateURL,
+            inspectMetadata: aggregateCounter.inspectMetadata,
+            decode: aggregateCounter.decode
+        ))
+        XCTAssertEqual(aggregateCounter.metadata, 1)
+        XCTAssertEqual(aggregateCounter.decodes, 0)
+
+        let inBudget = try makeMultiFrameTIFFData(frameSizes: [
+            (width: 4, height: 4),
+            (width: 4, height: 4),
+        ])
+        let inBudgetURL = storeDir.appendingPathComponent("in-budget.tiff")
+        try inBudget.write(to: inBudgetURL)
+        XCTAssertNotNil(store.loadImage(path: "in-budget.tiff"))
+    }
+
+    func testLoadImageRejectsSymlinksFIFOsAndDirectories() throws {
+        let storeDir = try makeTempDir("load-special-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let externalDir = try makeTempDir("load-special-ext")
+        defer { try? FileManager.default.removeItem(at: externalDir) }
+        let store = ImageAttachmentStore(directory: storeDir)
+
+        let validURL = externalDir.appendingPathComponent("valid.png")
+        try TestPNG.makePNGData().write(to: validURL)
+
+        let symlinkURL = storeDir.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: validURL)
+        XCTAssertNil(store.loadImage(path: "link.png"))
+        XCTAssertNil(store.loadImage(at: symlinkURL))
+        let symlinkCounter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: symlinkURL,
+            inspectMetadata: symlinkCounter.inspectMetadata,
+            decode: symlinkCounter.decode
+        ))
+        XCTAssertEqual(symlinkCounter.metadata, 0)
+        XCTAssertEqual(symlinkCounter.decodes, 0)
+
+        let fifoURL = storeDir.appendingPathComponent("pipe.png")
+        let mkfifoResult = fifoURL.path.withCString { mkfifo($0, S_IRUSR | S_IWUSR) }
+        XCTAssertEqual(mkfifoResult, 0, "mkfifo failed with errno \(errno)")
+        XCTAssertNil(store.loadImage(path: "pipe.png"))
+        XCTAssertNil(store.loadImage(at: fifoURL))
+        let fifoCounter = AttachmentValidationCounter()
+        XCTAssertNil(ImageAttachmentStore.loadBoundedImage(
+            at: fifoURL,
+            inspectMetadata: fifoCounter.inspectMetadata,
+            decode: fifoCounter.decode
+        ))
+        XCTAssertEqual(fifoCounter.metadata, 0)
+        XCTAssertEqual(fifoCounter.decodes, 0)
+
+        let dirURL = storeDir.appendingPathComponent("folder.png", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        XCTAssertNil(store.loadImage(path: "folder.png"))
+        XCTAssertNil(store.loadImage(at: dirURL))
+
+        // Direct regular file via legacy absolute path still loads normally.
+        XCTAssertNotNil(store.loadImage(path: validURL.path))
     }
 }

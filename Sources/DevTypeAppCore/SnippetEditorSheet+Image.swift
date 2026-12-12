@@ -64,8 +64,12 @@ extension SnippetEditorController {
         macroButton?.isHidden = has
         imagePreviewBar?.isHidden = !has
         if has {
-            let image = pickedImageURL.flatMap { NSImage(contentsOf: $0) }
-                ?? ImageAttachmentStore.shared.loadImage(path: attachedImagePath)
+            let image: NSImage?
+            if let pickedImageURL {
+                image = ImageAttachmentStore.shared.loadImage(at: pickedImageURL)
+            } else {
+                image = ImageAttachmentStore.shared.loadImage(path: attachedImagePath)
+            }
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             imagePreviewView.image = image
             imageNameLabel.stringValue = name
