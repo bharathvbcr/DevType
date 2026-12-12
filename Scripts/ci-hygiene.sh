@@ -23,6 +23,11 @@ SHELL_SCRIPTS=(Scripts/*.sh)
 if [[ -f "Scripts/devtype" ]]; then
   SHELL_SCRIPTS+=("Scripts/devtype")
 fi
+if [[ -d ".githooks" ]]; then
+  for f in .githooks/*; do
+    [[ -f "${f}" ]] && SHELL_SCRIPTS+=("${f}")
+  done
+fi
 if [[ -f "./ci:local" ]]; then
   SHELL_SCRIPTS+=("./ci:local")
 fi

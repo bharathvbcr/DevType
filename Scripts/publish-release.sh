@@ -24,8 +24,34 @@ DIST="$2"
 SELECTION="$("${ROOT}/Scripts/select-release-dmg.sh" "${DIST}" "${TAG#v}")"
 LOCAL_DMG="$(sed -n 's/^dmg_path=//p' <<<"${SELECTION}")"
 EXPECTED_DMG="DevType-${TAG#v}.dmg"
+EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
+LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
+
+verify_checksum_pair() {
+  local dir="$1"
+  local dmg_name="$2"
+  local checksum_name="$3"
+  local checksum_path="${dir}/${checksum_name}"
+  [[ -s "${checksum_path}" ]] || die "checksum file is missing or empty: ${checksum_path}"
+  local expected_line
+  expected_line="$(cd "${dir}" && shasum -a 256 "${dmg_name}")"
+  local line_count=0 line first_line=""
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line_count=$((line_count + 1))
+    if [[ "${line_count}" -eq 1 ]]; then
+      first_line="${line}"
+    fi
+  done < "${checksum_path}"
+  [[ "${line_count}" -eq 1 && "${first_line}" == "${expected_line}" ]] \
+    || die "checksum file ${checksum_name} does not match ${dmg_name}"
+  (
+    cd "${dir}"
+    shasum -a 256 -c "${checksum_name}" >/dev/null
+  ) || die "shasum verification failed for ${checksum_name}"
+}
+verify_checksum_pair "$(dirname "${LOCAL_DMG}")" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
 
 verify_remote_tag() {
   local refs="" remote_commit attempt
@@ -100,7 +126,7 @@ case "$(cat "${VERIFY_DIR}/draft-state")" in
     # release. Only an explicit opt-in gets past, and only after the same concurrency guard.
     [[ "${DEVTYPE_ALLOW_REPUBLISH:-0}" == "1" ]] \
       || die "${TAG} is already published; refusing to overwrite public release assets or notes.
-       Set DEVTYPE_ALLOW_REPUBLISH=1 to replace its notes and DMG on purpose."
+       Set DEVTYPE_ALLOW_REPUBLISH=1 to replace its notes, DMG, and checksum on purpose."
     require_no_concurrent_release_run
     REPUBLISH=1
     echo "warning: DEVTYPE_ALLOW_REPUBLISH=1 — replacing the published ${TAG} release" >&2
@@ -113,17 +139,31 @@ esac
 
 uploaded=0
 for attempt in 1 2 3 4 5; do
-  if gh release upload "${TAG}" "${LOCAL_DMG}" --clobber; then
+  if gh release upload "${TAG}" "${LOCAL_DMG}" "${LOCAL_CHECKSUM}" --clobber; then
     uploaded=1
     break
   fi
   [[ "${attempt}" -lt 5 ]] || break
   sleep "$((attempt * 2))"
 done
-[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG} after bounded retries"
+[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG} and ${LOCAL_CHECKSUM} after bounded retries"
+
+download_release_asset() {
+  local asset_name="$1"
+  local downloaded=0 attempt
+  for attempt in 1 2 3 4 5; do
+    if gh release download "${TAG}" --pattern "${asset_name}" --dir "${VERIFY_DIR}" --clobber; then
+      downloaded=1
+      break
+    fi
+    [[ "${attempt}" -lt 5 ]] || break
+    sleep "$((attempt * 2))"
+  done
+  [[ "${downloaded}" -eq 1 ]] || die "could not download ${asset_name} after bounded retries"
+}
 
 verify_release() {
-  local expected_draft="$1" downloaded=0 attempt view_ok=0
+  local expected_draft="$1" attempt view_ok=0
   for attempt in 1 2 3 4 5; do
     if gh release view "${TAG}" --json tagName,name,isDraft,isPrerelease,body,assets \
       > "${VERIFY_DIR}/release.json"; then
@@ -162,18 +202,15 @@ for asset in assets:
 PY
   "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
 
-  for attempt in 1 2 3 4 5; do
-    if gh release download "${TAG}" --pattern "${EXPECTED_DMG}" --dir "${VERIFY_DIR}" --clobber; then
-      downloaded=1
-      break
-    fi
-    [[ "${attempt}" -lt 5 ]] || break
-    sleep "$((attempt * 2))"
-  done
-  [[ "${downloaded}" -eq 1 ]] || die "could not download ${EXPECTED_DMG} after bounded retries"
+  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}"
+  download_release_asset "${EXPECTED_DMG}"
+  download_release_asset "${EXPECTED_CHECKSUM}"
   "${ROOT}/Scripts/select-release-dmg.sh" "${VERIFY_DIR}" "${TAG#v}" >/dev/null
   cmp -s "${LOCAL_DMG}" "${VERIFY_DIR}/${EXPECTED_DMG}" \
     || die "uploaded DMG differs from the locally built artifact"
+  cmp -s "${LOCAL_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" \
+    || die "uploaded checksum differs from the locally generated checksum"
+  verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
 }
 
 if [[ "${REPUBLISH}" -eq 1 ]]; then
@@ -215,4 +252,4 @@ else
     die "public verification of ${TAG} failed and the release could not be returned to draft; delete or re-draft it by hand so clients are not offered it"
   fi
 fi
-echo "verified GitHub release ${TAG}: curated notes and ${EXPECTED_DMG} match"
+echo "verified GitHub release ${TAG}: curated notes, ${EXPECTED_DMG}, and ${EXPECTED_CHECKSUM} match"

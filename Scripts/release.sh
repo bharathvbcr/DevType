@@ -110,7 +110,7 @@ codesign --verify --strict --deep --verbose=2 "${APP_BUNDLE}" \
   || die "codesign verification failed"
 
 mkdir -p "${DIST}"
-rm -f "${DIST}"/DevType-*.dmg "${DIST}"/DevType-*.zip
+rm -f "${DIST}"/DevType-*.dmg "${DIST}"/DevType-*.dmg.sha256 "${DIST}"/DevType-*.zip
 STAGE="${DIST}/DevType-${VERSION}"
 rm -rf "${STAGE}" && mkdir -p "${STAGE}"
 cp -R "${APP_BUNDLE}" "${STAGE}/DevType.app"
@@ -164,9 +164,17 @@ elif [[ "${SKIP_NOTARIZE}" == "1" ]]; then
 else
   die "Gatekeeper assessment failed for notarized artifact"
 fi
-shasum -a 256 "${DMG}"
+CHECKSUM="${DMG}.sha256"
+(
+  cd "${DIST}"
+  shasum -a 256 "$(basename "${DMG}")" > "$(basename "${CHECKSUM}")"
+  shasum -a 256 -c "$(basename "${CHECKSUM}")" >/dev/null
+) || die "SHA-256 checksum generation or verification failed: ${CHECKSUM}"
+[[ -s "${CHECKSUM}" ]] || die "checksum file is missing or empty: ${CHECKSUM}"
+cat "${CHECKSUM}"
 echo
 echo "Done: ${DMG}"
+echo "Checksum: ${CHECKSUM}"
 if [[ "${SKIP_NOTARIZE}" == "1" ]]; then
   echo "NOTE: unnotarized. Gatekeeper will block this on other machines."
 fi
