@@ -131,7 +131,7 @@ final class ClipboardCopyUXTests: XCTestCase {
         )
     }
 
-    func testToastPanelUsesGlassContainerViewWithTitleAndDetailInsideContentView() throws {
+    func testToastPanelUsesAdaptivePanelContainerWithTitleAndDetailInsideContentView() throws {
         ToastPanel.dismiss()
         let message = "Copied \"Production API Key\" — press ⌘V"
         let detail = "Clipboard clears in 30 seconds."
@@ -144,8 +144,8 @@ final class ClipboardCopyUXTests: XCTestCase {
         XCTAssertEqual(toast.backgroundColor, .clear)
 
         let glass = try XCTUnwrap(
-            toast.contentView as? GlassContainerView,
-            "ToastPanel must wrap its content in GlassContainerView so the transparent floating panel renders on a rounded glass surface."
+            toast.contentView as? AdaptivePanelContainer,
+            "ToastPanel must wrap its content in AdaptivePanelContainer so the transparent floating panel renders on a rounded glass surface."
         )
         let labels = descendants(of: glass.contentView)
             .compactMap { $0 as? NSTextField }

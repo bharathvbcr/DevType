@@ -675,7 +675,7 @@ private final class AIPreviewController: NSViewController {
     }
 
     override func loadView() {
-        let glass = GlassContainerView(
+        let glass = AdaptivePanelContainer.glass(
             cornerRadius: DevTypeTheme.Radius.panel,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover

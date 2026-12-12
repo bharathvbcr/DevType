@@ -30,7 +30,7 @@ final class PermissionDragCompanionController {
     private let loc: LocalizationManager
 
     private var panel: NSPanel?
-    private var glassContainer: GlassContainerView?
+    private var glassContainer: AdaptivePanelContainer?
     private var rootStack: NSStackView?
     private var headerIconBadge: IconBadgeView?
     private var titleLabel: NSTextField?
@@ -216,7 +216,7 @@ final class PermissionDragCompanionController {
         created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         created.setAccessibilityTitle(loc.s("permission.dragCompanion.ax.panel"))
 
-        let glass = GlassContainerView(
+        let glass = AdaptivePanelContainer.glass(
             cornerRadius: DevTypeTheme.Radius.card,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover,

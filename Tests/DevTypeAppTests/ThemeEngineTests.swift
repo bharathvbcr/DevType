@@ -24,6 +24,42 @@ final class ThemeEngineTests: XCTestCase {
         }
     }
 
+    private struct RGBA: Equatable {
+        let r: Int
+        let g: Int
+        let b: Int
+        let a: Int
+
+        init(_ color: NSColor) throws {
+            let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+            self.r = Int((srgb.redComponent * 1000).rounded())
+            self.g = Int((srgb.greenComponent * 1000).rounded())
+            self.b = Int((srgb.blueComponent * 1000).rounded())
+            self.a = Int((srgb.alphaComponent * 1000).rounded())
+        }
+    }
+
+    private func resolved(_ color: NSColor, appearance name: NSAppearance.Name) throws -> RGBA {
+        let appearance = try XCTUnwrap(NSAppearance(named: name))
+        var captured: RGBA?
+        var thrown: Error?
+        appearance.performAsCurrentDrawingAppearance {
+            do {
+                captured = try RGBA(color)
+            } catch {
+                thrown = error
+            }
+        }
+        if let thrown { throw thrown }
+        return try XCTUnwrap(captured)
+    }
+
+    private func resolved(_ cgColor: CGColor?) throws -> RGBA {
+        let unwrapped = try XCTUnwrap(cgColor)
+        let nsColor = try XCTUnwrap(NSColor(cgColor: unwrapped))
+        return try RGBA(nsColor)
+    }
+
     private func hostInWindow(_ view: NSView) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 280),
@@ -277,12 +313,149 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertTrue(child.isDescendant(of: container))
     }
 
+    func testAdaptivePanelContainerGlassPresetPreservesBorderAlphasAndOpaqueFallback() throws {
+        let normalSnapshot = ThemeSnapshot(
+            textScale: 1.0,
+            increaseContrast: false,
+            reduceTransparency: false,
+            reduceMotion: false,
+            differentiateWithoutColor: false
+        )
+        let highContrastSnapshot = ThemeSnapshot(
+            textScale: 1.0,
+            increaseContrast: true,
+            reduceTransparency: false,
+            reduceMotion: false,
+            differentiateWithoutColor: false
+        )
+        let opaqueNormalSnapshot = ThemeSnapshot(
+            textScale: 1.0,
+            increaseContrast: false,
+            reduceTransparency: true,
+            reduceMotion: false,
+            differentiateWithoutColor: false
+        )
+        let opaqueHighContrastSnapshot = ThemeSnapshot(
+            textScale: 1.0,
+            increaseContrast: true,
+            reduceTransparency: true,
+            reduceMotion: false,
+            differentiateWithoutColor: false
+        )
+
+        XCTAssertEqual(
+            try resolved(
+                try XCTUnwrap(AdaptivePanelContainer.glassBorderColor(for: opaqueNormalSnapshot, mode: .opaqueFallback)),
+                appearance: .aqua
+            ),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.45), appearance: .aqua)
+        )
+        XCTAssertEqual(
+            try resolved(
+                try XCTUnwrap(AdaptivePanelContainer.glassBorderColor(for: opaqueHighContrastSnapshot, mode: .opaqueFallback)),
+                appearance: .aqua
+            ),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.65), appearance: .aqua)
+        )
+        XCTAssertEqual(
+            try resolved(
+                try XCTUnwrap(AdaptivePanelContainer.glassBorderColor(for: highContrastSnapshot, mode: .liquidGlass)),
+                appearance: .aqua
+            ),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.55), appearance: .aqua)
+        )
+        XCTAssertEqual(
+            try resolved(
+                try XCTUnwrap(AdaptivePanelContainer.glassBorderColor(for: normalSnapshot, mode: .translucentMaterial)),
+                appearance: .aqua
+            ),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.26), appearance: .aqua)
+        )
+        XCTAssertEqual(
+            try resolved(
+                try XCTUnwrap(AdaptivePanelContainer.glassBorderColor(for: highContrastSnapshot, mode: .translucentMaterial)),
+                appearance: .aqua
+            ),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.48), appearance: .aqua)
+        )
+        XCTAssertNil(AdaptivePanelContainer.glassBorderColor(for: opaqueHighContrastSnapshot, mode: .opaqueFallback, showsBorder: false))
+        XCTAssertNil(AdaptivePanelContainer.glassBorderColor(for: highContrastSnapshot, mode: .liquidGlass, showsBorder: false))
+        XCTAssertNil(AdaptivePanelContainer.glassBorderColor(for: highContrastSnapshot, mode: .translucentMaterial, showsBorder: false))
+
+        ThemeEngine.shared.applySimulatedSnapshot(normalSnapshot)
+
+        let container = AdaptivePanelContainer.glass()
+        let child = NSTextField(labelWithString: "Preserved")
+        container.contentView.addSubview(child)
+        let window = hostInWindow(container)
+        window.appearance = NSAppearance(named: .aqua)
+
+        if container.isUsingLiquidGlass {
+            XCTAssertEqual(container.layer?.borderWidth ?? 0, 0)
+            XCTAssertNil(container.layer?.borderColor)
+        } else {
+            XCTAssertEqual(
+                try resolved(container.layer?.borderColor),
+                try resolved(DevTypeTheme.accent.withAlphaComponent(0.26), appearance: .aqua)
+            )
+            XCTAssertEqual(container.layer?.borderWidth ?? 0, normalSnapshot.borderWidth)
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(highContrastSnapshot)
+        if container.isUsingLiquidGlass {
+            XCTAssertEqual(
+                try resolved(container.layer?.borderColor),
+                try resolved(DevTypeTheme.accent.withAlphaComponent(0.55), appearance: .aqua)
+            )
+        } else {
+            XCTAssertEqual(
+                try resolved(container.layer?.borderColor),
+                try resolved(DevTypeTheme.accent.withAlphaComponent(0.48), appearance: .aqua)
+            )
+        }
+        XCTAssertEqual(container.layer?.borderWidth ?? 0, highContrastSnapshot.borderWidth)
+
+        ThemeEngine.shared.applySimulatedSnapshot(opaqueNormalSnapshot)
+        XCTAssertEqual(
+            try resolved(container.layer?.backgroundColor),
+            try resolved(DevTypeTheme.cardBackgroundSolid, appearance: .aqua),
+            "AdaptivePanelContainer.glass must switch to opaque cardBackgroundSolid on Reduce Transparency"
+        )
+        XCTAssertEqual(
+            try resolved(container.layer?.borderColor),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.45), appearance: .aqua)
+        )
+        XCTAssertTrue(
+            child.isDescendant(of: container),
+            "Switching AdaptivePanelContainer.glass to opaque mode must preserve contentView subviews"
+        )
+
+        ThemeEngine.shared.applySimulatedSnapshot(opaqueHighContrastSnapshot)
+        XCTAssertEqual(
+            try resolved(container.layer?.borderColor),
+            try resolved(DevTypeTheme.accent.withAlphaComponent(0.65), appearance: .aqua)
+        )
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        XCTAssertEqual(
+            try resolved(container.layer?.backgroundColor),
+            try resolved(DevTypeTheme.cardBackgroundSolid, appearance: .darkAqua),
+            "AdaptivePanelContainer.glass opaque fallback must update on Dark Mode switch"
+        )
+
+        let borderless = AdaptivePanelContainer.glass(showsBorder: false)
+        _ = hostInWindow(borderless)
+        XCTAssertEqual(borderless.layer?.borderWidth ?? 0, 0)
+        XCTAssertNil(borderless.layer?.borderColor)
+    }
+
     // MARK: - Weak-Reference Memory Safety
 
     func testThemeReactiveSubscribersDeallocateWithoutManualDeinitCleanup() {
         weak var weakSpy: SpySubscriber?
         weak var weakLabel: NSTextField?
         weak var weakContainer: AdaptivePanelContainer?
+        weak var weakGlassContainer: AdaptivePanelContainer?
         weak var weakCapsule: CapsuleButton?
         weak var weakIcon: GlassIconButton?
         weak var weakSplit: SplitCapsuleButton?
@@ -298,6 +471,7 @@ final class ThemeEngineTests: XCTestCase {
             ThemeEngine.shared.register(spy)
             let label = DevTypeTheme.makeLabel("Transient", style: .body, color: DevTypeTheme.textPrimary)
             let container = AdaptivePanelContainer()
+            let glassContainer = AdaptivePanelContainer.glass()
             let capsule = CapsuleButton(title: "OK", style: .primary, target: nil, action: nil)
             let icon = GlassIconButton(symbol: "plus", accessibilityLabel: "Add", target: nil, action: nil)
             let split = SplitCapsuleButton(
@@ -319,6 +493,7 @@ final class ThemeEngineTests: XCTestCase {
             weakSpy = spy
             weakLabel = label
             weakContainer = container
+            weakGlassContainer = glassContainer
             weakCapsule = capsule
             weakIcon = icon
             weakSplit = split
@@ -343,6 +518,7 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertNil(weakSpy)
         XCTAssertNil(weakLabel)
         XCTAssertNil(weakContainer)
+        XCTAssertNil(weakGlassContainer)
         XCTAssertNil(weakCapsule)
         XCTAssertNil(weakIcon)
         XCTAssertNil(weakSplit)
@@ -425,15 +601,38 @@ final class ThemeEngineTests: XCTestCase {
 
     func testFloatingPanelsUseAdaptivePanelContainer() throws {
         for file in [
+            "Sources/DevTypeAppCore/AIActionPanel.swift",
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
             "Sources/DevTypeAppCore/ActivityStatusHUDPanel.swift",
+            "Sources/DevTypeAppCore/FillInBuilderSheet.swift",
+            "Sources/DevTypeAppCore/FillInPanel.swift",
+            "Sources/DevTypeAppCore/GroupEditorSheet.swift",
             "Sources/DevTypeAppCore/InlineSearchPanel.swift",
+            "Sources/DevTypeAppCore/MacroPalettePanel.swift",
+            "Sources/DevTypeAppCore/PermissionDragCompanionController.swift",
+            "Sources/DevTypeAppCore/SnippetAppScopeSheet.swift",
+            "Sources/DevTypeAppCore/SnippetEditorSheet.swift",
+            "Sources/DevTypeAppCore/SnippetTemplatePanel.swift",
+            "Sources/DevTypeAppCore/ToastPanel.swift",
             "Sources/DevTypeAppCore/VoiceHUDPanel.swift"
         ] {
             let source = try SourceTree.text(file)
             XCTAssertTrue(
-                source.contains("AdaptivePanelContainer("),
+                source.contains("AdaptivePanelContainer(") || source.contains("AdaptivePanelContainer.glass("),
                 "\(file) must use shared AdaptivePanelContainer for theme- and appearance-reactive chrome"
             )
         }
+
+        var glassOrKVCViolations: [String] = []
+        for url in try appCoreSwiftFiles() where url.lastPathComponent != "AdaptivePanelContainer.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains("NSGlassEffectView") || text.contains("DTSetValueForKeyCatching") {
+                glassOrKVCViolations.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            glassOrKVCViolations.isEmpty,
+            "Only AdaptivePanelContainer.swift may reference NSGlassEffectView or DTSetValueForKeyCatching; found in: \(glassOrKVCViolations.joined(separator: ", "))"
+        )
     }
 }

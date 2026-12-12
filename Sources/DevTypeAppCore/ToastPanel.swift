@@ -225,7 +225,7 @@ enum ToastPanel {
     // MARK: - Content
 
     private static func makeContent(message: String, detail: String?, symbol: String) -> NSView {
-        let glass = GlassContainerView(
+        let glass = AdaptivePanelContainer.glass(
             cornerRadius: DevTypeTheme.Radius.card,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover,
