@@ -230,7 +230,7 @@ extension AppDelegate {
     /// Palette in copy mode: search, pick, and the value lands on the clipboard instead of being
     /// injected. Reachable from the menu, so it works when the palette *shortcut* cannot fire.
     @objc func openCopyPalette(_ sender: Any?) {
-        InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, sourceApp, _ in
+        InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, sourceApp, selection in
             guard let self else { return }
             switch pick {
             case .snippet(let snippet, let action):
@@ -238,7 +238,12 @@ extension AppDelegate {
                 case .expand, .copy:
                     self.copyToClipboard(snippet)
                 case .edit, .duplicate, .delete:
-                    self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
+                    self.handlePaletteSnippetAction(
+                        snippet,
+                        action: action,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
                 }
             case .command(let command, let insertText):
                 // Date / clipboard tools resolve to literal text; copying that is the same

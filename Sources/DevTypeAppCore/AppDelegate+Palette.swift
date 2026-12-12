@@ -132,11 +132,12 @@ extension AppDelegate {
         }
     }
 
-    private func runPaletteAI(
+    func runPaletteAI(
         kind: AITransformKind,
         customInstructions: String?,
         sourceApp: NSRunningApplication?,
-        selection: SelectionReader.Outcome
+        selection: SelectionReader.Outcome,
+        onStart: (() -> Void)? = nil
     ) {
         // Supersedes any earlier palette AI action still waiting on focus or on its selection read.
         paletteAIGeneration &+= 1
@@ -169,7 +170,8 @@ extension AppDelegate {
                 resolved,
                 kind: kind,
                 customInstructions: customInstructions,
-                sourceApp: sourceApp
+                sourceApp: sourceApp,
+                onStart: onStart
             )
 
         case .failure(.noFocusedElement):
@@ -187,7 +189,8 @@ extension AppDelegate {
             retryPaletteAISelectionAfterFocus(
                 kind: kind,
                 customInstructions: customInstructions,
-                sourceApp: sourceApp
+                sourceApp: sourceApp,
+                onStart: onStart
             )
 
         case .failure(let failure):
@@ -201,7 +204,8 @@ extension AppDelegate {
         kind: AITransformKind,
         customInstructions: String?,
         sourceApp: NSRunningApplication,
-        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
+        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls,
+        onStart: (() -> Void)? = nil
     ) {
         // Neither the focus wait nor the off-main read blocks main, so the user can start another
         // palette AI action in the meantime. Only the latest may read — the read can post ⌘C — and
@@ -222,7 +226,8 @@ extension AppDelegate {
                     kind: kind,
                     customInstructions: customInstructions,
                     sourceApp: sourceApp,
-                    remainingPolls: nextRemainingPolls
+                    remainingPolls: nextRemainingPolls,
+                    onStart: onStart
                 )
             }
 
@@ -235,7 +240,8 @@ extension AppDelegate {
                         resolved,
                         kind: kind,
                         customInstructions: customInstructions,
-                        sourceApp: sourceApp
+                        sourceApp: sourceApp,
+                        onStart: onStart
                     )
                 case .failure(let failure):
                     self.presentPaletteSelectionFailure(failure, sourceApp: sourceApp)
@@ -251,8 +257,10 @@ extension AppDelegate {
         _ resolved: SelectionReader.Result,
         kind: AITransformKind,
         customInstructions: String?,
-        sourceApp: NSRunningApplication?
+        sourceApp: NSRunningApplication?,
+        onStart: (() -> Void)? = nil
     ) {
+        onStart?()
         let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
         AITransformFlow.run(
             input: resolved.text,
