@@ -444,28 +444,84 @@ public enum MacroParser {
 
     // MARK: - Fill-in fields
 
-    public static func fillFields(in tokens: [MacroToken]) -> [FillField] {
+    private enum FillFieldNamespace: Hashable {
+        case value
+        case part
+    }
+
+    private struct FillFieldKey: Hashable {
+        let namespace: FillFieldNamespace
+        let name: String
+    }
+
+    struct FillFieldPlan {
+        let fields: [FillField]
+        /// Maps each fill-in token index in `tokens` to its canonical `FillField.id`.
+        let tokenFieldIDs: [Int: Int]
+    }
+
+    static func fillFieldPlan(in tokens: [MacroToken]) -> FillFieldPlan {
         var fields: [FillField] = []
-        var id = 0
-        for token in tokens {
+        var tokenFieldIDs: [Int: Int] = [:]
+        var canonicalIDByKey: [FillFieldKey: Int] = [:]
+
+        for (index, token) in tokens.enumerated() {
+            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String, namespace: FillFieldNamespace)
             switch token {
             case .fillText(let name, let def):
-                fields.append(FillField(id: id, name: name, kind: .text, defaultValue: def))
-                id += 1
+                descriptor = (name, .text, def, .value)
             case .fillArea(let name, let def):
-                fields.append(FillField(id: id, name: name, kind: .area, defaultValue: def))
-                id += 1
+                descriptor = (name, .area, def, .value)
             case .fillPopup(let name, let options, let def):
-                fields.append(FillField(id: id, name: name, kind: .popup(options: options), defaultValue: def))
-                id += 1
+                descriptor = (name, .popup(options: options), def, .value)
             case .fillPartStart(let name, let on):
-                fields.append(FillField(id: id, name: name, kind: .part, defaultValue: on ? "yes" : "no"))
-                id += 1
+                descriptor = (name, .part, on ? "yes" : "no", .part)
             default:
-                break
+                continue
+            }
+
+            let trimmedName = descriptor.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                let key = FillFieldKey(namespace: descriptor.namespace, name: trimmedName)
+                if let existingID = canonicalIDByKey[key] {
+                    tokenFieldIDs[index] = existingID
+                    continue
+                }
+                let id = fields.count
+                fields.append(FillField(
+                    id: id,
+                    name: descriptor.name,
+                    kind: descriptor.kind,
+                    defaultValue: descriptor.defaultValue
+                ))
+                canonicalIDByKey[key] = id
+                tokenFieldIDs[index] = id
+            } else {
+                let id = fields.count
+                fields.append(FillField(
+                    id: id,
+                    name: descriptor.name,
+                    kind: descriptor.kind,
+                    defaultValue: descriptor.defaultValue
+                ))
+                tokenFieldIDs[index] = id
             }
         }
-        return fields
+
+        return FillFieldPlan(fields: fields, tokenFieldIDs: tokenFieldIDs)
+    }
+
+    private static func canonicalDefaultValue(for field: FillField) -> String {
+        switch field.kind {
+        case .text, .area, .part:
+            return field.defaultValue
+        case .popup(let options):
+            return field.defaultValue.isEmpty ? (options.first ?? "") : field.defaultValue
+        }
+    }
+
+    public static func fillFields(in tokens: [MacroToken]) -> [FillField] {
+        fillFieldPlan(in: tokens).fields
     }
 
     public static func hasFillIns(_ tokens: [MacroToken]) -> Bool {
@@ -518,15 +574,15 @@ public enum MacroParser {
             out.failure = .workLimit
             return (out, [])
         }
+        let fieldPlan = fillFieldPlan(in: tokens)
         var trailingKeys: [String] = []
-        var fieldID = 0
         var skipDepth = 0
         var activePartStack: [(fieldID: Int, start: Int)] = []
         var volatileOccurrence = 0
         // Keep case spans and cursor anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
 
-        for token in tokens {
+        for (tokenIndex, token) in tokens.enumerated() {
             guard out.failure == nil else { break }
             if case .fillPartEnd = token {
                 if skipDepth > 0 {
@@ -536,38 +592,32 @@ public enum MacroParser {
                 }
                 continue
             }
-            if case .fillPartStart(_, let defaultOn) = token {
+            if case .fillPartStart = token {
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
                 if skipDepth > 0 {
                     // Inside an already-skipped block: track nesting depth but
                     // don't re-evaluate fill values.
                     skipDepth += 1
                 } else {
-                    let value = fillValues[fieldID] ?? (defaultOn ? "yes" : "no")
+                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
                     if value.lowercased() == "no" {
                         skipDepth = 1
                     } else {
-                        activePartStack.append((fieldID: fieldID, start: out.length))
+                        activePartStack.append((fieldID: canonicalID, start: out.length))
                     }
                 }
-                fieldID += 1
                 continue
             }
             if skipDepth > 0 {
-                switch token {
-                case .fillText, .fillArea, .fillPopup: fieldID += 1
-                default: break
-                }
                 continue
             }
             switch token {
             case .text(let s):
                 out.append(s)
-            case .fillText(_, let def), .fillArea(_, let def):
-                out.append(fillValues[fieldID] ?? def, literal: true, fieldID: fieldID)
-                fieldID += 1
-            case .fillPopup(_, let options, let def):
-                out.append(fillValues[fieldID] ?? (def.isEmpty ? (options.first ?? "") : def), literal: true, fieldID: fieldID)
-                fieldID += 1
+            case .fillText, .fillArea, .fillPopup:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
+                let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                out.append(value, literal: true, fieldID: canonicalID)
             case .snippet(let abbrev):
                 out.append("%snippet:\(abbrev)%", literal: true)
             case .clipboard:
