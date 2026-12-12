@@ -136,6 +136,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let loc: LocalizationManager
     let persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
     let onDismiss: () -> Void
+    let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
     let resourceTransaction = SnippetEditTransaction()
 
@@ -167,8 +168,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var markdownPreviewScroll: NSScrollView?
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.accentBright, wrapping: true)
+    let bodyErrorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
     var editorContainer: NSView!
+    var bodyErrorStrip: NSView?
+    var bodyErrorHeightConstraint: NSLayoutConstraint?
+    var bodyErrorTopConstraint: NSLayoutConstraint?
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     var macroButton: NSButton!
@@ -188,22 +193,30 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         observesDisplayOptions: true
     )
     let imageNameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.textSecondary)
+    var cancelButton: CapsuleButton?
     var saveButton: CapsuleButton?
+    var hintStack: NSStackView?
+    var savingStatusStack: NSStackView?
+    var savingSpinner: NSProgressIndicator?
+    var savingStatusLabel: NSTextField?
     /// Inline live-validation readout next to the Trigger caption (✓ / conflict).
     let triggerStatusLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.statusGreen)
     /// §1: full-width sentence under the trigger field describing exactly what
     /// will happen with the trigger the user has typed.
     let triggerRuleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
-    /// Last computed trigger validity so Save enablement stays in sync.
-    var isTriggerValid = false
-    /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
-    var isSaving = false
+    /// Unified validation and async save state machine.
+    var formState = SnippetEditorFormState()
+    /// Computed compatibility properties backed by `formState`.
+    var isTriggerValid: Bool { formState.isTriggerValid }
+    var isSaving: Bool { formState.isSaving }
 
     // §1: dismissible new-snippet guide.
     var guideView: SnippetEditorGuideView?
     var guideHeightConstraint: NSLayoutConstraint?
-    /// Collapses the inline error to zero height while there is nothing to say.
+    /// Collapses the footer transaction error to zero height while there is nothing to say.
     var errorHeightConstraint: NSLayoutConstraint?
+    var errorBottomConstraint: NSLayoutConstraint?
+    var chipsToErrorConstraint: NSLayoutConstraint?
     var helpButton: NSButton?
     var guideVisible: Bool
 
@@ -259,6 +272,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         currentGroupID: UUID?,
         loc: LocalizationManager,
         speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared,
+        announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void
     ) {
@@ -267,6 +281,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.groups = groups
         self.loc = loc
         self.speechController = speechController
+        self.announcement = announcement
         self.persist = persist
         self.onDismiss = onDismiss
         self.initialGroupID = currentGroupID ?? groups.first?.id
@@ -387,12 +402,15 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         triggerStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         triggerStatusLabel.lineBreakMode = .byTruncatingTail
         triggerRuleLabel.translatesAutoresizingMaskIntoConstraints = false
-        triggerRuleLabel.lineBreakMode = .byTruncatingTail
+        triggerRuleLabel.maximumNumberOfLines = 2
+        triggerRuleLabel.lineBreakMode = .byWordWrapping
+        triggerRuleLabel.cell?.wraps = true
+        triggerRuleLabel.cell?.isScrollable = false
+        triggerRuleLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 42
         // Both carry text the user controls — the rule sentence embeds the typed trigger and, on
         // a conflict, the full message naming every shadowed trigger. At the default resistance
         // (750) their intrinsic width beat the window's 500 and pushed the panel wider; at low
-        // resistance they truncate in place. The rule label's tooltip and the inline error carry
-        // the full text.
+        // resistance they stay bounded inside the fixed panel width and wrap up to two lines.
         triggerStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         triggerRuleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         triggerRuleLabel.setAccessibilityLabel(loc.s("ax.editor.triggerStatus"))
@@ -413,10 +431,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let replacementCaption = caption(loc.s("editor.replacement"))
         let editorContainer = makeEditorContainer()
         self.editorContainer = editorContainer
+        let bodyErrorStrip = makeBodyErrorStrip()
+        self.bodyErrorStrip = bodyErrorStrip
         let imageBar = makeImagePreviewBar()
         self.imagePreviewBar = imageBar
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
+        root.addSubview(bodyErrorStrip)
         root.addSubview(imageBar)
 
         let aiTransformRaw = seed?.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -578,6 +599,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // ⌘Return — see EditorKeyablePanel.performKeyEquivalent for the Return routing.
         saveButton.keyEquivalent = "\r"
         saveButton.keyEquivalentModifierMask = [.command]
+        self.cancelButton = cancelButton
         self.saveButton = saveButton
         root.addSubview(cancelButton)
         root.addSubview(saveButton)
@@ -603,7 +625,36 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         hintStack.spacing = 4
         hintStack.setCustomSpacing(12, after: escLabel)
         hintStack.translatesAutoresizingMaskIntoConstraints = false
+        self.hintStack = hintStack
         root.addSubview(hintStack)
+
+        // Inline saving indicator swapped in for `hintStack` while an async save is in flight.
+        let savingSpinner = NSProgressIndicator()
+        savingSpinner.style = .spinning
+        savingSpinner.controlSize = .small
+        savingSpinner.isIndeterminate = true
+        savingSpinner.isDisplayedWhenStopped = false
+        savingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        self.savingSpinner = savingSpinner
+
+        let savingStatusLabel = DevTypeTheme.makeLabel(
+            loc.s("editor.saving"),
+            font: DevTypeTheme.font(11, .medium),
+            color: DevTypeTheme.textSecondary
+        )
+        savingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        savingStatusLabel.lineBreakMode = .byTruncatingTail
+        savingStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        self.savingStatusLabel = savingStatusLabel
+
+        let savingStatusStack = NSStackView(views: [savingSpinner, savingStatusLabel])
+        savingStatusStack.orientation = .horizontal
+        savingStatusStack.alignment = .centerY
+        savingStatusStack.spacing = 6
+        savingStatusStack.translatesAutoresizingMaskIntoConstraints = false
+        savingStatusStack.isHidden = true
+        self.savingStatusStack = savingStatusStack
+        root.addSubview(savingStatusStack)
 
         let columnGap: CGFloat = 12
 
@@ -618,10 +669,20 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         )
         guideHeightConstraint = guideHeight
 
-        // The error takes no space until there is something to say.
+        // Body validation strip collapses to zero height and zero top gap until needed.
+        let bodyErrorHeight = bodyErrorStrip.heightAnchor.constraint(equalToConstant: 0)
+        bodyErrorHeightConstraint = bodyErrorHeight
+        let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
+        bodyErrorTopConstraint = bodyErrorTop
+
+        // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
         errorHeightConstraint = errorHeight
+        let chipsToError = chipsScroll.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -4)
+        chipsToErrorConstraint = chipsToError
+        let errorBottom = errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: 0)
+        errorBottomConstraint = errorBottom
 
         // Floor for the flexible row, below required so a pathological state
         // (very long error, very tall guide) degrades instead of logging a
@@ -642,7 +703,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         var extraConstraints: [NSLayoutConstraint] = []
         if let guide, let guideHeight {
             extraConstraints = [
-                guide.topAnchor.constraint(equalTo: stage.bottomAnchor, constant: 10),
+                guide.topAnchor.constraint(equalTo: stage.bottomAnchor, constant: 8),
                 guide.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
                 guide.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
                 guideHeight
@@ -654,20 +715,24 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // stage in both cases would put the guide on top of the Title field.
         let nameTopConstraint = nameCaption.topAnchor.constraint(
             equalTo: guide?.bottomAnchor ?? stage.bottomAnchor,
-            constant: 12
+            constant: 8
         )
 
         NSLayoutConstraint.activate(extraConstraints)
         NSLayoutConstraint.activate([
             editorMinHeight,
+            bodyErrorHeight,
+            bodyErrorTop,
             errorHeight,
+            chipsToError,
+            errorBottom,
             ruleTopSpring,
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             headerLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             headerLabel.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
-            stage.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+            stage.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             stage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             stage.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             stage.heightAnchor.constraint(equalToConstant: 60),
@@ -678,7 +743,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             titleField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             titleField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
 
-            triggerCaption.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 10),
+            triggerCaption.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 8),
             triggerCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
             triggerStatusLabel.centerYAnchor.constraint(equalTo: triggerCaption.centerYAnchor),
             triggerStatusLabel.leadingAnchor.constraint(equalTo: triggerCaption.trailingAnchor, constant: 8),
@@ -701,7 +766,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             groupPopup.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
             // Composer header: caption on the left, AI Transform on the right.
-            aiTransformPopup.topAnchor.constraint(equalTo: triggerRuleLabel.bottomAnchor, constant: 12),
+            aiTransformPopup.topAnchor.constraint(equalTo: triggerRuleLabel.bottomAnchor, constant: 8),
             aiTransformPopup.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             aiTransformPopup.widthAnchor.constraint(equalToConstant: 136),
             aiCaption.trailingAnchor.constraint(equalTo: aiTransformPopup.leadingAnchor, constant: -8),
@@ -719,14 +784,17 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             imageBar.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
             imageBar.heightAnchor.constraint(equalTo: editorContainer.heightAnchor),
 
+            bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             // Bottom half, anchored UP from the footer: the composer's bottom
             // edge is whatever is left over.
-            editorContainer.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -10),
+            bodyErrorStrip.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
             delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
-            delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -10),
+            delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
             behaviorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
-            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -9),
+            behaviorCaption.bottomAnchor.constraint(equalTo: chipsScroll.topAnchor, constant: -6),
             chipsScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             // The trailing edge is the whole point: without it the row had nothing telling it
             // where the panel ends, so it overflowed instead of scrolling.
@@ -734,26 +802,28 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             chipsScroll.heightAnchor.constraint(
                 equalToConstant: SnippetEditorSheet.chipRowHeight + SnippetEditorSheet.chipScrollerBand
             ),
-            chipsScroll.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -10),
 
             // §3: anchored UP from the divider rather than DOWN from the chips.
             // Top-anchored, a two-line error grew straight through the hairline
             // and the buttons; from here it grows into the gap above itself.
-            errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -8),
             errorLabel.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             errorLabel.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
             hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            hairline.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -12),
+            hairline.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -10),
 
             hintStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             hintStack.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
 
+            savingStatusStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            savingStatusStack.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
+            savingStatusStack.trailingAnchor.constraint(lessThanOrEqualTo: cancelButton.leadingAnchor, constant: -10),
+
             cancelButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -10),
-            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             saveButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
+            saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
         ])
 
         // §3: an explicit key-view loop. Left implicit, AppKit walks the views in
@@ -809,6 +879,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             }
         }
         refreshPreview()
+        dispatch(.bodyEdited)
         scheduleTagSuggestion()
     }
 
@@ -855,7 +926,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     func updateListenButtonState() {
         let hasText = !hasImage && !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        listenButton?.isEnabled = isAuditioningSpeech || hasText
+        listenButton?.isEnabled = !isSaving && (isAuditioningSpeech || hasText)
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
             symbol: isAuditioningSpeech ? "stop.fill" : "speaker.wave.2"
@@ -884,13 +955,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         }
     }
 
-    @objc private func cancelTapped() {
+    @objc func cancelTapped() {
         guard !isSaving else { return }
         switch resourceTransaction.cancel() {
         case .clean:
             onDismiss()
         case .rollbackFailed:
-            showError(loc.s("editor.transaction.rollbackFailed"))
+            dispatch(.rollbackFailed(loc.s("editor.transaction.rollbackFailed")))
         }
     }
 

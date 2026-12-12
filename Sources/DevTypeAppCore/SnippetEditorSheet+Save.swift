@@ -6,52 +6,22 @@ extension SnippetEditorController {
     @objc func saveTapped() {
         guard !isSaving else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !trigger.isEmpty else {
-            showError(loc.s("editor.error.emptyTrigger"))
-            return
-        }
-        // §3: the 64-character ring-buffer cap — over it, the trigger can never
-        // fire, so refuse rather than saving a snippet that silently does nothing.
-        if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
-            showError(loc.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit))
-            return
-        }
+        let replacement = replacementView.string
+        let isCustomAITransform = AITransformKind.named(selectedAITransform) == .custom
+        dispatch(
+            .submitAttempted(
+                triggerValidation: evaluateTriggerValidation(),
+                hasImage: hasImage,
+                replacement: replacement,
+                isCustomAITransform: isCustomAITransform
+            )
+        )
+        guard formState.isSaving else { return }
+
         let caseSensitive = caseChip.isOn
         let effectiveMode = effectiveDelimiterModeForDraft()
-        if let conflict = SnippetTriggerAuthoringValidator.conflict(
-            trigger: trigger,
-            caseSensitive: caseSensitive,
-            requireWordBoundary: effectiveMode.requiresDelimiter,
-            delimiterModeOverride: selectedDelimiterModeOverride,
-            groupID: selectedGroupID,
-            enabled: enabledChip.isOn,
-            excludingID: existing?.id,
-            groups: groups
-        ) {
-            showError(triggerConflictMessage(conflict))
-            return
-        }
-
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replacement = replacementView.string
-        // A cleared body used to resurrect the previous text on save — or plant a
-        // "Hello World" placeholder into a brand-new snippet — silently undoing what
-        // the user just deleted. Refuse the save instead. Attached images carry no body
-        // by design, so they stay exempt.
-        if !hasImage, replacement.isEmpty {
-            showError(loc.s("editor.error.emptyReplacement"))
-            return
-        }
-        // For the Custom AI action the body is not an expansion, it is the prompt — the kind's
-        // own instructions say only "follow the additional instructions provided". A blank one
-        // is refused here rather than at trigger time, where the user has already committed to
-        // an expansion. Trimmed, unlike the check above: a body of one space expands to
-        // something, but it instructs the model in nothing.
-        if AITransformKind.named(selectedAITransform) == .custom,
-           AIActionSelection.normalized(replacement) == nil {
-            showError(loc.s("editor.error.customInstructions"))
-            return
-        }
+
         var snippet = existing ?? SnippetModel(
             title: "",
             triggerKeyword: trigger,
@@ -65,9 +35,6 @@ extension SnippetEditorController {
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an
         // accepted suggestion cannot duplicate a tag the snippet already had.
-        snippet.includeApps = appScope.includeApps
-        snippet.excludeApps = appScope.excludeApps
-
         snippet.tags = SnippetTagAssembly.finalTags(
             kept: keptExistingTags,
             accepted: acceptance?.tagsToApply ?? []
@@ -98,8 +65,6 @@ extension SnippetEditorController {
         snippet.aiTransform = selectedAITransform
 
         snippet.updatedAt = Date()
-        isSaving = true
-        saveButton?.isEnabled = false
         resourceTransaction.saveAsync(
             snippet: snippet,
             existing: existing,
@@ -109,11 +74,12 @@ extension SnippetEditorController {
             persist: persist
         ) { [weak self] outcome in
             guard let self else { return }
-            self.isSaving = false
             switch outcome {
             case .committed:
+                self.dispatch(.saveCompleted)
                 self.onDismiss()
             case .committedWithWarning:
+                self.dispatch(.saveCompleted)
                 DevTypeAlert.present(
                     title: self.loc.s("editor.transaction.commitWarning.title"),
                     message: self.loc.s("editor.transaction.commitWarning.message"),
@@ -123,8 +89,7 @@ extension SnippetEditorController {
                 )
                 self.onDismiss()
             case .failed(let failure):
-                self.saveButton?.isEnabled = self.isTriggerValid
-                self.showError(self.transactionMessage(for: failure))
+                self.dispatch(.saveFailed(self.transactionMessage(for: failure)))
             }
         }
     }
@@ -153,16 +118,5 @@ extension SnippetEditorController {
         case .rollback:
             return loc.s("editor.transaction.rollbackFailed")
         }
-    }
-
-    func showError(_ message: String) {
-        setError(message)
-        guard !DevTypeAccessibility.reduceMotion else { return }
-        // Brief attention shake on the trigger field.
-        let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        animation.values = [0, -6, 5, -3, 2, 0]
-        animation.duration = 0.32
-        triggerField.wantsLayer = true
-        triggerField.layer?.add(animation, forKey: "devtype.shake")
     }
 }

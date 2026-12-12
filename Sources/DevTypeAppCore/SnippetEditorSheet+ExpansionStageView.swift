@@ -24,7 +24,9 @@ final class ExpansionStageView: NSView {
     private var currentTrigger = ""
     private var currentPreview = ""
     private var currentFillIns: String?
-    private var currentlyInvalid = false
+    private var triggerValidation: SnippetEditorTriggerValidation = .empty
+    private var validationLoc: LocalizationManager = .shared
+    private var currentlyInvalid: Bool { triggerValidation.isError }
     private var currentDelimiterMode: ExpansionDelimiterMode = .immediate
     private var currentDelimiterSet: DelimiterSet = .allNonWord
 
@@ -232,15 +234,18 @@ final class ExpansionStageView: NSView {
         refreshAccessibility()
     }
 
-    /// Conflict state: the chip goes crimson so an invalid trigger is visible in
-    /// the hero strip even before the eye reaches the inline error label.
-    func setInvalid(_ invalid: Bool) {
-        currentlyInvalid = invalid
-        guard invalid else {
-            updateTrigger(chipLabel.stringValue == ":trigger" ? "" : chipLabel.stringValue)
-            return
+    /// Binds the hero chip tint and VoiceOver value to the structured trigger validation state.
+    func applyTriggerValidation(
+        _ validation: SnippetEditorTriggerValidation,
+        loc: LocalizationManager = .shared
+    ) {
+        triggerValidation = validation
+        validationLoc = loc
+        if validation.isError {
+            chipLabel.textColor = DevTypeTheme.accentBright
+        } else {
+            chipLabel.textColor = currentTrigger.isEmpty ? DevTypeTheme.textTertiary : DevTypeTheme.accentBright
         }
-        chipLabel.textColor = DevTypeTheme.accentBright
         applyChipAppearance()
         refreshAccessibility()
     }
@@ -276,7 +281,7 @@ final class ExpansionStageView: NSView {
     /// nothing at all for the editor's most informative surface. The invalid
     /// state is spoken too — it was previously carried by chip tint alone (§5.2).
     private func refreshAccessibility() {
-        let loc = LocalizationManager.shared
+        let loc = validationLoc
         dtHideSubviewsFromAccessibility()
         var value: String
         if currentTrigger.isEmpty {
@@ -291,8 +296,8 @@ final class ExpansionStageView: NSView {
         if let currentFillIns {
             value += ". " + currentFillIns
         }
-        if currentlyInvalid {
-            value += ". " + loc.s("editor.error.duplicateLive")
+        if let errorReason = triggerValidation.errorMessage(loc: loc) {
+            value += ". " + errorReason
         }
         dtApplyAccessibility(
             role: NSAccessibility.Role.staticText,

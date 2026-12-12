@@ -188,6 +188,8 @@ extension SnippetEditorController {
             menu.addItem(item)
         }
         aiTransformPopup.menu = menu
+        aiTransformPopup.target = self
+        aiTransformPopup.action = #selector(aiTransformPopupChanged)
 
         let key = selectedRaw.lowercased()
         if key.isEmpty {
@@ -198,6 +200,10 @@ extension SnippetEditorController {
         } else {
             aiTransformPopup.selectItem(at: 0)
         }
+    }
+
+    @objc private func aiTransformPopupChanged() {
+        dispatch(.aiTransformChanged)
     }
 
     var selectedAITransform: String {
@@ -449,5 +455,55 @@ extension SnippetEditorController {
             charCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: listen.trailingAnchor, constant: 8)
         ])
         return container
+    }
+
+    /// Inline collapsing validation strip attached directly beneath `editorContainer` for
+    /// replacement body and custom AI instruction errors.
+    func makeBodyErrorStrip() -> NSView {
+        let strip = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.10) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.28) },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        strip.isHidden = true
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.image = DevTypeTheme.tintedSymbol(
+            "exclamationmark.circle",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityElement(false)
+
+        bodyErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        bodyErrorLabel.maximumNumberOfLines = 2
+        bodyErrorLabel.lineBreakMode = .byWordWrapping
+        bodyErrorLabel.cell?.wraps = true
+        bodyErrorLabel.cell?.isScrollable = false
+        bodyErrorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40 - 34
+        bodyErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        bodyErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        bodyErrorLabel.setAccessibilityLabel(loc.s("ax.editor.bodyError"))
+
+        strip.addSubview(icon)
+        strip.addSubview(bodyErrorLabel)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: 9),
+            icon.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+
+            bodyErrorLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            bodyErrorLabel.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -9),
+            bodyErrorLabel.centerYAnchor.constraint(equalTo: strip.centerYAnchor)
+        ])
+        return strip
     }
 }
