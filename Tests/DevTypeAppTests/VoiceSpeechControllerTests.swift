@@ -214,4 +214,111 @@ final class VoiceSpeechControllerTests: XCTestCase {
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
     }
+
+    func testOversizedInputRefusalShowsHUDNoticeAndNotifiesObserversWithoutInvokingSynthesizer() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        var observedStates: [Bool] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        let oversized = String(repeating: "a", count: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1)
+        let task = speechController.speak(oversized)
+        await task.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(observedStates.last, false)
+        XCTAssertEqual(
+            hud.accessibilityValue() as? String,
+            LocalizationManager.shared.s("voice.error.synthesisInputTooLarge")
+        )
+    }
+
+    func testSecureInputRefusalShowsHUDNoticeAndNotifiesObserversWithoutInvokingSynthesizer() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        var observedStates: [Bool] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        let task = speechController.speak("Sensitive selection")
+        await task.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(observedStates.last, false)
+        XCTAssertEqual(
+            hud.accessibilityValue() as? String,
+            LocalizationManager.shared.s("voice.error.synthesisSecureInput")
+        )
+    }
+
+    func testStateObserversReceiveStartCompletionAndDictationHandoffTransitions() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        var observedStates: [Bool] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        let firstTask = speechController.speak("First utterance")
+        await firstTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true])
+
+        let firstGen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.didFinish, generation: firstGen)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true, false])
+
+        let secondTask = speechController.speak("Second utterance")
+        await secondTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true, false, true])
+
+        await speechController.stopForDictationHandoff()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true, false, true, false])
+    }
 }

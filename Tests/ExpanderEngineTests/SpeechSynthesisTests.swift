@@ -276,6 +276,103 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(resolved, .failure(.voiceNotPermitted))
     }
 
+    func testAVSpeechOutputServiceAvailableVoicesExcludesNonAppleAndThirdPartyExtensions() {
+        let appleSamantha = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: false
+        )
+        let appleKyoko = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+            name: "Kyoko",
+            language: "ja-JP",
+            isThirdPartyAudioUnitExtension: false
+        )
+        let thirdPartyVoice = SynthesisVoiceCandidate(
+            identifier: "com.example.neuraltts.voice.alice",
+            name: "Alice Cloud",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: false
+        )
+        let spoofedAudioUnit = SynthesisVoiceCandidate(
+            identifier: "com.apple.spoofed.audiounit.voice",
+            name: "Spoofed AU",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: true
+        )
+        let malformedApplePrefix = SynthesisVoiceCandidate(
+            identifier: "com.apple.",
+            name: "Malformed",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: false
+        )
+
+        let service = AVSpeechOutputService(
+            voiceCandidatesProvider: {
+                [appleSamantha, thirdPartyVoice, spoofedAudioUnit, malformedApplePrefix, appleKyoko]
+            },
+            privacyRoute: .onDeviceOnly
+        )
+
+        let voices = service.availableVoices()
+        XCTAssertEqual(voices.map(\.identifier), [
+            "com.apple.voice.compact.ja-JP.Kyoko",
+            "com.apple.voice.compact.en-US.Samantha"
+        ])
+        XCTAssertTrue(voices.allSatisfy { $0.identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix) })
+    }
+
+    func testAVSpeechOutputServiceSpeakRejectsThirdPartyAndMalformedVoiceIdentifiers() {
+        let appleSamantha = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: false
+        )
+        let thirdPartyVoice = SynthesisVoiceCandidate(
+            identifier: "com.example.neuraltts.voice.alice",
+            name: "Alice Cloud",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: false
+        )
+        let spoofedAudioUnit = SynthesisVoiceCandidate(
+            identifier: "com.apple.spoofed.audiounit.voice",
+            name: "Spoofed AU",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: true
+        )
+
+        let service = AVSpeechOutputService(
+            voiceCandidatesProvider: { [appleSamantha, thirdPartyVoice, spoofedAudioUnit] },
+            privacyRoute: .onDeviceOnly
+        )
+
+        XCTAssertFalse(service.speak(
+            "Hello DevType",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: thirdPartyVoice.identifier)
+        ))
+        XCTAssertFalse(service.isSpeaking)
+
+        XCTAssertFalse(service.speak(
+            "Hello DevType",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: spoofedAudioUnit.identifier)
+        ))
+        XCTAssertFalse(service.isSpeaking)
+
+        XCTAssertFalse(service.speak(
+            "Hello DevType",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: "com.apple.")
+        ))
+        XCTAssertFalse(service.isSpeaking)
+
+        XCTAssertFalse(service.speak(
+            "Hello DevType",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: "com.apple.bad/voice")
+        ))
+        XCTAssertFalse(service.isSpeaking)
+    }
+
     func testSynthesisProviderDescriptorEnforcesPrivacyRoutePermits() async {
         let cloudDescriptor = SynthesisProviderDescriptor(
             id: "thirdparty.cloud.tts",

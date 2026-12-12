@@ -275,7 +275,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         groups: [SnippetGroup],
         currentGroupID: UUID?,
         loc: LocalizationManager,
-        speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared,
+        speechController: SpeechPlaybackControlling = VoiceSpeechPlaybackAdapter.shared,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void

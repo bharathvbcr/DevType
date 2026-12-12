@@ -174,4 +174,276 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
     }
+
+    // MARK: - Unified VoiceSpeechController Admission Gate Enforcement
+
+    private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+        private let lock = UnfairLock()
+        private var speakCountStorage = 0
+
+        var speakCount: Int { lock.withLock { speakCountStorage } }
+
+        func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+            _ = handler
+        }
+
+        func availableVoices() -> [SynthesisVoiceCandidate] {
+            [
+                SynthesisVoiceCandidate(
+                    identifier: "com.apple.voice.compact.en-US.Samantha",
+                    name: "Samantha",
+                    language: "en-US"
+                )
+            ]
+        }
+
+        func speak(
+            text: String,
+            voiceIdentifier: String,
+            rate: Float,
+            pitchMultiplier: Float,
+            volume: Float,
+            generation: SessionGeneration
+        ) -> Bool {
+            lock.withLock { speakCountStorage += 1 }
+            return true
+        }
+
+        func pause() -> Bool { true }
+        func resume() -> Bool { true }
+
+        @discardableResult
+        func stopImmediately() -> Bool { true }
+    }
+
+    private func waitUntil(timeout: TimeInterval = 0.5, condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    func testToggleSpeakSelectionRefusesOversizedAndSecureInputThroughAdmissionGate() {
+        let oversizedText = String(repeating: "a", count: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1)
+
+        // 1. Oversized selection (> 32 KiB UTF-8)
+        let oversizedBackend = TriggerTestSpeechBackend()
+        let oversizedCoordinator = SpeechSynthesisCoordinator(
+            backend: oversizedBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let oversizedHUD = VoiceHUDPanel()
+        defer { oversizedHUD.hide() }
+
+        let delegate = AppDelegate()
+        delegate.speechController = VoiceSpeechPlaybackAdapter(
+            controller: VoiceSpeechController(
+                coordinator: oversizedCoordinator,
+                hudProvider: { oversizedHUD }
+            )
+        )
+        delegate.readSpeechSelection = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: oversizedText,
+                bundleID: "com.apple.TextEdit",
+                isWeakAX: false
+            )))
+        }
+
+        delegate.toggleSpeakSelection(nil)
+        let expectedOversizedMessage = LocalizationManager.shared.s("voice.error.synthesisInputTooLarge")
+        waitUntil { (oversizedHUD.accessibilityValue() as? String) == expectedOversizedMessage }
+
+        XCTAssertEqual(oversizedBackend.speakCount, 0)
+        XCTAssertEqual(oversizedHUD.accessibilityValue() as? String, expectedOversizedMessage)
+
+        // 2. Active Secure Event Input
+        let secureBackend = TriggerTestSpeechBackend()
+        let secureCoordinator = SpeechSynthesisCoordinator(
+            backend: secureBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let secureHUD = VoiceHUDPanel()
+        defer { secureHUD.hide() }
+
+        delegate.speechController = VoiceSpeechPlaybackAdapter(
+            controller: VoiceSpeechController(
+                coordinator: secureCoordinator,
+                hudProvider: { secureHUD }
+            )
+        )
+        delegate.readSpeechSelection = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "Sensitive password input",
+                bundleID: "com.apple.TextEdit",
+                isWeakAX: false
+            )))
+        }
+
+        delegate.toggleSpeakSelection(nil)
+        let expectedSecureMessage = LocalizationManager.shared.s("voice.error.synthesisSecureInput")
+        waitUntil { (secureHUD.accessibilityValue() as? String) == expectedSecureMessage }
+
+        XCTAssertEqual(secureBackend.speakCount, 0)
+        XCTAssertEqual(secureHUD.accessibilityValue() as? String, expectedSecureMessage)
+    }
+
+    func testPaletteSpeakSelectionRefusesOversizedAndSecureInputThroughAdmissionGate() {
+        let oversizedText = String(repeating: "b", count: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1)
+
+        // 1. Oversized selection (> 32 KiB UTF-8)
+        let oversizedBackend = TriggerTestSpeechBackend()
+        let oversizedCoordinator = SpeechSynthesisCoordinator(
+            backend: oversizedBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let oversizedHUD = VoiceHUDPanel()
+        defer { oversizedHUD.hide() }
+
+        let delegate = AppDelegate()
+        delegate.speechController = VoiceSpeechPlaybackAdapter(
+            controller: VoiceSpeechController(
+                coordinator: oversizedCoordinator,
+                hudProvider: { oversizedHUD }
+            )
+        )
+        delegate.runPaletteSpeakSelection(
+            sourceApp: nil,
+            selection: .selection(SelectionReader.Result(
+                text: oversizedText,
+                bundleID: "com.apple.TextEdit",
+                isWeakAX: false
+            ))
+        )
+
+        let expectedOversizedMessage = LocalizationManager.shared.s("voice.error.synthesisInputTooLarge")
+        waitUntil { (oversizedHUD.accessibilityValue() as? String) == expectedOversizedMessage }
+
+        XCTAssertEqual(oversizedBackend.speakCount, 0)
+        XCTAssertEqual(oversizedHUD.accessibilityValue() as? String, expectedOversizedMessage)
+
+        // 2. Active Secure Event Input
+        let secureBackend = TriggerTestSpeechBackend()
+        let secureCoordinator = SpeechSynthesisCoordinator(
+            backend: secureBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let secureHUD = VoiceHUDPanel()
+        defer { secureHUD.hide() }
+
+        delegate.speechController = VoiceSpeechPlaybackAdapter(
+            controller: VoiceSpeechController(
+                coordinator: secureCoordinator,
+                hudProvider: { secureHUD }
+            )
+        )
+        delegate.runPaletteSpeakSelection(
+            sourceApp: nil,
+            selection: .selection(SelectionReader.Result(
+                text: "Sensitive palette text",
+                bundleID: "com.apple.TextEdit",
+                isWeakAX: false
+            ))
+        )
+
+        let expectedSecureMessage = LocalizationManager.shared.s("voice.error.synthesisSecureInput")
+        waitUntil { (secureHUD.accessibilityValue() as? String) == expectedSecureMessage }
+
+        XCTAssertEqual(secureBackend.speakCount, 0)
+        XCTAssertEqual(secureHUD.accessibilityValue() as? String, expectedSecureMessage)
+    }
+
+    func testSnippetEditorAuditionRefusesOversizedAndSecureInputAndResetsButtonState() throws {
+        let oversizedText = String(repeating: "c", count: SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes + 1)
+
+        // 1. Oversized snippet body (> 32 KiB UTF-8)
+        let oversizedBackend = TriggerTestSpeechBackend()
+        let oversizedCoordinator = SpeechSynthesisCoordinator(
+            backend: oversizedBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let oversizedHUD = VoiceHUDPanel()
+        defer { oversizedHUD.hide() }
+
+        let oversizedEditor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: VoiceSpeechPlaybackAdapter(
+                controller: VoiceSpeechController(
+                    coordinator: oversizedCoordinator,
+                    hudProvider: { oversizedHUD }
+                )
+            ),
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = oversizedEditor.view
+        oversizedEditor.replacementView.string = oversizedText
+        oversizedEditor.toggleAuditionSpeech(nil)
+
+        let expectedOversizedMessage = LocalizationManager.shared.s("voice.error.synthesisInputTooLarge")
+        waitUntil {
+            !oversizedEditor.isAuditioningSpeech
+                && (oversizedHUD.accessibilityValue() as? String) == expectedOversizedMessage
+        }
+
+        XCTAssertEqual(oversizedBackend.speakCount, 0)
+        XCTAssertFalse(oversizedEditor.isAuditioningSpeech)
+        XCTAssertEqual(try XCTUnwrap(oversizedEditor.listenButton).title, LocalizationManager.shared.s("editor.listen"))
+        XCTAssertEqual(oversizedHUD.accessibilityValue() as? String, expectedOversizedMessage)
+
+        // 2. Active Secure Event Input
+        let secureBackend = TriggerTestSpeechBackend()
+        let secureCoordinator = SpeechSynthesisCoordinator(
+            backend: secureBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let secureHUD = VoiceHUDPanel()
+        defer { secureHUD.hide() }
+
+        let secureEditor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: VoiceSpeechPlaybackAdapter(
+                controller: VoiceSpeechController(
+                    coordinator: secureCoordinator,
+                    hudProvider: { secureHUD }
+                )
+            ),
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = secureEditor.view
+        secureEditor.replacementView.string = "Audition body during secure input"
+        secureEditor.toggleAuditionSpeech(nil)
+
+        let expectedSecureMessage = LocalizationManager.shared.s("voice.error.synthesisSecureInput")
+        waitUntil {
+            !secureEditor.isAuditioningSpeech
+                && (secureHUD.accessibilityValue() as? String) == expectedSecureMessage
+        }
+
+        XCTAssertEqual(secureBackend.speakCount, 0)
+        XCTAssertFalse(secureEditor.isAuditioningSpeech)
+        XCTAssertEqual(try XCTUnwrap(secureEditor.listenButton).title, LocalizationManager.shared.s("editor.listen"))
+        XCTAssertEqual(secureHUD.accessibilityValue() as? String, expectedSecureMessage)
+    }
 }

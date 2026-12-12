@@ -278,7 +278,7 @@ extension AppDelegate {
         sourceApp?.activate()
     }
 
-    private func runPaletteSpeakSelection(
+    func runPaletteSpeakSelection(
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
@@ -332,7 +332,7 @@ extension AppDelegate {
             }
 
         case .read:
-            SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+            readSpeechSelection { [weak self] outcome in
                 guard let self, self.speechSelectionGeneration == generation else { return }
                 switch outcome {
                 case .selection(let resolved):
