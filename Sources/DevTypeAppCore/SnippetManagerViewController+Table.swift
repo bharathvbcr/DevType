@@ -327,10 +327,12 @@ private final class GroupRowView: NSView {
     }
 
     private func applyChipAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             iconChip.layer?.backgroundColor = currentChipTint.withAlphaComponent(0.14).cgColor
             iconChip.layer?.borderColor = currentChipTint.withAlphaComponent(0.32).cgColor
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     func configure(symbol: String, name: String, count: Int?, tint: NSColor, enabled: Bool) {

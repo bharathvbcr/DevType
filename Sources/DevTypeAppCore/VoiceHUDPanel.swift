@@ -236,6 +236,7 @@ public final class VoiceHUDPanel: NSPanel {
         copyBtn.isEnabled = false
 
         cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording), size: 22)
+        cancelBtn.identifier = NSUserInterfaceItemIdentifier("voice.hud.cancel")
         cancelBtn.toolTip = loc.s("voice.hud.cancel")
         cancelBtn.setAccessibilityLabel(loc.s("voice.hud.cancel"))
 
@@ -282,37 +283,47 @@ public final class VoiceHUDPanel: NSPanel {
 
     private func makeHeaderButton(symbol: String, action: Selector, size: CGFloat = 16) -> NSButton {
         let iconSize: CGFloat = size >= 22 ? 11 : 10.5
-        let btn = NSButton(
-            image: DevTypeTheme.tintedSymbol(symbol, size: iconSize, weight: .medium, color: DevTypeTheme.textSecondary) ?? NSImage(),
-            target: self,
-            action: action
-        )
+        let icon = DevTypeTheme.tintedSymbol(symbol, size: iconSize, weight: .medium, color: DevTypeTheme.textSecondary) ?? NSImage()
+        let btn: NSButton
+        if size >= 22 {
+            let themed = ThemedButton(
+                background: { DevTypeTheme.contrastOverlay(0.06) },
+                cornerRadius: size / 2
+            )
+            themed.title = ""
+            themed.image = icon
+            themed.imagePosition = .imageOnly
+            themed.target = self
+            themed.action = action
+            btn = themed
+        } else {
+            btn = NSButton(image: icon, target: self, action: action)
+        }
         btn.isBordered = false
         btn.bezelStyle = .regularSquare
         btn.setAccessibilityRole(.button)
         btn.translatesAutoresizingMaskIntoConstraints = false
-        if size >= 22 {
-            btn.wantsLayer = true
-            btn.layer?.cornerRadius = size / 2
-            btn.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.06).cgColor
-        }
         btn.widthAnchor.constraint(equalToConstant: size).isActive = true
         btn.heightAnchor.constraint(equalToConstant: size).isActive = true
         return btn
     }
 
     private func makeLockButton(title: String, tooltip: String) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: #selector(lockHandsFree))
+        let btn = ThemedButton(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.14) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.32) },
+            borderWidth: 0.75,
+            cornerRadius: 9
+        )
+        btn.identifier = NSUserInterfaceItemIdentifier("voice.hud.lock")
+        btn.title = title
+        btn.target = self
+        btn.action = #selector(lockHandsFree)
         btn.isBordered = false
-        btn.wantsLayer = true
         btn.dtBindFont(style: .tiny, weight: .semibold)
         btn.contentTintColor = DevTypeTheme.accent
         btn.image = DevTypeTheme.tintedSymbol("lock.open", size: 9.5, weight: .semibold, color: DevTypeTheme.accent)
         btn.imagePosition = .imageLeading
-        btn.layer?.cornerRadius = 9
-        btn.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.14).cgColor
-        btn.layer?.borderWidth = 0.75
-        btn.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
         btn.toolTip = tooltip
         btn.setAccessibilityRole(.button)
         btn.setAccessibilityLabel(title)
@@ -325,13 +336,15 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     private func makeEscHintBadge(text: String) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.contrastOverlay(0.07) },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 0.75,
+            cornerRadius: 4,
+            observesDisplayOptions: true
+        )
+        container.identifier = NSUserInterfaceItemIdentifier("voice.hud.escHint")
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.cornerRadius = 4
-        container.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
-        container.layer?.borderWidth = 0.75
-        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
         container.setAccessibilityElement(false)
 
         let label = DevTypeTheme.makeLabel(

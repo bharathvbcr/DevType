@@ -297,6 +297,7 @@ final class MarkdownPreviewToggleButton: NSButton {
     private var hovering = false { didSet { needsDisplay = true } }
     private let focusRing = DevTypeFocusRing()
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    func setHoveringForTesting(_ value: Bool) { hovering = value }
     var isOn: Bool = false {
         didSet {
             setAccessibilityValue(isOn ? 1 : 0)
@@ -375,7 +376,7 @@ final class MarkdownPreviewToggleButton: NSButton {
             path.lineWidth = 1
             path.stroke()
         } else if hovering {
-            NSColor.white.withAlphaComponent(0.08).setFill()
+            DevTypeTheme.subtleControlFillHover.setFill()
             path.fill()
             DevTypeTheme.hairline.setStroke()
             path.lineWidth = 1

@@ -350,7 +350,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         // #41's aggregate-notes banner sits between the stats row and the tab toolbar, so the
         // summary stays visible whichever tab is selected.
         if !preview.plan.notes.isEmpty {
-            let banner = makeWarningBanner(notes: preview.plan.notes)
+            let banner = Self.makeWarningBanner(notes: preview.plan.notes, loc: loc)
             root.addSubview(banner)
             constraints.append(contentsOf: [
                 banner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 10),
@@ -436,6 +436,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     private func applyFilterChipStyles() {
+        // swiftlint:disable no_raw_layer_cgcolor
         for (filter, btn) in filterButtons {
             let selected = (filter == activeFilter)
             btn.state = selected ? .on : .off
@@ -464,6 +465,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 )
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     // MARK: - Actions
@@ -510,13 +512,16 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
     }
 
-    private func makeWarningBanner(notes: [SnippetImporter.ImportNote]) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.cornerRadius = DevTypeTheme.Radius.control
-        container.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.14).cgColor
-        container.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.32).cgColor
-        container.layer?.borderWidth = 1
+    static func makeWarningBanner(
+        notes: [SnippetImporter.ImportNote],
+        loc: LocalizationManager = .shared
+    ) -> NSView {
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.statusOrange.withAlphaComponent(0.14) },
+            border: { DevTypeTheme.statusOrange.withAlphaComponent(0.32) },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
 
         let iconView = NSImageView()
@@ -614,10 +619,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     private func makeRowCard() -> NSTableCellView {
-        let cell = NSTableCellView()
-        cell.wantsLayer = true
-        cell.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-        cell.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        let cell = ImportRowCardCellView()
         cell.layer?.borderWidth = 1
         cell.layer?.cornerRadius = 10
         return cell
@@ -784,13 +786,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         symbolName: String,
         tint: NSColor
     ) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
+        let container = ThemedSurfaceView(
+            background: { tint.withAlphaComponent(0.16) },
+            border: { tint.withAlphaComponent(0.36) },
+            borderWidth: 1,
+            cornerRadius: 11
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
-        container.layer?.borderColor = tint.withAlphaComponent(0.36).cgColor
-        container.layer?.borderWidth = 1
-        container.layer?.cornerRadius = 11
 
         let icon = NSImageView()
         icon.image = DevTypeTheme.tintedSymbol(symbolName, size: 11, weight: .semibold, color: tint)
@@ -839,5 +841,35 @@ private final class AppearanceAwareView: ThemedSurfaceView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange()
+    }
+}
+
+private final class ImportRowCardCellView: NSTableCellView, ThemeReactive {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        ThemeEngine.shared.register(self, applyImmediately: false)
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
+            layer?.borderColor = DevTypeTheme.hairline.cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }

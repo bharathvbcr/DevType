@@ -107,7 +107,8 @@ final class StarterTriggerChipButton: NSButton {
     }
 
     private func updateAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
             layer?.cornerRadius = max(bounds.height / 2, 12)
             layer?.borderWidth = 1
             alphaValue = isEnabled ? 1.0 : 0.45
@@ -142,5 +143,6 @@ final class StarterTriggerChipButton: NSButton {
                 ]
             )
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }

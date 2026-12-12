@@ -425,12 +425,14 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func applyDynamicLayerColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
             tableContainer.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.035).cgColor
             tableContainer.layer?.borderColor = DevTypeTheme.hairline.cgColor
             feedbackBanner.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.10).cgColor
             feedbackBanner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.35).cgColor
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     private func showFeedback(_ message: String) {
