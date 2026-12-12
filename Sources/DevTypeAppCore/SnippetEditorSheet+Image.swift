@@ -83,5 +83,8 @@ extension SnippetEditorController {
             imageNameLabel.setAccessibilityLabel(loc.s("ax.editor.imagePreview", name))
         }
         refreshPreview()
+        if isViewLoaded {
+            dispatch(.imageAttachmentChanged(hasImage: has))
+        }
     }
 }

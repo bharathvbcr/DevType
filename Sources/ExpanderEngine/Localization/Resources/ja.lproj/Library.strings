@@ -210,6 +210,9 @@
 "editor.wordBoundary" = "単語境界";
 "editor.wordBoundary.inert" = "このトリガーでは使用されません — 「%@」で始まるため、入力した瞬間に実行されます。接頭辞がすでに境界として機能します。";
 "editor.save" = "スニペットを保存";
+"editor.saving" = "変更を保存中…";
+"editor.saving.button" = "保存中…";
+"ax.editor.bodyError" = "置換テキストの検証";
 "editor.error.emptyTrigger" = "保存するにはトリガーを入力してください。";
 "editor.error.emptyReplacement" = "このスニペットが展開されるテキストを入力してください。";
 "editor.error.customInstructions" = "カスタム AI 操作では、このテキストがモデルへの指示になります。何をさせるかを書くか、別の AI 操作を選んでください。";

@@ -13,36 +13,18 @@ extension SnippetEditorController {
         let effectiveSet = effectiveDelimiterSetForDraft()
         stage.updateTrigger(raw, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
         guideView?.update(trigger: raw, requireWordBoundary: effectiveMode.requiresDelimiter)
-        validateTriggerLive()
+        dispatch(.triggerEvaluated(evaluateTriggerValidation()))
     }
 
-    /// Live trigger check: a green ✓ when the trigger is usable, the conflict
-    /// inline when it is not, and Save disabled until it is — no more
-    /// type-everything-then-fail-on-Save.
-    ///
-    /// §3: also catches the silent failure mode. `AbbreviationMatcher`'s ring
-    /// buffer caps at `matchableTriggerLimit` characters, so a longer trigger
-    /// saves happily and then never fires; nothing used to say so.
-    private func validateTriggerLive() {
+    /// Purely evaluates the current trigger field and behavior controls into a structured
+    /// `SnippetEditorTriggerValidation` value without mutating any views.
+    func evaluateTriggerValidation() -> SnippetEditorTriggerValidation {
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !trigger.isEmpty else {
-            isTriggerValid = false
-            saveButton?.isEnabled = false
-            triggerStatusLabel.stringValue = ""
-            stage.setInvalid(false)
-            setError(nil)
-            setTriggerRule(loc.s("editor.trigger.hint"), isError: false)
-            return
+            return .empty
         }
         if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
-            isTriggerValid = false
-            saveButton?.isEnabled = false
-            triggerStatusLabel.stringValue = ""
-            let message = loc.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit)
-            setError(message)
-            stage.setInvalid(true)
-            setTriggerRule(message, isError: true)
-            return
+            return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         }
         let effectiveMode = effectiveDelimiterModeForDraft()
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
@@ -55,90 +37,198 @@ extension SnippetEditorController {
             excludingID: existing?.id,
             groups: groups
         ) {
-            let message = triggerConflictMessage(conflict)
-            isTriggerValid = false
-            saveButton?.isEnabled = false
+            return SnippetEditorTriggerValidation.fromConflict(
+                conflict,
+                fallbackTrigger: triggerField.stringValue
+            )
+        }
+        return .valid
+    }
+
+    /// Single state reducer entry point: reduces `formState` and renders it in one pass.
+    func dispatch(_ action: SnippetEditorFormAction) {
+        formState.reduce(action, loc: loc)
+        applyFormState(formState)
+    }
+
+    /// Single render pass driving trigger feedback, body validation banner, footer transaction
+    /// banner, save-lock controls, focus routing, targeted shakes, and VoiceOver announcements.
+    func applyFormState(_ state: SnippetEditorFormState) {
+        // 1. Trigger section & Expansion Stage
+        stage.applyTriggerValidation(state.triggerValidation, loc: loc)
+        if let triggerError = state.triggerErrorMessage(loc: loc) {
             triggerStatusLabel.stringValue = ""
-            setError(message)
-            stage.setInvalid(true)
-            setTriggerRule(message, isError: true)
-        } else {
-            isTriggerValid = true
-            saveButton?.isEnabled = !isSaving
+            triggerStatusLabel.setAccessibilityValue("")
+            setTriggerRule(triggerError, isError: true)
+        } else if state.triggerValidation == .valid {
+            let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
             triggerStatusLabel.stringValue = "✓ " + loc.s("editor.trigger.available")
             triggerStatusLabel.textColor = DevTypeTheme.statusGreen
             triggerStatusLabel.setAccessibilityValue(loc.s("editor.trigger.available"))
-            stage.setInvalid(false)
-            setError(nil)
-            if selectedDelimiterModeOverride == nil, let group = selectedGroup, let policy = group.expansionPolicy {
-                let modeName = localizedDelimiterModeName(policy.delimiterMode)
-                let setName = localizedDelimiterSetName(policy.delimiterSet)
-                let ruleText = policy.delimiterMode.requiresDelimiter
-                    ? loc.s("editor.trigger.inheritsWithSet", modeName, setName, group.name)
-                    : loc.s("editor.trigger.inherits", modeName, group.name)
-                setTriggerRule(ruleText, isError: false)
-            } else {
-                setTriggerRule(
-                    TriggerRuleDescription.text(
-                        for: trigger,
-                        requireWordBoundary: effectiveMode.requiresDelimiter,
-                        loc: loc
-                    ),
-                    isError: false
-                )
+            setTriggerRule(validTriggerRuleText(for: trigger), isError: false)
+        } else {
+            triggerStatusLabel.stringValue = ""
+            triggerStatusLabel.setAccessibilityValue("")
+            setTriggerRule(loc.s("editor.trigger.hint"), isError: false)
+        }
+
+        // 2. Body inline validation strip (below editorContainer)
+        applyBodyError(state.bodyErrorMessage(loc: loc))
+        if let container = editorContainer as? ThemedSurfaceView {
+            let isBodyInvalid = !state.bodyValidation.isValid
+            container.borderColorProvider = {
+                isBodyInvalid ? DevTypeTheme.accentBright.withAlphaComponent(0.70) : DevTypeTheme.hairline
             }
         }
-    }
 
-    func triggerConflictMessage(_ conflict: SnippetStore.TriggerConflict) -> String {
-        switch conflict.kind {
-        case .emptyTrigger:
-            return loc.s("editor.error.emptyTrigger")
-        case .duplicateTrigger:
-            return loc.s("editor.error.conflict.duplicate", conflict.trigger)
-        case .caseShadow:
-            return loc.s("editor.error.conflict.caseShadow", conflict.trigger)
-        case .prefixShadow:
-            return loc.s(
-                "editor.error.conflict.prefixShadow",
-                conflict.trigger,
-                conflict.blockedTriggerSummary ?? triggerField.stringValue
-            )
+        // 3. Footer banner — strictly reserved for transaction and rollback failures
+        applyFooterError(state.footerErrorMessage)
+
+        // 4. Footer buttons, progress indicator, and input editability lock
+        saveButton?.isEnabled = state.isSaveEnabled
+        saveButton?.title = loc.s(state.isSaving ? "editor.saving.button" : "editor.save")
+        cancelButton?.isEnabled = state.isCancelEnabled
+        hintStack?.isHidden = state.isSaving
+        savingStatusStack?.isHidden = !state.isSaving
+        if state.isSaving {
+            savingSpinner?.startAnimation(nil)
+        } else {
+            savingSpinner?.stopAnimation(nil)
         }
+        applyControlsEditable(state.areControlsEditable)
+
+        // 5. Focus routing and targeted attention shake
+        if let focusTarget = state.focusTarget {
+            applyFocus(focusTarget)
+        }
+        if let shakeTarget = state.shakeTarget {
+            applyShake(shakeTarget)
+        }
+
+        // 6. VoiceOver announcement
+        if let message = state.pendingAnnouncement, !message.isEmpty {
+            announcement(message)
+        }
+
+        formState.consumeTransientEffects()
+        if isViewLoaded { view.layoutSubtreeIfNeeded() }
     }
 
-    /// Single entry point for the inline error slot. `nil` collapses it to zero
-    /// height so the space goes back to the composer; a message sizes the slot
-    /// to the wrapped text (up to two lines) instead of letting it grow into the
-    /// footer.
-    func setError(_ message: String?) {
+    private func validTriggerRuleText(for trigger: String) -> String {
+        let effectiveMode = effectiveDelimiterModeForDraft()
+        if selectedDelimiterModeOverride == nil, let group = selectedGroup, let policy = group.expansionPolicy {
+            let modeName = localizedDelimiterModeName(policy.delimiterMode)
+            let setName = localizedDelimiterSetName(policy.delimiterSet)
+            return policy.delimiterMode.requiresDelimiter
+                ? loc.s("editor.trigger.inheritsWithSet", modeName, setName, group.name)
+                : loc.s("editor.trigger.inherits", modeName, group.name)
+        }
+        return TriggerRuleDescription.text(
+            for: trigger,
+            requireWordBoundary: effectiveMode.requiresDelimiter,
+            loc: loc
+        )
+    }
+
+    private func applyBodyError(_ message: String?) {
+        guard let message, !message.isEmpty else {
+            bodyErrorLabel.stringValue = ""
+            bodyErrorLabel.setAccessibilityValue("")
+            bodyErrorStrip?.isHidden = true
+            bodyErrorHeightConstraint?.constant = 0
+            bodyErrorTopConstraint?.constant = 0
+            return
+        }
+        bodyErrorLabel.stringValue = message
+        bodyErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        bodyErrorLabel.setAccessibilityValue(message)
+        bodyErrorStrip?.isHidden = false
+        let font = bodyErrorLabel.font ?? DevTypeTheme.font(10.5, .medium)
+        let bounds = (message as NSString).boundingRect(
+            with: NSSize(width: bodyErrorLabel.preferredMaxLayoutWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let lineCap = 2 * ceil(font.boundingRectForFont.height) + 12
+        bodyErrorHeightConstraint?.constant = max(24, min(lineCap, ceil(bounds.height) + 12))
+        bodyErrorTopConstraint?.constant = 6
+    }
+
+    private func applyFooterError(_ message: String?) {
         guard let message, !message.isEmpty else {
             errorLabel.stringValue = ""
             errorLabel.isHidden = true
             errorHeightConstraint?.constant = 0
-            if isViewLoaded { view.layoutSubtreeIfNeeded() }
+            chipsToErrorConstraint?.constant = -4
+            errorBottomConstraint?.constant = 0
             return
         }
         errorLabel.stringValue = message
         errorLabel.isHidden = false
-        // §4: an error that only appears visually is invisible to VoiceOver.
         errorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
         errorLabel.setAccessibilityValue(message)
-        // Measured from the string, not `fittingSize` — the collapsing height
-        // constraint below is part of the label's own layout, so asking the view
-        // would just hand back whatever the constraint currently says.
         let font = errorLabel.font ?? DevTypeTheme.font(11, .medium)
         let bounds = (message as NSString).boundingRect(
             with: NSSize(width: errorLabel.preferredMaxLayoutWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         )
-        // Two lines max, matching `maximumNumberOfLines`. The slack matters: the
-        // cell drops a line it cannot fit *entirely* rather than clipping it, so
-        // a slot measured exactly to `boundingRect` silently loses line two.
         let lineCap = 2 * ceil(font.boundingRectForFont.height) + 6
         errorHeightConstraint?.constant = min(lineCap, ceil(bounds.height) + 6)
-        if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        chipsToErrorConstraint?.constant = -8
+        errorBottomConstraint?.constant = -8
+    }
+
+    private func applyControlsEditable(_ editable: Bool) {
+        titleField.isEnabled = editable
+        triggerField.isEnabled = editable
+        groupPopup.isEnabled = editable
+        aiTransformPopup.isEnabled = editable
+        delimiterModePopup.isEnabled = editable
+        replacementView.isEditable = editable
+        macroButton?.isEnabled = editable
+        fillInButton?.isEnabled = editable
+        imageButton?.isEnabled = editable
+        newTagField.isEnabled = editable
+        enabledChip?.isEnabled = editable
+        caseChip?.isEnabled = editable
+        propagateCaseChip?.isEnabled = editable
+        plainChip?.isEnabled = editable
+        appScopeChip?.isEnabled = editable
+        for chip in existingTagChips { chip.isEnabled = editable }
+        for chip in suggestionChips { chip.isEnabled = editable }
+        helpButton?.isEnabled = editable
+        markdownPreviewToggle?.isEnabled = editable
+        updateListenButtonState()
+    }
+
+    private func applyFocus(_ target: SnippetEditorFocusTarget) {
+        switch target {
+        case .triggerField:
+            view.window?.makeFirstResponder(triggerField)
+        case .replacementView:
+            if isMarkdownPreviewActive {
+                isMarkdownPreviewActive = false
+                applyMarkdownPreviewVisibility()
+            }
+            view.window?.makeFirstResponder(replacementView)
+        }
+    }
+
+    private func applyShake(_ target: SnippetEditorFocusTarget) {
+        guard !DevTypeAccessibility.reduceMotion else { return }
+        let targetView: NSView
+        switch target {
+        case .triggerField:
+            targetView = triggerField
+        case .replacementView:
+            targetView = editorContainer
+        }
+        let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        animation.values = [0, -6, 5, -3, 2, 0]
+        animation.duration = 0.32
+        targetView.wantsLayer = true
+        targetView.layer?.add(animation, forKey: "devtype.shake")
     }
 
     private func setTriggerRule(_ text: String, isError: Bool) {

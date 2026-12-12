@@ -1,0 +1,304 @@
+import ExpanderEngine
+
+// MARK: - Unified Snippet Editor Validation & Save State Machine
+
+/// Structured live and submit-time validation state for the trigger field.
+enum SnippetEditorTriggerValidation: Equatable {
+    /// Initial or cleared trigger before submit — not saveable, no error shown.
+    case empty
+    /// Submit was attempted with an empty trigger.
+    case emptySubmitted
+    /// Trigger is non-empty, within the matcher's length cap, and conflict-free.
+    case valid
+    /// Trigger exceeds `AbbreviationMatcher.matchableTriggerLimit`.
+    case tooLong(limit: Int)
+    /// Exact duplicate of an existing snippet trigger.
+    case duplicate(trigger: String)
+    /// Overlaps an existing trigger when case sensitivity is ignored.
+    case caseShadow(trigger: String)
+    /// Shorter immediate trigger shadows one or more longer triggers.
+    case prefixShadow(trigger: String, blocked: String)
+
+    var isValid: Bool {
+        self == .valid
+    }
+
+    var isError: Bool {
+        switch self {
+        case .empty, .valid:
+            return false
+        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow:
+            return true
+        }
+    }
+
+    func errorMessage(loc: LocalizationManager) -> String? {
+        switch self {
+        case .empty, .valid:
+            return nil
+        case .emptySubmitted:
+            return loc.s("editor.error.emptyTrigger")
+        case .tooLong(let limit):
+            return loc.s("editor.error.tooLong", limit)
+        case .duplicate(let trigger):
+            return loc.s("editor.error.conflict.duplicate", trigger)
+        case .caseShadow(let trigger):
+            return loc.s("editor.error.conflict.caseShadow", trigger)
+        case .prefixShadow(let trigger, let blocked):
+            return loc.s("editor.error.conflict.prefixShadow", trigger, blocked)
+        }
+    }
+
+    static func fromConflict(
+        _ conflict: SnippetStore.TriggerConflict,
+        fallbackTrigger: String
+    ) -> SnippetEditorTriggerValidation {
+        switch conflict.kind {
+        case .emptyTrigger:
+            return .emptySubmitted
+        case .duplicateTrigger:
+            return .duplicate(trigger: conflict.trigger)
+        case .caseShadow:
+            return .caseShadow(trigger: conflict.trigger)
+        case .prefixShadow:
+            return .prefixShadow(
+                trigger: conflict.trigger,
+                blocked: conflict.blockedTriggerSummary ?? fallbackTrigger
+            )
+        }
+    }
+}
+
+/// Validation state for the replacement composer / custom AI instructions.
+enum SnippetEditorBodyValidation: Equatable {
+    case valid
+    case emptyReplacement
+    case missingCustomInstructions
+
+    var isValid: Bool {
+        self == .valid
+    }
+
+    func errorMessage(loc: LocalizationManager) -> String? {
+        switch self {
+        case .valid:
+            return nil
+        case .emptyReplacement:
+            return loc.s("editor.error.emptyReplacement")
+        case .missingCustomInstructions:
+            return loc.s("editor.error.customInstructions")
+        }
+    }
+}
+
+/// Async persistence lifecycle for the snippet editor sheet.
+enum SnippetEditorSavePhase: Equatable {
+    case idle
+    case saving
+    case failed(String)
+
+    var isSaving: Bool {
+        self == .saving
+    }
+
+    var footerErrorMessage: String? {
+        switch self {
+        case .idle, .saving:
+            return nil
+        case .failed(let message):
+            return message.isEmpty ? nil : message
+        }
+    }
+}
+
+/// Target control for focus routing and attention feedback on submit validation failure.
+enum SnippetEditorFocusTarget: Equatable {
+    case triggerField
+    case replacementView
+}
+
+/// Inputs that drive `SnippetEditorFormState` transitions.
+enum SnippetEditorFormAction: Equatable {
+    case triggerEvaluated(SnippetEditorTriggerValidation)
+    case bodyEdited
+    case aiTransformChanged
+    case imageAttachmentChanged(hasImage: Bool)
+    case submitAttempted(
+        triggerValidation: SnippetEditorTriggerValidation,
+        hasImage: Bool,
+        replacement: String,
+        isCustomAITransform: Bool
+    )
+    case saveCompleted
+    case saveFailed(String)
+    case rollbackFailed(String)
+}
+
+/// Pure value-type state machine owning trigger validation, body validation, save phase,
+/// focus routing, and deduplicated VoiceOver announcements with zero `NSWindow` dependencies.
+struct SnippetEditorFormState: Equatable {
+    var triggerValidation: SnippetEditorTriggerValidation = .empty
+    var bodyValidation: SnippetEditorBodyValidation = .valid
+    var savePhase: SnippetEditorSavePhase = .idle
+    var focusTarget: SnippetEditorFocusTarget?
+    var shakeTarget: SnippetEditorFocusTarget?
+    var pendingAnnouncement: String?
+    private(set) var lastAnnouncedMessage: String?
+
+    var isTriggerValid: Bool {
+        triggerValidation.isValid
+    }
+
+    var isSaving: Bool {
+        savePhase.isSaving
+    }
+
+    var isSaveEnabled: Bool {
+        triggerValidation.isValid && !savePhase.isSaving
+    }
+
+    var isCancelEnabled: Bool {
+        !savePhase.isSaving
+    }
+
+    var areControlsEditable: Bool {
+        !savePhase.isSaving
+    }
+
+    var footerErrorMessage: String? {
+        savePhase.footerErrorMessage
+    }
+
+    func triggerErrorMessage(loc: LocalizationManager) -> String? {
+        triggerValidation.errorMessage(loc: loc)
+    }
+
+    func bodyErrorMessage(loc: LocalizationManager) -> String? {
+        bodyValidation.errorMessage(loc: loc)
+    }
+
+    mutating func reduce(_ action: SnippetEditorFormAction, loc: LocalizationManager) {
+        focusTarget = nil
+        shakeTarget = nil
+        pendingAnnouncement = nil
+
+        switch action {
+        case .triggerEvaluated(let validation):
+            guard !savePhase.isSaving else { return }
+            triggerValidation = validation
+            clearFailedSavePhaseIfNeeded()
+            if let message = validation.errorMessage(loc: loc) {
+                enqueueAnnouncement(message)
+            } else {
+                resetAnnouncementTrackingIfClean()
+            }
+
+        case .bodyEdited:
+            guard !savePhase.isSaving else { return }
+            if !bodyValidation.isValid {
+                bodyValidation = .valid
+            }
+            clearFailedSavePhaseIfNeeded()
+            resetAnnouncementTrackingIfClean()
+
+        case .aiTransformChanged:
+            guard !savePhase.isSaving else { return }
+            if bodyValidation == .missingCustomInstructions {
+                bodyValidation = .valid
+            }
+            clearFailedSavePhaseIfNeeded()
+            resetAnnouncementTrackingIfClean()
+
+        case .imageAttachmentChanged(let hasImage):
+            guard !savePhase.isSaving else { return }
+            if hasImage, bodyValidation == .emptyReplacement {
+                bodyValidation = .valid
+            }
+            clearFailedSavePhaseIfNeeded()
+            resetAnnouncementTrackingIfClean()
+
+        case .submitAttempted(
+            let evaluatedTrigger,
+            let hasImage,
+            let replacement,
+            let isCustomAITransform
+        ):
+            guard !savePhase.isSaving else { return }
+            clearFailedSavePhaseIfNeeded()
+
+            let resolvedTrigger: SnippetEditorTriggerValidation =
+                evaluatedTrigger == .empty ? .emptySubmitted : evaluatedTrigger
+            triggerValidation = resolvedTrigger
+
+            if let triggerError = resolvedTrigger.errorMessage(loc: loc) {
+                focusTarget = .triggerField
+                shakeTarget = .triggerField
+                enqueueAnnouncement(triggerError)
+                return
+            }
+
+            if !hasImage, replacement.isEmpty {
+                bodyValidation = .emptyReplacement
+                focusTarget = .replacementView
+                shakeTarget = .replacementView
+                if let bodyError = bodyValidation.errorMessage(loc: loc) {
+                    enqueueAnnouncement(bodyError)
+                }
+                return
+            }
+
+            if isCustomAITransform, AIActionSelection.normalized(replacement) == nil {
+                bodyValidation = .missingCustomInstructions
+                focusTarget = .replacementView
+                shakeTarget = .replacementView
+                if let bodyError = bodyValidation.errorMessage(loc: loc) {
+                    enqueueAnnouncement(bodyError)
+                }
+                return
+            }
+
+            bodyValidation = .valid
+            savePhase = .saving
+            enqueueAnnouncement(loc.s("editor.saving"))
+
+        case .saveCompleted:
+            savePhase = .idle
+            lastAnnouncedMessage = nil
+
+        case .saveFailed(let message):
+            savePhase = .failed(message)
+            enqueueAnnouncement(message)
+
+        case .rollbackFailed(let message):
+            savePhase = .failed(message)
+            enqueueAnnouncement(message)
+        }
+    }
+
+    mutating func consumeTransientEffects() {
+        focusTarget = nil
+        shakeTarget = nil
+        pendingAnnouncement = nil
+    }
+
+    private mutating func clearFailedSavePhaseIfNeeded() {
+        if case .failed = savePhase {
+            savePhase = .idle
+        }
+    }
+
+    private mutating func enqueueAnnouncement(_ message: String) {
+        guard !message.isEmpty, message != lastAnnouncedMessage else { return }
+        lastAnnouncedMessage = message
+        pendingAnnouncement = message
+    }
+
+    private mutating func resetAnnouncementTrackingIfClean() {
+        if !triggerValidation.isError,
+           bodyValidation.isValid,
+           !savePhase.isSaving,
+           savePhase.footerErrorMessage == nil {
+            lastAnnouncedMessage = nil
+        }
+    }
+}
