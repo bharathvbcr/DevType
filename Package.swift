@@ -26,13 +26,15 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
+        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
+        .package(path: "Packages/LocalLLMRuntime")
     ],
     targets: [
         .target(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
                 "DevTypeSafety"
@@ -136,7 +138,12 @@ let package = Package(
         ),
         .testTarget(
             name: "ExpanderEngineTests",
-            dependencies: ["ExpanderEngine", "SourceTreeTestSupport", "TestWindowShield"],
+            dependencies: [
+                "ExpanderEngine",
+                .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
+                "SourceTreeTestSupport",
+                "TestWindowShield"
+            ],
             resources: [
                 .copy("Fixtures")
             ]

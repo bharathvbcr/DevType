@@ -1,0 +1,385 @@
+import Foundation
+
+/// Shared macOS 14+ text transform pipeline reused across `EmbeddedLocalLLMBackend`
+/// and `LocalHTTPTransformBackend` so every backend shares the same prompt framing,
+/// token budgeting, paragraph/line chunking, echo/leak defense, refusal screening,
+/// and Markdown stripping guarantees as `AITextTransformer`.
+public enum AITransformPipeline {
+    /// Parameters passed to a concrete inference engine for a single generation call.
+    public struct GenerationRequest: Sendable, Equatable {
+        public let kind: AITransformKind
+        public let systemInstructions: String
+        public let userPrompt: String
+        public let temperature: Double
+        public let maxResponseTokens: Int
+        public let attempt: Int
+        public let streamPartials: Bool
+
+        public init(
+            kind: AITransformKind,
+            systemInstructions: String,
+            userPrompt: String,
+            temperature: Double,
+            maxResponseTokens: Int,
+            attempt: Int,
+            streamPartials: Bool
+        ) {
+            self.kind = kind
+            self.systemInstructions = systemInstructions
+            self.userPrompt = userPrompt
+            self.temperature = temperature
+            self.maxResponseTokens = maxResponseTokens
+            self.attempt = attempt
+            self.streamPartials = streamPartials
+        }
+    }
+
+    /// Resolves the canonical system instructions for a transform kind and optional custom prompt.
+    public static func resolvedInstructions(
+        kind: AITransformKind,
+        customInstructions: String?
+    ) -> String {
+        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
+            return kind.instructions
+        }
+        return kind.instructions + "\n\nAdditional instructions:\n" + extra
+    }
+
+    /// Formats a chat-style prompt for raw completion engines (such as `llama.cpp`) using
+    /// ChatML delimiters that Qwen2.5, Llama 3.2, and similar instruct GGUF models understand.
+    public static func formatChatMLPrompt(
+        systemInstructions: String,
+        userPrompt: String
+    ) -> String {
+        "<|im_start|>system\n\(systemInstructions)<|im_end|>\n"
+            + "<|im_start|>user\n\(userPrompt)<|im_end|>\n"
+            + "<|im_start|>assistant\n"
+    }
+
+    /// Executes a complete transform using a backend-supplied raw generator closure,
+    /// applying `AITokenBudget`, `AIChunkPlanner`, `AIPromptLeakGuard`, `AIRefusalProse`,
+    /// `AIMarkdownStripper`, and line/script/length guards.
+    public static func execute(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        contextSize: Int,
+        attempt: Int,
+        streamPartials: Bool,
+        onPartial: (@Sendable (String?) -> Void)?,
+        generateRaw: @escaping @Sendable (
+            GenerationRequest,
+            @escaping @Sendable (String) -> Void
+        ) async throws -> String
+    ) async -> Result<String, AITransformError> {
+        if let local = AILocalTransform.run(kind: kind, input: input) {
+            return local
+        }
+
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(.emptyInput)
+        }
+        if kind == .custom, AIActionSelection.normalized(customInstructions ?? "") == nil {
+            return .failure(.missingInstructions)
+        }
+
+        let instructions = resolvedInstructions(kind: kind, customInstructions: customInstructions)
+        let markdownPolicy = AIMarkdownStripper.policy(
+            for: kind,
+            customInstructions: customInstructions,
+            enabled: AIPreferences.removesMarkdown
+        )
+        let emitPartial: @Sendable (String?) -> Void = { text in
+            onPartial?(text)
+        }
+
+        var chunkGranularity: AITransformText.Granularity = .automatic
+
+        do {
+            try Task.checkCancellation()
+            let maxResponseTokens = try evaluateBudget(
+                kind: kind,
+                instructions: instructions,
+                input: trimmed,
+                contextSize: contextSize
+            )
+            let text = try await generateValidated(
+                kind: kind,
+                instructions: instructions,
+                input: trimmed,
+                markdownPolicy: markdownPolicy,
+                maxResponseTokens: maxResponseTokens,
+                attempt: attempt,
+                streamPartials: streamPartials,
+                onPartial: emitPartial,
+                generateRaw: generateRaw
+            )
+            if kind.preservesLineStructure,
+               kind.isChunkSafe,
+               AITransformText.segments(trimmed, granularity: .line).count > 1,
+               !AITransformText.preservesLineStructure(input: trimmed, output: text) {
+                DevTypeLog.store.debug(
+                    "[AI] line structure lost kind=\(kind.rawValue, privacy: .public) — repairing per line"
+                )
+                chunkGranularity = .line
+            } else {
+                AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
+                return .success(AITransformText.restoringAffixes(of: input, to: text))
+            }
+        } catch let error as AITransformError {
+            if case .inputTooLarge = error, kind.isChunkSafe {
+                // Fall through to chunking below.
+            } else {
+                return .failure(error)
+            }
+        } catch is CancellationError {
+            return .failure(.discarded)
+        } catch {
+            return .failure(mapError(error, kind: kind, input: trimmed))
+        }
+
+        // Chunked execution for chunk-safe transforms that exceed single-shot budget or lost line breaks.
+        do {
+            let planned = try await AIChunkPlanner.plan(
+                AITransformText.segments(trimmed, granularity: chunkGranularity)
+            ) { body in
+                try evaluateBudget(
+                    kind: kind,
+                    instructions: instructions,
+                    input: body,
+                    contextSize: contextSize
+                )
+            }
+            let chunks = planned.map(\.segment)
+            guard chunks.count > 1 else {
+                let estimated = AITokenBudget.estimateTokensHeuristic(trimmed)
+                return .failure(.inputTooLarge(estimatedTokens: estimated, contextSize: contextSize))
+            }
+
+            var pieces: [String] = []
+            pieces.reserveCapacity(chunks.count)
+            var assembled = ""
+            for (index, plan) in planned.enumerated() {
+                try Task.checkCancellation()
+                let piece = try await generateValidated(
+                    kind: kind,
+                    instructions: instructions,
+                    input: plan.segment.body,
+                    markdownPolicy: markdownPolicy,
+                    maxResponseTokens: plan.maxResponseTokens,
+                    attempt: attempt,
+                    streamPartials: false,
+                    onPartial: { _ in },
+                    generateRaw: generateRaw
+                )
+                pieces.append(piece)
+                assembled = AITransformText.joined(Array(chunks.prefix(pieces.count)), bodies: pieces)
+                if streamPartials {
+                    let progress = assembled + (index + 1 < chunks.count ? "…" : "")
+                    emitPartial(progress)
+                }
+            }
+
+            if AIPromptEcho.contaminated(
+                output: assembled,
+                input: trimmed,
+                phrases: AIPromptLeakGuard.phrases(for: kind)
+            ) {
+                recordViolation(
+                    "promptEcho",
+                    detail: "assembled chunks still contain prompt framing",
+                    kind: kind,
+                    attempt: attempt
+                )
+                return .failure(.promptEcho)
+            }
+
+            AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
+            return .success(AITransformText.restoringAffixes(of: input, to: assembled))
+        } catch let error as AITransformError {
+            return .failure(error)
+        } catch is CancellationError {
+            return .failure(.discarded)
+        } catch {
+            return .failure(mapError(error, kind: kind, input: trimmed))
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func evaluateBudget(
+        kind: AITransformKind,
+        instructions: String,
+        input: String,
+        contextSize: Int
+    ) throws -> Int {
+        let instructionTokens = AITokenBudget.estimateTokensHeuristic(instructions)
+        let framingTokens = AITokenBudget.estimateTokensHeuristic(kind.framing)
+        let inputTokens = AITokenBudget.estimateTokensHeuristic(input)
+        return try AITokenBudget.evaluate(
+            inputTokens: inputTokens,
+            instructionTokens: instructionTokens,
+            framingTokens: framingTokens,
+            contextSize: contextSize,
+            tokenBudgetMultiplier: kind.tokenBudgetMultiplier
+        )
+    }
+
+    private static func generateValidated(
+        kind: AITransformKind,
+        instructions: String,
+        input: String,
+        markdownPolicy: AIMarkdownPolicy,
+        maxResponseTokens: Int,
+        attempt: Int,
+        streamPartials: Bool,
+        onPartial: @escaping @Sendable (String?) -> Void,
+        generateRaw: @escaping @Sendable (
+            GenerationRequest,
+            @escaping @Sendable (String) -> Void
+        ) async throws -> String
+    ) async throws -> String {
+        let preservedConstructs: AIMarkdownConstruct = markdownPolicy == .preserve
+            ? []
+            : AIMarkdownStripper.constructs(in: input)
+        let userPrompt = "\(kind.framing)\(input)"
+        var lastFailure = AITransformError.languageDrift
+
+        for extraAttempt in 0...1 {
+            try Task.checkCancellation()
+            let currentAttempt = attempt + extraAttempt
+            let temperature = currentAttempt > 0
+                ? max(kind.temperature, 0.35)
+                : kind.temperature
+            let request = GenerationRequest(
+                kind: kind,
+                systemInstructions: instructions,
+                userPrompt: userPrompt,
+                temperature: temperature,
+                maxResponseTokens: maxResponseTokens,
+                attempt: currentAttempt,
+                streamPartials: streamPartials
+            )
+
+            let raw = try await generateRaw(request) { cumulative in
+                guard streamPartials else { return }
+                let shown = AIMarkdownStripper.strip(
+                    cumulative,
+                    policy: markdownPolicy,
+                    preservedConstructs: preservedConstructs
+                )
+                onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+            }
+
+            try Task.checkCancellation()
+
+            let unwrapped = AITransformText.sanitize(
+                AIPromptEcho.stripped(
+                    raw,
+                    input: input,
+                    phrases: AIPromptLeakGuard.phrases(for: kind)
+                ),
+                input: input
+            )
+            let cleaned = AIMarkdownStripper.strip(
+                unwrapped,
+                policy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
+
+            guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                recordViolation("emptyOutput", detail: "model returned no text", kind: kind, attempt: extraAttempt)
+                throw AITransformError.decodingFailure
+            }
+
+            if AIRefusalProse.detected(output: cleaned, input: input) {
+                recordViolation(
+                    "refusalProse",
+                    detail: "local model returned refusal prose",
+                    kind: kind,
+                    attempt: extraAttempt
+                )
+                throw AITransformError.refusal
+            }
+
+            if let script = kind.scriptPolicy.violation(input: input, output: cleaned) {
+                lastFailure = .languageDrift
+                recordViolation("languageDrift", detail: "answered in \(script)", kind: kind, attempt: extraAttempt)
+                continue
+            }
+
+            if AIPromptEcho.contaminated(
+                output: cleaned,
+                input: input,
+                phrases: AIPromptLeakGuard.phrases(for: kind)
+            ) {
+                lastFailure = .promptEcho
+                recordViolation(
+                    "promptEcho",
+                    detail: "answer still contains prompt framing",
+                    kind: kind,
+                    attempt: extraAttempt
+                )
+                continue
+            }
+
+            if kind.lengthPolicy.exceeded(input: input, output: cleaned) {
+                lastFailure = .unexpectedRewrite
+                recordViolation(
+                    "unexpectedRewrite",
+                    detail: "\(input.count) chars in, \(cleaned.count) out",
+                    kind: kind,
+                    attempt: extraAttempt
+                )
+                continue
+            }
+
+            return cleaned
+        }
+
+        throw lastFailure
+    }
+
+    private static func recordViolation(
+        _ violation: String,
+        detail: String,
+        kind: AITransformKind,
+        attempt: Int
+    ) {
+        DevTypeLog.store.error(
+            "[AI] \(violation, privacy: .public) kind=\(kind.rawValue, privacy: .public) detailChars=\(detail.count, privacy: .public) attempt=\(attempt, privacy: .public)"
+        )
+        AIDiagnosticsStore.shared.recordFailure(
+            kind: kind.rawValue,
+            error: violation,
+            detail: detail
+        )
+    }
+
+    private static func mapError(
+        _ error: Error,
+        kind: AITransformKind,
+        input: String
+    ) -> AITransformError {
+        if error is CancellationError {
+            return .discarded
+        }
+        if let aiError = error as? AITransformError {
+            return aiError
+        }
+        let redacted = AIPromptLeakGuard.redact(
+            error.localizedDescription,
+            sources: [input, kind.framing, kind.instructions]
+        )
+        DevTypeLog.store.error(
+            "[AI] local transform failed kind=\(kind.rawValue, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+        )
+        AIDiagnosticsStore.shared.recordFailure(
+            kind: kind.rawValue,
+            error: "unknown",
+            detail: redacted
+        )
+        return .unknown(redacted)
+    }
+}

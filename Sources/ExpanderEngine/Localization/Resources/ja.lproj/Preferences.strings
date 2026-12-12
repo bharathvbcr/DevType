@@ -359,3 +359,35 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
+
+/* Embedded Local LLM & AI Backends */
+"prefs.ai.pill.onDevice" = "100% オンデバイス";
+"prefs.ai.backend" = "推論バックエンド";
+"prefs.ai.backend.embedded" = "組み込みローカル LLM (オンデバイス)";
+"prefs.ai.backend.appleFoundationModels" = "Apple Foundation Models (macOS 26+)";
+"prefs.ai.backend.localHTTP" = "ローカル HTTP サーバー (Ollama / OpenAI 互換)";
+"prefs.ai.idleUnload" = "アイドル後のモデル解放";
+"prefs.ai.idleUnload.1m" = "1 分";
+"prefs.ai.idleUnload.5m" = "5 分";
+"prefs.ai.idleUnload.15m" = "15 分";
+"prefs.ai.idleUnload.30m" = "30 分";
+"prefs.ai.idleUnload.never" = "自動解放しない";
+"prefs.ai.models.title" = "ローカルモデル";
+"prefs.ai.models.hint" = "ダウンロードした重みは SHA-256 で検証され、Application Support に保存されます。外部サーバーなしで 100% デバイス上で推論します。";
+"prefs.ai.models.recommended" = "推奨";
+"prefs.ai.models.status.notDownloaded" = "未ダウンロード";
+"prefs.ai.models.status.downloading" = "ダウンロード中 %d%%";
+"prefs.ai.models.status.verifying" = "SHA-256 検証中…";
+"prefs.ai.models.status.installed" = "インストール済み";
+"prefs.ai.models.status.active" = "インストール済み・使用中";
+"prefs.ai.models.status.failed" = "失敗: %@";
+"prefs.ai.models.action.download" = "ダウンロード";
+"prefs.ai.models.action.cancel" = "キャンセル";
+"prefs.ai.models.action.use" = "このモデルを使用";
+"prefs.ai.models.action.delete" = "削除";
+"prefs.ai.localHTTP.hint" = "この Mac 上のループバック専用 Ollama または OpenAI 互換サーバーに接続します (localhost、127.0.0.1、::1)。";
+"prefs.ai.localHTTP.endpoint" = "エンドポイント URL";
+"prefs.ai.localHTTP.model" = "モデル名";
+"prefs.ai.localHTTP.save" = "エンドポイントを保存";
+"prefs.ai.localHTTP.saved" = "ループバックエンドポイントを保存しました。";
+"prefs.ai.localHTTP.invalidEndpoint" = "有効なループバック URL (localhost、127.0.0.1、または ::1) を入力してください。";
