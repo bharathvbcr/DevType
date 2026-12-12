@@ -172,6 +172,30 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         )
     }
 
+    /// One focus-ring primitive: a control that keeps a `DevTypeFocusRing` policy (key window,
+    /// Full Keyboard Access, field editor) still paints through `DevTypeTheme.drawFocusRing`,
+    /// passing the policy, and never strokes a second ring of its own.
+    func testFocusRingPolicyControlsPaintThroughTheSharedPrimitiveOnce() throws {
+        var policyControls: [String] = []
+        for url in try appCoreSwiftFiles() {
+            let source = try String(contentsOf: url, encoding: .utf8)
+            let relativePath = url.path.replacingOccurrences(of: SourceTree.root.path + "/", with: "")
+            for decl in extractClassDeclarations(from: source, file: relativePath)
+            where decl.body.contains("DevTypeFocusRing(") && decl.body.contains("override func draw(") {
+                policyControls.append("\(decl.name) (\(decl.file))")
+                let draws = decl.body.components(separatedBy: "DevTypeTheme.drawFocusRing(").count - 1
+                XCTAssertEqual(draws, 1, "\(decl.name) in \(decl.file) must draw exactly one focus ring")
+                XCTAssertTrue(
+                    decl.body.contains("policy: focusRing"),
+                    "\(decl.name) in \(decl.file) must pass its DevTypeFocusRing policy to DevTypeTheme.drawFocusRing"
+                )
+            }
+        }
+        XCTAssertTrue(policyControls.contains { $0.hasPrefix("ToggleChip ") }, "\(policyControls)")
+        XCTAssertTrue(policyControls.contains { $0.hasPrefix("ComposerPillButton ") }, "\(policyControls)")
+        XCTAssertTrue(policyControls.contains { $0.hasPrefix("FocusRingTextField ") }, "\(policyControls)")
+    }
+
     func testCustomButtonNSViewSubclassesImplementAccessibilityPerformPress() throws {
         let buttonRolePattern = try NSRegularExpression(
             pattern: #"(?<![.\w])(?:self\.)?setAccessibilityRole\(\s*(?:NSAccessibility\.Role)?\.button\s*\)"#

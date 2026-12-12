@@ -111,8 +111,6 @@ final class ComposerPillButton: NSButton {
         path.lineWidth = 1
         path.stroke()
 
-        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 7)
-
         var x: CGFloat = 12
         let foreground = DevTypeTheme.accentBright.withAlphaComponent(alpha)
         if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10, weight: .bold, color: foreground) {
@@ -149,6 +147,6 @@ final class ComposerPillButton: NSButton {
                 withAttributes: hintAttributes
             )
         }
-        focusRing.drawIfFocused(in: self, cornerRadius: 7)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 7, policy: focusRing)
     }
 }

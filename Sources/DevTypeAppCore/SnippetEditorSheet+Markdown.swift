@@ -272,7 +272,6 @@ final class MarkdownIconButton: NSButton {
             path.lineWidth = 1
             path.stroke()
         }
-        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 5)
         let color = hovering ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10.5, weight: .semibold, color: color) {
             icon.draw(
@@ -289,7 +288,7 @@ final class MarkdownIconButton: NSButton {
                 hints: nil
             )
         }
-        focusRing.drawIfFocused(in: self, cornerRadius: 5)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 5, policy: focusRing)
     }
 }
 
@@ -387,8 +386,6 @@ final class MarkdownPreviewToggleButton: NSButton {
             path.stroke()
         }
 
-        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 6)
-
         let fg = isOn ? DevTypeTheme.accentBright : (hovering ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary)
         var x: CGFloat = 8
         if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10, weight: .semibold, color: fg) {
@@ -413,6 +410,6 @@ final class MarkdownPreviewToggleButton: NSButton {
             at: NSPoint(x: x, y: (bounds.height - size.height) / 2),
             withAttributes: attrs
         )
-        focusRing.drawIfFocused(in: self, cornerRadius: 6)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 6, policy: focusRing)
     }
 }

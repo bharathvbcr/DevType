@@ -1319,34 +1319,38 @@ final class GlassCardView: NSView {
 // MARK: - Shared focus ring primitive
 
 extension DevTypeTheme {
-    /// Draws a consistent, `increaseContrast`-aware focus ring inside `bounds` when `view`
-    /// is the window's first responder.
+    /// The app's one focus-ring primitive: draws a consistent, `increaseContrast`-aware ring
+    /// inside `bounds` when `view` should show focus.
+    ///
+    /// Without a `policy` the ring shows whenever `view` is the window's first responder. A
+    /// `DevTypeFocusRing` policy adds its rules (key window, Full Keyboard Access, a text
+    /// field's field editor) and owns the redraw observers, but painting always happens here,
+    /// so there is one stroke, one geometry and one colour for every control.
+    /// A `nil` `cornerRadius` draws a full capsule.
     static func drawFocusRing(
         for view: NSView,
         in bounds: NSRect? = nil,
-        cornerRadius: CGFloat,
-        inset: CGFloat = 2
+        cornerRadius: CGFloat?,
+        policy: DevTypeFocusRing? = nil
     ) {
-        guard view.window?.firstResponder === view else { return }
-        drawFocusRingPath(
-            in: bounds ?? view.bounds,
-            cornerRadius: cornerRadius,
-            inset: inset
-        )
+        if let policy {
+            guard policy.shouldDraw(for: view) else { return }
+        } else {
+            guard view.window?.firstResponder === view else { return }
+        }
+        drawFocusRingPath(in: bounds ?? view.bounds, cornerRadius: cornerRadius)
     }
 
-    static func drawFocusRingPath(
-        in bounds: NSRect,
-        cornerRadius: CGFloat,
-        inset: CGFloat = 2
-    ) {
-        let highContrast = DevTypeAccessibility.increaseContrast
-        let ringRect = bounds.insetBy(dx: inset, dy: inset)
+    /// Strokes the shared ring, inset by half its width so every pixel stays inside `bounds`.
+    static func drawFocusRingPath(in bounds: NSRect, cornerRadius: CGFloat?) {
+        let width = DevTypeFocusRing.lineWidth()
+        let ringRect = DevTypeFocusRing.ringRect(for: bounds, lineWidth: width)
         guard ringRect.width > 0, ringRect.height > 0 else { return }
-        let radius = max(0, cornerRadius - max(0, inset - 1))
+        let maxRadius = min(ringRect.width, ringRect.height) / 2
+        let radius = min(max(0, cornerRadius ?? maxRadius), maxRadius)
         let ring = NSBezierPath(roundedRect: ringRect, xRadius: radius, yRadius: radius)
-        ring.lineWidth = highContrast ? 2.5 : 2
-        DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.95 : 0.72).setStroke()
+        ring.lineWidth = width
+        DevTypeFocusRing.strokeColor().setStroke()
         ring.stroke()
     }
 }
@@ -2633,23 +2637,6 @@ final class DevTypeFocusRing {
         return true
     }
 
-    /// Draws the inset focus ring if `view` currently qualifies for focus rendering.
-    /// When `cornerRadius` is `nil`, draws a full capsule (`ringRect.height / 2`).
-    func drawIfFocused(in view: NSView, cornerRadius: CGFloat? = nil) {
-        guard shouldDraw(for: view) else { return }
-        let width = Self.lineWidth()
-        let rect = Self.ringRect(for: view.bounds, lineWidth: width)
-        guard rect.width > 0, rect.height > 0 else { return }
-        let maxRadius = min(rect.width, rect.height) / 2
-        let radius = min(cornerRadius ?? maxRadius, maxRadius)
-        view.dtPerformWithEffectiveAppearance {
-            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-            Self.strokeColor().setStroke()
-            path.lineWidth = width
-            path.stroke()
-        }
-    }
-
     private func removeWindowObservers() {
         for observer in windowObservers {
             NotificationCenter.default.removeObserver(observer)
@@ -2698,7 +2685,7 @@ final class FocusRingTextField: NSTextField {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        focusRing.drawIfFocused(in: self, cornerRadius: focusRingCornerRadius)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: focusRingCornerRadius, policy: focusRing)
     }
 }
 

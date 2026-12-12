@@ -139,8 +139,6 @@ final class ToggleChip: NSButton {
         path.lineWidth = 1
         path.stroke()
 
-        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
-
         let tint: NSColor = isOn ? DevTypeTheme.accentBright : DevTypeTheme.textTertiary
         let textColor: NSColor = isOn ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         let attributes: [NSAttributedString.Key: Any] = [
@@ -172,7 +170,7 @@ final class ToggleChip: NSButton {
             x += imageWidth + spacing
         }
         (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: attributes)
-        focusRing.drawIfFocused(in: self)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 }
 
@@ -314,6 +312,6 @@ final class ActionChip: NSButton {
             x += imageWidth + spacing
         }
         (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: attributes)
-        focusRing.drawIfFocused(in: self)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 }
