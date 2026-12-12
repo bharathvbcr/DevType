@@ -132,7 +132,7 @@ extension AppDelegate {
         }
     }
 
-    private func runPaletteAI(
+    func runPaletteAI(
         kind: AITransformKind,
         customInstructions: String?,
         sourceApp: NSRunningApplication?,

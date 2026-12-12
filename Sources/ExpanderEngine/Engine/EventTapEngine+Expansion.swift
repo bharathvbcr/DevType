@@ -108,7 +108,9 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 quiescence: quiescence,
-                armedFocusPID: armedFocusPID
+                armedFocusPID: armedFocusPID,
+                clipboardSnapshot: mainProbe.clipboard,
+                caseShape: caseShape
             )
             return
         }
@@ -224,14 +226,17 @@ extension EventTapEngine {
         )
     }
 
-    /// Off-pipeline typed AI path: fresh Secure Input + AX gates, selection cache, guarded erase,
-    /// `endExpansion`, then `presentAITransform` on main. Model work must not run under `_isExpanding`.
+    /// Off-pipeline typed AI path: expand custom prompt macros (including fill-in) before erase,
+    /// then run fresh Secure Input + AX gates, selection cache, guarded erase, `endExpansion`, and
+    /// `presentAITransform` on main. Model work must not run under `_isExpanding`.
     private func handleTypedAITransformExpand(
         snippet: SnippetModel,
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
         quiescence: InputQuiescenceGuard,
-        armedFocusPID: pid_t?
+        armedFocusPID: pid_t?,
+        clipboardSnapshot: String?,
+        caseShape: TriggerCaseShape
     ) {
         guard let kind = AITransformKind.named(snippet.aiTransform) else {
             refuseAfterSwallow(
@@ -243,31 +248,165 @@ extension EventTapEngine {
             return
         }
 
-        // For `.custom` the snippet body *is* the prompt — the kind contributes only a wrapper
-        // that defers to it. A blank body is therefore not a transform, and refusing here (before
-        // the guarded erase, alongside the unknown-kind guard) is what keeps the user's trigger
-        // on screen instead of erasing it to run the model on nothing. `AITextTransformer`
-        // refuses the same case for callers that get this far.
-        let customInstructions: String? = kind == .custom
-            ? AIActionSelection.normalized(snippet.replacementText)
-            : nil
-        if kind == .custom, customInstructions == nil {
-            refuseAfterSwallow(
-                reason: "Custom AI transform has no instructions",
-                drop: .aiTransformRefused,
+        guard kind == .custom else {
+            continueTypedAITransformExpand(
+                kind: kind,
+                customInstructions: nil,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
             )
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.presentAITransformHint?(
-                    Self.aiRefusedHintTitleKey,
-                    Self.aiCustomInstructionsMissingHintKey
-                )
-            }
             return
         }
 
+        // For `.custom` the snippet body *is* the prompt — the kind contributes only a wrapper
+        // that defers to it. Expand safe DevType macros (excluding secrets via `nestedResolver`)
+        // before erasing the trigger, and refuse any blank/failed result here so the user's
+        // trigger stays on screen instead of being erased to run the model on nothing.
+        let lookup = matchSnapshot.nestedResolver.lookup
+        let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "")
+        let outcome = AIPromptTemplateRenderer.render(
+            template: snippet.replacementText,
+            lookup: lookup,
+            clipboardText: clipboardSnapshot,
+            context: renderContext,
+            caseShape: caseShape
+        )
+
+        switch outcome {
+        case .ready(let instructions):
+            continueTypedAITransformExpand(
+                kind: kind,
+                customInstructions: instructions,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
+            )
+
+        case .failure(let failure):
+            refuseAfterSwallow(
+                reason: failure.message,
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+
+        case .emptyInstructions:
+            refuseMissingCustomAIInstructions(erasePlan: erasePlan, swallowed: swallowed)
+
+        case .needsFillIn(let fields):
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let targetApp = armedFocusPID.flatMap { NSRunningApplication(processIdentifier: $0) }
+                    ?? NSWorkspace.shared.frontmostApplication
+                guard let presenter = self.presentFillIn else {
+                    self.processingQueue.async {
+                        self.refuseAfterSwallow(
+                            reason: "Fill-in required but no presenter wired",
+                            drop: .fillInAborted,
+                            erasePlan: erasePlan,
+                            swallowed: swallowed
+                        )
+                    }
+                    return
+                }
+                let preview: ([Int: String]) -> FillInPreview = { values in
+                    AIPromptTemplateRenderer.preview(
+                        template: snippet.replacementText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboardSnapshot,
+                        context: renderContext,
+                        caseShape: caseShape
+                    )
+                }
+                presenter(snippet.displayTitle, fields, preview) { values in
+                    guard let values else {
+                        self.processingQueue.async {
+                            self.refuseAfterSwallow(
+                                reason: "Fill-in cancelled",
+                                drop: .fillInAborted,
+                                erasePlan: erasePlan,
+                                swallowed: swallowed
+                            )
+                        }
+                        return
+                    }
+                    Self.reactivateFillInTarget(
+                        targetPID: armedFocusPID,
+                        isTerminated: { targetApp?.isTerminated ?? true },
+                        activate: { targetApp?.activate() }
+                    ) {
+                        self.processingQueue.async {
+                            // Double-arm quiescence on panel close (panel Return must not abort).
+                            let postPanel = self.inputClock.arm()
+                            let filledOutcome = AIPromptTemplateRenderer.render(
+                                template: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                            switch filledOutcome {
+                            case .ready(let instructions):
+                                self.continueTypedAITransformExpand(
+                                    kind: kind,
+                                    customInstructions: instructions,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed,
+                                    quiescence: postPanel,
+                                    armedFocusPID: armedFocusPID
+                                )
+                            case .failure(let failure):
+                                self.refuseAfterSwallow(
+                                    reason: failure.message,
+                                    drop: .renderFailed,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed
+                                )
+                            case .emptyInstructions, .needsFillIn:
+                                self.refuseMissingCustomAIInstructions(
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refuseMissingCustomAIInstructions(
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey
+    ) {
+        refuseAfterSwallow(
+            reason: "Custom AI transform has no instructions",
+            drop: .aiTransformRefused,
+            erasePlan: erasePlan,
+            swallowed: swallowed
+        )
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.presentAITransformHint?(
+                Self.aiRefusedHintTitleKey,
+                Self.aiCustomInstructionsMissingHintKey
+            )
+        }
+    }
+
+    private func continueTypedAITransformExpand(
+        kind: AITransformKind,
+        customInstructions: String?,
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?
+    ) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 

@@ -154,3 +154,4 @@
 "ai.palette.row.axLabel" = "%@, %@";
 "ai.palette.row.axHelp" = "Press Return to run. Press %@ for quick pick.";
 "ai.palette.row.axHelpNoShortcut" = "Press Return to run.";
+"ai.palette.saveCustomPrompt" = "Save custom prompt as snippet";

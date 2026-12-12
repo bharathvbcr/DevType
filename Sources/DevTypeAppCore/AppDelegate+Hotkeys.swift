@@ -269,7 +269,12 @@ extension AppDelegate {
             guard let self else { return }
             switch pick {
             case .snippet(let snippet, let action):
-                self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
+                self.handlePaletteSnippetAction(
+                    snippet,
+                    action: action,
+                    sourceApp: sourceApp,
+                    selection: selection
+                )
             case .command(let command, let insertText):
                 self.handlePaletteCommand(
                     command,
@@ -284,11 +289,12 @@ extension AppDelegate {
     func handlePaletteSnippetAction(
         _ snippet: SnippetModel,
         action: InlineSearchPanel.SnippetAction,
-        sourceApp: NSRunningApplication?
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome = .failure(.noFocusedElement)
     ) {
         switch action {
         case .expand:
-            expandFromSearch(snippet, sourceApp: sourceApp)
+            expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
         case .copy:
             copyToClipboard(snippet)
         case .edit:

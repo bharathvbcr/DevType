@@ -104,11 +104,12 @@ enum AITransformFlow {
                 // `picked.customInstructions` is the whole contract of a `.custom` pick — the
                 // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
                 // argument was hard-coded `nil`) ran the model on nothing.
-                run(
+                runPickedSelection(
                     input: selection.text,
                     kind: picked.kind,
                     sourceApp: sourceApp,
                     customInstructions: picked.customInstructions,
+                    promptTitle: picked.snippetTitle,
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
                     loc: loc,
@@ -195,11 +196,12 @@ enum AITransformFlow {
             loc: loc,
             modelUnavailable: modelUnavailable
         ) { picked, _ in
-            run(
+            runPickedSelection(
                 input: input,
                 kind: picked.kind,
                 sourceApp: nil,
                 customInstructions: picked.customInstructions,
+                promptTitle: picked.snippetTitle,
                 forcePreview: true,
                 replacing: nil,
                 loc: loc,
@@ -207,6 +209,147 @@ enum AITransformFlow {
                 onInject: { text, _, _ in
                     onComplete(text)
                 }
+            )
+        }
+    }
+
+    /// Expands DevType macros (and presents `FillInPanel` when required) for a `.custom` AI
+    /// prompt template before handing the normalized instructions to `AITransformFlow.run`.
+    static func resolveCustomPrompt(
+        title: String,
+        template: String,
+        lookup: @escaping (String) -> String?,
+        clipboard: String? = NSPasteboard.general.string(forType: .string),
+        sourceApp: NSRunningApplication?,
+        loc: LocalizationManager = .shared,
+        onReady: @escaping (String) -> Void
+    ) {
+        let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
+        let outcome = AIPromptTemplateRenderer.render(
+            template: template,
+            lookup: lookup,
+            clipboardText: clipboard,
+            context: renderContext
+        )
+
+        switch outcome {
+        case .ready(let instructions):
+            onReady(instructions)
+
+        case .failure(let failure):
+            softAlert(
+                title: loc.s("ai.alert.failed.title"),
+                message: failure.message,
+                loc: loc
+            )
+            sourceApp?.activate()
+
+        case .emptyInstructions:
+            softAlert(
+                title: loc.s("ai.alert.failed.title"),
+                message: loc.s(EventTapEngine.aiCustomInstructionsMissingHintKey),
+                loc: loc
+            )
+            sourceApp?.activate()
+
+        case .needsFillIn(let fields):
+            let preview: ([Int: String]) -> FillInPreview = { values in
+                AIPromptTemplateRenderer.preview(
+                    template: template,
+                    fillValues: values,
+                    lookup: lookup,
+                    clipboardText: clipboard,
+                    context: renderContext
+                )
+            }
+            FillInPanel.present(
+                title: title,
+                fields: fields,
+                preview: preview
+            ) { values in
+                guard let values else {
+                    sourceApp?.activate()
+                    return
+                }
+                let filled = AIPromptTemplateRenderer.render(
+                    template: template,
+                    fillValues: values,
+                    lookup: lookup,
+                    clipboardText: clipboard,
+                    context: renderContext
+                )
+                switch filled {
+                case .ready(let instructions):
+                    onReady(instructions)
+                case .failure(let failure):
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: failure.message,
+                        loc: loc
+                    )
+                    sourceApp?.activate()
+                case .emptyInstructions, .needsFillIn:
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: loc.s(EventTapEngine.aiCustomInstructionsMissingHintKey),
+                        loc: loc
+                    )
+                    sourceApp?.activate()
+                }
+            }
+        }
+    }
+
+    private static func runPickedSelection(
+        input: String,
+        kind: AITransformKind,
+        sourceApp: NSRunningApplication?,
+        customInstructions: String?,
+        promptTitle: String?,
+        forcePreview: Bool,
+        replacing: SelectionReplacement?,
+        loc: LocalizationManager,
+        checklistStore: OnboardingChecklistStore,
+        onInject: @escaping Inject
+    ) {
+        guard kind == .custom else {
+            run(
+                input: input,
+                kind: kind,
+                sourceApp: sourceApp,
+                customInstructions: customInstructions,
+                forcePreview: forcePreview,
+                replacing: replacing,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
+            )
+            return
+        }
+
+        let lookup = (NSApp.delegate as? AppDelegate)?.nestedSnippetLookup()
+            ?? NestedSnippetResolver(
+                snippets: SnippetStore.expandableSnippets(in: SnippetStore.shared.loadGroups()),
+                frontmostBundleID: { AppDelegate.nestedSnippetFrontmostBundleID() }
+            ).lookup
+        let title = promptTitle ?? loc.s(AITransformKind.custom.localizationKey)
+        resolveCustomPrompt(
+            title: title,
+            template: customInstructions ?? "",
+            lookup: lookup,
+            sourceApp: sourceApp,
+            loc: loc
+        ) { instructions in
+            run(
+                input: input,
+                kind: kind,
+                sourceApp: sourceApp,
+                customInstructions: instructions,
+                forcePreview: forcePreview,
+                replacing: replacing,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
             )
         }
     }
