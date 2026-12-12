@@ -1454,8 +1454,20 @@ final class SourceContractTests: XCTestCase {
 
         XCTAssertEqual(
             uses,
-            7,
-            "Six list/table cards plus the helper declaration must flow through makeTableArea."
+            5,
+            "Four list/table cards plus the helper declaration must flow through makeTableArea."
+        )
+        // Muted Apps (General) and the AI allowlist moved to the shared AppListEditorView
+        // (PR #67), which owns the same in-context empty state through its emptyMessage.
+        XCTAssertEqual(
+            preferences.components(separatedBy: "AppListEditorView(").count - 1,
+            2,
+            "Muted Apps and the AI allowlist must use the shared app-list editor."
+        )
+        XCTAssertEqual(
+            preferences.components(separatedBy: "emptyMessage: loc.s(").count - 1,
+            2,
+            "Both app-list editors must pass an empty-state message."
         )
         XCTAssertTrue(
             preferences.contains("macroEmptyLabel"),

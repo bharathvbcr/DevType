@@ -179,7 +179,9 @@ final class AppListEditorTests: XCTestCase {
             voiceDictionaryReplacement: "",
             voiceTriggerPhrase: "",
             geminiAPIKey: "",
-            localLLMEndpoint: "",
+            // An empty endpoint is replaced by the Voice pane's default on load, so restore
+            // a real draft value to check round-tripping rather than defaulting.
+            localLLMEndpoint: "http://127.0.0.1:1234/v1/chat/completions",
             localLLMModel: "",
             scrollOrigins: Dictionary(
                 uniqueKeysWithValues: PreferencesTab.visibleCases.map { ($0, NSPoint.zero) }
