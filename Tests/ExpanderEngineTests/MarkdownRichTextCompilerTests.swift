@@ -182,6 +182,155 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertLessThan(elapsedMs, 15.0, "Markdown compilation took \(elapsedMs)ms (limit 15ms)")
     }
 
+    func testCompilePlainTextAndCompilePreviewMatchFullCompileAcrossBlocksAndLiterals() {
+        let richMarkdown = """
+        # Release **Notes**
+
+        ## Highlights & *Fixes*
+
+        ### Details
+
+        Hi **team**, check *this* `cmd`, ~~old~~, and [docs](https://example.com).
+        Second line in same paragraph.
+
+        - Unordered **one**
+        * Unordered `two`
+
+        1. Ordered *first*
+        2. Ordered [second](https://devtype.app)
+
+        > Quoted **line** with `code`
+        > Second quoted line
+        """
+
+        let customFont = NSFont.systemFont(ofSize: 14)
+        let customColor = NSColor.labelColor
+
+        let fullDefault = MarkdownRichTextCompiler.compile(richMarkdown)
+        let previewDefault = MarkdownRichTextCompiler.compilePreview(richMarkdown)
+        let plainDefault = MarkdownRichTextCompiler.compilePlainText(richMarkdown)
+
+        XCTAssertEqual(plainDefault, fullDefault.plainText)
+        XCTAssertEqual(previewDefault.plainText, fullDefault.plainText)
+        XCTAssertEqual(previewDefault.attributedString, fullDefault.attributedString)
+
+        let fullStyled = MarkdownRichTextCompiler.compile(
+            richMarkdown,
+            baseFont: customFont,
+            textColor: customColor
+        )
+        let previewStyled = MarkdownRichTextCompiler.compilePreview(
+            richMarkdown,
+            baseFont: customFont,
+            textColor: customColor
+        )
+        XCTAssertEqual(previewStyled.plainText, fullStyled.plainText)
+        XCTAssertEqual(previewStyled.attributedString, fullStyled.attributedString)
+
+        // CRLF line endings and empty/whitespace-only inputs stay identical.
+        let crlf = "First **line**\r\n\r\n- Bullet `item`\r\n> Quote"
+        let fullCRLF = MarkdownRichTextCompiler.compile(crlf)
+        let previewCRLF = MarkdownRichTextCompiler.compilePreview(crlf)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePlainText(crlf), fullCRLF.plainText)
+        XCTAssertEqual(previewCRLF.plainText, fullCRLF.plainText)
+        XCTAssertEqual(previewCRLF.attributedString, fullCRLF.attributedString)
+
+        for blank in ["", "   \n\t  "] {
+            let fullBlank = MarkdownRichTextCompiler.compile(blank)
+            let previewBlank = MarkdownRichTextCompiler.compilePreview(blank)
+            XCTAssertEqual(MarkdownRichTextCompiler.compilePlainText(blank), fullBlank.plainText)
+            XCTAssertEqual(previewBlank.plainText, fullBlank.plainText)
+            XCTAssertEqual(previewBlank.attributedString, fullBlank.attributedString)
+        }
+
+        // Escaped macro literals stay literal in both preview-only paths.
+        let expanded = MacroRenderer.expand(
+            content: "**Summary**: {{clipboard}}",
+            clipboardText: "*literal* `raw` [not link](https://evil.test) www.evil.test"
+        )
+        let fullLiteral = MarkdownRichTextCompiler.compile(
+            expanded.text,
+            literalRanges: expanded.literalRanges,
+            baseFont: customFont,
+            textColor: customColor
+        )
+        let previewLiteral = MarkdownRichTextCompiler.compilePreview(
+            expanded.text,
+            literalRanges: expanded.literalRanges,
+            baseFont: customFont,
+            textColor: customColor
+        )
+        let plainLiteral = MarkdownRichTextCompiler.compilePlainText(
+            expanded.text,
+            literalRanges: expanded.literalRanges
+        )
+        XCTAssertEqual(plainLiteral, fullLiteral.plainText)
+        XCTAssertEqual(previewLiteral.plainText, fullLiteral.plainText)
+        XCTAssertEqual(previewLiteral.attributedString, fullLiteral.attributedString)
+    }
+
+    func testPreviewOnlyCompilationAvoidsFullSerializationOverhead() {
+        let multiParagraph = """
+        # Weekly Status Update
+
+        Hi **engineering**, here is the *latest* summary for `DevType` with ~~legacy~~ notes removed and a link to [the roadmap](https://example.com/roadmap).
+
+        ## Completed Work
+
+        - Shipped **preview-only** Markdown compilation for `SnippetEditorController`
+        - Eliminated redundant *HTML* and *RTF* export during typing
+        - Verified [pasteboard delivery](https://example.com/pasteboard) stays identical
+
+        ## Next Steps
+
+        1. Measure latency across **multi-paragraph** snippets
+        2. Monitor `AppKit` main-thread frame times during rapid typing
+        3. Review *edge cases* for live macros and empty bodies
+
+        > Performance fixes should preserve every formatting invariant while cutting unnecessary work.
+        """
+
+        // Warm up Foundation Markdown parser and AppKit font/RTF machinery once.
+        let baseline = MarkdownRichTextCompiler.compile(multiParagraph)
+        let previewSample = MarkdownRichTextCompiler.compilePreview(multiParagraph)
+        let plainSample = MarkdownRichTextCompiler.compilePlainText(multiParagraph)
+
+        XCTAssertEqual(plainSample, baseline.plainText)
+        XCTAssertEqual(previewSample.plainText, baseline.plainText)
+        XCTAssertEqual(previewSample.attributedString, baseline.attributedString)
+
+        let iterations = 20
+
+        let fullStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<iterations {
+            _ = MarkdownRichTextCompiler.compile(multiParagraph)
+        }
+        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1000.0
+
+        let previewStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<iterations {
+            _ = MarkdownRichTextCompiler.compilePreview(multiParagraph)
+        }
+        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1000.0
+
+        let plainStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<iterations {
+            _ = MarkdownRichTextCompiler.compilePlainText(multiParagraph)
+        }
+        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1000.0
+
+        XCTAssertLessThan(
+            previewElapsedMs,
+            fullElapsedMs,
+            "compilePreview (\(previewElapsedMs)ms) should be faster than full compile (\(fullElapsedMs)ms)"
+        )
+        XCTAssertLessThan(
+            plainElapsedMs,
+            fullElapsedMs,
+            "compilePlainText (\(plainElapsedMs)ms) should be faster than full compile (\(fullElapsedMs)ms)"
+        )
+    }
+
     // MARK: - MarkdownSyntaxHelper
 
     func testMarkdownSyntaxHelperWrapsSelectedText() {
