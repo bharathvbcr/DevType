@@ -21,7 +21,9 @@ extension EventTapEngine {
         /// `erasePlan`, so they must be re-appended to the injected text or they vanish.
         textSuffix: String = "",
         /// Enhancement plan 1.4: the case of the trigger as typed, for both render passes.
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        /// Named and indexed capture groups from a regex trigger match.
+        regexCaptures: [String: String] = [:]
     ) {
         let quiescence = inputClock.arm()
 
@@ -115,7 +117,10 @@ extension EventTapEngine {
 
         let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
-        let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "")
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            regexCaptures: regexCaptures
+        )
 
         let firstPass = MacroRenderer.expand(
             content: snippet.replacementText,

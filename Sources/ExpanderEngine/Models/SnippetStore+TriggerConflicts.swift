@@ -194,6 +194,7 @@ extension SnippetStore {
             let groupName: String
             let trigger: String
             let caseSensitive: Bool
+            let isRegexTrigger: Bool
             /// True when `AbbreviationMatcher` fires this trigger the moment it appears at the
             /// buffer suffix, with no terminator. Mirrors match rules (1) and (2): a
             /// punctuation-started trigger fires immediately **regardless** of
@@ -202,8 +203,13 @@ extension SnippetStore {
             let firesWithoutTerminator: Bool
         }
 
+        struct FoldedKey: Hashable {
+            let folded: String
+            let isRegex: Bool
+        }
+
         var empties: [Entry] = []
-        var byFolded: [String: [Entry]] = [:]
+        var byFolded: [FoldedKey: [Entry]] = [:]
         var all: [Entry] = []
 
         for group in groups where group.enabled {
@@ -223,13 +229,17 @@ extension SnippetStore {
                     groupName: group.name,
                     trigger: trigger,
                     caseSensitive: snippet.isCaseSensitive,
+                    isRegexTrigger: snippet.isRegexTrigger,
                     firesWithoutTerminator: resolvedMode == .immediate
                 )
                 if trigger.isEmpty {
                     empties.append(entry)
                 } else {
-                    byFolded[trigger.lowercased(), default: []].append(entry)
-                    all.append(entry)
+                    let key = FoldedKey(folded: trigger.lowercased(), isRegex: snippet.isRegexTrigger)
+                    byFolded[key, default: []].append(entry)
+                    if !snippet.isRegexTrigger {
+                        all.append(entry)
+                    }
                 }
             }
         }
@@ -244,7 +254,8 @@ extension SnippetStore {
             ))
         }
 
-        for (folded, entries) in byFolded where entries.count > 1 {
+        for (foldedKey, entries) in byFolded where entries.count > 1 {
+            let folded = foldedKey.folded
             let sensitive = entries.filter(\.caseSensitive)
             let insensitive = entries.filter { !$0.caseSensitive }
 
@@ -423,6 +434,7 @@ extension SnippetStore {
                 let lower = trigger.lowercased()
 
                 if lower == candidateLower {
+                    guard snippet.isRegexTrigger == candidate.isRegexTrigger else { continue }
                     sameFoldedIDs.append(snippet.id)
                     sameFoldedGroups.append(group.name)
                     if snippet.isCaseSensitive == candidate.isCaseSensitive {
@@ -436,6 +448,9 @@ extension SnippetStore {
                     // Equal folded keys are never strict extensions of each other.
                     continue
                 }
+
+                // Regex triggers are patterns, not literal prefixes; skip prefix-shadow checks.
+                guard !candidate.isRegexTrigger, !snippet.isRegexTrigger else { continue }
 
                 // Only track prefix shadows while no higher-priority conflict has been found.
                 guard duplicateIDs.isEmpty, !hasOppositeCaseInFolded else { continue }

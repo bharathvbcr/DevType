@@ -224,8 +224,12 @@ public final class DynamicTemplateEngine {
     /// Compile template syntax once, then process inner nodes before their containing nodes.
     /// Replacements retain literal provenance and anchors; generated text is never reparsed.
     func render(
-        _ input: MacroDocument, currentDate: Date, clipboardText: String,
-        environment: MacroEnvironment, resolveMustache: Bool = true
+        _ input: MacroDocument,
+        currentDate: Date,
+        clipboardText: String,
+        environment: MacroEnvironment,
+        resolveMustache: Bool = true,
+        regexCaptures: [String: String] = [:]
     ) -> MacroDocument {
         var document = input
         if resolveMustache, document.failure == nil { document.compileMustacheTags() }
@@ -284,7 +288,10 @@ public final class DynamicTemplateEngine {
                     case "counter":
                         let parsed = MacroCounterSpec.parse(spec ?? "")
                         replacement = MacroDocument(environment.counterValue(name: parsed.name, step: parsed.step), literal: true)
-                    default: break
+                    default:
+                        if spec == nil, let captured = regexCaptures[name] {
+                            replacement = MacroDocument(captured, literal: true)
+                        }
                     }
                 }
                 if let replacement {

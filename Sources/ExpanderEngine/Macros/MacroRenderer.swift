@@ -59,14 +59,22 @@ public final class MacroRenderContext {
     public let now: Date
     public let clipboardText: String
     public let environment: MacroEnvironment
+    /// Named and indexed capture groups from a regex trigger match (empty for static triggers).
+    public let regexCaptures: [String: String]
     private let compileLock = NSLock()
     private var compiled: (source: String, tokens: Result<[MacroToken], MacroRenderFailure>)?
 
-    public init(clipboardText: String, now: Date = Date(), environment: MacroEnvironment = .default) {
+    public init(
+        clipboardText: String,
+        now: Date = Date(),
+        environment: MacroEnvironment = .default,
+        regexCaptures: [String: String] = [:]
+    ) {
         let id = UUID()
         operationID = id
         self.now = now
         self.clipboardText = clipboardText
+        self.regexCaptures = regexCaptures
         var scoped = environment
         scoped.memoSalt = id.uuidString
         scoped.volatileValues = MacroVolatileStore()
@@ -120,7 +128,8 @@ public enum MacroRenderer {
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        regexCaptures: [String: String] = [:]
     ) -> MacroExpansionResult {
         expand(
             content: content,
@@ -131,7 +140,8 @@ public enum MacroRenderer {
             templateEngine: templateEngine,
             environment: .default,
             context: context,
-            caseShape: caseShape
+            caseShape: caseShape,
+            regexCaptures: regexCaptures
         )
     }
 
@@ -146,14 +156,17 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        regexCaptures: [String: String] = [:]
     ) -> MacroExpansionResult {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
         }
         let context = context ?? MacroRenderContext(
             clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
-            now: now, environment: environment
+            now: now,
+            environment: environment,
+            regexCaptures: regexCaptures
         )
         let clipboardSnapshot = context.clipboardText
         let now = context.now
@@ -181,9 +194,13 @@ public enum MacroRenderer {
         let teResult = MacroParser.renderDocument(
             tokens: tokens, fillValues: fillValues, clipboard: clipboardSnapshot, now: now, environment: environment
         )
-        let document = templateEngine.render(teResult.document, currentDate: now, clipboardText: clipboardSnapshot,
-                                              environment: environment)
-            .propagatingCase(caseShape, locale: environment.locale)
+        let document = templateEngine.render(
+            teResult.document,
+            currentDate: now,
+            clipboardText: clipboardSnapshot,
+            environment: environment,
+            regexCaptures: context.regexCaptures
+        ).propagatingCase(caseShape, locale: environment.locale)
         let mustacheResult = templateEngine.result(document)
 
         return MacroExpansionResult(
@@ -209,7 +226,8 @@ public enum MacroRenderer {
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        regexCaptures: [String: String] = [:]
     ) -> FillInPreview {
         preview(
             content: content,
@@ -220,7 +238,8 @@ public enum MacroRenderer {
             templateEngine: templateEngine,
             environment: .default,
             context: context,
-            caseShape: caseShape
+            caseShape: caseShape,
+            regexCaptures: regexCaptures
         )
     }
 
@@ -233,7 +252,8 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        regexCaptures: [String: String] = [:]
     ) -> FillInPreview {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return FillInPreview(text: "", failure: .sizeLimit)
@@ -241,7 +261,8 @@ public enum MacroRenderer {
         let context = context ?? MacroRenderContext(
             clipboardText: clipboardText ?? "",
             now: now,
-            environment: environment
+            environment: environment,
+            regexCaptures: regexCaptures
         )
         let tokens: [MacroToken]
         switch context.tokens(for: content, lookup: lookup) {
@@ -264,7 +285,8 @@ public enum MacroRenderer {
             teResult.document,
             currentDate: context.now,
             clipboardText: context.clipboardText,
-            environment: previewEnvironment
+            environment: previewEnvironment,
+            regexCaptures: context.regexCaptures
         ).propagatingCase(caseShape, locale: previewEnvironment.locale)
         let mustacheResult = templateEngine.result(document)
 

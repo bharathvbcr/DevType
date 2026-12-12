@@ -19,18 +19,20 @@ extension SnippetEditorController {
         guard formState.isSaving else { return }
 
         let caseSensitive = caseChip.isOn
+        let isRegexTrigger = regexChip.isOn
         let effectiveMode = effectiveDelimiterModeForDraft()
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedTrigger = isRegexTrigger ? RegexTriggerValidator.normalizePattern(trigger) : trigger
 
         var snippet = existing ?? SnippetModel(
             title: "",
-            triggerKeyword: trigger,
+            triggerKeyword: savedTrigger,
             replacementText: replacement
         )
         snippet.title = title.isEmpty
             ? Self.derivedTitle(from: replacement, localization: loc)
             : title
-        snippet.triggerKeyword = trigger
+        snippet.triggerKeyword = savedTrigger
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an
@@ -59,6 +61,7 @@ extension SnippetEditorController {
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter
+        snippet.isRegexTrigger = isRegexTrigger
         snippet.isPlainText = plainChip.isOn
         snippet.contentFormat = plainChip.isOn ? nil : .markdown
         snippet.enabled = enabledChip.isOn

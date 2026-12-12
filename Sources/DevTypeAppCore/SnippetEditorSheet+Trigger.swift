@@ -24,15 +24,28 @@ extension SnippetEditorController {
         guard !trigger.isEmpty else {
             return .empty
         }
-        if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
-            return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        let isRegex = regexChip?.isOn ?? false
+        let validatedTrigger: String
+        if isRegex {
+            switch RegexTriggerValidator.validate(trigger) {
+            case .success(let normalized):
+                validatedTrigger = normalized
+            case .failure(let regexError):
+                return .invalidRegex(regexError)
+            }
+        } else {
+            validatedTrigger = trigger
+            if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
+                return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+            }
         }
         let effectiveMode = effectiveDelimiterModeForDraft()
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
-            trigger: trigger,
+            trigger: validatedTrigger,
             caseSensitive: caseChip?.isOn ?? false,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: selectedDelimiterModeOverride,
+            isRegexTrigger: isRegex,
             groupID: selectedGroupID,
             enabled: enabledChip?.isOn ?? true,
             excludingID: existing?.id,
@@ -200,6 +213,7 @@ extension SnippetEditorController {
         enabledChip?.isEnabled = editable
         caseChip?.isEnabled = editable
         propagateCaseChip?.isEnabled = editable
+        regexChip?.isEnabled = editable
         plainChip?.isEnabled = editable
         appScopeChip?.isEnabled = editable
         for chip in existingTagChips { chip.isEnabled = editable }
