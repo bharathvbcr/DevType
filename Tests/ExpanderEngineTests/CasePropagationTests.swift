@@ -145,8 +145,13 @@ final class CasePropagationTests: XCTestCase {
     func testTheTypedPathShapesBothRenderPasses() throws {
         let tap = try source("Sources/ExpanderEngine/Engine/EventTapEngine.swift")
         let body = try SourceTree.functionBody("func performDeferredExpand(", in: tap)
-        XCTAssertEqual(body.components(separatedBy: "MacroRenderer.expand(").count - 1, 2)
-        XCTAssertEqual(body.components(separatedBy: "caseShape: caseShape").count - 1, 2)
+        let expands = body.components(separatedBy: "MacroRenderer.expand(").count - 1
+        XCTAssertEqual(expands, 2)
+        // PR #49's fill-in panel renders a live preview between the two passes; it must show the
+        // same shape the final text will have, so it carries the shape too.
+        let previews = body.components(separatedBy: "MacroRenderer.preview(").count - 1
+        XCTAssertEqual(body.components(separatedBy: "caseShape: caseShape").count - 1, expands + previews,
+                       "Every render pass, and the fill-in live preview, is shaped")
         XCTAssertTrue(tap.contains("caseShape: match.caseShape"), "The immediate expansion")
         XCTAssertTrue(tap.contains("caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger)"),
                       "The prefix-debounce fire")
