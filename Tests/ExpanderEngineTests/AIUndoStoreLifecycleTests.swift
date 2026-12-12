@@ -2,44 +2,188 @@ import XCTest
 import AppKit
 @testable import ExpanderEngine
 
-/// The undo stash holds a copy of the user's selection text, so it must not
-/// outlive the active session: DevType resigning active clears it (mirroring
-/// `BiometricGate.invalidate()` on resign). These tests pin that contract and
-/// confirm `stash`/`consume` semantics are unchanged by the lifecycle hook.
+/// The undo stash holds a copy of the user's selection text, so it stays scoped to the
+/// replacement session without dying on source-app reactivation:
+/// - Resigning DevType to reactivate the source app preserves the stash.
+/// - Switching to a third app clears the stash when `sourcePID` is known.
+/// - Screen sleep, session resign, or a 120-second TTL clears the stash.
 ///
-/// The store installs its observer lazily on first `stash`, so every test drives
+/// The store installs its observers lazily on first `stash`, so every test drives
 /// the real public API — no notification-centre surgery.
 final class AIUndoStoreLifecycleTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        AIUndoStore.nowProvider = Date.init
         AIUndoStore.clear()
+        CommandPaletteCatalog.invalidateCache()
     }
 
     override func tearDown() {
         AIUndoStore.clear()
+        AIUndoStore.nowProvider = Date.init
+        CommandPaletteCatalog.invalidateCache()
         super.tearDown()
     }
 
-    /// Posting the resign-active notification clears the stash. The clear runs on
-    /// the main queue, so the trailing async hop both waits for it and proves the
-    /// queue drained (main queue is FIFO).
-    func testResignActiveClearsStash() {
-        AIUndoStore.stash("selected text")
-
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
-
+    private func drainMainQueue() {
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async { drained.fulfill() }
         wait(for: [drained], timeout: 2)
+    }
 
-        XCTAssertFalse(AIUndoStore.hasUndo, "stashed selection survived resign-active")
+    /// Reactivating the source app resigns DevType; both that resign-active event
+    /// and subsequent activation of the source app or DevType itself must preserve the stash.
+    func testSourceAppReactivationAndResignActivePreserveStash() {
+        let sourcePID: pid_t = ProcessInfo.processInfo.processIdentifier + 1000
+        AIUndoStore.stash("selected text", sourcePID: sourcePID)
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        drainMainQueue()
+
+        XCTAssertTrue(AIUndoStore.hasUndo, "stashed selection should survive resign-active")
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "selected text")
+        XCTAssertEqual(AIUndoStore.preview, "selected text")
+
+        AIUndoStore.handleActivatedApplication(pid: sourcePID)
+        XCTAssertTrue(AIUndoStore.hasUndo, "stashed selection should survive source-app reactivation")
+
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]
+        )
+        drainMainQueue()
+
+        XCTAssertTrue(AIUndoStore.hasUndo, "stashed selection should survive DevType activation")
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "selected text")
+    }
+
+    /// Switching to a third app (neither the source app nor DevType) clears the stash.
+    func testThirdAppSwitchClearsStash() {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let sourcePID: pid_t = ownPID + 1000
+        let thirdAppPID: pid_t = ownPID + 2000
+
+        AIUndoStore.stash("selected text", sourcePID: sourcePID)
+        AIUndoStore.handleActivatedApplication(pid: thirdAppPID)
+
+        XCTAssertFalse(AIUndoStore.hasUndo, "switching to a third app must clear the stash")
+        XCTAssertNil(AIUndoStore.preview)
+        XCTAssertNil(AIUndoStore.stashedOriginal())
+        XCTAssertNil(AIUndoStore.consume())
+    }
+
+    /// Callers that stash without a `sourcePID` skip third-app clearing and rely on TTL / sleep hooks.
+    func testNilSourcePIDSkipsThirdAppClearing() {
+        let thirdAppPID: pid_t = ProcessInfo.processInfo.processIdentifier + 2000
+
+        AIUndoStore.stash("without pid")
+        AIUndoStore.handleActivatedApplication(pid: thirdAppPID)
+
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "without pid")
+    }
+
+    /// Screen sleep clears the stash.
+    func testScreenSleepClearsStash() {
+        AIUndoStore.stash("selected text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        drainMainQueue()
+
+        XCTAssertFalse(AIUndoStore.hasUndo, "screen sleep must clear the stash")
         XCTAssertNil(AIUndoStore.preview)
         XCTAssertNil(AIUndoStore.stashedOriginal())
     }
 
-    /// Without an intervening resign, the stash behaves exactly as before the
-    /// lifecycle hook was added.
+    /// Session resign (fast user switch / lock) clears the stash.
+    func testSessionResignActiveClearsStash() {
+        AIUndoStore.stash("selected text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil
+        )
+        drainMainQueue()
+
+        XCTAssertFalse(AIUndoStore.hasUndo, "session resign must clear the stash")
+        XCTAssertNil(AIUndoStore.stashedOriginal())
+    }
+
+    /// All accessors enforce the 120-second TTL deterministically via the injectable clock.
+    func testTTLExpiryClearsStashAcrossAllAccessors() {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        AIUndoStore.nowProvider = { now }
+
+        AIUndoStore.stash("before ttl")
+        now = now.addingTimeInterval(AIUndoStore.ttl - 1)
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        XCTAssertEqual(AIUndoStore.preview, "before ttl")
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "before ttl")
+
+        now = now.addingTimeInterval(1)
+        XCTAssertFalse(AIUndoStore.hasUndo, "hasUndo must expire at TTL")
+        XCTAssertNil(AIUndoStore.preview)
+        XCTAssertNil(AIUndoStore.stashedOriginal())
+        XCTAssertNil(AIUndoStore.consume())
+
+        // Verify `preview` expires independently when called first after TTL.
+        AIUndoStore.stash("preview ttl")
+        now = now.addingTimeInterval(AIUndoStore.ttl)
+        XCTAssertNil(AIUndoStore.preview, "preview must expire at TTL")
+        XCTAssertFalse(AIUndoStore.hasUndo)
+
+        // Verify `stashedOriginal()` expires independently when called first after TTL.
+        AIUndoStore.stash("original ttl")
+        now = now.addingTimeInterval(AIUndoStore.ttl)
+        XCTAssertNil(AIUndoStore.stashedOriginal(), "stashedOriginal must expire at TTL")
+        XCTAssertFalse(AIUndoStore.hasUndo)
+
+        // Verify `consume()` expires independently when called first after TTL.
+        AIUndoStore.stash("consume ttl")
+        now = now.addingTimeInterval(AIUndoStore.ttl)
+        XCTAssertNil(AIUndoStore.consume(), "consume must expire at TTL")
+        XCTAssertFalse(AIUndoStore.hasUndo)
+    }
+
+    /// `CommandPaletteCatalog` must continue returning `ai.undo` after DevType resigns
+    /// and the source app reactivates, and hide it once cleared.
+    func testCommandPaletteCatalogReturnsUndoAfterSourceAppReactivation() {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let sourcePID: pid_t = ownPID + 1000
+        let thirdAppPID: pid_t = ownPID + 2000
+
+        AIUndoStore.stash("original paragraph", sourcePID: sourcePID)
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        drainMainQueue()
+        AIUndoStore.handleActivatedApplication(pid: sourcePID)
+
+        let emptyQueryHits = CommandPaletteCatalog.matchCommands(query: "")
+        XCTAssertTrue(
+            emptyQueryHits.contains(where: { $0.command.id == "ai.undo" }),
+            "ai.undo should be suggested after source-app reactivation"
+        )
+
+        let undoQueryHits = CommandPaletteCatalog.matchCommands(query: "undo")
+        XCTAssertTrue(
+            undoQueryHits.contains(where: { $0.command.id == "ai.undo" }),
+            "ai.undo should match 'undo' query after source-app reactivation"
+        )
+
+        AIUndoStore.handleActivatedApplication(pid: thirdAppPID)
+        let afterSwitchHits = CommandPaletteCatalog.matchCommands(query: "")
+        XCTAssertFalse(
+            afterSwitchHits.contains(where: { $0.command.id == "ai.undo" }),
+            "ai.undo should hide after switching to a third app"
+        )
+    }
+
+    /// Without an intervening clear event, stash/consume semantics remain unchanged.
     func testStashSemanticsUnchangedWithoutResign() {
         XCTAssertFalse(AIUndoStore.hasUndo)
         AIUndoStore.stash("keep me")
@@ -55,10 +199,11 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
         AIUndoStore.stash("")
         XCTAssertFalse(AIUndoStore.hasUndo)
 
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
-        let drained = expectation(description: "main queue drained")
-        DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 2)
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        drainMainQueue()
 
         XCTAssertFalse(AIUndoStore.hasUndo)
     }

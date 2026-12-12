@@ -137,7 +137,7 @@ enum AIPreviewPanel {
                 // Successful replace — do not reinject the typed trigger.
                 pendingRestoreOnCancel = nil
                 pendingRestoreSourceApp = nil
-                AIUndoStore.stash(input)
+                AIUndoStore.stash(input, sourcePID: (app ?? sourceApp)?.processIdentifier)
                 ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 close(resumeMatching: true)
                 onReplace(text, app)
