@@ -364,6 +364,11 @@ final class SnippetEditorFormStateTests: XCTestCase {
         XCTAssertFalse(controller.titleField.isEnabled)
         XCTAssertFalse(controller.triggerField.isEnabled)
         XCTAssertFalse(controller.replacementView.isEditable)
+        // The save lock must re-form #129's Tab loop: no locked control may stay in it.
+        let lockedLoop = controller.keyViewLoopCoordinator.activeViews
+        XCTAssertFalse(lockedLoop.contains { $0 === controller.titleField }, "titleField is disabled while saving")
+        XCTAssertFalse(lockedLoop.contains { $0 === controller.triggerField }, "triggerField is disabled while saving")
+        XCTAssertFalse(lockedLoop.contains { ($0 as? NSControl)?.isEnabled == false }, "\(lockedLoop)")
 
         // Escape must not dismiss while saving.
         let escape = try XCTUnwrap(

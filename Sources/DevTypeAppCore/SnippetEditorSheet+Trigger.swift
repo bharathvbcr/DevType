@@ -113,6 +113,9 @@ extension SnippetEditorController {
 
         formState.consumeTransientEffects()
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        // The save lock disables and re-enables controls; the Tab order must follow (#129's
+        // loop skips disabled controls), or Tab lands on a control that cannot take focus.
+        rebuildKeyViewLoop()
     }
 
     private func validTriggerRuleText(for trigger: String) -> String {
