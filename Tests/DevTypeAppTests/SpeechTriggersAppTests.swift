@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -173,5 +174,52 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testAppDelegateDefaultsToVoiceSpeechControllerAndDrivesMenuBarSpeakingStatus() throws {
+        let defaultDelegate = AppDelegate()
+        XCTAssertTrue(
+            defaultDelegate.speechController === VoiceSpeechController.shared,
+            "AppDelegate must default speechController to VoiceSpeechController.shared."
+        )
+
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let stopMenuItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopMenuItem.isHidden)
+
+        speech.speak("Menu bar speaking status check")
+        XCTAssertTrue(delegate.isSpeaking)
+        XCTAssertFalse(stopMenuItem.isHidden)
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopMenuItem.isHidden)
+    }
+
+    func testProductionSpeechPathsConsolidatedOnVoiceSpeechController() throws {
+        let appDelegate = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
+        let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: appDelegate)
+        XCTAssertTrue(launchBody.contains("bindSpeechController()"))
+        XCTAssertTrue(launchBody.contains("speechController.stop()"))
+        XCTAssertFalse(appDelegate.contains("SpeechPlaybackController"))
+
+        let snippetEditor = try SourceTree.text("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        XCTAssertTrue(snippetEditor.contains("speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"))
+        XCTAssertFalse(snippetEditor.contains("SpeechPlaybackController"))
+
+        let prefsVC = try SourceTree.text("Sources/DevTypeAppCore/Preferences/PreferencesViewController.swift")
+        XCTAssertFalse(prefsVC.contains("AVSpeechOutputService()"))
+        XCTAssertTrue(prefsVC.contains("VoiceSpeechPreviewService()"))
+
+        let voicePrefsVC = try SourceTree.text("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferencesViewController.swift")
+        XCTAssertFalse(voicePrefsVC.contains("AVSpeechOutputService()"))
+        XCTAssertTrue(voicePrefsVC.contains("VoiceSpeechPreviewService()"))
     }
 }

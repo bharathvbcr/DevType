@@ -56,7 +56,7 @@ public actor SpeechSynthesisCoordinator {
     }
 
     /// Returns all permitted built-in Apple voices from the backend under `privacyRoute`.
-    public func availableVoices(privacyRoute: PrivacyRoute = .onDeviceOnly) -> [SynthesisVoiceCandidate] {
+    public nonisolated func availableVoices(privacyRoute: PrivacyRoute = .onDeviceOnly) -> [SynthesisVoiceCandidate] {
         OnDeviceVoiceFilter.admittedVoices(
             from: backend.availableVoices(),
             privacyRoute: privacyRoute,
