@@ -79,9 +79,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         )
 
         let controller = NSViewController()
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.backgroundColor = DevTypeTheme.windowBackground.cgColor
+        let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
 
         let header = DevTypeTheme.makeBrandHeader(
             title: LocalizationManager.shared.s("activity.recovery.title"),
@@ -124,17 +122,18 @@ final class RecoveredDictationWindowController: NSWindowController {
         textView.textContainer?.widthTracksTextView = true
         textView.setAccessibilityLabel(LocalizationManager.shared.s("activity.recovery.transcript"))
 
-        let scroll = NSScrollView()
+        let scroll = ThemedScrollView(
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control,
+            observesDisplayOptions: true
+        )
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
         scroll.documentView = textView
-        scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = DevTypeTheme.Radius.control
-        scroll.layer?.borderWidth = 1
-        scroll.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let copy = CapsuleButton(
             title: LocalizationManager.shared.s("common.copy"),

@@ -107,9 +107,9 @@ final class ToggleChip: NSButton {
             path.fill()
             DevTypeTheme.accent.withAlphaComponent(hovering ? 0.68 : 0.58).setStroke()
         } else {
-            NSColor.white.withAlphaComponent(hovering ? 0.085 : 0.045).setFill()
+            (hovering ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill).setFill()
             path.fill()
-            NSColor.white.withAlphaComponent(hovering ? 0.20 : 0.13).setStroke()
+            (hovering ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder).setStroke()
         }
         path.lineWidth = 1
         path.stroke()

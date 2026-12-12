@@ -101,6 +101,70 @@ enum DevTypeTheme {
             : contrastOverlay(0.10)
     }
 
+    /// Recessed surface fill for multiline text editors and inset preview blocks.
+    /// Warm light inset in Light Mode; deep dark inset in Dark Mode.
+    static let editorWellBackground = dynamic(
+        "editorWellBackground",
+        light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.055),
+        dark: NSColor(calibratedWhite: 0, alpha: 0.24)
+    )
+
+    /// Slightly stronger recessed fill for expansion preview strips, lab editors,
+    /// and read-only diagnostic/identity blocks.
+    static let editorWellBackgroundStrong = dynamic(
+        "editorWellBackgroundStrong",
+        light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.075),
+        dark: NSColor(calibratedWhite: 0, alpha: 0.28)
+    )
+
+    /// Subtle control fill for unselected toggle chips, icon picker cells,
+    /// secondary icon buttons, and conflict item containers.
+    static let subtleControlFill = dynamic(
+        "subtleControlFill",
+        light: NSColor(calibratedWhite: 0, alpha: 0.055),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.05)
+    )
+
+    /// Hover fill paired with `subtleControlFill`.
+    static let subtleControlFillHover = dynamic(
+        "subtleControlFillHover",
+        light: NSColor(calibratedWhite: 0, alpha: 0.10),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.085)
+    )
+
+    /// Subtle control outline for unselected toggle chips and card items.
+    static let subtleControlBorder = dynamic(
+        "subtleControlBorder",
+        light: NSColor(calibratedWhite: 0, alpha: 0.18),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.13)
+    )
+
+    /// Hover outline paired with `subtleControlBorder`.
+    static let subtleControlBorderHover = dynamic(
+        "subtleControlBorderHover",
+        light: NSColor(calibratedWhite: 0, alpha: 0.28),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.20)
+    )
+
+    /// High-contrast ring around a selected color swatch so it stays legible
+    /// against both light and dark card backgrounds.
+    static let swatchSelectionRing = dynamic(
+        "swatchSelectionRing",
+        light: NSColor(calibratedWhite: 0, alpha: 0.85),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.90)
+    )
+
+    /// Subtle row divider inside snippet lists; strengthens under Increase Contrast.
+    static var rowSeparator: NSColor {
+        DevTypeAccessibility.increaseContrast
+            ? contrastOverlay(0.24)
+            : dynamic(
+                "rowSeparator",
+                light: NSColor(calibratedWhite: 0, alpha: 0.08),
+                dark: NSColor(calibratedWhite: 1, alpha: 0.06)
+            )
+    }
+
     // §5.3: `textTertiary` was `white @ 0.40` over `#0E0706` ≈ 3:1 — below WCAG AA
     // 4.5:1 at the 10–11pt sizes it is used at (search rows, footer hints, group
     // counts). Raised to ~7:1 in both appearances.
@@ -622,13 +686,8 @@ enum DevTypeTheme {
         return card
     }
 
-    static func makeHairline() -> NSView {
-        let line = NSView()
-        line.wantsLayer = true
-        line.layer?.backgroundColor = hairline.cgColor
-        line.translatesAutoresizingMaskIntoConstraints = false
-        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        return line
+    static func makeHairline() -> HairlineView {
+        HairlineView(axis: .horizontal)
     }
 
     /// Brand lockup: rounded logo with crimson ring + title/subtitle stack.
@@ -639,17 +698,17 @@ enum DevTypeTheme {
         container.spacing = 12
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let logoImageView = NSImageView()
+        let logoImageView = ThemedImageView(
+            border: { accent.withAlphaComponent(0.40) },
+            borderWidth: 1,
+            cornerRadius: logoSize * 0.24,
+            masksToBounds: true
+        )
         logoImageView.translatesAutoresizingMaskIntoConstraints = false
         logoImageView.imageScaling = .scaleProportionallyUpOrDown
         if let logo = load3DLogoImage(size: NSSize(width: logoSize, height: logoSize)) {
             logoImageView.image = logo
         }
-        logoImageView.wantsLayer = true
-        logoImageView.layer?.cornerRadius = logoSize * 0.24
-        logoImageView.layer?.masksToBounds = true
-        logoImageView.layer?.borderColor = accent.withAlphaComponent(0.40).cgColor
-        logoImageView.layer?.borderWidth = 1
 
         NSLayoutConstraint.activate([
             logoImageView.widthAnchor.constraint(equalToConstant: logoSize),
@@ -672,11 +731,314 @@ enum DevTypeTheme {
     }
 }
 
+// MARK: - Appearance-reactive surface primitives
+
+extension NSView {
+    /// Resolves dynamic `NSColor` values against this view's `effectiveAppearance`
+    /// so `CALayer` color assignments always track Light/Dark Mode accurately.
+    func dtPerformWithEffectiveAppearance(_ body: () -> Void) {
+        effectiveAppearance.performAsCurrentDrawingAppearance(body)
+    }
+}
+
+/// Layer-backed `NSView` that re-resolves dynamic `NSColor` fills and borders
+/// whenever `effectiveAppearance` or (optionally) accessibility display options change.
+class ThemedSurfaceView: NSView {
+    var backgroundColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    var borderColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    var borderWidthProvider: (() -> CGFloat)? {
+        didSet { applyThemeColors() }
+    }
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    convenience init(
+        frame frameRect: NSRect = .zero,
+        background: (() -> NSColor?)?,
+        border: (() -> NSColor?)? = nil,
+        borderWidth: CGFloat = 0,
+        cornerRadius: CGFloat = 0,
+        masksToBounds: Bool = false,
+        observesDisplayOptions: Bool = false
+    ) {
+        self.init(frame: frameRect)
+        self.backgroundColorProvider = background
+        self.borderColorProvider = border
+        self.borderWidthProvider = borderWidth > 0 ? { borderWidth } : nil
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = masksToBounds
+        if observesDisplayOptions {
+            startObservingDisplayOptions()
+        }
+        applyThemeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    func startObservingDisplayOptions() {
+        guard displayOptionsObserver == nil else { return }
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.applyThemeColors()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeColors()
+    }
+
+    func applyThemeColors() {
+        dtPerformWithEffectiveAppearance {
+            if let backgroundColorProvider {
+                layer?.backgroundColor = backgroundColorProvider()?.cgColor
+            }
+            if let borderWidthProvider {
+                layer?.borderWidth = borderWidthProvider()
+            }
+            if let borderColorProvider {
+                layer?.borderColor = borderColorProvider()?.cgColor
+            }
+        }
+    }
+}
+
+/// 1pt hairline divider that tracks both system appearance and Increase Contrast live.
+final class HairlineView: ThemedSurfaceView {
+    enum Axis {
+        case horizontal
+        case vertical
+    }
+
+    init(
+        axis: Axis = .horizontal,
+        color: @escaping () -> NSColor = { DevTypeTheme.hairline }
+    ) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        backgroundColorProvider = { color() }
+        startObservingDisplayOptions()
+        switch axis {
+        case .horizontal:
+            heightAnchor.constraint(equalToConstant: 1).isActive = true
+        case .vertical:
+            widthAnchor.constraint(equalToConstant: 1).isActive = true
+        }
+        applyThemeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// Layer-backed `NSImageView` that re-resolves dynamic `NSColor` borders/fills on appearance changes.
+final class ThemedImageView: NSImageView {
+    var backgroundColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    var borderColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    convenience init(
+        background: (() -> NSColor?)? = nil,
+        border: (() -> NSColor?)?,
+        borderWidth: CGFloat = 1,
+        cornerRadius: CGFloat = 0,
+        masksToBounds: Bool = false,
+        observesDisplayOptions: Bool = false
+    ) {
+        self.init(frame: .zero)
+        self.backgroundColorProvider = background
+        self.borderColorProvider = border
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = masksToBounds
+        layer?.borderWidth = borderWidth
+        if observesDisplayOptions {
+            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+                self?.applyThemeColors()
+            }
+        }
+        applyThemeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeColors()
+    }
+
+    func applyThemeColors() {
+        dtPerformWithEffectiveAppearance {
+            if let backgroundColorProvider {
+                layer?.backgroundColor = backgroundColorProvider()?.cgColor
+            }
+            if let borderColorProvider {
+                layer?.borderColor = borderColorProvider()?.cgColor
+            }
+        }
+    }
+}
+
+/// Layer-backed `NSButton` that re-resolves dynamic `NSColor` fills/borders on appearance changes.
+final class ThemedButton: NSButton {
+    var backgroundColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    var borderColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    convenience init(
+        background: (() -> NSColor?)?,
+        border: (() -> NSColor?)? = nil,
+        borderWidth: CGFloat = 0,
+        cornerRadius: CGFloat = 0,
+        observesDisplayOptions: Bool = false
+    ) {
+        self.init(frame: .zero)
+        self.backgroundColorProvider = background
+        self.borderColorProvider = border
+        layer?.cornerRadius = cornerRadius
+        layer?.borderWidth = borderWidth
+        if observesDisplayOptions {
+            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+                self?.applyThemeColors()
+            }
+        }
+        applyThemeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeColors()
+    }
+
+    func applyThemeColors() {
+        dtPerformWithEffectiveAppearance {
+            if let backgroundColorProvider {
+                layer?.backgroundColor = backgroundColorProvider()?.cgColor
+            }
+            if let borderColorProvider {
+                layer?.borderColor = borderColorProvider()?.cgColor
+            }
+        }
+    }
+}
+
+/// Layer-backed `NSScrollView` that re-resolves dynamic `NSColor` borders/fills on appearance changes.
+final class ThemedScrollView: NSScrollView {
+    var borderColorProvider: (() -> NSColor?)? {
+        didSet { applyThemeColors() }
+    }
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    convenience init(
+        border: (() -> NSColor?)?,
+        borderWidth: CGFloat = 1,
+        cornerRadius: CGFloat = 0,
+        observesDisplayOptions: Bool = false
+    ) {
+        self.init(frame: .zero)
+        self.borderColorProvider = border
+        layer?.cornerRadius = cornerRadius
+        layer?.borderWidth = borderWidth
+        if observesDisplayOptions {
+            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+                self?.applyThemeColors()
+            }
+        }
+        applyThemeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeColors()
+    }
+
+    func applyThemeColors() {
+        dtPerformWithEffectiveAppearance {
+            if let borderColorProvider {
+                layer?.borderColor = borderColorProvider()?.cgColor
+            }
+        }
+    }
+}
+
 // MARK: - Glass container (Liquid Glass on macOS 26+, material fallback below)
 
 /// A rounded glass surface. Add content to `contentView`.
 final class GlassContainerView: NSView {
     let contentView = NSView()
+
+    private let cornerRadius: CGFloat
+    private let tint: NSColor
+    private let material: NSVisualEffectView.Material
+    private let blending: NSVisualEffectView.BlendingMode
+    private let showsBorder: Bool
+
+    private var glassView: NSView?
+    private var visualEffectView: NSVisualEffectView?
+    private var tintView: NSView?
+    private var isOpaqueFallback = false
+    private var displayOptionsObserver: NSObjectProtocol?
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.panel,
@@ -685,26 +1047,66 @@ final class GlassContainerView: NSView {
         blending: NSVisualEffectView.BlendingMode = .behindWindow,
         showsBorder: Bool = true
     ) {
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+        self.material = material
+        self.blending = blending
+        self.showsBorder = showsBorder
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
 
-        // §5.2: Reduce Transparency fallback. The whole theme is glass
-        // (NSGlassEffectView / NSVisualEffectView) with no opaque path — a user
-        // who turns the setting on previously got the blur anyway.
+        rebuildSurface()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.handleDisplayOptionsChange()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func handleDisplayOptionsChange() {
+        let shouldBeOpaque = DevTypeAccessibility.reduceTransparency
+        if shouldBeOpaque != isOpaqueFallback {
+            rebuildSurface()
+        } else {
+            applyAppearance()
+        }
+    }
+
+    private func rebuildSurface() {
+        contentView.removeFromSuperview()
+        glassView?.removeFromSuperview()
+        glassView = nil
+        visualEffectView?.removeFromSuperview()
+        visualEffectView = nil
+        tintView?.removeFromSuperview()
+        tintView = nil
+
+        // §5.2: Reduce Transparency fallback. Switches cleanly between frosted glass
+        // and an opaque card when system display preferences change.
         if DevTypeAccessibility.reduceTransparency {
-            layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+            isOpaqueFallback = true
             contentView.frame = bounds
             contentView.autoresizingMask = [.width, .height]
             addSubview(contentView)
-            if showsBorder {
-                layer?.borderWidth = 1
-                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.45).cgColor
-            }
+            applyAppearance()
             return
         }
 
+        isOpaqueFallback = false
         if #available(macOS 26.0, *), let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
             let glass = glassClass.init(frame: bounds)
             // Each write goes through the exception-catching trampoline: the keys are
@@ -723,8 +1125,10 @@ final class GlassContainerView: NSView {
             if configured {
                 glass.autoresizingMask = [.width, .height]
                 addSubview(glass)
+                glassView = glass
                 contentView.frame = bounds
                 contentView.autoresizingMask = [.width, .height]
+                applyAppearance()
                 return
             }
         }
@@ -736,86 +1140,165 @@ final class GlassContainerView: NSView {
         effect.wantsLayer = true
         effect.autoresizingMask = [.width, .height]
         addSubview(effect)
+        visualEffectView = effect
 
-        let tintView = NSView(frame: bounds)
-        tintView.wantsLayer = true
-        tintView.layer?.backgroundColor = tint.cgColor
-        tintView.autoresizingMask = [.width, .height]
-        addSubview(tintView)
+        let tintLayerView = NSView(frame: bounds)
+        tintLayerView.wantsLayer = true
+        tintLayerView.autoresizingMask = [.width, .height]
+        addSubview(tintLayerView)
+        tintView = tintLayerView
 
         contentView.frame = bounds
         contentView.autoresizingMask = [.width, .height]
         addSubview(contentView)
 
-        if showsBorder {
-            layer?.borderWidth = 1
-            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
-        }
+        applyAppearance()
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private func applyAppearance() {
+        dtPerformWithEffectiveAppearance {
+            let highContrast = DevTypeAccessibility.increaseContrast
+            if isOpaqueFallback {
+                layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+                if showsBorder {
+                    layer?.borderWidth = highContrast ? 1.5 : 1
+                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
+                        highContrast ? 0.65 : 0.45
+                    ).cgColor
+                } else {
+                    layer?.borderWidth = 0
+                    layer?.borderColor = nil
+                }
+            } else if let glass = glassView {
+                layer?.backgroundColor = nil
+                _ = DTSetValueForKeyCatching(glass, tint, "tintColor")
+                if showsBorder && highContrast {
+                    layer?.borderWidth = 1.5
+                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.55).cgColor
+                } else {
+                    layer?.borderWidth = 0
+                    layer?.borderColor = nil
+                }
+            } else {
+                layer?.backgroundColor = nil
+                tintView?.layer?.backgroundColor = tint.cgColor
+                if showsBorder {
+                    layer?.borderWidth = highContrast ? 1.5 : 1
+                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
+                        highContrast ? 0.48 : 0.26
+                    ).cgColor
+                } else {
+                    layer?.borderWidth = 0
+                    layer?.borderColor = nil
+                }
+            }
+        }
+    }
 }
 
-/// Rounded card used inside windows: dark frosted material + red tint + hairline.
+/// Rounded card used inside windows: frosted material + tint + hairline.
 /// Fully constraint-driven so the card stretches correctly in Auto Layout chains.
 final class GlassCardView: NSView {
     let contentView = NSView()
+
+    private let tint: NSColor
+    private var visualEffectView: NSVisualEffectView?
+    private var tintView: NSView?
+    private var displayOptionsObserver: NSObjectProtocol?
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.card,
         tint: NSColor = DevTypeTheme.accent.withAlphaComponent(0.07)
     ) {
+        self.tint = tint
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
-        layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.hairline.cgColor
-
-        // §5.2: Reduce Transparency → solid card, no vibrancy layer at all.
-        if DevTypeAccessibility.reduceTransparency {
-            layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-            contentView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(contentView)
-            NSLayoutConstraint.activate([
-                contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                contentView.topAnchor.constraint(equalTo: topAnchor),
-                contentView.bottomAnchor.constraint(equalTo: bottomAnchor)
-            ])
-            return
-        }
-
-        let effect = NSVisualEffectView()
-        effect.material = .contentBackground
-        effect.blendingMode = .withinWindow
-        effect.state = .active
-        effect.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(effect)
-
-        let tintView = NSView()
-        tintView.wantsLayer = true
-        tintView.layer?.backgroundColor = tint.cgColor
-        tintView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(tintView)
 
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
 
-        for view in [effect, tintView, contentView] {
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: trailingAnchor),
-                view.topAnchor.constraint(equalTo: topAnchor),
-                view.bottomAnchor.constraint(equalTo: bottomAnchor)
-            ])
+        syncBackdropSurface()
+        applyAppearance()
+
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.handleDisplayOptionsChange()
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func handleDisplayOptionsChange() {
+        syncBackdropSurface()
+        applyAppearance()
+    }
+
+    private func syncBackdropSurface() {
+        if DevTypeAccessibility.reduceTransparency {
+            visualEffectView?.removeFromSuperview()
+            visualEffectView = nil
+            tintView?.removeFromSuperview()
+            tintView = nil
+            return
+        }
+
+        if visualEffectView == nil {
+            let effect = NSVisualEffectView()
+            effect.material = .contentBackground
+            effect.blendingMode = .withinWindow
+            effect.state = .active
+            effect.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(effect, positioned: .below, relativeTo: contentView)
+
+            let tintLayerView = NSView()
+            tintLayerView.wantsLayer = true
+            tintLayerView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(tintLayerView, positioned: .below, relativeTo: contentView)
+
+            for view in [effect, tintLayerView] {
+                NSLayoutConstraint.activate([
+                    view.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    view.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    view.topAnchor.constraint(equalTo: topAnchor),
+                    view.bottomAnchor.constraint(equalTo: bottomAnchor)
+                ])
+            }
+            visualEffectView = effect
+            tintView = tintLayerView
+        }
+    }
+
+    private func applyAppearance() {
+        dtPerformWithEffectiveAppearance {
+            layer?.borderWidth = DevTypeAccessibility.increaseContrast ? 1.5 : 1
+            layer?.borderColor = DevTypeTheme.hairline.cgColor
+            if DevTypeAccessibility.reduceTransparency {
+                layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+            } else {
+                layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
+                tintView?.layer?.backgroundColor = tint.cgColor
+            }
+        }
+    }
 }
 
 // MARK: - Capsule button
@@ -1406,7 +1889,6 @@ final class PillBadgeView: NSView {
         dot.wantsLayer = true
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.layer?.cornerRadius = 3
-        dot.layer?.backgroundColor = tint.cgColor
         dot.isHidden = !showsDot
         addSubview(dot)
         addSubview(label)
@@ -1455,11 +1937,22 @@ final class PillBadgeView: NSView {
 
     private func applyTint() {
         updateCornerRadius()
-        layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
+            dot.layer?.backgroundColor = tint.cgColor
+        }
         label.textColor = tint
-        dot.layer?.backgroundColor = tint.cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
+            layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
+            dot.layer?.backgroundColor = tint.cgColor
+        }
     }
 
     func update(text: String, tint newTint: NSColor) {
@@ -1685,10 +2178,8 @@ final class KeyCapView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 5
-        // §5.3: dynamic overlays — the white fills disappeared in Light Mode.
-        layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
         layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
+        applyThemeColors()
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
@@ -1699,6 +2190,19 @@ final class KeyCapView: NSView {
         // §5.1: key caps are decorative hints — the enclosing row speaks for them.
         dtApplyAccessibility(isElement: false)
         label.setAccessibilityElement(false)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyThemeColors()
+    }
+
+    private func applyThemeColors() {
+        dtPerformWithEffectiveAppearance {
+            // §5.3: dynamic overlays — the white fills disappeared in Light Mode.
+            layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
+            layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
+        }
     }
 
     var text: String {
@@ -1750,9 +2254,16 @@ final class IconBadgeView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func applyTint() {
-        layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = tint.withAlphaComponent(0.34).cgColor
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = tint.withAlphaComponent(0.34).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTint()
     }
 
     func setSymbol(_ name: String, tint newTint: NSColor) {

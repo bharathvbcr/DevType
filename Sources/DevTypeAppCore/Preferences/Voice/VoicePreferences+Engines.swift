@@ -75,13 +75,14 @@ extension VoicePreferencesViewController {
     }
 
     private func makeVoiceRecognitionModelInventory() -> NSView {
-        let inventory = PreferenceRowView()
+        let inventory = PreferenceRowView(
+            background: { DevTypeTheme.contrastOverlay(0.035) },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control,
+            observesDisplayOptions: true
+        )
         inventory.translatesAutoresizingMaskIntoConstraints = false
-        inventory.wantsLayer = true
-        inventory.layer?.cornerRadius = DevTypeTheme.Radius.control
-        inventory.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.035).cgColor
-        inventory.layer?.borderWidth = 1
-        inventory.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let rows = NSStackView()
         rows.orientation = .vertical

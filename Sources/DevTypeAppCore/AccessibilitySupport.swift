@@ -32,18 +32,23 @@ enum DevTypeAccessibility {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    /// Internal test overrides; `nil` in production so system preferences govern.
+    static var reduceTransparencyOverride: Bool?
+    static var increaseContrastOverride: Bool?
+
     /// User asked for reduced transparency — glass surfaces fall back to solid fills.
     static var reduceTransparency: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        reduceTransparencyOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
 
     /// User asked for increased contrast — hairlines and text are strengthened.
     static var increaseContrast: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     }
 
     /// Observes `accessibilityDisplayOptionsDidChangeNotification` on the main queue.
-    /// Callers keep the returned token alive for as long as they want updates.
+    /// Callers keep the returned token alive for as long as they want updates, and
+    /// release it via `removeDisplayOptionsObserver(_:)` on deallocation.
     @discardableResult
     static func observeDisplayOptions(_ handler: @escaping () -> Void) -> NSObjectProtocol {
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -51,6 +56,11 @@ enum DevTypeAccessibility {
             object: nil,
             queue: .main
         ) { _ in handler() }
+    }
+
+    /// Removes a token returned by `observeDisplayOptions(_:)`.
+    static func removeDisplayOptionsObserver(_ observer: NSObjectProtocol) {
+        NSWorkspace.shared.notificationCenter.removeObserver(observer)
     }
 
     // MARK: Dynamic VoiceOver Announcements (§5.1 / §16)

@@ -28,9 +28,7 @@ final class ExpansionStageView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 12
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
         layer?.borderWidth = 1
-        layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
 
         chip.wantsLayer = true
         chip.translatesAutoresizingMaskIntoConstraints = false
@@ -44,7 +42,6 @@ final class ExpansionStageView: NSView {
         caret.wantsLayer = true
         caret.translatesAutoresizingMaskIntoConstraints = false
         caret.layer?.cornerRadius = 1
-        caret.layer?.backgroundColor = DevTypeTheme.accentBright.cgColor
 
         arrowView.translatesAutoresizingMaskIntoConstraints = false
         arrowView.image = DevTypeTheme.tintedSymbol("arrow.right", size: 11, weight: .bold, color: DevTypeTheme.accent)
@@ -104,23 +101,24 @@ final class ExpansionStageView: NSView {
         caret.layer?.add(blink, forKey: "devtype.caret")
 
         updateTrigger("")
+        applyAppearance()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
 
     func updateTrigger(_ trigger: String) {
         let trimmed = trigger.trimmingCharacters(in: .whitespaces)
         let empty = trimmed.isEmpty
         chipLabel.stringValue = empty ? ":trigger" : trimmed
         chipLabel.textColor = empty ? DevTypeTheme.textTertiary : DevTypeTheme.accentBright
-        chip.layer?.backgroundColor = (
-            empty ? NSColor.white.withAlphaComponent(0.05) : DevTypeTheme.accent.withAlphaComponent(0.16)
-        ).cgColor
-        chip.layer?.borderColor = (
-            empty ? DevTypeTheme.hairline : DevTypeTheme.accent.withAlphaComponent(0.45)
-        ).cgColor
         currentTrigger = trimmed
+        applyChipAppearance()
         refreshAccessibility()
     }
 
@@ -152,9 +150,34 @@ final class ExpansionStageView: NSView {
             return
         }
         chipLabel.textColor = DevTypeTheme.accentBright
-        chip.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
-        chip.layer?.borderColor = DevTypeTheme.accentBright.withAlphaComponent(0.75).cgColor
+        applyChipAppearance()
         refreshAccessibility()
+    }
+
+    private func applyAppearance() {
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = DevTypeTheme.editorWellBackgroundStrong.cgColor
+            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
+            caret.layer?.backgroundColor = DevTypeTheme.accentBright.cgColor
+        }
+        applyChipAppearance()
+    }
+
+    private func applyChipAppearance() {
+        dtPerformWithEffectiveAppearance {
+            if currentlyInvalid {
+                chip.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
+                chip.layer?.borderColor = DevTypeTheme.accentBright.withAlphaComponent(0.75).cgColor
+            } else {
+                let empty = currentTrigger.isEmpty
+                chip.layer?.backgroundColor = (
+                    empty ? DevTypeTheme.subtleControlFill : DevTypeTheme.accent.withAlphaComponent(0.16)
+                ).cgColor
+                chip.layer?.borderColor = (
+                    empty ? DevTypeTheme.hairline : DevTypeTheme.accent.withAlphaComponent(0.45)
+                ).cgColor
+            }
+        }
     }
 
     /// §4: the whole strip speaks as one static-text element. Before this it was

@@ -5,8 +5,8 @@ import ExpanderEngine
 
 /// Marker views let the shared card stack stretch rows and table areas while
 /// preserving intrinsic widths for individual controls and buttons.
-final class PreferenceRowView: NSView {}
-final class PreferenceTableAreaView: NSView {}
+final class PreferenceRowView: ThemedSurfaceView {}
+final class PreferenceTableAreaView: ThemedSurfaceView {}
 
 // MARK: - Pane controller
 
@@ -158,13 +158,14 @@ class PreferencesPaneViewController: NSViewController,
         scroll.drawsBackground = false
         scroll.documentView = table
 
-        let area = PreferenceTableAreaView()
+        let area = PreferenceTableAreaView(
+            background: { DevTypeTheme.contrastOverlay(0.035) },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control,
+            observesDisplayOptions: true
+        )
         area.translatesAutoresizingMaskIntoConstraints = false
-        area.wantsLayer = true
-        area.layer?.cornerRadius = DevTypeTheme.Radius.control
-        area.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.035).cgColor
-        area.layer?.borderWidth = 1
-        area.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.alignment = .center

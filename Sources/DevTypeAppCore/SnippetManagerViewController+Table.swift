@@ -72,10 +72,7 @@ private final class SnippetRowView: NSView {
         metricsStack.addArrangedSubview(triggerPill)
         metricsStack.addArrangedSubview(usageLabel)
 
-        let separator = NSView()
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-        separator.translatesAutoresizingMaskIntoConstraints = false
+        let separator = HairlineView(axis: .horizontal, color: { DevTypeTheme.rowSeparator })
 
         thumbnail.translatesAutoresizingMaskIntoConstraints = false
         thumbnail.imageScaling = .scaleProportionallyDown
@@ -119,8 +116,7 @@ private final class SnippetRowView: NSView {
 
             separator.leadingAnchor.constraint(equalTo: enableSwitch.trailingAnchor, constant: 12),
             separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1)
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
         // Collapsed by default; `configure` widens it only for image snippets.
@@ -323,11 +319,25 @@ private final class GroupRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var currentChipTint: NSColor = DevTypeTheme.accent
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyChipAppearance()
+    }
+
+    private func applyChipAppearance() {
+        dtPerformWithEffectiveAppearance {
+            iconChip.layer?.backgroundColor = currentChipTint.withAlphaComponent(0.14).cgColor
+            iconChip.layer?.borderColor = currentChipTint.withAlphaComponent(0.32).cgColor
+        }
+    }
+
     func configure(symbol: String, name: String, count: Int?, tint: NSColor, enabled: Bool) {
         let loc = LocalizationManager.shared
         let effective = enabled ? tint : DevTypeTheme.textTertiary
-        iconChip.layer?.backgroundColor = effective.withAlphaComponent(0.14).cgColor
-        iconChip.layer?.borderColor = effective.withAlphaComponent(0.32).cgColor
+        currentChipTint = effective
+        applyChipAppearance()
         iconView.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .semibold, color: effective)
         nameLabel.stringValue = name
         nameLabel.textColor = enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary

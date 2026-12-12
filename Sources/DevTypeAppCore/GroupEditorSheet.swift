@@ -88,6 +88,8 @@ enum GroupEditorSheet {
 /// `.radioButton` with a spoken symbol name and a selected / not-selected value.
 private final class IconChoiceButton: NSButton {
     let symbolName: String
+    private var isChoiceSelected = false
+    private var selectedTint: NSColor = DevTypeTheme.accent
 
     init(symbolName: String, target: AnyObject?, action: Selector?) {
         self.symbolName = symbolName
@@ -98,7 +100,7 @@ private final class IconChoiceButton: NSButton {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 8
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
+        applyAppearance()
         image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
 
         // `DevTypeAccessibility.symbolDescription` already curates / humanizes
@@ -119,20 +121,37 @@ private final class IconChoiceButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
     func setSelected(_ selected: Bool, tint: NSColor) {
+        isChoiceSelected = selected
+        selectedTint = tint
+        applyAppearance()
         if selected {
-            layer?.backgroundColor = tint.withAlphaComponent(0.22).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = tint.withAlphaComponent(0.65).cgColor
             image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .semibold, color: tint)
         } else {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
-            layer?.borderWidth = 0
             image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
         }
         // §5.2: selection is conveyed by border + tint alone on screen; the AX
         // value gives it a text equivalent.
         setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
+    }
+
+    private func applyAppearance() {
+        dtPerformWithEffectiveAppearance {
+            if isChoiceSelected {
+                layer?.backgroundColor = selectedTint.withAlphaComponent(0.22).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = selectedTint.withAlphaComponent(0.65).cgColor
+            } else {
+                layer?.backgroundColor = DevTypeTheme.subtleControlFill.cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            }
+        }
     }
 
 }
@@ -146,6 +165,7 @@ private final class IconChoiceButton: NSButton {
 /// name and a selected / not-selected value.
 private final class ColorSwatchButton: NSButton {
     let colorHex: String
+    private var isSwatchSelected = false
 
     /// Localization keys for the palette in `DevTypeTheme.groupColorPalette`
     /// order. Keyed by hex so a palette reorder cannot silently mislabel them.
@@ -176,14 +196,7 @@ private final class ColorSwatchButton: NSButton {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 10
-        if let color = DevTypeTheme.colorFromHex(colorHex) {
-            layer?.backgroundColor = color.cgColor
-        } else {
-            // "No color" swatch: hollow circle with a diagonal slash.
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderWidth = 1.5
-            layer?.borderColor = DevTypeTheme.textTertiary.cgColor
-        }
+        applyAppearance()
 
         let name = Self.spokenName(forHex: colorHex)
         toolTip = name
@@ -200,17 +213,33 @@ private final class ColorSwatchButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
     func setSelected(_ selected: Bool) {
-        if selected {
-            layer?.borderWidth = 2
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
-        } else if DevTypeTheme.colorFromHex(colorHex) != nil {
-            layer?.borderWidth = 0
-        } else {
-            layer?.borderWidth = 1.5
-            layer?.borderColor = DevTypeTheme.textTertiary.cgColor
-        }
+        isSwatchSelected = selected
+        applyAppearance()
         setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
+    }
+
+    private func applyAppearance() {
+        dtPerformWithEffectiveAppearance {
+            let swatchColor = DevTypeTheme.colorFromHex(colorHex)
+            layer?.backgroundColor = (swatchColor ?? NSColor.clear).cgColor
+            if isSwatchSelected {
+                layer?.borderWidth = 2
+                layer?.borderColor = DevTypeTheme.swatchSelectionRing.cgColor
+            } else if swatchColor != nil {
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            } else {
+                // "No color" swatch: hollow circle with a subtle outline.
+                layer?.borderWidth = 1.5
+                layer?.borderColor = DevTypeTheme.textTertiary.cgColor
+            }
+        }
     }
 }
 

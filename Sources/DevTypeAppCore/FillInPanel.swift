@@ -323,13 +323,14 @@ private final class FillInFormController: NSViewController {
             textFields[field.id] = input
             container.addArrangedSubview(input)
         case .area:
-            let editorContainer = NSView()
-            editorContainer.wantsLayer = true
+            let editorContainer = ThemedSurfaceView(
+                background: { DevTypeTheme.editorWellBackground },
+                border: { DevTypeTheme.hairline },
+                borderWidth: 1,
+                cornerRadius: 10,
+                observesDisplayOptions: true
+            )
             editorContainer.translatesAutoresizingMaskIntoConstraints = false
-            editorContainer.layer?.cornerRadius = 10
-            editorContainer.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-            editorContainer.layer?.borderWidth = 1
-            editorContainer.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
             let scroll = NSScrollView()
             scroll.translatesAutoresizingMaskIntoConstraints = false

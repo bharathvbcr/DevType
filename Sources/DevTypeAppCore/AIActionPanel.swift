@@ -301,12 +301,12 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         root.addSubview(escCap)
 
         // Preview box
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
-        previewBox.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-        previewBox.layer?.cornerRadius = 6
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = NSColor.separatorColor.cgColor
+        let previewBox = ThemedSurfaceView(
+            background: { DevTypeTheme.cardBackground },
+            border: { NSColor.separatorColor },
+            borderWidth: 1,
+            cornerRadius: 6
+        )
         previewBox.translatesAutoresizingMaskIntoConstraints = false
 
         let previewText: String
