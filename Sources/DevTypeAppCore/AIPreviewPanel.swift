@@ -1203,21 +1203,15 @@ private final class AIPreviewController: NSViewController {
             )
             return
         }
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            discardHandle = AITextTransformer.shared.transformStreaming(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                after: superseded,
-                onPartial: publishPartial,
-                completionQueue: .main,
-                completion: publishCompletion
-            )
-            return
-        }
-        #endif
-        applyCompletion(.failure(.unavailable(.unsupportedOS)), generation: generation)
+        discardHandle = AITransformRouter.shared.transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: superseded,
+            onPartial: publishPartial,
+            completionQueue: .main,
+            completion: publishCompletion
+        )
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:

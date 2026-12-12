@@ -10,6 +10,8 @@
 "ai.availability.deviceNotEligible" = "この Mac は Apple Intelligence に対応していません";
 "ai.availability.notEnabled" = "システム設定で Apple Intelligence をオンにしてください";
 "ai.availability.modelNotReady" = "オンデバイスモデルをダウンロード中か、まだ準備できていません";
+"ai.availability.localServerUnreachable" = "ローカル LLM サーバーに接続できません — localhost で Ollama または LM Studio を起動してください";
+"ai.availability.localEndpointInvalid" = "ローカル LLM エンドポイントは localhost、127.0.0.1、または [::1] の HTTP/HTTPS である必要があります";
 "ai.alert.disabled.title" = "AI はオフです";
 "ai.alert.disabled.message" = "環境設定 → AI でオンデバイス AI 変換をオンにしてください。";
 "ai.alert.unavailable.title" = "AI を利用できません";
@@ -118,6 +120,9 @@
 "ai.error.concurrent" = "同時の AI リクエストには対応していません。";
 "ai.error.discarded" = "結果は破棄されました。";
 "ai.error.deferredBySystem" = "Mac の負荷が高いため（多くはメモリ不足）、macOS がオンデバイス AI を一時停止しました。使っていないアプリを終了してから、もう一度お試しください。";
+"ai.error.localServerUnreachable" = "ローカル LLM サーバーに接続できませんでした。localhost で Ollama または LM Studio が実行されているか確認して再試行してください。";
+"ai.error.localEndpointInvalid" = "ローカル LLM エンドポイントが無効です。localhost、127.0.0.1、または [::1] の HTTP または HTTPS URL を使用してください。";
+"ai.error.localResponseTooLarge" = "ローカル LLM の応答が DevType のサイズ上限を超えたため停止しました。";
 "ai.error.unknown" = "AI 変換に失敗しました: %@";
 
 /* AI Panel & Preview */

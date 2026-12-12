@@ -132,6 +132,14 @@
 "prefs.ai.enable" = "Enable on-device AI transforms";
 "prefs.ai.privacy" = "When enabled, DevType may observe selected text in the frontmost app so typed AI triggers have input. Text stays on this Mac and is never sent to a cloud API. Default is off.";
 "prefs.ai.availability" = "Model status: %@";
+"prefs.ai.provider" = "AI Provider";
+"prefs.ai.provider.automatic" = "Automatic (Apple Intelligence → Local LLM)";
+"prefs.ai.provider.appleIntelligence" = "Apple Intelligence";
+"prefs.ai.provider.localLLM" = "Local LLM (Ollama / LM Studio)";
+"prefs.ai.localLLM.modelLabel" = "AI Transform Model";
+"prefs.ai.localLLM.useSharedModel" = "Use Voice model (%@)";
+"prefs.ai.pill.localLLM" = "Local LLM";
+"prefs.ai.pill.onDevice" = "On-Device";
 "prefs.ai.unsupported.hint" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
 "prefs.ai.hotkey" = "AI Palette Hotkey";
 "prefs.ai.hotkey.hint" = "Opens the AI action palette over the current selection. Default is ⌘⌥A.";

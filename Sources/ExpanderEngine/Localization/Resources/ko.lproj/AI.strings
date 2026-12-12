@@ -10,6 +10,8 @@
 "ai.availability.deviceNotEligible" = "이 Mac은 Apple Intelligence를 사용할 수 없습니다";
 "ai.availability.notEnabled" = "시스템 설정에서 Apple Intelligence를 켜세요";
 "ai.availability.modelNotReady" = "온디바이스 모델을 다운로드 중이거나 아직 준비되지 않았습니다";
+"ai.availability.localServerUnreachable" = "로컬 LLM 서버에 연결할 수 없습니다 — localhost에서 Ollama 또는 LM Studio를 실행하세요";
+"ai.availability.localEndpointInvalid" = "로컬 LLM 엔드포인트는 localhost, 127.0.0.1 또는 [::1]의 HTTP/HTTPS URL이어야 합니다";
 "ai.alert.disabled.title" = "AI 꺼짐";
 "ai.alert.disabled.message" = "환경설정 → AI에서 온디바이스 AI 변환을 켜세요.";
 "ai.alert.unavailable.title" = "AI 사용 불가";
@@ -118,6 +120,9 @@
 "ai.error.concurrent" = "동시 AI 요청은 지원되지 않습니다.";
 "ai.error.discarded" = "결과가 폐기되었습니다.";
 "ai.error.deferredBySystem" = "Mac의 부하가 높아(대개 메모리 부족) macOS가 온디바이스 AI를 일시 중지했습니다. 사용하지 않는 앱을 종료한 후 다시 시도하세요.";
+"ai.error.localServerUnreachable" = "로컬 LLM 서버에 연결할 수 없습니다. localhost에서 Ollama 또는 LM Studio가 실행 중인지 확인한 뒤 다시 시도하세요.";
+"ai.error.localEndpointInvalid" = "로컬 LLM 엔드포인트가 잘못되었습니다. localhost, 127.0.0.1 또는 [::1]의 HTTP 또는 HTTPS URL을 사용하세요.";
+"ai.error.localResponseTooLarge" = "로컬 LLM 응답이 DevType의 크기 한도를 초과하여 중단되었습니다.";
 "ai.error.unknown" = "AI 변환 실패: %@";
 
 /* AI Panel & Preview */
