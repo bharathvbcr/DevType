@@ -4,6 +4,12 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+## [1.6.1]
+
+**DevType 1.6.1 — backlog consolidation: speech output, import workbench, fill-in preview, and safety fixes**
+
+Full notes: `docs/releases/v1.6.1.md`. Fifty reviewed pull requests from the backlog land together with the Waylode terminal fix. Highlights: on-device speech output with Stop Speaking and Speak Selection; push-to-talk, Escape cancel and cancel on sleep or quit for dictation; DevType JSON, Raycast, CSV and Alfred importers and an Espanso/TextExpander migration workbench; a live-preview fill-in panel; Markdown rich text; group expansion policy; onboarding and Home checklist; off-main-thread store work. Integration fixes: CRLF CSV import, permission restore on unreadable libraries, opt-in selection monitor, plain-text default for existing snippets, group save no longer changing expansion behaviour, and fill-in copy.
+
 ### Delivery
 
 - **Waylode (formerly GitPulse) terminals are recognised as terminals.** `dev.vbcr.waylode` (and its Labs build), `dev.vbcr.gitpulse` and `com.gitpulse.desktop` join the IDE list in `AXContextChecker`, so a focused xterm.js input (`AXTextArea` labelled "Terminal input") takes the clipboard path directly instead of first attempting an Accessibility write that reports success without reaching the session. Waylode's other fields, including its prompt box under agent terminals, are not classified as terminals, because the decision follows the focused field and its label, not the whole app.
