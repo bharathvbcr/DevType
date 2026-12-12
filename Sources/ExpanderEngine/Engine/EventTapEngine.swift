@@ -82,6 +82,7 @@ public final class EventTapEngine {
     /// enabled, permissions are still granted, and not one snippet expands.
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
     var _isSecureInputActive: Bool = false
+    var _onEscapeKey: (@Sendable () -> Bool)?
 
     // MARK: - §2.1 cached matcher
 
@@ -244,6 +245,15 @@ public final class EventTapEngine {
     /// Typed AI path: refused before anything was erased. Invoked on the main queue with a
     /// title key and a message key (see the `ai.typed.*` keys above).
     public var presentAITransformHint: ((_ titleKey: String, _ messageKey: String) -> Void)?
+
+    /// Synchronous hook invoked on the tap thread when a bare, non-autorepeat Escape keyDown
+    /// arrives. Returning `true` consumes and swallows Escape after resetting the buffer and
+    /// clearing the last expansion record; returning `false` lets Escape pass through normally.
+    /// Must be fast and non-blocking (no AppKit or synchronous IPC on the tap thread).
+    public var onEscapeKey: (@Sendable () -> Bool)? {
+        get { lock.withLock { _onEscapeKey } }
+        set { lock.withLock { _onEscapeKey = newValue } }
+    }
 
     /// Keycodes that desync the ring buffer. Return/Tab intentionally omitted — DevType may
     /// treat them as terminators and swallow (unlike SnipKey listenOnly clearBuffer).

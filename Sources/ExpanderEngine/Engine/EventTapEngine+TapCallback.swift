@@ -121,13 +121,14 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
-        // §2.4: one lock acquisition for all four gate flags instead of four.
+        // §2.4: one lock acquisition for all gate flags instead of separate locks.
         lock.lock()
         let expanding = _isExpanding
         let enabled = _isEnabled
         let polledSecureFlag = _isSecureInputActive
         let suspended = _matchingSuspendCount > 0
         let replayInFlight = _replayInFlight
+        let onEscapeKey = _onEscapeKey
         lock.unlock()
 
         // Pass through while inject+restore owns the critical section.
@@ -170,6 +171,20 @@ extension EventTapEngine {
                 }
             }
             return Unmanaged.passUnretained(event)
+        }
+
+        // Allow non-activating overlays (e.g. VoiceHUDPanel) to cancel on bare Escape without
+        // stealing focus or leaking Escape to the frontmost app, even when snippet expansion is
+        // disabled, suspended, or paused for Secure Input.
+        if let onEscapeKey,
+           event.getIntegerValueField(.keyboardEventKeycode) == 53,
+           event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+           event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
+           onEscapeKey() {
+            noteBypassedRealKey()
+            resetBuffer()
+            pipeline.clearLastExpansion()
+            return nil
         }
 
         // The polled flag is refreshed from the main queue after a 350 ms poll, so it can say

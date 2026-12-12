@@ -128,6 +128,9 @@ extension AppDelegate {
                 message: self.loc.s(messageKey)
             )
         }
+        EventTapEngine.shared.onEscapeKey = {
+            VoiceDictationController.shared.cancelActiveDictationIfNeeded()
+        }
     }
 
     func registerHotkeys() {
