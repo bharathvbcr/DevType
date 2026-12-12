@@ -352,15 +352,27 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         let allButton = try XCTUnwrap(controller.filterChipButtons[.all])
         let enabledButton = try XCTUnwrap(controller.filterChipButtons[.enabled])
 
-        XCTAssertEqual(allButton.accessibilityRole(), .checkBox)
-        XCTAssertEqual(allButton.accessibilityValue() as? String, loc.s("ax.enabled"))
-        XCTAssertEqual(enabledButton.accessibilityRole(), .checkBox)
-        XCTAssertEqual(enabledButton.accessibilityValue() as? String, loc.s("ax.disabled"))
+        // Mutually exclusive filter chips: never checkboxes reading "Enabled"/"Disabled"
+        // (which collides with the "Enabled" filter's own name), but a selection state.
+        for button in controller.filterChipButtons.values {
+            XCTAssertNotEqual(button.accessibilityRole(), .checkBox)
+        }
+        XCTAssertTrue(allButton.isAccessibilitySelected())
+        XCTAssertEqual(allButton.accessibilityValue() as? String, loc.s("ax.selected"))
+        XCTAssertFalse(enabledButton.isAccessibilitySelected())
+        XCTAssertEqual(enabledButton.accessibilityValue() as? String, loc.s("ax.notSelected"))
 
         controller.filterChipTapped(enabledButton)
 
-        XCTAssertEqual(allButton.accessibilityValue() as? String, loc.s("ax.disabled"))
-        XCTAssertEqual(enabledButton.accessibilityValue() as? String, loc.s("ax.enabled"))
+        XCTAssertFalse(allButton.isAccessibilitySelected())
+        XCTAssertEqual(allButton.accessibilityValue() as? String, loc.s("ax.notSelected"))
+        XCTAssertTrue(enabledButton.isAccessibilitySelected())
+        XCTAssertEqual(enabledButton.accessibilityValue() as? String, loc.s("ax.selected"))
+        XCTAssertEqual(
+            controller.filterChipButtons.values.filter { $0.isAccessibilitySelected() }.count,
+            1,
+            "exactly one filter chip is selected at a time"
+        )
     }
 
     func testSnippetManagerCommandFFocusesSearchAndHandoffMovesToTable() throws {

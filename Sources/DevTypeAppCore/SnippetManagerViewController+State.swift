@@ -109,9 +109,12 @@ extension SnippetManagerViewController {
         for (chip, button) in filterChipButtons {
             let isSelected = (chip == activeChip)
             button.style = isSelected ? .primary : .secondary
-            button.setAccessibilityRole(.checkBox)
+            // The chips are mutually exclusive (one filter at a time), so they are not
+            // checkboxes: announce selection, the way the group editor's choice chips do.
+            button.setAccessibilityRole(.button)
             button.setAccessibilityLabel(loc.s(chip.localizationKey))
-            button.setAccessibilityValue(isSelected ? loc.s("ax.enabled") : loc.s("ax.disabled"))
+            button.setAccessibilitySelected(isSelected)
+            button.setAccessibilityValue(loc.s(isSelected ? "ax.selected" : "ax.notSelected"))
         }
     }
 
