@@ -36,7 +36,7 @@ public enum VoiceSessionSnapshotFactory {
         processIdentifier: Int32,
         generation: SessionGeneration,
         engine: TranscriptionEngine = VoicePreferences.effectiveEngine,
-        locale: Locale = Locale.current
+        locale: Locale = VoicePreferences.dictationLanguage.sessionLocale()
     ) -> VoiceSessionSnapshot {
         let route = privacyRoute(for: engine)
         let tone = VoicePreferences.effectiveToneCategory(forBundleID: bundleIdentifier)

@@ -380,4 +380,94 @@ final class WhisperServerSetupTests: XCTestCase {
             XCTAssertEqual(failure?.artifactState, .durable)
         }
     }
+
+    // MARK: - Bundled helper & model catalog
+
+    func testBundledBinaryDiscoveryAndSymlinkEscapeRejection() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-bundle-test-\(UUID().uuidString)")
+        let appURL = root.appendingPathComponent("DevType.app")
+        let helpersDir = appURL.appendingPathComponent("Contents/Helpers")
+        let infoPlist = appURL.appendingPathComponent("Contents/Info.plist")
+        try FileManager.default.createDirectory(at: helpersDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.devtype.test</string></dict></plist>".utf8)
+            .write(to: infoPlist)
+        let bundle = try XCTUnwrap(Bundle(url: appURL))
+        XCTAssertTrue(WhisperServerSetup.isRunningFromAppBundle(bundle: bundle))
+        XCTAssertNil(WhisperServerSetup.bundledBinaryPath(in: bundle))
+
+        // Regular executable inside Contents/Helpers is accepted.
+        let helperURL = helpersDir.appendingPathComponent("whisper-server")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helperURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helperURL.path)
+
+        let discovered = WhisperServerSetup.bundledBinaryPath(in: bundle)
+        XCTAssertEqual(
+            discovered.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+            helperURL.resolvingSymlinksInPath().path
+        )
+        XCTAssertTrue(WhisperServerSetup.isUsingBundledBinary(bundle: bundle))
+
+        // Symlink escaping outside the app bundle must be rejected.
+        let outsideURL = root.appendingPathComponent("outside-whisper-server")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: outsideURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: outsideURL.path)
+        try FileManager.default.removeItem(at: helperURL)
+        try FileManager.default.createSymbolicLink(at: helperURL, withDestinationURL: outsideURL)
+        XCTAssertNil(WhisperServerSetup.bundledBinaryPath(in: bundle))
+    }
+
+    func testBundledAppStepsOmitHomebrewInstallStep() {
+        let steps = WhisperServerSetup.steps(for: .notInstalled, isBundledApp: true)
+        XCTAssertEqual(steps.count, 2)
+        XCTAssertFalse(steps.contains(where: { $0.command.contains("brew install") }))
+
+        let pending = WhisperServerSetup.pendingCommands(for: .notInstalled, isBundledApp: true)
+        XCTAssertFalse(pending.contains("brew install"))
+        XCTAssertTrue(
+            WhisperServerController.StartFailure.notInstalled
+                .userMessage(isBundledApp: true)
+                .contains("Reinstall DevType")
+        )
+        XCTAssertTrue(
+            WhisperServerController.StartFailure.notInstalled
+                .userMessage(isBundledApp: false)
+                .contains("brew install whisper-cpp")
+        )
+    }
+
+    func testWhisperModelCatalogEntriesAreVerifiedAndWarnOnEnglishOnlyMismatch() {
+        let ids = WhisperModelCatalog.models.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count, "Catalog model IDs must be unique")
+        XCTAssertEqual(ids.count, 10)
+        for model in WhisperModelCatalog.models {
+            XCTAssertEqual(model.sha256.count, 64, "Invalid sha256 for \(model.id)")
+            XCTAssertGreaterThan(model.byteCount, 0, "Invalid byteCount for \(model.id)")
+            let policyArtifact = WhisperModelDownloadPolicy.artifact(for: model.id)
+            XCTAssertEqual(policyArtifact?.sha256, model.sha256, "Policy mismatch for \(model.id)")
+            XCTAssertEqual(policyArtifact?.byteCount, model.byteCount, "Byte count mismatch for \(model.id)")
+        }
+
+        XCTAssertTrue(WhisperModelCatalog.requiresMultilingualWarning(model: "base.en", language: .auto))
+        XCTAssertTrue(WhisperModelCatalog.requiresMultilingualWarning(model: "base.en", language: .ja))
+        XCTAssertFalse(WhisperModelCatalog.requiresMultilingualWarning(model: "base.en", language: .en))
+        XCTAssertFalse(WhisperModelCatalog.requiresMultilingualWarning(model: "base", language: .auto))
+        XCTAssertFalse(WhisperModelCatalog.requiresMultilingualWarning(model: "large-v3-turbo-q5_0", language: .ko))
+        XCTAssertTrue(
+            WhisperModelCatalog.requiresMultilingualWarning(
+                model: "small.en",
+                language: .system,
+                systemLocale: Locale(identifier: "ja_JP")
+            )
+        )
+        XCTAssertFalse(
+            WhisperModelCatalog.requiresMultilingualWarning(
+                model: "small.en",
+                language: .system,
+                systemLocale: Locale(identifier: "en_US")
+            )
+        )
+    }
 }

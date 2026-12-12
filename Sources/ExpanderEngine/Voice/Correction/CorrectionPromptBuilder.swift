@@ -39,8 +39,12 @@ public enum CorrectionPromptBuilder {
             lines.append(styleLine(for: policy.tone))
         }
 
-        if let locale, !locale.identifier.isEmpty {
-            lines.append("Preserve the transcript's language and writing system for locale \(locale.identifier). Do not translate it.")
+        if let locale {
+            if DictationLanguage.isAutoDetectLocale(locale) {
+                lines.append("Preserve the transcript's original language and writing system. Do not translate it.")
+            } else {
+                lines.append("Preserve the transcript's language and writing system for locale \(locale.identifier). Do not translate it.")
+            }
         }
 
         if !protectedSpans.isEmpty {

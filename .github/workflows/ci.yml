@@ -94,12 +94,22 @@ jobs:
         with:
           runner: macos-26
 
+      - name: Cache bundled whisper-server helper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/whisper-helper
+          key: whisper-helper-macos-26-${{ hashFiles('Scripts/build-whisper-server.sh') }}
+
+      - name: Build bundled whisper-server helper
+        run: ./Scripts/build-whisper-server.sh
+
       - name: Package (ad-hoc signed)
         # CI has no login keychain cert, so this exercises the ad-hoc fallback
         # path in package-app.sh. It proves the bundle assembles, the plist
         # survives, and the version stamping works — not that it is distributable.
         env:
           DEVTYPE_SKIP_AUTO_CERT: '1'
+          DEVTYPE_REQUIRE_WHISPER_HELPER: '1'
         run: ./Scripts/package-app.sh release
 
       - name: Verify bundle identity
@@ -108,6 +118,7 @@ jobs:
         # or SDK regression on the pull request that causes it, not at tag time.
         env:
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
+          DEVTYPE_REQUIRE_WHISPER_HELPER: '1'
         run: ./Scripts/verify-packaged-bundle.sh .build/DevType.app
 
       - name: Upload bundle

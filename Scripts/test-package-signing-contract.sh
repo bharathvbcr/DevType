@@ -82,6 +82,29 @@ if devtype_effective_hardened_runtime invalid developer-id >/dev/null 2>&1; then
   exit 1
 fi
 
+# Verify bundled whisper-server helper contract (inside-out signing + Hardened Runtime parity).
+if devtype_verify_whisper_helper "${APP}" 1 1 >/dev/null 2>&1; then
+  echo "error: missing required whisper-server helper was incorrectly accepted" >&2
+  exit 1
+fi
+devtype_verify_whisper_helper "${APP}" 0 1
+mkdir -p "${CONTENTS}/Helpers"
+cp /usr/bin/true "${CONTENTS}/Helpers/whisper-server"
+codesign --remove-signature "${CONTENTS}/Helpers/whisper-server" >/dev/null 2>&1 || true
+if devtype_verify_whisper_helper "${APP}" 1 1 >/dev/null 2>&1; then
+  echo "error: unsigned whisper-server helper was incorrectly accepted" >&2
+  exit 1
+fi
+codesign --force --sign - --identifier com.devtype.signing-contract-test.whisper-server \
+  --options runtime "${CONTENTS}/Helpers/whisper-server" >/dev/null
+codesign --force --sign - --options runtime \
+  --entitlements "${SOURCE_ENTITLEMENTS}" "${APP}" >/dev/null
+devtype_verify_whisper_helper "${APP}" 1 1
+if devtype_verify_whisper_helper "${APP}" 1 0 >/dev/null 2>&1; then
+  echo "error: Hardened Runtime mismatch on whisper-server helper was accepted" >&2
+  exit 1
+fi
+
 # Verify toolchain metadata keys are preserved in Info.plist
 for TOOLCHAIN_KEY in DTXcode DTXcodeBuild DTSDKName DTPlatformVersion; do
   /usr/libexec/PlistBuddy -c "Add :${TOOLCHAIN_KEY} string test-${TOOLCHAIN_KEY}" "${CONTENTS}/Info.plist" >/dev/null
@@ -96,7 +119,7 @@ done
 PACKAGE_APP="${ROOT}/Scripts/package-app.sh"
 sign_invocation="$(
   awk '
-    /^[[:space:]]*codesign[[:space:]]/ && index($0, "--sign \"${SIGN_ARG}\"") {
+    /^[[:space:]]*codesign[[:space:]]/ && index($0, "--identifier \"${BUNDLE_ID}\"") {
       line = $0
       while (line ~ /\\[[:space:]]*$/) {
         if ((getline next_line) <= 0) {
@@ -268,6 +291,7 @@ if code_contains_token "${PACKAGE_APP}" 'DEVTYPE_SKIP_NOTARIZE'; then
 fi
 
 sign_count=0
+helper_sign_logical=""
 sign_logical=""
 codesign_count=0
 # Stored so the parentheses stay inside a regex and are not parsed as a subshell.
@@ -283,12 +307,35 @@ while IFS= read -r logical; do
     fi
     if [[ "${logical}" == *"--sign"* ]]; then
       sign_count=$((sign_count + 1))
-      sign_logical="${logical}"
+      if [[ "${sign_count}" -eq 1 ]]; then
+        helper_sign_logical="${logical}"
+      elif [[ "${sign_count}" -eq 2 ]]; then
+        sign_logical="${logical}"
+      fi
     fi
   fi
 done < <(bash_code_lines "${PACKAGE_APP}")
-if [[ "${codesign_count}" -lt 1 || "${sign_count}" -ne 1 ]]; then
-  echo "error: expected one codesign --sign invocation (found sign=${sign_count} codesign=${codesign_count})" >&2
+if [[ "${codesign_count}" -lt 2 || "${sign_count}" -ne 2 ]]; then
+  echo "error: expected two codesign --sign invocations (helper then app; found sign=${sign_count} codesign=${codesign_count})" >&2
+  exit 1
+fi
+# shellcheck disable=SC2016 # literal bash source tokens in package-app.sh
+for required_token in \
+  '--force' \
+  '--sign "${SIGN_ARG}"' \
+  '--identifier "${WHISPER_HELPER_BUNDLE_ID}"' \
+  '${HELPER_CODESIGN_EXTRA[@]+"${HELPER_CODESIGN_EXTRA[@]}"}' \
+  '"${WHISPER_HELPER_DST}"'
+do
+  if [[ "${helper_sign_logical}" != *"${required_token}"* ]]; then
+    echo "error: inside-out helper sign invocation dropped ${required_token}" >&2
+    printf '%s\n' "${helper_sign_logical}" >&2
+    exit 1
+  fi
+done
+if [[ "${helper_sign_logical}" == *'--deep'* ]]; then
+  echo "error: helper sign invocation passes --deep" >&2
+  printf '%s\n' "${helper_sign_logical}" >&2
   exit 1
 fi
 # shellcheck disable=SC2016 # literal bash source tokens in package-app.sh
@@ -310,6 +357,13 @@ if [[ "${sign_logical}" == *'--deep'* ]]; then
   printf '%s\n' "${sign_logical}" >&2
   exit 1
 fi
+helper_expansion_names="$(printf '%s\n' "${helper_sign_logical}" | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*' | sed 's/^\${//' | sort -u)"
+expected_helper_names="$(printf '%s\n' HELPER_CODESIGN_EXTRA SIGN_ARG WHISPER_HELPER_BUNDLE_ID WHISPER_HELPER_DST)"
+if [[ "${helper_expansion_names}" != "${expected_helper_names}" ]]; then
+  echo "error: helper sign invocation expands unexpected parameters" >&2
+  printf '%s\n' "${helper_expansion_names}" >&2
+  exit 1
+fi
 expansion_names="$(printf '%s\n' "${sign_logical}" | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*' | sed 's/^\${//' | sort -u)"
 expected_names="$(printf '%s\n' APP_BUNDLE BUNDLE_ID CODESIGN_EXTRA SIGN_ARG)"
 if [[ "${expansion_names}" != "${expected_names}" ]]; then
@@ -317,9 +371,9 @@ if [[ "${expansion_names}" != "${expected_names}" ]]; then
   printf '%s\n' "${expansion_names}" >&2
   exit 1
 fi
-if printf '%s\n' "${sign_logical}" | grep -Eq '\$[A-Za-z_]'; then
+if printf '%s\n' "${helper_sign_logical}" "${sign_logical}" | grep -Eq '\$[A-Za-z_]'; then
   echo "error: sign invocation has an unbraced parameter expansion" >&2
-  printf '%s\n' "${sign_logical}" >&2
+  printf '%s\n%s\n' "${helper_sign_logical}" "${sign_logical}" >&2
   exit 1
 fi
 
@@ -357,7 +411,7 @@ if [[ -z "${sign_block}" || "${sign_block}" != *'codesign --force --sign'* ]]; t
 fi
 sign_cmd="$(
   awk '
-    index($0, "codesign --force --sign") { capture = 1 }
+    index($0, "codesign --force --sign") && index($0, "--identifier \"${BUNDLE_ID}\"") { capture = 1 }
     capture { print }
     capture {
       if ($0 ~ /\\[[:space:]]*$/) {

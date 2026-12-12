@@ -265,6 +265,7 @@ final class AsyncOperationCenter {
     /// does not interrupt the download.
     @discardableResult
     func startWhisperModelDownload(
+        model: String = VoicePreferences.whisperModel,
         controller: WhisperServerController = .shared,
         loc: LocalizationManager = .shared,
         presentFailureAlert: Bool = true,
@@ -293,7 +294,7 @@ final class AsyncOperationCenter {
 
         let runner: @Sendable (@escaping @Sendable (Double) -> Void) async -> Result<URL, WhisperServerController.DownloadFailure> =
             download ?? { progress in
-                await controller.downloadModel(progress: progress)
+                await controller.downloadModel(model, progress: progress)
             }
 
         let task = Task { @MainActor [weak self] in
@@ -334,7 +335,7 @@ final class AsyncOperationCenter {
     /// closing Preferences does not interrupt the install.
     @discardableResult
     func startAppleSpeechAssetInstall(
-        locale: Locale = .current,
+        locale: Locale = VoicePreferences.dictationLanguage.appleSpeechLocale(),
         loc: LocalizationManager = .shared,
         presentFailureAlert: Bool = true,
         alertWindowProvider: @escaping @MainActor () -> NSWindow? = {

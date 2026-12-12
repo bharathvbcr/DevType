@@ -3,11 +3,17 @@ import Speech
 
 public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
     public let descriptor: SpeechProviderDescriptor
-    private let locale: Locale
+    private let localeOverride: Locale?
     private let authorizationStatus: () -> SpeechAuthorization.Status
     private let runtimeFactory: (Locale) -> AppleOnDeviceSpeechRuntime?
 
-    public convenience init(locale: Locale = Locale.current) {
+    private var probeLocale: Locale {
+        DictationLanguage.appleSpeechLocale(
+            for: localeOverride ?? VoicePreferences.dictationLanguage.appleSpeechLocale()
+        )
+    }
+
+    public convenience init(locale: Locale? = nil) {
         self.init(
             locale: locale,
             authorizationStatus: SpeechAuthorization.status,
@@ -18,11 +24,11 @@ public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendab
     }
 
     init(
-        locale: Locale,
+        locale: Locale?,
         authorizationStatus: @escaping () -> SpeechAuthorization.Status,
         runtimeFactory: @escaping (Locale) -> AppleOnDeviceSpeechRuntime?
     ) {
-        self.locale = locale
+        self.localeOverride = locale
         self.authorizationStatus = authorizationStatus
         self.runtimeFactory = runtimeFactory
         self.descriptor = SpeechProviderDescriptor(
@@ -38,7 +44,7 @@ public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendab
     /// Observational only — never prompts. See `SpeechAuthorization` for why a readiness
     /// check must not have the side effect of asking the user for permission.
     public func probe() async -> ProviderReadiness {
-        guard let runtime = runtimeFactory(locale), runtime.supportsOnDeviceRecognition else {
+        guard let runtime = runtimeFactory(probeLocale), runtime.supportsOnDeviceRecognition else {
             return .incompatible(reason: .modelNotFound)
         }
 
@@ -85,12 +91,13 @@ public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendab
                 return
             }
 
-            guard let runtime = runtimeFactory(request.locale) else {
+            let effectiveLocale = DictationLanguage.appleSpeechLocale(for: request.locale)
+            guard let runtime = runtimeFactory(effectiveLocale) else {
                 continuation.finish(throwing: VoiceFailure(
                     stage: .recognition,
                     code: .endpointUnreachable,
                     providerID: descriptor.id,
-                    redactedDetail: "SFSpeechRecognizer unavailable for locale \(request.locale.identifier)"
+                    redactedDetail: "SFSpeechRecognizer unavailable for locale \(effectiveLocale.identifier)"
                 ))
                 return
             }
@@ -133,7 +140,7 @@ public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendab
                 let text = accumulator.cumulativeText
                 let raw = RawTranscript(
                     text: text,
-                    localeIdentifier: request.locale.identifier,
+                    localeIdentifier: effectiveLocale.identifier,
                     confidence: text.isEmpty ? 0 : 1.0,
                     providerID: self.descriptor.id,
                     modelVersion: self.descriptor.modelVersion,

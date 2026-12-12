@@ -66,6 +66,7 @@ echo 'int main(void) { return 0; }' > "${TMP_ROOT}/main.c"
 cc -o "${good}/Contents/MacOS/DevType" "${TMP_ROOT}/main.c"
 codesign --sign - --force "${good}"
 unset DEVTYPE_REQUIRE_FOUNDATION_MODELS
+unset DEVTYPE_REQUIRE_WHISPER_HELPER
 expect_ok "ad-hoc signed bundle" "${good}"
 if ! grep -q 'verified stamped version: 9.9.9 (build 99)' "${TMP_ROOT}/stdout"; then
   echo "FAIL: accepted bundle did not report the stamped version" >&2
@@ -74,5 +75,14 @@ else
   echo "ok: stamped version reported"
   PASS=$((PASS + 1))
 fi
+
+DEVTYPE_REQUIRE_WHISPER_HELPER=1 expect_fail "missing required whisper-server helper" "${good}"
+
+mkdir -p "${good}/Contents/Helpers"
+cc -o "${good}/Contents/Helpers/whisper-server" "${TMP_ROOT}/main.c"
+codesign --sign - --force --identifier com.devtype.fixture.whisper-server "${good}/Contents/Helpers/whisper-server"
+codesign --sign - --force "${good}"
+DEVTYPE_REQUIRE_WHISPER_HELPER=1 expect_ok "bundle with inside-out signed whisper-server helper" "${good}"
+unset DEVTYPE_REQUIRE_WHISPER_HELPER
 
 harness_summary "verify packaged bundle"

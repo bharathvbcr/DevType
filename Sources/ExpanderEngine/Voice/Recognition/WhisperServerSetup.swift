@@ -40,14 +40,17 @@ public enum WhisperServerSetup {
         "/usr/local/bin/whisper-cpp-server",
     ]
 
+    /// Relative path of the signed `whisper-server` helper packaged inside `DevType.app`.
+    public static let bundledHelperRelativePath = "Contents/Helpers/whisper-server"
+
     /// Default model. `base.en` is the usual starting point: ~148 MB, comfortably real-time
     /// on Apple Silicon, and noticeably better than Apple Speech on technical vocabulary.
     public static let defaultModel = "base.en"
 
-    /// Immutable repository revision whose default model bytes match the digest enforced by
+    /// Immutable repository revision whose curated model bytes match the digests enforced by
     /// `WhisperModelDownloadPolicy`. A moving `main` URL would make a legitimate upstream update
     /// indistinguishable from a corrupted or substituted download.
-    static let verifiedModelRevision = "80da2d8bfee42b0e836fc3a9890373e5defc00a6"
+    static let verifiedModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
 
     /// Where the model is suggested to live. Kept out of the app container so it survives
     /// reinstalling DevType and can be shared with other whisper.cpp tools.
@@ -77,9 +80,39 @@ public enum WhisperServerSetup {
 
     // MARK: - Detection
 
-    /// First `whisper-server` binary found on disk, if any.
-    public static func installedBinaryPath() -> String? {
-        searchPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
+    /// Whether the current process is executing from a packaged `.app` bundle.
+    public static func isRunningFromAppBundle(bundle: Bundle = .main) -> Bool {
+        bundle.bundleURL.pathExtension.lowercased() == "app"
+    }
+
+    /// Resolves the bundled `whisper-server` helper inside `bundle`, verifying that it is an
+    /// executable regular file whose resolved path stays strictly inside the bundle root.
+    public static func bundledBinaryPath(in bundle: Bundle = .main) -> String? {
+        let bundleRoot = bundle.bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = bundle.bundleURL.appendingPathComponent(bundledHelperRelativePath)
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = bundleRoot.path.hasSuffix("/") ? bundleRoot.path : bundleRoot.path + "/"
+        guard resolved.path.hasPrefix(rootPrefix) else { return nil }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+              (attributes[.type] as? FileAttributeType) == .typeRegular,
+              FileManager.default.isExecutableFile(atPath: resolved.path) else {
+            return nil
+        }
+        return resolved.path
+    }
+
+    /// Whether a verified bundled `whisper-server` helper is available inside `bundle`.
+    public static func isUsingBundledBinary(bundle: Bundle = .main) -> Bool {
+        bundledBinaryPath(in: bundle) != nil
+    }
+
+    /// First `whisper-server` binary found on disk, preferring the bundled helper inside
+    /// `DevType.app` and falling back to Homebrew `searchPaths` for local SwiftPM runs.
+    public static func installedBinaryPath(bundle: Bundle = .main) -> String? {
+        if let bundled = bundledBinaryPath(in: bundle) {
+            return bundled
+        }
+        return searchPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     /// Canonical integrity inspection used by Preferences readiness. Hashing runs on a utility
@@ -205,12 +238,14 @@ public enum WhisperServerSetup {
 
     // MARK: - Instructions
 
-    /// The three steps, with the ones already done marked as such.
+    /// The setup steps, with completed ones marked as not pending. Bundled `.app` builds hide
+    /// the Homebrew installation step because `DevType.app` ships its own signed helper binary.
     public static func steps(
         for state: State,
         model: String = defaultModel,
         modelStatus: WhisperModelStatus? = nil,
-        endpoint: URL = VoicePreferences.whisperEndpoint
+        endpoint: URL = VoicePreferences.whisperEndpoint,
+        isBundledApp: Bool = isRunningFromAppBundle()
     ) -> [Step] {
         let port = endpoint.port ?? 8080
         let artifact = WhisperModelDownloadPolicy.artifact(for: model)
@@ -244,9 +279,10 @@ public enum WhisperServerSetup {
             serverExecutable = "whisper-server"
         }
 
+        let sizeLabel = WhisperModelCatalog.descriptor(for: model)?.approximateSizeLabel ?? "148 MB"
         let downloadDetail = artifact == nil
-            ? "This model has no verified download manifest. Choose base.en."
-            : "\(model) is ~148 MB and runs comfortably in real time on Apple Silicon."
+            ? "This model has no verified download manifest. Choose a verified model in Voice preferences."
+            : "\(model) is ~\(sizeLabel) and runs locally on your Mac."
         let runCommand: String
         if artifact == nil {
             runCommand = unsupportedModelCommand
@@ -256,26 +292,34 @@ public enum WhisperServerSetup {
                 + "-m \"$HOME\"\(shellSingleQuoted(modelPathSuffix))"
         }
 
-        return [
-            Step(
-                title: "Install whisper.cpp",
-                detail: "Homebrew provides the server binary. Takes about a minute.",
-                command: "brew install whisper-cpp",
-                isPending: !isInstalled
-            ),
+        var result: [Step] = []
+        if !isBundledApp {
+            result.append(
+                Step(
+                    title: "Install whisper.cpp",
+                    detail: "Homebrew provides the server binary. Takes about a minute.",
+                    command: "brew install whisper-cpp",
+                    isPending: !isInstalled
+                )
+            )
+        }
+        result.append(
             Step(
                 title: "Download a model",
                 detail: downloadDetail,
                 command: verifiedDownloadCommand(for: model),
                 isPending: !resolvedModelStatus.isVerified
-            ),
+            )
+        )
+        result.append(
             Step(
                 title: "Start the server",
                 detail: "Leave this running while you dictate. DevType talks to it on \(endpoint.absoluteString).",
                 command: runCommand,
                 isPending: state != .running
-            ),
-        ]
+            )
+        )
+        return result
     }
 
     /// Every pending step's command, ready to paste into a terminal as one block.
@@ -283,9 +327,16 @@ public enum WhisperServerSetup {
         for state: State,
         model: String = defaultModel,
         modelStatus: WhisperModelStatus? = nil,
-        endpoint: URL = VoicePreferences.whisperEndpoint
+        endpoint: URL = VoicePreferences.whisperEndpoint,
+        isBundledApp: Bool = isRunningFromAppBundle()
     ) -> String {
-        steps(for: state, model: model, modelStatus: modelStatus, endpoint: endpoint)
+        steps(
+            for: state,
+            model: model,
+            modelStatus: modelStatus,
+            endpoint: endpoint,
+            isBundledApp: isBundledApp
+        )
             .filter(\.isPending)
             .map(\.command)
             .joined(separator: "\n\n")

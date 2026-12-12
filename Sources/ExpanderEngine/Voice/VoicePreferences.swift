@@ -19,6 +19,8 @@ public enum VoicePreferences {
     public static let localLLMModelKey = "devtype.voice.localLLMModel"
     public static let localLLMTimeoutKey = "devtype.voice.localLLMTimeout"
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
+    public static let whisperModelKey = "devtype.voice.whisperModel"
+    public static let dictationLanguageKey = "devtype.voice.dictationLanguage"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
@@ -381,6 +383,39 @@ public enum VoicePreferences {
         setLocalEndpoint(endpoint, forKey: whisperEndpointKey)
     }
 
+    /// Selected Whisper GGML model identifier from `WhisperModelCatalog`.
+    /// Unrecognized values heal back to `WhisperServerSetup.defaultModel`.
+    public static var whisperModel: String {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: whisperModelKey) else {
+                return WhisperServerSetup.defaultModel
+            }
+            guard WhisperModelCatalog.descriptor(for: raw) != nil else {
+                UserDefaults.standard.removeObject(forKey: whisperModelKey)
+                return WhisperServerSetup.defaultModel
+            }
+            return raw
+        }
+        set {
+            guard WhisperModelCatalog.descriptor(for: newValue) != nil else { return }
+            UserDefaults.standard.set(newValue, forKey: whisperModelKey)
+        }
+    }
+
+    /// Selected dictation language routed across Whisper, Apple Speech, Gemini, and LLM cleanup.
+    public static var dictationLanguage: DictationLanguage {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: dictationLanguageKey),
+                  let language = DictationLanguage(rawValue: raw) else {
+                return .system
+            }
+            return language
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: dictationLanguageKey)
+        }
+    }
+
     public static var localLLMEndpoint: URL {
         get {
             validatedStoredEndpoint(forKey: localLLMEndpointKey, fallback: defaultLocalLLMEndpoint)
@@ -720,6 +755,8 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: localLLMModelKey)
         UserDefaults.standard.removeObject(forKey: localLLMTimeoutKey)
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
+        UserDefaults.standard.removeObject(forKey: whisperModelKey)
+        UserDefaults.standard.removeObject(forKey: dictationLanguageKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)

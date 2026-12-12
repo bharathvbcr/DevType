@@ -310,4 +310,66 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
         XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
     }
+
+    func testWhisperModelAndDictationLanguagePersistenceAndRouting() {
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .system)
+
+        VoicePreferences.whisperModel = "large-v3-turbo-q5_0"
+        XCTAssertEqual(VoicePreferences.whisperModel, "large-v3-turbo-q5_0")
+
+        // Unknown model IDs heal back to defaultModel.
+        VoicePreferences.whisperModel = "nonexistent-model"
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+
+        VoicePreferences.dictationLanguage = .auto
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .auto)
+        let autoSnapshot = VoiceSessionSnapshotFactory.make(
+            bundleIdentifier: nil,
+            processIdentifier: 1,
+            generation: SessionGeneration(rawValue: 1),
+            engine: .whisperLocal
+        )
+        XCTAssertEqual(autoSnapshot.localeIdentifier, DictationLanguage.autoIdentifier)
+        XCTAssertEqual(
+            DictationLanguage.whisperLanguageParameter(for: Locale(identifier: autoSnapshot.localeIdentifier)),
+            "auto"
+        )
+        let fallbackLocale = Locale(identifier: "en_US")
+        XCTAssertEqual(
+            DictationLanguage.appleSpeechLocale(
+                for: Locale(identifier: autoSnapshot.localeIdentifier),
+                fallback: fallbackLocale
+            ),
+            fallbackLocale
+        )
+
+        let autoCorrectionPrompt = CorrectionPromptBuilder.systemPrompt(
+            policy: VoiceSessionSnapshotFactory.correctionPolicy(tone: .neutral),
+            locale: Locale(identifier: "auto")
+        )
+        XCTAssertTrue(autoCorrectionPrompt.contains("original language and writing system"))
+        XCTAssertFalse(autoCorrectionPrompt.contains("for locale auto"))
+
+        let jaGeminiPrompt = TranscriptionSteeringPrompt.build(
+            vocabulary: [:],
+            tone: .neutral,
+            verbatim: false,
+            locale: Locale(identifier: "ja-JP")
+        )
+        XCTAssertTrue(jaGeminiPrompt.contains("ja-JP"))
+        XCTAssertTrue(jaGeminiPrompt.contains("Do not translate"))
+
+        let autoGeminiPrompt = TranscriptionSteeringPrompt.build(
+            vocabulary: [:],
+            tone: .neutral,
+            verbatim: true,
+            locale: Locale(identifier: "auto")
+        )
+        XCTAssertTrue(autoGeminiPrompt.contains("Detect the spoken language automatically"))
+
+        VoicePreferences.resetAllForTesting()
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .system)
+    }
 }
