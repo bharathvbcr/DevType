@@ -12,14 +12,14 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     private var speakSelectionRecorder: ShortcutRecorderView?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .medium),
+        style: .micro, weight: .medium,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
     private let macroTable = NSTableView()
     private let macroEmptyLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5),
+        style: .caption,
         color: DevTypeTheme.textTertiary
     )
     private var macros: [HotkeyMacroAction] = []
@@ -31,7 +31,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let searchCard = makeCard(title: loc.s("prefs.hotkeys.inlineSearch"), symbol: "magnifyingglass")
         let hint = DevTypeTheme.makeLabel(
             loc.s("prefs.hotkeys.inlineSearch.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -64,7 +64,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let speakCard = makeCard(title: loc.s("prefs.hotkeys.speakSelection"), symbol: "speaker.wave.2")
         let speakHint = DevTypeTheme.makeLabel(
             loc.s("prefs.hotkeys.speakSelection.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -97,7 +97,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
             loc.s("prefs.hotkeys.macros.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -127,7 +127,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         macroArgumentField.translatesAutoresizingMaskIntoConstraints = false
         macroArgumentField.placeholderString = loc.s("prefs.hotkeys.macros.argument")
-        macroArgumentField.font = DevTypeTheme.font(12)
+        macroArgumentField.dtBindFont(style: .footnote)
         macroArgumentField.setAccessibilityLabel(loc.s("prefs.hotkeys.macros.argument"))
         macroArgumentField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
 

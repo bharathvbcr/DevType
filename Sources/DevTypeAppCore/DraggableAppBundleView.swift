@@ -44,7 +44,8 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
             : bundleURL.lastPathComponent
         self.nameLabel = DevTypeTheme.makeLabel(
             displayName,
-            font: DevTypeTheme.font(11, .medium),
+            style: .caption2,
+            weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         super.init(frame: .zero)

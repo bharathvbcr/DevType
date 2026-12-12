@@ -16,7 +16,7 @@ extension VoicePreferencesViewController {
         let appleAssetRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.appleAssets.label"),
             control: appleSpeechAssetButton,
-            font: DevTypeTheme.font(11.5, .medium)
+            font: DevTypeTheme.font(.caption, .medium)
         )
         let container = NSStackView(views: [appleAssetRow, appleSpeechProgressRow])
         container.orientation = .vertical

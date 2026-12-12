@@ -147,7 +147,7 @@ extension SnippetEditorController {
     func configureNewTagField() {
         newTagField.translatesAutoresizingMaskIntoConstraints = false
         newTagField.placeholderString = loc.s("editor.tags.add.placeholder")
-        newTagField.font = DevTypeTheme.font(11, .medium)
+        newTagField.dtBindFont(style: .caption2, weight: .medium)
         newTagField.isBordered = false
         newTagField.drawsBackground = false
         newTagField.focusRingType = .none

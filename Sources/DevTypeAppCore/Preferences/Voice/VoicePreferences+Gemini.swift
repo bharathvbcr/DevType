@@ -16,12 +16,12 @@ extension VoicePreferencesViewController {
         let initialCredential = GeminiCredentialDisplayState.resolve(GeminiAPIKeyStore.readState())
         let geminiLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.gemini.keyLabel"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
 
         geminiAPIKeyField.translatesAutoresizingMaskIntoConstraints = false
-        geminiAPIKeyField.font = DevTypeTheme.font(12)
+        geminiAPIKeyField.dtBindFont(style: .footnote)
         geminiAPIKeyField.placeholderString = loc.s(initialCredential.placeholderKey)
         geminiAPIKeyField.delegate = self
         geminiAPIKeyField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
@@ -62,14 +62,14 @@ extension VoicePreferencesViewController {
 
         let geminiSubHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.gemini.hint"),
-            font: DevTypeTheme.font(10),
+            style: .tiny,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
 
         let cloudDisclosure = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.cloudDisclosure"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.statusOrange,
             wrapping: true
         )

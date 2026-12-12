@@ -306,14 +306,14 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
 
         let titleLabel = DevTypeTheme.makeLabel(
             titleText,
-            font: DevTypeTheme.font(15, .semibold),
+            style: .headline, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let subtitleLabel = DevTypeTheme.makeLabel(
             subtitleText,
-            font: DevTypeTheme.font(11.5, .regular),
+            style: .caption, weight: .regular,
             color: DevTypeTheme.textSecondary
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -329,7 +329,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
-        textView.font = DevTypeTheme.font(13, .regular)
+        textView.dtBindFont(style: .body, weight: .regular)
         textView.textColor = DevTypeTheme.textPrimary
         textView.backgroundColor = .clear
         textView.textContainerInset = NSSize(width: 10, height: 10)

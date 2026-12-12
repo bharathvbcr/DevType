@@ -257,7 +257,8 @@ final class PermissionDragCompanionController {
 
         let title = DevTypeTheme.makeLabel(
             "",
-            font: DevTypeTheme.font(13.5, .semibold),
+            style: .subheadline,
+            weight: .semibold,
             color: DevTypeTheme.textPrimary,
             wrapping: true
         )
@@ -319,7 +320,8 @@ final class PermissionDragCompanionController {
         // 3. Helper Copy
         let helper = DevTypeTheme.makeLabel(
             "",
-            font: DevTypeTheme.font(12, .regular),
+            style: .footnote,
+            weight: .regular,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -334,7 +336,8 @@ final class PermissionDragCompanionController {
             text: "",
             tint: DevTypeTheme.accent,
             showsDot: true,
-            font: DevTypeTheme.font(11, .medium),
+            style: .caption2,
+            weight: .medium,
             truncates: true
         )
         pill.maximumWidth = Self.panelWidth - 32

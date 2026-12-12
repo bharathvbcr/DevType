@@ -75,7 +75,7 @@ final class DevTypeScrollableAlert: NSObject {
 
         let heading = DevTypeTheme.makeLabel(
             title,
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         heading.translatesAutoresizingMaskIntoConstraints = false
@@ -105,7 +105,7 @@ final class DevTypeScrollableAlert: NSObject {
         let contentSize = scrollView.contentSize
         let textView = NSTextView(frame: NSRect(origin: .zero, size: contentSize))
         textView.string = text
-        textView.font = DevTypeTheme.font(12.5, .regular)
+        textView.dtBindFont(style: .callout, weight: .regular)
         textView.textColor = DevTypeTheme.textPrimary
         textView.drawsBackground = false
         textView.isEditable = false

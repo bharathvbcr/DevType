@@ -89,13 +89,13 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     let partContentView = NSTextView()
     let warningLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11, .medium),
+        style: .caption2, weight: .medium,
         color: DevTypeTheme.accentBright,
         wrapping: true
     )
     let tokenPreviewLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(11),
+        style: .caption2, family: .monospaced,
         color: DevTypeTheme.textSecondary
     )
     var cancelButton: CapsuleButton!
@@ -138,13 +138,13 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         let badge = IconBadgeView(symbol: "text.insert", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s(isEditing ? "fillin.builder.editTitle" : "fillin.builder.title"),
-            font: DevTypeTheme.font(14.5, .bold),
+            style: .subheadline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         let subtitleLabel = DevTypeTheme.makeLabel(
             loc.s("fillin.builder.subtitle"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -412,7 +412,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         toggleRow.translatesAutoresizingMaskIntoConstraints = false
         let toggleLabel = DevTypeTheme.makeLabel(
             loc.s("fillin.builder.includeByDefault"),
-            font: DevTypeTheme.font(12, .medium),
+            style: .footnote, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         toggleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -493,7 +493,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
         textView.string = initialText
         textView.isRichText = false
-        textView.font = DevTypeTheme.font(12.5)
+        textView.dtBindFont(style: .callout)
         textView.textColor = DevTypeTheme.textPrimary
         textView.backgroundColor = .clear
         textView.insertionPointColor = DevTypeTheme.accentBright

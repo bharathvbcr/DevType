@@ -90,7 +90,7 @@ class PreferencesPaneViewController: NSViewController,
         in tableView: NSTableView,
         column tableColumn: NSTableColumn?,
         text: String,
-        font: NSFont = DevTypeTheme.mono(11)
+        font: NSFont = DevTypeTheme.mono(.caption2)
     ) -> NSTextField {
         let columnIdentifier = tableColumn?.identifier.rawValue ?? "single"
         let identifier = NSUserInterfaceItemIdentifier("prefsRow.\(columnIdentifier)")
@@ -137,7 +137,7 @@ class PreferencesPaneViewController: NSViewController,
         allowsMultipleSelection: Bool = false
     ) -> NSView {
         table.headerView = nil
-        table.rowHeight = rowHeight
+        table.dtBindRowHeight(base: rowHeight)
         table.backgroundColor = .clear
         table.gridStyleMask = []
         table.usesAlternatingRowBackgroundColors = false
@@ -202,7 +202,7 @@ class PreferencesPaneViewController: NSViewController,
         let badge = IconBadgeView(symbol: symbol, tint: DevTypeTheme.accent, size: 26, pointSize: 12)
         let header = DevTypeTheme.makeLabel(
             title,
-            font: DevTypeTheme.font(13, .bold),
+            style: .body, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
@@ -261,7 +261,7 @@ class PreferencesPaneViewController: NSViewController,
 
         let label = DevTypeTheme.makeLabel(
             title,
-            font: DevTypeTheme.font(12.5, .medium),
+            style: .callout, weight: .medium,
             color: DevTypeTheme.textPrimary,
             wrapping: true
         )
@@ -282,7 +282,7 @@ class PreferencesPaneViewController: NSViewController,
     func makeLabeledControlRow(
         title: String,
         control: NSView,
-        font: NSFont = DevTypeTheme.font(12.5, .medium)
+        font: NSFont = DevTypeTheme.font(.callout, .medium)
     ) -> NSView {
         let row = PreferenceRowView()
         row.translatesAutoresizingMaskIntoConstraints = false

@@ -68,7 +68,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private let tableView = NSTableView()
     private let summaryLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5, .medium),
+        style: .caption, weight: .medium,
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
@@ -99,7 +99,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
 
         let header = DevTypeTheme.makeLabel(
             loc.s("conflict.resolver.title"),
-            font: DevTypeTheme.font(16, .bold),
+            style: .title3, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
@@ -209,15 +209,22 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard snapshot.rows.indices.contains(row) else {
-            return ConflictResolverLayout.emptyRowHeight
+        let snapshot = ThemeEngine.currentSnapshot
+        guard snapshotRowsContain(row) else {
+            return snapshot.rowHeight(base: ConflictResolverLayout.emptyRowHeight)
         }
         let isExpanded = activeInlineRename?.rowIndex == row
-            && snapshot.rows[row].items.contains(where: { $0.target == activeInlineRename?.target })
-        return ConflictResolverLayout.rowHeight(
-            snippetCount: snapshot.rows[row].affectedSnippetCount,
-            hasExpandedInlineRename: isExpanded
+            && self.snapshot.rows[row].items.contains(where: { $0.target == activeInlineRename?.target })
+        return snapshot.rowHeight(
+            base: ConflictResolverLayout.rowHeight(
+                snippetCount: self.snapshot.rows[row].affectedSnippetCount,
+                hasExpandedInlineRename: isExpanded
+            )
         )
+    }
+
+    private func snapshotRowsContain(_ row: Int) -> Bool {
+        snapshot.rows.indices.contains(row)
     }
 
     func tableView(
@@ -254,7 +261,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         }
         let label = DevTypeTheme.makeLabel(
             text,
-            font: DevTypeTheme.font(13),
+            style: .body,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -578,7 +585,7 @@ private final class ConflictRowView: NSView {
 
         let titleLabel = DevTypeTheme.makeLabel(
             title,
-            font: DevTypeTheme.font(12, .semibold),
+            style: .footnote, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -587,7 +594,7 @@ private final class ConflictRowView: NSView {
         let groupText = loc.s("conflict.resolver.group", item.groupName)
         let groupLabel = DevTypeTheme.makeLabel(
             groupText,
-            font: DevTypeTheme.font(10, .medium),
+            style: .tiny, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         groupLabel.lineBreakMode = .byTruncatingMiddle
@@ -595,7 +602,7 @@ private final class ConflictRowView: NSView {
 
         let triggerLabel = DevTypeTheme.makeLabel(
             trigger,
-            font: DevTypeTheme.mono(11, .bold),
+            style: .caption2, weight: .bold, family: .monospaced,
             color: DevTypeTheme.accent
         )
         triggerLabel.lineBreakMode = .byTruncatingMiddle
@@ -606,7 +613,7 @@ private final class ConflictRowView: NSView {
             : snippet.replacementText.replacingOccurrences(of: "\n", with: " ")
         let previewLabel = DevTypeTheme.makeLabel(
             previewText,
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textSecondary
         )
         previewLabel.lineBreakMode = .byTruncatingTail
@@ -745,7 +752,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private let cancelButton: CapsuleButton
     private let statusLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .medium),
+        style: .micro, weight: .medium,
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
@@ -770,7 +777,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         super.init(frame: .zero)
 
-        triggerField.font = DevTypeTheme.mono(12, .medium)
+        triggerField.dtBindFont(style: .footnote, weight: .medium, family: .monospaced)
         triggerField.stringValue = item.snippet.triggerKeyword
         triggerField.placeholderString = loc.s("editor.trigger.placeholder")
         triggerField.delegate = self

@@ -60,7 +60,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private let lappiRecordSwitch = NSSwitch()
     private let aiAvailabilityLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11),
+        style: .caption2,
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
@@ -68,7 +68,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
     private let outputModesSummaryLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(12, .medium),
+        style: .footnote, weight: .medium,
         color: DevTypeTheme.textPrimary,
         wrapping: true
     )
@@ -127,7 +127,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
 
             let note = DevTypeTheme.makeLabel(
                 loc.s("ai.availability.requirement"),
-                font: DevTypeTheme.font(11.5),
+                style: .caption,
                 color: DevTypeTheme.textSecondary,
                 wrapping: true
             )
@@ -150,7 +150,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         let privacyNote = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.privacy"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -162,7 +162,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         let hotkeyCard = makeCard(title: loc.s("prefs.ai.hotkey"), symbol: "keyboard")
         let hotkeyHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.hotkey.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -197,7 +197,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         let markdownHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.removeMarkdown.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -209,7 +209,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         let routingHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.semanticRouting.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -221,7 +221,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         let tagHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.tagSuggestions.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -240,7 +240,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             )
             let lappiAskHint = DevTypeTheme.makeLabel(
                 loc.s("prefs.ai.lappiAsk.hint"),
-                font: DevTypeTheme.font(10.5),
+                style: .micro,
                 color: DevTypeTheme.textTertiary,
                 wrapping: true
             )
@@ -252,7 +252,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             )
             let lappiRecordHint = DevTypeTheme.makeLabel(
                 loc.s("prefs.ai.lappiRecord.hint"),
-                font: DevTypeTheme.font(10.5),
+                style: .micro,
                 color: DevTypeTheme.textTertiary,
                 wrapping: true
             )
@@ -268,7 +268,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         let modesCard = makeCard(title: loc.s("prefs.ai.outputModes"), symbol: "arrow.left.arrow.right")
         let modesHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.outputModes.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -340,7 +340,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
 
             let sectionHeader = DevTypeTheme.makeLabel(
                 loc.s(category.localizationKey),
-                font: DevTypeTheme.font(11, .semibold),
+                style: .caption2, weight: .semibold,
                 color: DevTypeTheme.textSecondary
             )
             sectionHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -376,7 +376,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         let allowCard = makeCard(title: loc.s("prefs.ai.allowlist"), symbol: "checkmark.seal")
         let allowHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.allowlist.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )

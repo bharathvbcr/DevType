@@ -51,13 +51,13 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     private let tapThreadSwitch = NSSwitch()
     private let advancedReadout = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(10.5),
+        style: .micro, family: .monospaced,
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
     private let maintenanceStatus = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11),
+        style: .caption2,
         color: DevTypeTheme.statusGreen,
         wrapping: true
     )
@@ -73,7 +73,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         )
         let threadHint = DevTypeTheme.makeLabel(
             loc.s("prefs.advanced.tapThread.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )

@@ -13,7 +13,6 @@ final class AsyncProgressRowView: PreferenceRowView {
     private let captionText: String?
 
     private var observerToken: UUID?
-    private var displayOptionsObserver: NSObjectProtocol?
     private(set) var displayedOperation: AsyncOperation?
 
     private let spinner = NSProgressIndicator()
@@ -46,12 +45,15 @@ final class AsyncProgressRowView: PreferenceRowView {
         )
         self.titleLabel = DevTypeTheme.makeLabel(
             "",
-            font: DevTypeTheme.font(12, .medium),
+            style: .footnote,
+            weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         self.detailLabel = DevTypeTheme.makeLabel(
             "",
-            font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+            style: .micro,
+            weight: .regular,
+            family: .monospacedDigit,
             color: DevTypeTheme.textSecondary
         )
         self.cancelButton = NSButton(
@@ -61,22 +63,20 @@ final class AsyncProgressRowView: PreferenceRowView {
         )
         self.captionLabel = DevTypeTheme.makeLabel(
             caption ?? "",
-            font: DevTypeTheme.font(10),
+            style: .tiny,
             color: DevTypeTheme.textTertiary
         )
         self.percentLabel = DevTypeTheme.makeLabel(
             "",
-            font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+            style: .tiny,
+            weight: .medium,
+            family: .monospacedDigit,
             color: DevTypeTheme.textTertiary
         )
 
         super.init(frame: .zero)
         setupLayout()
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            MainActor.assumeIsolated {
-                self?.applyCurrentOperation()
-            }
-        }
+        ThemeEngine.shared.register(self, applyImmediately: false)
         observerToken = operationCenter.addObserver(deliverInitial: true) { [weak self] operations in
             guard let self else { return }
             self.displayedOperation = operations.first { $0.kind == self.kind }
@@ -91,9 +91,12 @@ final class AsyncProgressRowView: PreferenceRowView {
         if let observerToken {
             operationCenter.removeObserver(observerToken)
         }
-        if let displayOptionsObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
-        }
+    }
+
+    override func applyTheme(_ snapshot: ThemeSnapshot) {
+        super.applyTheme(snapshot)
+        updateContainerColors()
+        applyCurrentOperation()
     }
 
     override func viewDidChangeEffectiveAppearance() {

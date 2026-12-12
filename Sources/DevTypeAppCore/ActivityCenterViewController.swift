@@ -81,7 +81,7 @@ final class ActivityHistoryEmptyStateView: NSTableCellView {
     init(presentation: ActivityHistoryEmptyPresentation) {
         let title = DevTypeTheme.makeLabel(
             presentation.title,
-            font: DevTypeTheme.font(12, .semibold),
+            style: .footnote, weight: .semibold,
             color: presentation.details == nil
                 ? DevTypeTheme.textTertiary
                 : DevTypeTheme.statusOrange
@@ -91,7 +91,7 @@ final class ActivityHistoryEmptyStateView: NSTableCellView {
         self.titleLabel = title
 
         let hint = NSTextField(wrappingLabelWithString: presentation.details ?? "")
-        hint.font = DevTypeTheme.font(10.5)
+        hint.dtBindFont(style: .micro)
         hint.textColor = DevTypeTheme.textSecondary
         hint.alignment = .center
         hint.preferredMaxLayoutWidth = 420
@@ -212,7 +212,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     private let tableView = ActivityTableView()
     private let headerLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(16, .bold),
+        style: .title3, weight: .bold,
         color: DevTypeTheme.textPrimary
     )
     private var clearButton: CapsuleButton?
@@ -256,7 +256,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         tableView.addTableColumn(col)
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
-        tableView.rowHeight = 64
+        tableView.dtBindRowHeight(base: 64)
         tableView.intercellSpacing = NSSize(width: 0, height: 6)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .regular
@@ -573,9 +573,9 @@ final class ActivityEventRowView: NSTableCellView {
 
         let card = GlassCardView(tint: Self.tint(for: event.category).withAlphaComponent(0.06))
         let icon = IconBadgeView(symbol: Self.symbol(for: event.category), tint: Self.tint(for: event.category), size: 28, pointSize: 12)
-        titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12, .semibold), color: DevTypeTheme.textPrimary)
-        detailsLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5), color: DevTypeTheme.textSecondary)
-        timeLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.mono(10), color: DevTypeTheme.textTertiary)
+        titleLabel = DevTypeTheme.makeLabel("", style: .footnote, weight: .semibold, color: DevTypeTheme.textPrimary)
+        detailsLabel = DevTypeTheme.makeLabel("", style: .micro, color: DevTypeTheme.textSecondary)
+        timeLabel = DevTypeTheme.makeLabel("", style: .tiny, family: .monospaced, color: DevTypeTheme.textTertiary)
         actionButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
         super.init(frame: .zero)
         actionButton.target = self

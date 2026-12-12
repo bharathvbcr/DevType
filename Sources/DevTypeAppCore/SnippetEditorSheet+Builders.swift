@@ -10,14 +10,14 @@ extension SnippetEditorController {
     func placeholder(_ text: String) -> NSAttributedString {
         NSAttributedString(string: text, attributes: [
             .foregroundColor: DevTypeTheme.textTertiary,
-            .font: DevTypeTheme.font(13)
+            .font: DevTypeTheme.font(.body)
         ])
     }
 
     func configureGroupPopup() {
         groupPopup.translatesAutoresizingMaskIntoConstraints = false
         groupPopup.pullsDown = false
-        groupPopup.font = DevTypeTheme.font(12, .medium)
+        groupPopup.dtBindFont(style: .footnote, weight: .medium)
         // A popup's intrinsic width is its *widest* item, and group names are user-typed: one
         // long name widened the whole panel before anything was typed into it. It is pinned to
         // its column by constraints; let it truncate there.
@@ -61,7 +61,7 @@ extension SnippetEditorController {
         delimiterModePopup.translatesAutoresizingMaskIntoConstraints = false
         delimiterModePopup.pullsDown = false
         delimiterModePopup.controlSize = .small
-        delimiterModePopup.font = DevTypeTheme.font(12, .medium)
+        delimiterModePopup.dtBindFont(style: .footnote, weight: .medium)
         delimiterModePopup.lineBreakMode = .byTruncatingTail
         delimiterModePopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         delimiterModePopup.setAccessibilityLabel(loc.s("ax.editor.delimiterMode"))
@@ -175,7 +175,7 @@ extension SnippetEditorController {
     func configureAITransformPopup(selectedRaw: String) {
         aiTransformPopup.translatesAutoresizingMaskIntoConstraints = false
         aiTransformPopup.pullsDown = false
-        aiTransformPopup.font = DevTypeTheme.font(12, .medium)
+        aiTransformPopup.dtBindFont(style: .footnote, weight: .medium)
         aiTransformPopup.setAccessibilityLabel(loc.s("editor.aiTransform"))
 
         let menu = NSMenu()
@@ -238,7 +238,7 @@ extension SnippetEditorController {
 
         let hintLabel = DevTypeTheme.makeLabel(
             loc.s("editor.image.attached"),
-            font: DevTypeTheme.font(10),
+            style: .tiny,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -254,7 +254,7 @@ extension SnippetEditorController {
         removeButton.attributedTitle = NSAttributedString(
             string: loc.s("editor.image.remove"),
             attributes: [
-                .font: DevTypeTheme.font(10, .semibold),
+                .font: DevTypeTheme.font(.tiny, .semibold),
                 .foregroundColor: DevTypeTheme.accentBright
             ]
         )
@@ -313,7 +313,7 @@ extension SnippetEditorController {
         scroll.drawsBackground = false
 
         replacementView.isRichText = false
-        replacementView.font = DevTypeTheme.mono(12.5)
+        replacementView.dtBindFont(style: .callout, family: .monospaced)
         replacementView.textColor = DevTypeTheme.textPrimary
         replacementView.backgroundColor = .clear
         replacementView.insertionPointColor = DevTypeTheme.accentBright

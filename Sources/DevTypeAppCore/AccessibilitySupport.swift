@@ -22,9 +22,11 @@ enum DevTypeAccessibility {
     // MARK: System display preferences (§5.2)
 
     /// Internal test overrides; `nil` in production so system preferences govern.
-    static var differentiateWithoutColorOverride: Bool?
     static var reduceTransparencyOverride: Bool?
     static var increaseContrastOverride: Bool?
+    static var reduceMotionOverride: Bool?
+    static var differentiateWithoutColorOverride: Bool?
+    static var textScaleOverride: CGFloat?
 
     /// User asked for status to be legible without relying on hue.
     /// Every colour-coded affordance in DevType pairs with a glyph or text when true.
@@ -34,7 +36,7 @@ enum DevTypeAccessibility {
 
     /// User asked for reduced motion — the palette fade/scale is skipped when true.
     static var reduceMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     /// User asked for reduced transparency — glass surfaces fall back to solid fills.
@@ -45,23 +47,6 @@ enum DevTypeAccessibility {
     /// User asked for increased contrast — hairlines and text are strengthened.
     static var increaseContrast: Bool {
         increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-    }
-
-    /// Observes `accessibilityDisplayOptionsDidChangeNotification` on the main queue.
-    /// Callers keep the returned token alive for as long as they want updates, and
-    /// release it via `removeDisplayOptionsObserver(_:)` on deallocation.
-    @discardableResult
-    static func observeDisplayOptions(_ handler: @escaping () -> Void) -> NSObjectProtocol {
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { _ in handler() }
-    }
-
-    /// Removes a token returned by `observeDisplayOptions(_:)`.
-    static func removeDisplayOptionsObserver(_ observer: NSObjectProtocol) {
-        NSWorkspace.shared.notificationCenter.removeObserver(observer)
     }
 
     // MARK: Dynamic VoiceOver Announcements (§5.1 / §16)

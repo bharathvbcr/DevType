@@ -378,7 +378,7 @@ enum HotkeyBindingApply {
 /// Click (or press Space/Return when focused) to arm, then press the
 /// combination. `esc` cancels. A key without any modifier is rejected — a bare
 /// global hotkey would swallow that key in every app.
-final class ShortcutRecorderView: NSView {
+final class ShortcutRecorderView: NSView, ThemeReactive {
     /// Fires with the newly recorded shortcut, or `nil` when cleared.
     var onChange: ((DevTypeShortcut?) -> Void)?
 
@@ -387,7 +387,8 @@ final class ShortcutRecorderView: NSView {
     let allowsModifierOnly: Bool
 
     private let recorderAccessibilityLabel: String
-    private let pillHeight: CGFloat = 26
+    /// The pill itself; the validation caption, when shown, sits below it.
+    private var pillHeight: CGFloat { lastSnapshot.controlHeight }
 
     private(set) var shortcut: DevTypeShortcut? {
         didSet { needsDisplay = true; refreshAccessibility() }
@@ -408,7 +409,8 @@ final class ShortcutRecorderView: NSView {
     let errorCaptionLabel: NSTextField = {
         let label = DevTypeTheme.makeLabel(
             "",
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro,
+            weight: .medium,
             color: DevTypeTheme.statusOrange,
             wrapping: true
         )
@@ -423,6 +425,9 @@ final class ShortcutRecorderView: NSView {
     private var errorBottomConstraint: NSLayoutConstraint?
 
     private var pendingModifierKey: VoiceModifierKey?
+    private var errorTopConstraint: NSLayoutConstraint?
+    private var minWidthConstraint: NSLayoutConstraint?
+    private var lastSnapshot: ThemeSnapshot
 
     private let loc = LocalizationManager.shared
 
@@ -434,6 +439,7 @@ final class ShortcutRecorderView: NSView {
         self.shortcut = shortcut
         self.recorderAccessibilityLabel = accessibilityLabel
         self.allowsModifierOnly = allowsModifierOnly
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -449,17 +455,35 @@ final class ShortcutRecorderView: NSView {
         errorBottom.isActive = false
         errorBottomConstraint = errorBottom
 
+        let minWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: lastSnapshot.scaled(150))
+        let errorTop = errorCaptionLabel.topAnchor.constraint(equalTo: topAnchor, constant: pillHeight + 4)
+        minWidthConstraint = minWidth
+        errorTopConstraint = errorTop
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
-            errorCaptionLabel.topAnchor.constraint(equalTo: topAnchor, constant: pillHeight + 4),
+            minWidth,
+            errorTop,
             errorCaptionLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             errorCaptionLabel.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
         refreshAccessibility()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        minWidthConstraint?.constant = snapshot.scaled(150)
+        collapsedHeightConstraint?.constant = pillHeight
+        errorTopConstraint?.constant = pillHeight + 4
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: lastSnapshot.scaled(150), height: lastSnapshot.controlHeight)
+    }
 
     func setShortcut(_ newValue: DevTypeShortcut?) {
         validationMessage = nil
@@ -608,15 +632,20 @@ final class ShortcutRecorderView: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        let highContrast = lastSnapshot.increaseContrast
+        let borderWidth: CGFloat = (isRecording || validationMessage != nil)
+            ? (highContrast ? 2.5 : 2)
+            : lastSnapshot.borderWidth
+        let inset = borderWidth / 2
         let pillBounds = NSRect(
             x: 0,
             y: max(0, bounds.height - pillHeight),
             width: bounds.width,
             height: min(pillHeight, bounds.height)
         )
-        let rect = pillBounds.insetBy(dx: 0.5, dy: 0.5)
+        let rect = pillBounds.insetBy(dx: inset, dy: inset)
         let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
-        DevTypeTheme.contrastOverlay(0.07).setFill()
+        DevTypeTheme.contrastOverlay(highContrast ? 0.12 : 0.07).setFill()
         path.fill()
         let borderColor: NSColor
         if validationMessage != nil {
@@ -624,10 +653,14 @@ final class ShortcutRecorderView: NSView {
         } else if isRecording {
             borderColor = DevTypeTheme.accent
         } else {
-            borderColor = DevTypeTheme.contrastOverlay(0.22)
+            borderColor = DevTypeTheme.contrastOverlay(highContrast ? 0.48 : 0.22)
         }
         borderColor.setStroke()
-        path.lineWidth = (isRecording || validationMessage != nil) ? 2 : 1
+        path.lineWidth = borderWidth
+        if isRecording && lastSnapshot.differentiateWithoutColor {
+            let pattern: [CGFloat] = [4, 2]
+            path.setLineDash(pattern, count: pattern.count, phase: 0)
+        }
         path.stroke()
 
         DevTypeTheme.drawFocusRing(for: self, in: pillBounds, cornerRadius: 6)
@@ -635,7 +668,8 @@ final class ShortcutRecorderView: NSView {
         let text: String
         let color: NSColor
         if isRecording {
-            text = pendingModifierKey?.displayName ?? loc.s("shortcut.recording")
+            let recordingText = pendingModifierKey?.displayName ?? loc.s("shortcut.recording")
+            text = lastSnapshot.differentiateWithoutColor ? "● \(recordingText)" : recordingText
             color = DevTypeTheme.accentBright
         } else if let shortcut {
             text = shortcut.displayString
@@ -645,7 +679,7 @@ final class ShortcutRecorderView: NSView {
             color = DevTypeTheme.textTertiary
         }
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12, .medium),
+            .font: lastSnapshot.font(for: .footnote, weight: .medium),
             .foregroundColor: color
         ]
         let size = (text as NSString).size(withAttributes: attributes)

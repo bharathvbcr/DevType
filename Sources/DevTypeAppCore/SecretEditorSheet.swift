@@ -119,19 +119,19 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         enabledButton.state = draft.enabled ? .on : .off
 
         errorLabel.textColor = .systemRed
-        errorLabel.font = DevTypeTheme.font(11)
+        errorLabel.dtBindFont(style: .caption2)
         errorLabel.maximumNumberOfLines = 3
 
         // Shown only while the value is on screen, so the state is never ambiguous.
         revealNotice.stringValue = loc.s("secrets.value.revealed")
-        revealNotice.font = DevTypeTheme.font(11)
+        revealNotice.dtBindFont(style: .caption2)
         revealNotice.textColor = DevTypeTheme.textTertiary
         revealNotice.isHidden = true
 
         // Editing never prefills a value, so say what blank means rather than letting the user
         // guess whether saving wipes the stored one.
         unchangedHint.stringValue = loc.s("secrets.value.keep")
-        unchangedHint.font = DevTypeTheme.font(11)
+        unchangedHint.dtBindFont(style: .caption2)
         unchangedHint.textColor = DevTypeTheme.textTertiary
         unchangedHint.isHidden = existing == nil
 
@@ -161,9 +161,9 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
 
         let badge = IconBadgeView(symbol: "key.fill", tint: DevTypeTheme.accent, size: 34, pointSize: 15)
         let heading = DevTypeTheme.makeLabel(loc.s(existing == nil ? "secrets.add" : "secrets.edit"),
-                                             font: DevTypeTheme.font(17, .semibold), color: DevTypeTheme.textPrimary)
+                                             style: .title, weight: .semibold, color: DevTypeTheme.textPrimary)
         let subtitle = DevTypeTheme.makeLabel(loc.s("secrets.editor.subtitle"),
-                                              font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary,
+                                              style: .caption2, color: DevTypeTheme.textTertiary,
                                               wrapping: true)
         let headingText = NSStackView(views: [heading, subtitle])
         headingText.orientation = .vertical

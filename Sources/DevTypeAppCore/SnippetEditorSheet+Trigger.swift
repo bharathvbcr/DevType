@@ -147,7 +147,7 @@ extension SnippetEditorController {
         bodyErrorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
         bodyErrorLabel.setAccessibilityValue(message)
         bodyErrorStrip?.isHidden = false
-        let font = bodyErrorLabel.font ?? DevTypeTheme.font(10.5, .medium)
+        let font = bodyErrorLabel.font ?? DevTypeTheme.font(.micro, .medium)
         let bounds = (message as NSString).boundingRect(
             with: NSSize(width: bodyErrorLabel.preferredMaxLayoutWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -171,7 +171,10 @@ extension SnippetEditorController {
         errorLabel.isHidden = false
         errorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
         errorLabel.setAccessibilityValue(message)
-        let font = errorLabel.font ?? DevTypeTheme.font(11, .medium)
+        // Measured from the string, not `fittingSize` — the collapsing height
+        // constraint below is part of the label's own layout, so asking the view
+        // would just hand back whatever the constraint currently says.
+        let font = errorLabel.font ?? DevTypeTheme.font(.caption2, .medium)
         let bounds = (message as NSString).boundingRect(
             with: NSSize(width: errorLabel.preferredMaxLayoutWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],

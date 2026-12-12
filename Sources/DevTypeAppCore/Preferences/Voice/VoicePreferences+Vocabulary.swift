@@ -11,7 +11,7 @@ extension VoicePreferencesViewController {
         let card = makeCard(title: loc.s("prefs.voice.perAppTone.card"), symbol: "slider.horizontal.3")
         let hint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.perAppTone.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -28,7 +28,7 @@ extension VoicePreferencesViewController {
 
         voicePerAppBundleField.translatesAutoresizingMaskIntoConstraints = false
         voicePerAppBundleField.placeholderString = loc.s("prefs.voice.perAppTone.bundlePlaceholder")
-        voicePerAppBundleField.font = DevTypeTheme.font(12)
+        voicePerAppBundleField.dtBindFont(style: .footnote)
         voicePerAppBundleField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
         voicePerAppBundleField.setAccessibilityLabel(loc.s("prefs.voice.perAppTone.column.app"))
 
@@ -75,7 +75,7 @@ extension VoicePreferencesViewController {
         let hotkeyCard = makeCard(title: loc.s("prefs.voice.hotkey.card"), symbol: "keyboard")
         let hotkeyHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.hotkey.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -136,7 +136,7 @@ extension VoicePreferencesViewController {
                 action: #selector(voiceQuickPickSelected(_:))
             )
             chip.identifier = NSUserInterfaceItemIdentifier(key.rawValue)
-            chip.font = DevTypeTheme.font(11.5, .medium)
+            chip.dtBindFont(style: .caption, weight: .medium)
             voiceQuickPickButtons[key] = chip
             chipViews.append(chip)
         }
@@ -148,7 +148,7 @@ extension VoicePreferencesViewController {
         // Esc cancel info line
         let escHintLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.hotkey.escHint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -227,7 +227,7 @@ extension VoicePreferencesViewController {
         let dictCard = makeCard(title: loc.s("prefs.voice.dict.card"), symbol: "text.badge.plus")
         let dictHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.dict.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -243,13 +243,13 @@ extension VoicePreferencesViewController {
 
         voiceDictSpokenField.translatesAutoresizingMaskIntoConstraints = false
         voiceDictSpokenField.placeholderString = loc.s("prefs.voice.dict.spokenPlaceholder")
-        voiceDictSpokenField.font = DevTypeTheme.font(12)
+        voiceDictSpokenField.dtBindFont(style: .footnote)
         voiceDictSpokenField.widthAnchor.constraint(greaterThanOrEqualToConstant: 130).isActive = true
         voiceDictSpokenField.setAccessibilityLabel(loc.s("prefs.voice.dict.column.spoken"))
 
         voiceDictReplacementField.translatesAutoresizingMaskIntoConstraints = false
         voiceDictReplacementField.placeholderString = loc.s("prefs.voice.dict.replacementPlaceholder")
-        voiceDictReplacementField.font = DevTypeTheme.font(12)
+        voiceDictReplacementField.dtBindFont(style: .footnote)
         voiceDictReplacementField.widthAnchor.constraint(greaterThanOrEqualToConstant: 130).isActive = true
         voiceDictReplacementField.setAccessibilityLabel(loc.s("prefs.voice.dict.column.replacement"))
 
@@ -291,7 +291,7 @@ extension VoicePreferencesViewController {
 
         let disclaimerText = DevTypeTheme.makeLabel(
             loc.s("ai.availability.requirement"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -305,7 +305,7 @@ extension VoicePreferencesViewController {
 
         let triggersHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.triggers.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -322,7 +322,7 @@ extension VoicePreferencesViewController {
 
         voiceTriggerPhraseField.translatesAutoresizingMaskIntoConstraints = false
         voiceTriggerPhraseField.placeholderString = loc.s("prefs.voice.triggers.phrasePlaceholder")
-        voiceTriggerPhraseField.font = DevTypeTheme.font(12)
+        voiceTriggerPhraseField.dtBindFont(style: .footnote)
         voiceTriggerPhraseField.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
         voiceTriggerPhraseField.setAccessibilityLabel(loc.s("prefs.voice.triggers.column.phrase"))
 

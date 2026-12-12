@@ -397,21 +397,21 @@ enum AIPreviewWordDiff {
         dark: NSColor(calibratedRed: 0.46, green: 0.96, blue: 0.58, alpha: 1.0)
     )
 
-    static func baseAttributes(pointSize: CGFloat = 13) -> [NSAttributedString.Key: Any] {
+    static func baseAttributes(style: DevTypeTextStyle = .body) -> [NSAttributedString.Key: Any] {
         [
-            .font: DevTypeTheme.font(pointSize),
+            .font: DevTypeTheme.font(style),
             .foregroundColor: DevTypeTheme.textPrimary
         ]
     }
 
-    static func deletedAttributes(pointSize: CGFloat = 13) -> [NSAttributedString.Key: Any] {
+    static func deletedAttributes(style: DevTypeTextStyle = .body) -> [NSAttributedString.Key: Any] {
         let increaseContrast = DevTypeAccessibility.increaseContrast
         let differentiate = DevTypeAccessibility.differentiateWithoutColor
         let foreground = increaseContrast ? highContrastDeleteColor : NSColor.systemRed
         let backgroundAlpha: CGFloat = increaseContrast ? 0.26 : 0.14
         let strikeStyle: NSUnderlineStyle = differentiate ? .thick : .single
         return [
-            .font: DevTypeTheme.font(pointSize),
+            .font: DevTypeTheme.font(style),
             .foregroundColor: foreground,
             .backgroundColor: NSColor.systemRed.withAlphaComponent(backgroundAlpha),
             .strikethroughStyle: strikeStyle.rawValue,
@@ -419,13 +419,13 @@ enum AIPreviewWordDiff {
         ]
     }
 
-    static func insertedAttributes(pointSize: CGFloat = 13) -> [NSAttributedString.Key: Any] {
+    static func insertedAttributes(style: DevTypeTextStyle = .body) -> [NSAttributedString.Key: Any] {
         let increaseContrast = DevTypeAccessibility.increaseContrast
         let differentiate = DevTypeAccessibility.differentiateWithoutColor
         let foreground = increaseContrast ? highContrastInsertColor : NSColor.systemGreen
         let backgroundAlpha: CGFloat = increaseContrast ? 0.26 : 0.14
         let underlineStyle: NSUnderlineStyle = differentiate ? .thick : .single
-        let font = differentiate ? DevTypeTheme.font(pointSize, .semibold) : DevTypeTheme.font(pointSize)
+        let font = differentiate ? DevTypeTheme.font(style, .semibold) : DevTypeTheme.font(style)
         return [
             .font: font,
             .foregroundColor: foreground,
@@ -436,7 +436,7 @@ enum AIPreviewWordDiff {
     }
 
     static func legendAttributed(_ text: String, isInsertion: Bool) -> NSAttributedString {
-        let attributes = isInsertion ? insertedAttributes(pointSize: 11) : deletedAttributes(pointSize: 11)
+        let attributes = isInsertion ? insertedAttributes(style: .caption2) : deletedAttributes(style: .caption2)
         return NSAttributedString(string: text, attributes: attributes)
     }
 
@@ -581,7 +581,6 @@ private final class AIPreviewController: NSViewController {
 
     private var resultText = ""
     private var keyMonitor: Any?
-    private var displayOptionsObserver: NSObjectProtocol?
     private var splitScrollObservers: [NSObjectProtocol] = []
     private var isSyncingSplitScroll = false
     private var showingDiff = false
@@ -589,13 +588,13 @@ private final class AIPreviewController: NSViewController {
 
     private let spinner = NSProgressIndicator()
     private let streamingSpinner = NSProgressIndicator()
-    private let streamingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary)
+    private let streamingLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary)
     private var streamingStack: NSStackView!
-    private let waitingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12), color: DevTypeTheme.textTertiary)
+    private let waitingLabel = DevTypeTheme.makeLabel("", style: .footnote, color: DevTypeTheme.textTertiary)
     private let diffToolbar = NSView()
     private var diffModeControl: NSSegmentedControl!
-    private let removedLegendLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textPrimary)
-    private let addedLegendLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textPrimary)
+    private let removedLegendLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textPrimary)
+    private let addedLegendLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textPrimary)
     private let textView = NSTextView()
     var initialFirstResponder: NSResponder { textView }
     private var scrollView = NSScrollView()
@@ -617,7 +616,7 @@ private final class AIPreviewController: NSViewController {
     private var kindPopup: NSPopUpButton!
     private var tonePopup: NSPopUpButton!
     private var titleLabel: NSTextField!
-    private var errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.statusOrange)
+    private var errorLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.statusOrange)
 
     init(
         input: String,
@@ -653,9 +652,6 @@ private final class AIPreviewController: NSViewController {
 
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        if let displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
-        }
         for observer in splitScrollObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -670,10 +666,7 @@ private final class AIPreviewController: NSViewController {
         supersededHandle = nil
         abandoned?.discard()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
-        if let displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
-            self.displayOptionsObserver = nil
-        }
+        ThemeEngine.shared.unregister(self)
         for observer in splitScrollObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -693,7 +686,7 @@ private final class AIPreviewController: NSViewController {
         let badge = IconBadgeView(symbol: "sparkles", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
         titleLabel = DevTypeTheme.makeLabel(
             loc.s(kind.localizationKey),
-            font: DevTypeTheme.font(14, .bold),
+            style: .subheadline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -717,7 +710,7 @@ private final class AIPreviewController: NSViewController {
 
         let subtitleLabel = DevTypeTheme.makeLabel(
             loc.s("ai.preview.subtitle"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -733,7 +726,7 @@ private final class AIPreviewController: NSViewController {
         // Tone popup
         tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         tonePopup.translatesAutoresizingMaskIntoConstraints = false
-        tonePopup.font = DevTypeTheme.font(11, .medium)
+        tonePopup.dtBindFont(style: .caption2, weight: .medium)
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.default"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.professional"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.casual"))
@@ -744,7 +737,7 @@ private final class AIPreviewController: NSViewController {
 
         kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
-        kindPopup.font = DevTypeTheme.font(11, .medium)
+        kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
         for k in AITransformKind.builtInPalette {
             let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
@@ -786,7 +779,7 @@ private final class AIPreviewController: NSViewController {
         )
         diffModeControl.translatesAutoresizingMaskIntoConstraints = false
         diffModeControl.controlSize = .small
-        diffModeControl.font = DevTypeTheme.font(11, .medium)
+        diffModeControl.dtBindFont(style: .caption2, weight: .medium)
         diffModeControl.selectedSegment = diffMode.rawValue
         diffModeControl.setAccessibilityLabel(loc.s("ai.preview.diff.mode"))
 
@@ -878,7 +871,7 @@ private final class AIPreviewController: NSViewController {
 
         let originalHeader = DevTypeTheme.makeLabel(
             loc.s("ai.preview.diff.original"),
-            font: DevTypeTheme.font(11, .semibold),
+            font: DevTypeTheme.font(.caption2, .semibold),
             color: DevTypeTheme.textTertiary
         )
         originalHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -887,7 +880,7 @@ private final class AIPreviewController: NSViewController {
 
         let transformedHeader = DevTypeTheme.makeLabel(
             loc.s("ai.preview.diff.transformed"),
-            font: DevTypeTheme.font(11, .semibold),
+            font: DevTypeTheme.font(.caption2, .semibold),
             color: DevTypeTheme.textTertiary
         )
         transformedHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -1114,9 +1107,8 @@ private final class AIPreviewController: NSViewController {
             glass.heightAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.height)
         ])
 
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            self?.refreshDiffPresentationIfNeeded()
-        }
+        // Differentiate Without Color / Increase Contrast change how the diff is drawn.
+        ThemeEngine.shared.register(self, applyImmediately: false)
 
         view = glass
     }
@@ -1539,7 +1531,7 @@ private final class AIPreviewController: NSViewController {
         tv.isEditable = false
         tv.isSelectable = true
         tv.drawsBackground = false
-        tv.font = DevTypeTheme.font(13)
+        tv.dtBindFont(style: .body)
         tv.textColor = DevTypeTheme.textPrimary
         tv.typingAttributes = AIPreviewWordDiff.baseAttributes()
         tv.textContainerInset = NSSize(width: 4, height: 4)
@@ -1729,5 +1721,11 @@ private final class AIPreviewController: NSViewController {
 
     private static func diffAttributed(from original: String, to updated: String) -> NSAttributedString {
         AIPreviewWordDiff.attributed(from: original, to: updated)
+    }
+}
+
+extension AIPreviewController: ThemeReactive {
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        refreshDiffPresentationIfNeeded()
     }
 }

@@ -241,7 +241,7 @@ final class StatsViewController: NSViewController {
 
     private let chartTitleLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .semibold),
+        style: .micro, weight: .semibold,
         color: DevTypeTheme.textSecondary
     )
     private let sparklineView: StatsSparklineView
@@ -250,7 +250,7 @@ final class StatsViewController: NSViewController {
     private let recentStack = NSStackView()
     private let emptyLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5),
+        style: .caption,
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
@@ -279,14 +279,14 @@ final class StatsViewController: NSViewController {
 
         let title = DevTypeTheme.makeLabel(
             loc.s("stats.title"),
-            font: DevTypeTheme.font(15, .bold),
+            style: .headline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("stats.subtitle"),
-            font: DevTypeTheme.font(11.5),
+            style: .caption,
             color: DevTypeTheme.textSecondary
         )
         subtitle.translatesAutoresizingMaskIntoConstraints = false
@@ -552,8 +552,8 @@ final class StatsViewController: NSViewController {
         card.translatesAutoresizingMaskIntoConstraints = false
         let content = card.contentView
 
-        let titleLabel = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(11.5, .bold), color: DevTypeTheme.textPrimary)
-        let descLabel = DevTypeTheme.makeLabel(desc, font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
+        let titleLabel = DevTypeTheme.makeLabel(title, style: .caption, weight: .bold, color: DevTypeTheme.textPrimary)
+        let descLabel = DevTypeTheme.makeLabel(desc, style: .caption2, color: DevTypeTheme.textSecondary)
 
         let textStack = NSStackView(views: [titleLabel, descLabel])
         textStack.orientation = .vertical
@@ -627,7 +627,7 @@ final class StatsViewController: NSViewController {
 
         let trigger = DevTypeTheme.makeLabel(
             snippet.triggerKeyword.isEmpty ? snippet.displayTitle : snippet.triggerKeyword,
-            font: DevTypeTheme.mono(11, .semibold),
+            style: .caption2, weight: .semibold, family: .monospaced,
             color: DevTypeTheme.accentBright
         )
         trigger.translatesAutoresizingMaskIntoConstraints = false
@@ -645,7 +645,7 @@ final class StatsViewController: NSViewController {
         }
         let detailLabel = DevTypeTheme.makeLabel(
             detail,
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -672,7 +672,7 @@ final class StatsViewController: NSViewController {
     private static func makeValueLabel() -> NSTextField {
         let label = DevTypeTheme.makeLabel(
             "0",
-            font: DevTypeTheme.font(20, .bold),
+            style: .largeTitle, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -686,7 +686,7 @@ final class StatsViewController: NSViewController {
 
         let captionLabel = DevTypeTheme.makeLabel(
             caption,
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -734,7 +734,7 @@ final class StatsViewController: NSViewController {
 
         let header = DevTypeTheme.makeLabel(
             title,
-            font: DevTypeTheme.font(11, .bold),
+            style: .caption2, weight: .bold,
             color: DevTypeTheme.textSecondary
         )
         header.translatesAutoresizingMaskIntoConstraints = false

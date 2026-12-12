@@ -495,7 +495,7 @@ final class SecretManagementTests: XCTestCase {
     /// three is silently truncated, which would hide guidance in whichever language ran long —
     /// so every shipped table is measured, not just English.
     func testEveryLanguageEmptyStateSubtitleFitsTheSharedTwoLineCap() throws {
-        let font = DevTypeTheme.font(11)
+        let font = DevTypeTheme.font(.caption2)
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
             for key in ["secrets.empty.subtitle", "secrets.empty.noMatch.subtitle"] {

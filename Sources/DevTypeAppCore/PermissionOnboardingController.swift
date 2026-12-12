@@ -282,12 +282,12 @@ final class PermissionOnboardingController: NSViewController {
         document.addSubview(card)
         let content = card.contentView
 
-        titleLabel.font = DevTypeTheme.font(17, .bold)
+        titleLabel.dtBindFont(style: .title, weight: .bold)
         titleLabel.textColor = DevTypeTheme.textPrimary
-        bodyLabel.font = DevTypeTheme.font(12)
+        bodyLabel.dtBindFont(style: .footnote)
         bodyLabel.textColor = DevTypeTheme.textSecondary
         bodyLabel.preferredMaxLayoutWidth = 500
-        statusLabel.font = DevTypeTheme.font(11.5, .semibold)
+        statusLabel.dtBindFont(style: .caption, weight: .semibold)
         statusLabel.textColor = DevTypeTheme.textSecondary
         statusLabel.preferredMaxLayoutWidth = 500
 
@@ -306,7 +306,7 @@ final class PermissionOnboardingController: NSViewController {
         limitedModeIcon.imageScaling = .scaleProportionallyDown
         limitedModeIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        limitedModeLabel.font = DevTypeTheme.font(11.5)
+        limitedModeLabel.dtBindFont(style: .caption)
         limitedModeLabel.textColor = DevTypeTheme.textSecondary
         limitedModeLabel.preferredMaxLayoutWidth = 450
         limitedModeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -330,7 +330,7 @@ final class PermissionOnboardingController: NSViewController {
         anomalyBanner.translatesAutoresizingMaskIntoConstraints = false
         anomalyBanner.isHidden = true
 
-        anomalyLabel.font = DevTypeTheme.font(11.5, .medium)
+        anomalyLabel.dtBindFont(style: .caption, weight: .medium)
         anomalyLabel.textColor = DevTypeTheme.statusOrange
         anomalyLabel.preferredMaxLayoutWidth = 476
         anomalyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -350,7 +350,7 @@ final class PermissionOnboardingController: NSViewController {
         troubleshootingDisclosureButton.isBordered = false
         troubleshootingDisclosureButton.alignment = .left
         troubleshootingDisclosureButton.imagePosition = .imageLeading
-        troubleshootingDisclosureButton.font = DevTypeTheme.font(12, .medium)
+        troubleshootingDisclosureButton.dtBindFont(style: .footnote, weight: .medium)
         troubleshootingDisclosureButton.contentTintColor = DevTypeTheme.textSecondary
         troubleshootingDisclosureButton.translatesAutoresizingMaskIntoConstraints = false
         troubleshootingDisclosureButton.setAccessibilityRole(.button)
@@ -359,7 +359,7 @@ final class PermissionOnboardingController: NSViewController {
         identityBlock.translatesAutoresizingMaskIntoConstraints = false
         identityBlock.isHidden = true
 
-        identityLabel.font = DevTypeTheme.mono(10.5)
+        identityLabel.dtBindFont(style: .micro, family: .monospaced)
         identityLabel.textColor = DevTypeTheme.accentBright
         identityLabel.preferredMaxLayoutWidth = 476
         identityLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -457,7 +457,7 @@ final class PermissionOnboardingController: NSViewController {
         cancelButton.target = self
         cancelButton.action = #selector(dismissOnboarding)
         cancelButton.isBordered = false
-        cancelButton.font = DevTypeTheme.font(11.5)
+        cancelButton.dtBindFont(style: .caption)
         cancelButton.contentTintColor = DevTypeTheme.textTertiary
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1282,7 +1282,7 @@ final class PermissionOnboardingController: NSViewController {
         sandboxContainer.translatesAutoresizingMaskIntoConstraints = false
         sandboxContainer.isHidden = true
 
-        sandboxTitleLabel.font = DevTypeTheme.font(12.5, .semibold)
+        sandboxTitleLabel.dtBindFont(style: .callout, weight: .semibold)
         sandboxTitleLabel.textColor = DevTypeTheme.textPrimary
         sandboxTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1295,7 +1295,7 @@ final class PermissionOnboardingController: NSViewController {
         let checkIcon = NSImageView(image: checkImage)
         checkIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        sandboxVerifiedLabel.font = DevTypeTheme.font(11.5, .semibold)
+        sandboxVerifiedLabel.dtBindFont(style: .caption, weight: .semibold)
         sandboxVerifiedLabel.textColor = DevTypeTheme.statusGreen
         sandboxVerifiedLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1319,7 +1319,7 @@ final class PermissionOnboardingController: NSViewController {
         headerRow.detachesHiddenViews = true
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-        sandboxHintLabel.font = DevTypeTheme.font(11)
+        sandboxHintLabel.dtBindFont(style: .caption2)
         sandboxHintLabel.textColor = DevTypeTheme.textSecondary
         sandboxHintLabel.preferredMaxLayoutWidth = 476
         sandboxHintLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -1330,7 +1330,7 @@ final class PermissionOnboardingController: NSViewController {
         sandboxChipsStack.spacing = 6
         sandboxChipsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        sandboxField.font = DevTypeTheme.mono(12.5)
+        sandboxField.dtBindFont(style: .callout, family: .monospaced)
         sandboxField.focusRingType = .exterior
         sandboxField.translatesAutoresizingMaskIntoConstraints = false
 

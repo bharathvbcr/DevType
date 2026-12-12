@@ -53,8 +53,8 @@ final class ComposerPillButton: NSButton {
         needsDisplay = true
     }
 
-    private var titleFont: NSFont { DevTypeTheme.font(11, .semibold) }
-    private var hintFont: NSFont { DevTypeTheme.mono(9.5, .medium) }
+    private var titleFont: NSFont { DevTypeTheme.font(.caption2, .semibold) }
+    private var hintFont: NSFont { DevTypeTheme.mono(.tiny, .medium) }
 
     override var intrinsicContentSize: NSSize {
         var width: CGFloat = 12 + 11 + 5 // leading pad + icon + gap

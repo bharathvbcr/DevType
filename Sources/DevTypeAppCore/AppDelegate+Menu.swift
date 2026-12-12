@@ -66,9 +66,9 @@ extension AppDelegate {
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.image = DevTypeTheme.load3DLogoImage(size: NSSize(width: 34, height: 34))
 
-        let titleLabel = DevTypeTheme.makeLabel("DevType", font: DevTypeTheme.font(13.5, .bold), color: DevTypeTheme.textPrimary)
+        let titleLabel = DevTypeTheme.makeLabel("DevType", style: .body, weight: .bold, color: DevTypeTheme.textPrimary)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        let versionLabel = DevTypeTheme.makeLabel("v\(version)", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
+        let versionLabel = DevTypeTheme.makeLabel("v\(version)", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
         versionLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let pill = PillBadgeView(text: loc.s("status.active"), tint: DevTypeTheme.statusGreen, showsDot: true)
@@ -774,12 +774,14 @@ final class MenuBarOperationRowView: NSView {
         self.loc = loc
         self.titleLabel = DevTypeTheme.makeLabel(
             operation.title,
-            font: DevTypeTheme.font(12, .medium),
+            style: .footnote, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         self.detailLabel = DevTypeTheme.makeLabel(
             operation.detail ?? "",
-            font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+            style: .micro,
+            weight: .regular,
+            family: .monospacedDigit,
             color: DevTypeTheme.textSecondary
         )
         self.cancelButton = NSButton(

@@ -95,7 +95,7 @@ struct SnippetStarterTemplate {
 }
 
 /// Quiet hint strip shown above the form for new snippets.
-final class SnippetEditorGuideView: NSView {
+final class SnippetEditorGuideView: NSView, ThemeReactive {
 
     /// UserDefaults key required by the brief.
     static let dismissedDefaultsKey = "devtype.editor.guideDismissed"
@@ -114,7 +114,6 @@ final class SnippetEditorGuideView: NSView {
 
     private let ruleLabel: NSTextField
     private var starterButtons: [NSButton] = []
-    private var displayOptionsObserver: NSObjectProtocol?
 
     init(
         loc: LocalizationManager,
@@ -126,7 +125,8 @@ final class SnippetEditorGuideView: NSView {
         self.onDismiss = onDismiss
         self.ruleLabel = DevTypeTheme.makeLabel(
             "",
-            font: DevTypeTheme.font(11, .medium),
+            style: .caption2,
+            weight: .medium,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -137,9 +137,7 @@ final class SnippetEditorGuideView: NSView {
         layer?.cornerRadius = 10
         layer?.borderWidth = 1
         applyThemeColors()
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            self?.applyThemeColors()
-        }
+        ThemeEngine.shared.register(self, applyImmediately: false)
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -149,7 +147,8 @@ final class SnippetEditorGuideView: NSView {
 
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("guide.title"),
-            font: DevTypeTheme.font(11.5, .bold),
+            style: .caption,
+            weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -170,7 +169,7 @@ final class SnippetEditorGuideView: NSView {
 
         let startersCaption = DevTypeTheme.makeLabel(
             loc.s("guide.starters"),
-            font: DevTypeTheme.font(10, .semibold),
+            style: .tiny, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         startersCaption.translatesAutoresizingMaskIntoConstraints = false
@@ -273,10 +272,8 @@ final class SnippetEditorGuideView: NSView {
         onStarter(SnippetStarterTemplate.all[sender.tag])
     }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyThemeColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -314,7 +311,7 @@ final class SnippetEditorGuideView: NSView {
         button.attributedTitle = NSAttributedString(
             string: title,
             attributes: [
-                .font: DevTypeTheme.font(10, .semibold),
+                .font: DevTypeTheme.font(.tiny, .semibold),
                 .foregroundColor: DevTypeTheme.accentBright
             ]
         )

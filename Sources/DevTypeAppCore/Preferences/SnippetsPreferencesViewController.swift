@@ -14,13 +14,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var resolveConflictsButton: CapsuleButton?
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(10.5),
+        style: .micro, family: .monospaced,
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
     private let conflictsLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11),
+        style: .caption2,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
@@ -64,7 +64,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         // card somewhere else.
         let locationNote = DevTypeTheme.makeLabel(
             loc.s("prefs.snippets.library.note"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -108,7 +108,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         let repetitionHint = DevTypeTheme.makeLabel(
             loc.s("prefs.repetition.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -188,7 +188,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
         let note = DevTypeTheme.makeLabel(
             detail,
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -196,7 +196,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         let scope = DevTypeTheme.makeLabel(
             loc.s("prefs.secrets.note.scope"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )

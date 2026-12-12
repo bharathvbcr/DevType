@@ -12,7 +12,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private let expansionUndoSwitch = NSSwitch()
     private let updateStatusLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5),
+        style: .micro,
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
@@ -94,7 +94,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         )
         let appearanceNote = DevTypeTheme.makeLabel(
             loc.s("prefs.general.appearanceNote"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -107,7 +107,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             action: #selector(expansionUndoChanged)
         )
         let undoHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.undo.hint"), font: DevTypeTheme.font(10.5),
+            loc.s("prefs.general.undo.hint"), style: .micro,
             color: DevTypeTheme.textTertiary, wrapping: true
         )
         undoHint.translatesAutoresizingMaskIntoConstraints = false
@@ -126,7 +126,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         languagePopup.setAccessibilityLabel(loc.s("prefs.general.language"))
         let languageNote = DevTypeTheme.makeLabel(
             loc.s("prefs.general.languageNote"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -137,7 +137,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         let mutedCard = makeCard(title: loc.s("prefs.general.mutedApps"), symbol: "speaker.slash.fill")
         let mutedHint = DevTypeTheme.makeLabel(
             loc.s("prefs.general.mutedApps.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -155,7 +155,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         )
         let updatesNote = DevTypeTheme.makeLabel(
             loc.s("prefs.general.updates.note"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )

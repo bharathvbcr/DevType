@@ -1,0 +1,498 @@
+import AppKit
+import ObjectiveC
+
+// MARK: - Semantic Typography
+
+/// Semantic typography scale used across DevType's UI.
+///
+/// Every view and control binds to a `DevTypeTextStyle` rather than passing raw point sizes,
+/// so changing macOS Text Size or applying a simulated `ThemeSnapshot` reflows every open
+/// window, table, and floating panel live.
+enum DevTypeTextStyle: Hashable, Sendable, CaseIterable {
+    case largeTitle
+    case title
+    case title3
+    case headline
+    case subheadline
+    case body
+    case callout
+    case footnote
+    case caption
+    case caption2
+    case micro
+    case tiny
+
+    /// Base point size at 1.0× system text scale.
+    var basePointSize: CGFloat {
+        switch self {
+        case .largeTitle: return 20
+        case .title: return 18
+        case .title3: return 16
+        case .headline: return 15
+        case .subheadline: return 14
+        case .body: return 13
+        case .callout: return 12.5
+        case .footnote: return 12
+        case .caption: return 11.5
+        case .caption2: return 11
+        case .micro: return 10.5
+        case .tiny: return 10
+        }
+    }
+}
+
+/// Font design family paired with a `DevTypeTextStyle`.
+enum DevTypeFontFamily: Hashable, Sendable {
+    case system
+    case monospaced
+    case monospacedDigit
+}
+
+// MARK: - Theme Snapshot
+
+/// Immutable snapshot of all accessibility display options and typography scaling
+/// published atomically by `ThemeEngine`.
+struct ThemeSnapshot: Equatable, Sendable {
+    static let defaultBodyPointSize: CGFloat = 13
+
+    let textScale: CGFloat
+    let increaseContrast: Bool
+    let reduceTransparency: Bool
+    let reduceMotion: Bool
+    let differentiateWithoutColor: Bool
+
+    init(
+        textScale: CGFloat = 1.0,
+        increaseContrast: Bool = false,
+        reduceTransparency: Bool = false,
+        reduceMotion: Bool = false,
+        differentiateWithoutColor: Bool = false
+    ) {
+        self.textScale = min(max(textScale, 0.85), 2.5)
+        self.increaseContrast = increaseContrast
+        self.reduceTransparency = reduceTransparency
+        self.reduceMotion = reduceMotion
+        self.differentiateWithoutColor = differentiateWithoutColor
+    }
+
+    /// Captures the live macOS display preferences and Dynamic Type scale.
+    static func currentFromSystem() -> ThemeSnapshot {
+        let preferredBody = NSFont.preferredFont(forTextStyle: .body).pointSize
+        let systemScale = preferredBody > 0 ? preferredBody / defaultBodyPointSize : 1.0
+        let scale = DevTypeAccessibility.textScaleOverride ?? systemScale
+        return ThemeSnapshot(
+            textScale: scale,
+            increaseContrast: DevTypeAccessibility.increaseContrast,
+            reduceTransparency: DevTypeAccessibility.reduceTransparency,
+            reduceMotion: DevTypeAccessibility.reduceMotion,
+            differentiateWithoutColor: DevTypeAccessibility.differentiateWithoutColor
+        )
+    }
+
+    /// Resolves a scaled `NSFont` for the given semantic text style, weight, and family.
+    ///
+    /// This is the sole constructor in `DevTypeAppCore` allowed to instantiate raw `NSFont`
+    /// system/monospaced fonts.
+    func font(
+        for style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSFont {
+        let pointSize = (style.basePointSize * textScale * 2).rounded() / 2
+        switch family {
+        case .system:
+            return NSFont.systemFont(ofSize: pointSize, weight: weight)
+        case .monospaced:
+            return NSFont.monospacedSystemFont(ofSize: pointSize, weight: weight)
+        case .monospacedDigit:
+            return NSFont.monospacedDigitSystemFont(ofSize: pointSize, weight: weight)
+        }
+    }
+
+    /// Standard border width for cards, badges, and controls.
+    var borderWidth: CGFloat {
+        increaseContrast ? 1.5 : 1.0
+    }
+
+    /// Emphasized border width for selected rows, primary buttons, and active focus states.
+    var strongBorderWidth: CGFloat {
+        increaseContrast ? 2.0 : 1.0
+    }
+
+    /// Scales a base layout metric proportionally with `textScale`.
+    func scaled(_ base: CGFloat) -> CGFloat {
+        ceil(base * textScale)
+    }
+
+    /// Minimum height for capsule buttons, shortcut recorders, and single-line controls.
+    var controlHeight: CGFloat {
+        max(26, scaled(26))
+    }
+
+    /// Computes a scaled table row height from a base 1.0× height.
+    func rowHeight(base: CGFloat) -> CGFloat {
+        max(base, scaled(base))
+    }
+}
+
+// MARK: - Reactive Protocol
+
+/// Implemented by views, controls, tables, panels, and controllers that update live
+/// whenever `ThemeEngine` publishes a new `ThemeSnapshot`.
+///
+/// Subscribers are stored weakly by `ThemeEngine`, so no manual `deinit` observer cleanup
+/// is required.
+@MainActor
+protocol ThemeReactive: AnyObject {
+    func applyTheme(_ snapshot: ThemeSnapshot)
+}
+
+// MARK: - Centralized Theme Engine
+
+/// Single `@MainActor` owner of macOS display-option and text-size observation.
+///
+/// Rapid `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification` bursts are coalesced
+/// onto a single main-thread pass so open windows, tables, and floating panels reflow
+/// atomically without flicker.
+@MainActor
+final class ThemeEngine {
+    static let shared = ThemeEngine()
+
+    private struct WeakSubscriber {
+        weak var value: (any ThemeReactive)?
+    }
+
+    private static let snapshotLock = NSLock()
+    /// Guarded by `snapshotLock`; read off the main actor by `currentSnapshot`.
+    nonisolated(unsafe) private static var mirroredSnapshot: ThemeSnapshot = ThemeSnapshot.currentFromSystem()
+
+    /// Thread-safe read of the active snapshot for non-isolated helpers such as
+    /// `DevTypeTheme.font(_:_:)`.
+    nonisolated static var currentSnapshot: ThemeSnapshot {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return mirroredSnapshot
+    }
+
+    private(set) var snapshot: ThemeSnapshot
+    private var simulatedSnapshot: ThemeSnapshot?
+    private var subscribers: [WeakSubscriber] = []
+    private var workspaceObserver: NSObjectProtocol?
+    private var coalescePending = false
+
+    private init() {
+        let initial = ThemeSnapshot.currentFromSystem()
+        self.snapshot = initial
+        Self.updateMirror(initial)
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleCoalescedRefresh()
+            }
+        }
+    }
+
+    private static func updateMirror(_ newValue: ThemeSnapshot) {
+        snapshotLock.lock()
+        mirroredSnapshot = newValue
+        snapshotLock.unlock()
+    }
+
+    /// Registers a weak subscriber and optionally delivers the current `ThemeSnapshot` immediately.
+    func register(_ subscriber: any ThemeReactive, applyImmediately: Bool = true) {
+        compactSubscribers()
+        if !subscribers.contains(where: { $0.value === subscriber }) {
+            subscribers.append(WeakSubscriber(value: subscriber))
+        }
+        if applyImmediately {
+            subscriber.applyTheme(snapshot)
+        }
+    }
+
+    /// Explicitly removes a subscriber (optional; deallocated subscribers are pruned automatically).
+    func unregister(_ subscriber: any ThemeReactive) {
+        subscribers.removeAll { $0.value == nil || $0.value === subscriber }
+    }
+
+    /// Live count of currently retained subscribers (compacts nil references first).
+    var subscriberCount: Int {
+        compactSubscribers()
+        return subscribers.count
+    }
+
+    /// Coalesces rapid system notifications onto one main-thread broadcast pass.
+    func scheduleCoalescedRefresh() {
+        guard !coalescePending else { return }
+        coalescePending = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.coalescePending = false
+                self.refreshFromSystem()
+            }
+        }
+    }
+
+    /// Re-reads system display options immediately and broadcasts to all live subscribers.
+    func refreshFromSystem() {
+        let next = simulatedSnapshot ?? ThemeSnapshot.currentFromSystem()
+        publish(next)
+    }
+
+    /// Installs a simulated `ThemeSnapshot` (used by tests) and broadcasts synchronously
+    /// to every registered view, control, table, and panel.
+    func applySimulatedSnapshot(_ simulated: ThemeSnapshot) {
+        simulatedSnapshot = simulated
+        DevTypeAccessibility.textScaleOverride = simulated.textScale
+        DevTypeAccessibility.increaseContrastOverride = simulated.increaseContrast
+        DevTypeAccessibility.reduceTransparencyOverride = simulated.reduceTransparency
+        DevTypeAccessibility.reduceMotionOverride = simulated.reduceMotion
+        DevTypeAccessibility.differentiateWithoutColorOverride = simulated.differentiateWithoutColor
+        publish(simulated)
+    }
+
+    /// Clears any active simulated snapshot and restores live system preferences.
+    func resetSimulation() {
+        simulatedSnapshot = nil
+        DevTypeAccessibility.textScaleOverride = nil
+        DevTypeAccessibility.increaseContrastOverride = nil
+        DevTypeAccessibility.reduceTransparencyOverride = nil
+        DevTypeAccessibility.reduceMotionOverride = nil
+        DevTypeAccessibility.differentiateWithoutColorOverride = nil
+        publish(ThemeSnapshot.currentFromSystem())
+    }
+
+    private func publish(_ newSnapshot: ThemeSnapshot) {
+        snapshot = newSnapshot
+        Self.updateMirror(newSnapshot)
+        compactSubscribers()
+        let active = subscribers.compactMap(\.value)
+        for subscriber in active {
+            subscriber.applyTheme(newSnapshot)
+        }
+    }
+
+    private func compactSubscribers() {
+        subscribers.removeAll { $0.value == nil }
+    }
+}
+
+// MARK: - Theme-Aware Label
+
+/// `NSTextField` label bound to a semantic `DevTypeTextStyle` that re-evaluates its font
+/// live whenever `ThemeEngine` publishes a new `ThemeSnapshot`.
+final class ThemedLabel: NSTextField, ThemeReactive {
+    private var textStyle: DevTypeTextStyle
+    private var fontWeight: NSFont.Weight
+    private var fontFamily: DevTypeFontFamily
+
+    init(
+        text: String,
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        color: NSColor,
+        wrapping: Bool = false
+    ) {
+        self.textStyle = style
+        self.fontWeight = weight
+        self.fontFamily = family
+        super.init(frame: .zero)
+        isEditable = false
+        isSelectable = false
+        isBezeled = false
+        drawsBackground = false
+        stringValue = text
+        textColor = color
+        if wrapping {
+            usesSingleLineMode = false
+            lineBreakMode = .byWordWrapping
+            cell?.wraps = true
+            cell?.isScrollable = false
+        } else {
+            usesSingleLineMode = true
+            lineBreakMode = .byClipping
+            cell?.wraps = false
+            cell?.isScrollable = true
+        }
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setTextStyle(
+        _ style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        textStyle = style
+        fontWeight = weight
+        fontFamily = family
+        applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        font = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        invalidateIntrinsicContentSize()
+    }
+}
+
+// MARK: - Weak Associated Bindings for Controls, Text Views, and Tables
+
+private var dtControlFontBindingKey: UInt8 = 0
+private var dtTextViewFontBindingKey: UInt8 = 0
+private var dtTableRowHeightBindingKey: UInt8 = 0
+
+@MainActor
+private final class ControlFontThemeBinding: ThemeReactive {
+    private weak var control: NSControl?
+    private let style: DevTypeTextStyle
+    private let weight: NSFont.Weight
+    private let family: DevTypeFontFamily
+
+    init(
+        control: NSControl,
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight,
+        family: DevTypeFontFamily
+    ) {
+        self.control = control
+        self.style = style
+        self.weight = weight
+        self.family = family
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let control else { return }
+        control.font = snapshot.font(for: style, weight: weight, family: family)
+        control.invalidateIntrinsicContentSize()
+    }
+}
+
+@MainActor
+private final class TextViewFontThemeBinding: ThemeReactive {
+    private weak var textView: NSTextView?
+    private let style: DevTypeTextStyle
+    private let weight: NSFont.Weight
+    private let family: DevTypeFontFamily
+
+    init(
+        textView: NSTextView,
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight,
+        family: DevTypeFontFamily
+    ) {
+        self.textView = textView
+        self.style = style
+        self.weight = weight
+        self.family = family
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let textView else { return }
+        textView.font = snapshot.font(for: style, weight: weight, family: family)
+    }
+}
+
+@MainActor
+private final class TableRowHeightThemeBinding: ThemeReactive {
+    private weak var tableView: NSTableView?
+    private let heightProvider: (ThemeSnapshot) -> CGFloat
+
+    init(tableView: NSTableView, heightProvider: @escaping (ThemeSnapshot) -> CGFloat) {
+        self.tableView = tableView
+        self.heightProvider = heightProvider
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let tableView else { return }
+        let updated = heightProvider(snapshot)
+        tableView.rowHeight = updated
+        let count = tableView.numberOfRows
+        if count > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<count))
+        }
+        tableView.needsLayout = true
+    }
+}
+
+extension NSControl {
+    /// Binds this control's `font` to a semantic `DevTypeTextStyle` so it updates live
+    /// on `ThemeEngine` broadcasts without retaining the control.
+    func dtBindFont(
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        MainActor.assumeIsolated {
+            let binding = ControlFontThemeBinding(
+                control: self,
+                style: style,
+                weight: weight,
+                family: family
+            )
+            objc_setAssociatedObject(
+                self,
+                &dtControlFontBindingKey,
+                binding,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(binding)
+        }
+    }
+}
+
+extension NSTextView {
+    /// Binds this text view's `font` to a semantic `DevTypeTextStyle` so it updates live
+    /// on `ThemeEngine` broadcasts without retaining the text view.
+    func dtBindFont(
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        MainActor.assumeIsolated {
+            let binding = TextViewFontThemeBinding(
+                textView: self,
+                style: style,
+                weight: weight,
+                family: family
+            )
+            objc_setAssociatedObject(
+                self,
+                &dtTextViewFontBindingKey,
+                binding,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(binding)
+        }
+    }
+}
+
+extension NSTableView {
+    /// Binds this table view's `rowHeight` to a base 1.0× height that scales live with
+    /// `ThemeSnapshot.textScale` on every theme broadcast.
+    func dtBindRowHeight(base: CGFloat) {
+        dtBindRowHeight { snapshot in
+            snapshot.rowHeight(base: base)
+        }
+    }
+
+    /// Binds this table view's `rowHeight` to a dynamic `ThemeSnapshot` closure so rows
+    /// expand live when text size or density changes.
+    func dtBindRowHeight(_ provider: @escaping (ThemeSnapshot) -> CGFloat) {
+        MainActor.assumeIsolated {
+            let binding = TableRowHeightThemeBinding(tableView: self, heightProvider: provider)
+            objc_setAssociatedObject(
+                self,
+                &dtTableRowHeightBindingKey,
+                binding,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(binding)
+        }
+    }
+}

@@ -274,7 +274,7 @@ enum InlineSearchPanel {
 // MARK: - Header cell
 
 private final class PaletteHeaderCellView: NSView {
-    private let label = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .bold), color: DevTypeTheme.textTertiary)
+    private let label = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -301,10 +301,10 @@ private final class PaletteHeaderCellView: NSView {
 
 /// One result row: crimson trigger/badge pill, title + preview, section/group tag, ⌘n jump hint.
 final class SearchHitCellView: NSView {
-    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, font: DevTypeTheme.mono(11.5, .bold), truncates: true)
-    let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textPrimary)
-    let previewLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
-    let groupLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
+    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption, weight: .bold, family: .monospaced, truncates: true)
+    let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
+    let previewLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary)
+    let groupLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
     let jumpCap = KeyCapView("")
     private var trailingToGroupConstraints: [NSLayoutConstraint] = []
     private var trailingToJumpCapConstraints: [NSLayoutConstraint] = []
@@ -405,7 +405,7 @@ final class SearchHitCellView: NSView {
             triggerText,
             field: .trigger,
             in: hit,
-            font: DevTypeTheme.mono(11.5, .bold),
+            font: DevTypeTheme.mono(.caption, .bold),
             color: tint
         ) {
             triggerPill.update(attributed: attributed, tint: tint)
@@ -420,7 +420,7 @@ final class SearchHitCellView: NSView {
             hit.snippet.displayTitle,
             field: .title,
             in: hit,
-            font: DevTypeTheme.font(13, .semibold),
+            font: DevTypeTheme.font(.body, .semibold),
             color: titleColor
         ) {
             titleLabel.attributedStringValue = attributed
@@ -444,7 +444,7 @@ final class SearchHitCellView: NSView {
                    previewText,
                    field: .content,
                    in: hit,
-                   font: DevTypeTheme.font(11),
+                   font: DevTypeTheme.font(.caption2),
                    color: DevTypeTheme.textSecondary
                ) {
                 previewLabel.attributedStringValue = attributed
@@ -458,7 +458,7 @@ final class SearchHitCellView: NSView {
             hit.groupName,
             field: .group,
             in: hit,
-            font: DevTypeTheme.font(10, .medium),
+            font: DevTypeTheme.font(.tiny, .medium),
             color: DevTypeTheme.textTertiary
         ) {
             groupLabel.attributedStringValue = attributed
@@ -569,7 +569,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
     private let searchField = NSTextField()
     private let tableView = NSTableView()
-    private let countLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+    private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
     private lazy var actionsButton = PaletteFooterActionsButton(
         title: loc.s("search.hint.actions"),
         target: self,
@@ -607,10 +607,16 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     }
 
     override func loadView() {
-        let glass = GlassContainerView(
+        let glass = AdaptivePanelContainer(
             cornerRadius: DevTypeTheme.Radius.panel,
-            tint: DevTypeTheme.accent.withAlphaComponent(0.10),
-            material: .popover
+            material: .popover,
+            blendingMode: .behindWindow,
+            prefersLiquidGlass: true,
+            glassTintProvider: { DevTypeTheme.accent.withAlphaComponent(0.10) },
+            translucentOverlayProvider: { DevTypeTheme.accent.withAlphaComponent(0.10) },
+            borderColorProvider: { snapshot in
+                snapshot.increaseContrast ? DevTypeTheme.contrastOverlay(0.45) : DevTypeTheme.hairline
+            }
         )
         glass.frame = NSRect(x: 0, y: 0, width: 640, height: 460)
         let root = glass.contentView
@@ -624,12 +630,12 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             string: loc.s(mode.placeholderKey),
             attributes: [
                 .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(20, .light)
+                .font: DevTypeTheme.font(.largeTitle, .light)
             ]
         )
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.font = DevTypeTheme.font(20, .light)
+        searchField.dtBindFont(style: .largeTitle, weight: .light)
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
@@ -651,7 +657,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         scrollView.drawsBackground = false
 
         tableView.headerView = nil
-        tableView.rowHeight = 48
+        tableView.dtBindRowHeight(base: 48)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .regular
@@ -674,11 +680,11 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         root.addSubview(footerDivider)
 
         let navigateCap = KeyCapView("↑↓")
-        let navigateLabel = DevTypeTheme.makeLabel(loc.s("search.hint.navigate"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+        let navigateLabel = DevTypeTheme.makeLabel(loc.s("search.hint.navigate"), style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
         let expandCap = KeyCapView("↩")
-        let expandLabel = DevTypeTheme.makeLabel(loc.s(mode.copiesSelection ? "search.hint.copy" : "search.hint.expand"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+        let expandLabel = DevTypeTheme.makeLabel(loc.s(mode.copiesSelection ? "search.hint.copy" : "search.hint.expand"), style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
         let jumpCap = KeyCapView("⌘1–9")
-        let jumpLabel = DevTypeTheme.makeLabel(loc.s("search.hint.jump"), font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+        let jumpLabel = DevTypeTheme.makeLabel(loc.s("search.hint.jump"), style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let footerStack = NSStackView(views: [
@@ -750,13 +756,13 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
         let title = DevTypeTheme.makeLabel(
             loc.s("search.empty.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textSecondary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("search.empty.subtitle"),
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textTertiary
         )
         subtitle.translatesAutoresizingMaskIntoConstraints = false
@@ -1281,10 +1287,11 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard rows.indices.contains(row) else { return 48 }
+        let snapshot = ThemeEngine.currentSnapshot
+        guard rows.indices.contains(row) else { return snapshot.rowHeight(base: 48) }
         switch rows[row] {
-        case .header: return 22
-        case .command, .snippet: return 48
+        case .header: return snapshot.rowHeight(base: 22)
+        case .command, .snippet: return snapshot.rowHeight(base: 48)
         }
     }
 
@@ -1373,8 +1380,8 @@ private final class PaletteFooterActionsButton: NSButton {
     }
 
     init(title: String, target: AnyObject?, action: Selector) {
-        titleLabel = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(10.5, .semibold), color: DevTypeTheme.accentBright)
-        shortcutLabel = DevTypeTheme.makeLabel("⌘K", font: DevTypeTheme.mono(10, .semibold), color: DevTypeTheme.accentBright.withAlphaComponent(0.90))
+        titleLabel = DevTypeTheme.makeLabel(title, style: .micro, weight: .semibold, color: DevTypeTheme.accentBright)
+        shortcutLabel = DevTypeTheme.makeLabel("⌘K", style: .tiny, weight: .semibold, family: .monospaced, color: DevTypeTheme.accentBright.withAlphaComponent(0.90))
         super.init(frame: .zero)
         self.target = target
         self.action = action
@@ -1426,8 +1433,8 @@ private final class PaletteFooterActionsButton: NSButton {
 
 private final class PaletteActionPopoverView: NSView {
     private let onSelect: (InlineSearchPanel.SnippetAction) -> Void
+    private let surfaceContainer: AdaptivePanelContainer
     private let stackView = NSStackView()
-    private let backdropView = NSView()
     private var rowViews: [PaletteActionRowView] = []
     private var actions: [InlineSearchPanel.SnippetAction] = []
     private var selectedIndex = 0
@@ -1439,81 +1446,48 @@ private final class PaletteActionPopoverView: NSView {
 
     init(onSelect: @escaping (InlineSearchPanel.SnippetAction) -> Void) {
         self.onSelect = onSelect
+        self.surfaceContainer = AdaptivePanelContainer(
+            cornerRadius: 12,
+            material: .popover,
+            blendingMode: .withinWindow,
+            translucentOverlayProvider: { DevTypeTheme.cardBackgroundSolid.withAlphaComponent(0.90) },
+            borderColorProvider: { snapshot in
+                snapshot.increaseContrast ? DevTypeTheme.contrastOverlay(0.45) : DevTypeTheme.contrastOverlay(0.20)
+            }
+        )
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = 12
-        layer?.borderWidth = 1
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.35
         layer?.shadowRadius = 14
         layer?.shadowOffset = NSSize(width: 0, height: -4)
 
-        let clipView = NSView()
-        clipView.translatesAutoresizingMaskIntoConstraints = false
-        clipView.wantsLayer = true
-        clipView.layer?.cornerRadius = 12
-        clipView.layer?.masksToBounds = true
-        addSubview(clipView)
-
-        if !DevTypeAccessibility.reduceTransparency {
-            let effect = NSVisualEffectView()
-            effect.material = .popover
-            effect.blendingMode = .withinWindow
-            effect.state = .active
-            effect.translatesAutoresizingMaskIntoConstraints = false
-            clipView.addSubview(effect)
-            NSLayoutConstraint.activate([
-                effect.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-                effect.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-                effect.topAnchor.constraint(equalTo: clipView.topAnchor),
-                effect.bottomAnchor.constraint(equalTo: clipView.bottomAnchor)
-            ])
-        }
-
-        backdropView.translatesAutoresizingMaskIntoConstraints = false
-        backdropView.wantsLayer = true
-        clipView.addSubview(backdropView)
+        surfaceContainer.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surfaceContainer)
 
         stackView.orientation = .vertical
         stackView.alignment = .leading
         stackView.spacing = 2
         stackView.translatesAutoresizingMaskIntoConstraints = false
-        clipView.addSubview(stackView)
+        surfaceContainer.contentView.addSubview(stackView)
 
         NSLayoutConstraint.activate([
-            clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            clipView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            clipView.topAnchor.constraint(equalTo: topAnchor),
-            clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            surfaceContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surfaceContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surfaceContainer.topAnchor.constraint(equalTo: topAnchor),
+            surfaceContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            backdropView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-            backdropView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-            backdropView.topAnchor.constraint(equalTo: clipView.topAnchor),
-            backdropView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-
-            stackView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor, constant: 6),
-            stackView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor, constant: -6),
-            stackView.topAnchor.constraint(equalTo: clipView.topAnchor, constant: 6),
-            stackView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor, constant: -6)
+            stackView.leadingAnchor.constraint(equalTo: surfaceContainer.contentView.leadingAnchor, constant: 6),
+            stackView.trailingAnchor.constraint(equalTo: surfaceContainer.contentView.trailingAnchor, constant: -6),
+            stackView.topAnchor.constraint(equalTo: surfaceContainer.contentView.topAnchor, constant: 6),
+            stackView.bottomAnchor.constraint(equalTo: surfaceContainer.contentView.bottomAnchor, constant: -6)
         ])
-
-        applyColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        let backdropAlpha: CGFloat = DevTypeAccessibility.reduceTransparency ? 1.0 : 0.90
-        backdropView.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.withAlphaComponent(backdropAlpha).cgColor
-        layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
-    }
 
     func configure(
         actions: [InlineSearchPanel.SnippetAction],
@@ -1636,7 +1610,7 @@ private final class PaletteActionRowView: NSButton {
         self.isDestructive = isDestructive
         self.onClick = onClick
         self.onHover = onHover
-        self.label = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(12.5, .medium), color: DevTypeTheme.textPrimary)
+        self.label = DevTypeTheme.makeLabel(title, style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
         self.keyCap = KeyCapView(shortcut)
         super.init(frame: .zero)
 

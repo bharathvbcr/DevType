@@ -158,7 +158,7 @@ private final class LabSession: NSObject {
         badge.translatesAutoresizingMaskIntoConstraints = false
 
         let caption = NSTextField(wrappingLabelWithString: loc.s("lab.caption", planLabel))
-        caption.font = DevTypeTheme.font(11)
+        caption.dtBindFont(style: .caption2)
         caption.textColor = DevTypeTheme.textSecondary
         caption.translatesAutoresizingMaskIntoConstraints = false
         caption.preferredMaxLayoutWidth = 460
@@ -181,7 +181,7 @@ private final class LabSession: NSObject {
         let textView = NSTextView()
         textView.isEditable = true
         textView.isSelectable = true
-        textView.font = DevTypeTheme.mono(13)
+        textView.dtBindFont(style: .body, family: .monospaced)
         textView.textColor = DevTypeTheme.textPrimary
         textView.backgroundColor = .clear
         textView.insertionPointColor = DevTypeTheme.accentBright
@@ -213,7 +213,7 @@ private final class LabSession: NSObject {
         auditCard.translatesAutoresizingMaskIntoConstraints = false
 
         let statusLabel = NSTextField(labelWithString: loc.s("lab.focusing"))
-        statusLabel.font = DevTypeTheme.font(11, .medium)
+        statusLabel.dtBindFont(style: .caption2, weight: .medium)
         statusLabel.textColor = DevTypeTheme.accentBright
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         self.statusLabel = statusLabel
@@ -319,7 +319,7 @@ private final class LabSession: NSObject {
 
         let headerLabel = DevTypeTheme.makeLabel(
             loc.s("lab.audit.title"),
-            font: DevTypeTheme.font(12, .semibold),
+            style: .footnote, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -397,7 +397,7 @@ private final class LabSession: NSObject {
         let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
 
-        let lbl = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
+        let lbl = DevTypeTheme.makeLabel(title, style: .caption2, color: DevTypeTheme.textSecondary)
         lbl.translatesAutoresizingMaskIntoConstraints = false
 
         let pill = PillBadgeView(text: status, tint: tint)

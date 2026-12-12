@@ -138,7 +138,7 @@ final class PreferencesViewController: NSViewController {
         let sidebarHairline = DevTypeTheme.makeHairline()
         let engineCaption = DevTypeTheme.makeLabel(
             loc.s("prefs.advanced.engine"),
-            font: DevTypeTheme.font(10, .semibold),
+            style: .tiny, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         engineCaption.translatesAutoresizingMaskIntoConstraints = false
@@ -171,14 +171,14 @@ final class PreferencesViewController: NSViewController {
 
         let paneTitle = DevTypeTheme.makeLabel(
             selectedTab.title,
-            font: DevTypeTheme.font(21, .bold),
+            style: .largeTitle, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         paneTitleLabel = paneTitle
 
         let paneSubtitle = DevTypeTheme.makeLabel(
             selectedTab.subtitle,
-            font: DevTypeTheme.font(11.5),
+            style: .caption,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )

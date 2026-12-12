@@ -109,18 +109,18 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
     private let tableView = NSTableView()
     private let headerLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(16, .bold),
+        style: .title3, weight: .bold,
         color: DevTypeTheme.textPrimary
     )
     private let emptyState = NSView()
     private let emptyTitleLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(13, .semibold),
+        style: .body, weight: .semibold,
         color: DevTypeTheme.textSecondary
     )
     private let emptyHintLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11),
+        style: .caption2,
         color: DevTypeTheme.textTertiary
     )
     private var openHotkeysButton: CapsuleButton?
@@ -155,7 +155,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         scroll.drawsBackground = false
 
         tableView.headerView = nil
-        tableView.rowHeight = 38
+        tableView.dtBindRowHeight(base: 38)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
@@ -334,8 +334,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         let item = filteredShortcuts[row]
 
         let cell = NSTableCellView()
-        let titleLabel = DevTypeTheme.makeLabel(item.title, font: DevTypeTheme.font(12, .medium), color: DevTypeTheme.textPrimary)
-        let sectionBadge = DevTypeTheme.makeLabel(item.section, font: DevTypeTheme.font(10), color: DevTypeTheme.textTertiary)
+        let titleLabel = DevTypeTheme.makeLabel(item.title, style: .footnote, weight: .medium, color: DevTypeTheme.textPrimary)
+        let sectionBadge = DevTypeTheme.makeLabel(item.section, style: .tiny, color: DevTypeTheme.textTertiary)
 
         let leftStack = NSStackView(views: [titleLabel, sectionBadge])
         leftStack.orientation = .horizontal
@@ -355,7 +355,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         }
 
         if let note = item.note {
-            let noteLabel = DevTypeTheme.makeLabel(note, font: DevTypeTheme.font(10), color: DevTypeTheme.textTertiary)
+            let noteLabel = DevTypeTheme.makeLabel(note, style: .tiny, color: DevTypeTheme.textTertiary)
             capsStack.addArrangedSubview(noteLabel)
         }
 

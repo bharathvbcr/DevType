@@ -200,22 +200,22 @@ final class PermissionRecoveryController: NSViewController {
         statusPane = pane
 
         // MARK: Status card
-        livePreflightLabel.font = DevTypeTheme.mono(11, .semibold)
+        livePreflightLabel.dtBindFont(style: .caption2, weight: .semibold, family: .monospaced)
         livePreflightLabel.textColor = DevTypeTheme.accentBright
         livePreflightLabel.preferredMaxLayoutWidth = 540
-        summaryLabel.font = DevTypeTheme.font(12, .bold)
+        summaryLabel.dtBindFont(style: .footnote, weight: .bold)
         summaryLabel.preferredMaxLayoutWidth = 540
-        guidanceLabel.font = DevTypeTheme.font(11)
+        guidanceLabel.dtBindFont(style: .caption2)
         guidanceLabel.preferredMaxLayoutWidth = 540
         guidanceLabel.textColor = DevTypeTheme.textSecondary
-        duplicateWarningLabel.font = DevTypeTheme.font(11, .semibold)
+        duplicateWarningLabel.dtBindFont(style: .caption2, weight: .semibold)
         duplicateWarningLabel.textColor = DevTypeTheme.statusOrange
         // Identity/path warnings are the longest copy on this screen. Size their intrinsic
         // height against the narrowest supported rendered card, then let wider windows use the
         // same safe height; the status pane scrolls, so correctness wins over shaving one line.
         duplicateWarningLabel.preferredMaxLayoutWidth = 340
         duplicateWarningLabel.isHidden = true
-        settingsFallbackLabel.font = DevTypeTheme.font(11)
+        settingsFallbackLabel.dtBindFont(style: .caption2)
         settingsFallbackLabel.preferredMaxLayoutWidth = 340
         settingsFallbackLabel.textColor = DevTypeTheme.statusOrange
         settingsFallbackLabel.isHidden = true
@@ -322,7 +322,7 @@ final class PermissionRecoveryController: NSViewController {
         toggle.translatesAutoresizingMaskIntoConstraints = false
         toggle.isHidden = true
         extendedGuidanceToggle = toggle
-        extendedGuidanceLabel.font = DevTypeTheme.font(11)
+        extendedGuidanceLabel.dtBindFont(style: .caption2)
         extendedGuidanceLabel.textColor = DevTypeTheme.textSecondary
         extendedGuidanceLabel.preferredMaxLayoutWidth = 560
         extendedGuidanceLabel.isHidden = true
@@ -445,9 +445,9 @@ final class PermissionRecoveryController: NSViewController {
         textStack.alignment = .leading
         textStack.spacing = 2
 
-        let titleField = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(13, .bold), color: DevTypeTheme.textPrimary)
+        let titleField = DevTypeTheme.makeLabel(title, style: .body, weight: .bold, color: DevTypeTheme.textPrimary)
         let descField = NSTextField(wrappingLabelWithString: description)
-        descField.font = DevTypeTheme.font(11)
+        descField.dtBindFont(style: .caption2)
         descField.textColor = DevTypeTheme.textSecondary
         descField.lineBreakMode = .byWordWrapping
         descField.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -891,7 +891,7 @@ final class PermissionRecoveryController: NSViewController {
             ? loc.s("recovery.status.granted")
             : loc.s("recovery.status.missing")
         label.textColor = isGranted ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright
-        label.font = DevTypeTheme.font(11, .bold)
+        label.dtBindFont(style: .caption2, weight: .bold)
         label.setAccessibilityValue(label.stringValue)
     }
 

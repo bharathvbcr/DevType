@@ -261,7 +261,7 @@ private final class GroupEditorController: NSViewController {
 
     private let nameField = GlassTextField()
     private let enabledSwitch = NSSwitch()
-    private let errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.accentBright, wrapping: true)
+    private let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
 
     private var selectedSymbol: String
     private var selectedColorHex: String
@@ -274,7 +274,7 @@ private final class GroupEditorController: NSViewController {
     private let customDelimitersField = GlassTextField()
     private let delimiterHelpLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .regular),
+        style: .micro, weight: .regular,
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
@@ -324,7 +324,7 @@ private final class GroupEditorController: NSViewController {
         )
         let headerLabel = DevTypeTheme.makeLabel(
             loc.s(isNew ? "groupeditor.add" : "groupeditor.edit"),
-            font: DevTypeTheme.font(15, .bold),
+            style: .headline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -337,7 +337,7 @@ private final class GroupEditorController: NSViewController {
             string: SnippetDocument.defaultGroupName,
             attributes: [
                 .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(13)
+                .font: DevTypeTheme.font(.body)
             ]
         )
         nameField.stringValue = existing?.name ?? ""
@@ -373,7 +373,7 @@ private final class GroupEditorController: NSViewController {
         // change and an unrecognised name is refused rather than stored as a blank icon.
         symbolField.translatesAutoresizingMaskIntoConstraints = false
         symbolField.placeholderString = loc.s("groupeditor.symbol.placeholder")
-        symbolField.font = DevTypeTheme.font(11)
+        symbolField.dtBindFont(style: .caption2)
         symbolField.target = self
         symbolField.action = #selector(customSymbolEntered)
         symbolField.setAccessibilityLabel(loc.s("groupeditor.symbol.placeholder"))
@@ -415,7 +415,7 @@ private final class GroupEditorController: NSViewController {
         enabledSwitch.setAccessibilityLabel(loc.s("ax.groupeditor.enabled"))
         let enabledLabel = DevTypeTheme.makeLabel(
             loc.s("groupeditor.enabled"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         enabledLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -485,12 +485,12 @@ private final class GroupEditorController: NSViewController {
         root.addSubview(delimiterSetControl)
 
         customDelimitersField.translatesAutoresizingMaskIntoConstraints = false
-        customDelimitersField.font = DevTypeTheme.mono(12, .medium)
+        customDelimitersField.dtBindFont(style: .footnote, weight: .medium, family: .monospaced)
         customDelimitersField.placeholderAttributedString = NSAttributedString(
             string: loc.s("groupeditor.delimiterSet.custom.placeholder"),
             attributes: [
                 .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(11.5)
+                .font: DevTypeTheme.font(.caption)
             ]
         )
         customDelimitersField.setAccessibilityLabel(loc.s("ax.groupeditor.customDelimiters"))
