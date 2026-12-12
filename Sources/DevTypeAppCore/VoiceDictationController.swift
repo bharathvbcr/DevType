@@ -254,21 +254,30 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
-    private let speechHandoff: @Sendable () async -> Void
+    private let audioArbiter: VoiceAudioSessionArbiter
+    private var activeAudioLease: (attempt: UInt64, lease: VoiceAudioLease)?
+    private let speechHandoff: (@Sendable () async -> Void)?
 
     private convenience init() {
-        self.init(speechHandoff: {
-            await VoiceSpeechController.shared.stopForDictationHandoff()
-        })
+        self.init(audioArbiter: .shared, speechHandoff: nil)
     }
 
-    init(speechHandoff: @escaping @Sendable () async -> Void) {
+    init(
+        audioArbiter: VoiceAudioSessionArbiter = .shared,
+        speechHandoff: (@Sendable () async -> Void)? = nil
+    ) {
+        self.audioArbiter = audioArbiter
         self.speechHandoff = speechHandoff
     }
 
     /// Stops any active speech synthesis before dictation captures the microphone.
     func performSpeechHandoff() async {
-        await speechHandoff()
+        if let speechHandoff {
+            await speechHandoff()
+        } else {
+            await audioArbiter.revoke(kind: .liveSpeech)
+            await audioArbiter.revoke(kind: .preferencesPreview)
+        }
     }
 
     // MARK: - Testing
@@ -376,10 +385,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                 lastRetryableAICommand = nil
             }
             Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
-            let handoff = speechHandoff
-            Task { await handoff() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-            startDictation(
+            prepareAndStartDictation(
                 attempt: attempt,
                 app: app,
                 mode: .handsFree,
@@ -387,6 +394,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                 liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
             )
         case .cancelPreparation:
+            releaseAudioLease()
             EventTapEngine.shared.setVoiceSessionActive(false)
         case .stop(let attempt):
             finishCoordinatorSession(attempt: attempt, cancel: false)
@@ -406,7 +414,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        startDictation(
+        prepareAndStartDictation(
             attempt: attempt,
             app: app,
             mode: .hold,
@@ -426,6 +434,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         case .stop(let attempt):
             finishCoordinatorSession(attempt: attempt, cancel: false)
         case .cancelPreparation:
+            releaseAudioLease()
             EventTapEngine.shared.setVoiceSessionActive(false)
         case .none, .alreadyFinishing:
             break
@@ -443,7 +452,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        startDictation(
+        prepareAndStartDictation(
             attempt: attempt,
             app: app,
             mode: .handsFree,
@@ -462,6 +471,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         case .stop(let attempt):
             finishCoordinatorSession(attempt: attempt, cancel: false)
         case .cancelPreparation:
+            releaseAudioLease()
             EventTapEngine.shared.setVoiceSessionActive(false)
         case .none, .alreadyFinishing:
             break
@@ -545,6 +555,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         case .stop(let attempt):
             finishCoordinatorSession(attempt: attempt, cancel: true)
         case .cancelPreparation:
+            releaseAudioLease()
             Task { @MainActor in VoiceHUDPanel.shared.hide() }
         case .none:
             if hadActiveTransform {
@@ -575,12 +586,14 @@ public final class VoiceDictationController: @unchecked Sendable {
         cancelCoordinator: @escaping @Sendable () async -> Bool
     ) -> Bool {
         _ = discardActiveAITransform()
-        let pendingStart = lock.withLock { () -> Task<Void, Never>? in
+        let (pendingStart, activeLease) = lock.withLock { () -> (Task<Void, Never>?, VoiceAudioLease?) in
             _ = lifecycle.requestCancel()
             let task = coordinatorStartTask?.task
             coordinatorStartTask = nil
+            let lease = activeAudioLease?.lease
+            activeAudioLease = nil
             lifecycle.finishCurrentSession()
-            return task
+            return (task, lease)
         }
         pendingStart?.cancel()
         EventTapEngine.shared.setVoiceSessionActive(false)
@@ -588,8 +601,12 @@ public final class VoiceDictationController: @unchecked Sendable {
         _ = VoiceInsertionService.shared.rollback()
         VoiceHUDPanel.shared.hide()
 
+        let arbiter = audioArbiter
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
+            if let activeLease {
+                await arbiter.release(activeLease)
+            }
             _ = await cancelCoordinator()
             semaphore.signal()
         }
@@ -636,6 +653,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         // `cancelDictation()` does; otherwise the modifier trigger keeps treating the next
         // tap as "stop the session that is already gone".
         if becameIdle {
+            releaseAudioLease()
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
 
@@ -661,6 +679,77 @@ public final class VoiceDictationController: @unchecked Sendable {
     }
 
     // MARK: - Start
+
+    /// Acquires an exclusive `.dictation` lease from `VoiceAudioSessionArbiter` (awaiting
+    /// full revocation of any active speech synthesis) before running preflight and opening
+    /// microphone capture.
+    private func prepareAndStartDictation(
+        attempt: UInt64,
+        app: NSRunningApplication?,
+        mode: DictationMode,
+        engine: TranscriptionEngine,
+        liveRecognitionRequested: Bool
+    ) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard await self.acquireDictationLease(for: attempt) else {
+                return
+            }
+            await MainActor.run {
+                self.startDictation(
+                    attempt: attempt,
+                    app: app,
+                    mode: mode,
+                    engine: engine,
+                    liveRecognitionRequested: liveRecognitionRequested
+                )
+            }
+        }
+    }
+
+    private func acquireDictationLease(for attempt: UInt64) async -> Bool {
+        guard lock.withLock({ lifecycle.isPreparing(attempt: attempt) }) else {
+            return false
+        }
+        guard let lease = await audioArbiter.acquire(
+            .dictation,
+            onRevoke: { [weak self] in
+                self?.cancelDictation()
+            }
+        ) else {
+            _ = finishAttempt(attempt)
+            return false
+        }
+        if let speechHandoff {
+            await speechHandoff()
+        }
+        let stillPreparing = lock.withLock { () -> Bool in
+            guard lifecycle.isPreparing(attempt: attempt) else { return false }
+            activeAudioLease = (attempt: attempt, lease: lease)
+            return true
+        }
+        if !stillPreparing {
+            await audioArbiter.release(lease)
+            return false
+        }
+        return true
+    }
+
+    private func releaseAudioLease(for attempt: UInt64? = nil) {
+        let leaseToRelease: VoiceAudioLease? = lock.withLock {
+            guard let current = activeAudioLease else { return nil }
+            if let attempt, current.attempt != attempt {
+                return nil
+            }
+            activeAudioLease = nil
+            return current.lease
+        }
+        guard let leaseToRelease else { return }
+        let arbiter = audioArbiter
+        Task {
+            await arbiter.release(leaseToRelease)
+        }
+    }
 
     private func startDictation(
         attempt: UInt64,
@@ -926,9 +1015,6 @@ public final class VoiceDictationController: @unchecked Sendable {
 
         do {
             let effectiveMode = lock.withLock { activeDictationMode }
-            // Single active audio owner: stop any speech synthesis before opening the microphone
-            // so spoken output cannot leak into the dictation transcript.
-            await speechHandoff()
             guard lock.withLock({ lifecycle.mayEnterCoordinator(attempt: attempt) }) else {
                 clearCoordinatorStartTask(attempt: attempt)
                 return
@@ -1005,6 +1091,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             return (previous, lifecycle.phase == .idle)
         }
         if result.becameIdle {
+            releaseAudioLease(for: attempt)
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
         return result.previous
@@ -1101,6 +1188,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
         guard let transition else { return }
         if transition.becameIdle {
+            releaseAudioLease(for: attempt)
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
 

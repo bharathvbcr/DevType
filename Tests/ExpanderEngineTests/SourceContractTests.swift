@@ -1720,6 +1720,52 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
+    func testSingleAVSpeechSynthesizerOwnerAndNoNSSpeechSynthesizerInSources() throws {
+        let sourcesRoot = Self.repoRoot.appendingPathComponent("Sources", isDirectory: true)
+        let enumerator = FileManager.default.enumerator(
+            at: sourcesRoot,
+            includingPropertiesForKeys: nil
+        )
+        var avSynthesizerOwners: [String] = []
+        var nsSynthesizerOffenders: [String] = []
+        var retiredStackOffenders: [String] = []
+
+        while let file = enumerator?.nextObject() as? URL {
+            guard file.pathExtension == "swift" else { continue }
+            let relativePath = file.path.replacingOccurrences(
+                of: Self.repoRoot.path + "/",
+                with: ""
+            )
+            let contents = try String(contentsOf: file, encoding: .utf8)
+
+            if contents.contains("AVSpeechSynthesizer(") {
+                avSynthesizerOwners.append(relativePath)
+            }
+            if contents.contains("NSSpeechSynthesizer") {
+                nsSynthesizerOffenders.append(relativePath)
+            }
+            if contents.contains("AVSpeechOutputService") || contents.contains("SpeechPlaybackController") {
+                retiredStackOffenders.append(relativePath)
+            }
+        }
+
+        XCTAssertEqual(
+            avSynthesizerOwners,
+            ["Sources/ExpanderEngine/Voice/Synthesis/SpeechSynthesisBackend.swift"],
+            "AVSpeechSynthesizerBackend must be the sole AVSpeechSynthesizer owner in Sources/."
+        )
+        XCTAssertEqual(
+            nsSynthesizerOffenders,
+            [],
+            "Legacy NSSpeechSynthesizer must not appear anywhere in Sources/: \(nsSynthesizerOffenders)"
+        )
+        XCTAssertEqual(
+            retiredStackOffenders,
+            [],
+            "Retired speech stacks (AVSpeechOutputService, SpeechPlaybackController) must not appear in Sources/: \(retiredStackOffenders)"
+        )
+    }
+
     // `testVoiceAsyncCaptureTasksRejectCancellationAndStaleGenerations` lived here. It counted
     // `isCurrentGeneration` / `Task.checkCancellation` tokens inside the `.startAudioCapture`
     // and `.finalizeAudioCapture` switch cases to assert that a superseded session tears the

@@ -78,8 +78,24 @@ extension VoicePreferencesViewController {
         actionsRow.spacing = 8
         actionsRow.translatesAutoresizingMaskIntoConstraints = false
 
-        speechSynthesizer.onSpeakingStateChanged = { [weak self] isSpeaking in
-            self?.updateSpeechPreviewButton(isSpeaking: isSpeaking)
+        if let existingToken = speechObserverToken {
+            speechClient.removeStateObserver(existingToken)
+        }
+        speechObserverToken = speechClient.addStateObserver { [weak self] isSpeaking in
+            let update: @MainActor () -> Void = { [weak self] in
+                guard let self, self.isPreviewingSpeech else { return }
+                if !isSpeaking {
+                    self.isPreviewingSpeech = false
+                }
+                self.updateSpeechPreviewButton(isSpeaking: isSpeaking)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { update() }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { update() }
+                }
+            }
         }
 
         stackInCard(speechCard, views: [
@@ -145,7 +161,7 @@ extension VoicePreferencesViewController {
     }
 
     func reloadSpeechOutputControls() {
-        let voices = speechSynthesizer.availableVoices()
+        let voices = speechClient.availableVoices()
         voiceSpeechAvailableVoices = voices
 
         voiceSpeechVoicePopup.removeAllItems()
@@ -157,7 +173,7 @@ extension VoicePreferencesViewController {
             voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
         }
 
-        if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
+        if let resolvedID = speechClient.resolveVoiceIdentifier(
             VoicePreferences.speechVoiceIdentifier,
             in: voices
         ), let matchIndex = voices.firstIndex(where: { $0.identifier == resolvedID }) {
@@ -178,11 +194,15 @@ extension VoicePreferencesViewController {
         voiceSpeechVolumeSlider.doubleValue = Double(volume)
         voiceSpeechVolumeValueLabel.stringValue = Self.formatSpeechVolume(volume)
 
-        updateSpeechPreviewButton(isSpeaking: speechSynthesizer.isSpeaking)
+        updateSpeechPreviewButton(isSpeaking: isPreviewingSpeech && speechClient.isSpeaking)
     }
 
     func stopSpeechPreview() {
-        speechSynthesizer.stop()
+        let wasPreviewing = isPreviewingSpeech
+        isPreviewingSpeech = false
+        if wasPreviewing {
+            speechClient.stop()
+        }
         updateSpeechPreviewButton(isSpeaking: false)
     }
 
@@ -238,12 +258,12 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechPreviewButtonTapped() {
-        if speechSynthesizer.isSpeaking {
+        if isPreviewingSpeech {
             stopSpeechPreview()
             return
         }
 
-        let resolvedVoiceID = speechSynthesizer.resolveVoiceIdentifier(
+        let resolvedVoiceID = speechClient.resolveVoiceIdentifier(
             VoicePreferences.speechVoiceIdentifier,
             in: voiceSpeechAvailableVoices
         )
@@ -253,11 +273,12 @@ extension VoicePreferencesViewController {
             pitch: VoicePreferences.speechPitch,
             volume: VoicePreferences.speechVolume
         )
-        let started = speechSynthesizer.speak(
+        isPreviewingSpeech = true
+        updateSpeechPreviewButton(isSpeaking: true)
+        speechClient.preview(
             loc.s("prefs.voice.speech.samplePhrase"),
             configuration: configuration
         )
-        updateSpeechPreviewButton(isSpeaking: started && speechSynthesizer.isSpeaking)
     }
 
     @objc func voiceSpeechResetButtonTapped() {

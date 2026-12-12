@@ -129,7 +129,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localModelScanTask: Task<Void, Never>?
 
     // Speech Output controls
-    let speechSynthesizer: SpeechSynthesizing
+    let speechClient: any SpeechOutputClient
+    var isPreviewingSpeech = false
+    var speechObserverToken: UUID?
     let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
     let voiceSpeechRateSlider = NSSlider()
@@ -156,11 +158,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     init(
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+        speechClient: any SpeechOutputClient = VoiceSpeechController.shared
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
-        self.speechSynthesizer = speechSynthesizer
+        self.speechClient = speechClient
         super.init()
         wasWhisperDownloadActive = operationCenter.isRunning(.whisperModelDownload)
         wasAppleSpeechInstallActive = operationCenter.isRunning(.appleSpeechInstall)
@@ -176,8 +178,12 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         if let operationCenterObserverToken {
             operationCenter.removeObserver(operationCenterObserverToken)
         }
-        speechSynthesizer.onSpeakingStateChanged = nil
-        speechSynthesizer.stop()
+        if let speechObserverToken {
+            speechClient.removeStateObserver(speechObserverToken)
+        }
+        if isPreviewingSpeech {
+            speechClient.stop()
+        }
         appleSpeechReadinessTask?.cancel()
         whisperReadinessTask?.cancel()
         whisperServerStartTask?.cancel()

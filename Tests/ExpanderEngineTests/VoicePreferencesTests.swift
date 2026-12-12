@@ -267,21 +267,45 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(config.pitch, VoicePreferences.speechPitchRange.lowerBound, accuracy: 0.0001)
         XCTAssertEqual(config.volume, VoicePreferences.speechVolumeRange.lowerBound, accuracy: 0.0001)
 
-        final class StubSynthesizer: SpeechSynthesizing {
+        final class StubSpeechClient: SpeechOutputClient, @unchecked Sendable {
             var isSpeaking: Bool = false
-            var onSpeakingStateChanged: ((Bool) -> Void)?
             let voices: [SpeechVoiceDescriptor]
             init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
             func availableVoices() -> [SpeechVoiceDescriptor] { voices }
-            func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool { true }
+            @discardableResult
+            func speak(
+                _ text: String,
+                voiceIdentifier: String?,
+                rate: Float?,
+                pitchMultiplier: Float?,
+                volume: Float?
+            ) -> Task<Void, Never> { Task {} }
+            @discardableResult
+            func speak(
+                snippet: SnippetModel,
+                voiceIdentifier: String?,
+                rate: Float?,
+                pitchMultiplier: Float?,
+                volume: Float?
+            ) -> Task<Void, Never> { Task {} }
+            @discardableResult
+            func speak(secret: SecretModel) -> Task<Void, Never> { Task {} }
+            @discardableResult
+            func preview(
+                _ text: String,
+                configuration: SpeechOutputConfiguration
+            ) -> Task<Void, Never> { Task {} }
             func stop() { isSpeaking = false }
+            @discardableResult
+            func addStateObserver(_ observer: @escaping @Sendable (Bool) -> Void) -> UUID { UUID() }
+            func removeStateObserver(_ token: UUID) {}
         }
 
         let voices = [
             SpeechVoiceDescriptor(identifier: "com.apple.voice.en", name: "Samantha", language: "en-US"),
             SpeechVoiceDescriptor(identifier: "com.apple.voice.ja", name: "Kyoko", language: "ja-JP")
         ]
-        let synth = StubSynthesizer(voices: voices)
+        let synth = StubSpeechClient(voices: voices)
         XCTAssertEqual(synth.resolveVoiceIdentifier("com.apple.voice.ja", in: voices), "com.apple.voice.ja")
         XCTAssertNil(synth.resolveVoiceIdentifier("com.apple.voice.removed", in: voices))
         XCTAssertNil(synth.resolveVoiceIdentifier("  ", in: voices))

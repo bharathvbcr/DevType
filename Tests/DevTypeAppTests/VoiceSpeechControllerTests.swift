@@ -22,6 +22,12 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
                 identifier: "com.apple.voice.compact.en-US.Samantha",
                 name: "Samantha",
                 language: "en-US"
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.thirdparty.cloud.Voice",
+                name: "CloudVoice",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
             )
         ]
     }
@@ -78,6 +84,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let speechController = VoiceSpeechController(
             coordinator: coordinator,
+            arbiter: VoiceAudioSessionArbiter(),
             hudProvider: { hud }
         )
         let dictationController = VoiceDictationController(speechHandoff: {
@@ -117,6 +124,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let speechController = VoiceSpeechController(
             coordinator: coordinator,
+            arbiter: VoiceAudioSessionArbiter(),
             hudProvider: { hud }
         )
 
@@ -158,6 +166,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let speechController = VoiceSpeechController(
             coordinator: coordinator,
+            arbiter: VoiceAudioSessionArbiter(),
             hudProvider: { hud }
         )
 
@@ -194,6 +203,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let speechController = VoiceSpeechController(
             coordinator: coordinator,
+            arbiter: VoiceAudioSessionArbiter(),
             hudProvider: { hud }
         )
 
@@ -213,5 +223,101 @@ final class VoiceSpeechControllerTests: XCTestCase {
             hud.accessibilityValue() as? String,
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
+    }
+
+    func testPreferencesPreviewPreemptsLiveSpeechHidesHUDAndFiltersToAppleVoicesOnly() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let arbiter = VoiceAudioSessionArbiter()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            arbiter: arbiter,
+            hudProvider: { hud }
+        )
+
+        let listedVoices = speechController.availableVoices()
+        XCTAssertEqual(listedVoices.map(\.identifier), ["com.apple.voice.compact.en-US.Samantha"])
+        XCTAssertTrue(listedVoices.allSatisfy { $0.identifier.hasPrefix("com.apple.") })
+
+        // Start live speech first; floating HUD becomes visible.
+        let liveTask = speechController.speak("Long live selection being read aloud")
+        await liveTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(hud.isVisible)
+        let leaseDuringLive = await arbiter.activeKind
+        XCTAssertEqual(leaseDuringLive, .liveSpeech)
+
+        // Start Preferences preview; arbiter preempts live speech, hides HUD, and keeps HUD suppressed.
+        let previewTask = speechController.preview(
+            "Sample preferences voice",
+            configuration: SpeechOutputConfiguration(
+                voiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+                rate: 0.5,
+                pitch: 1.0,
+                volume: 0.9
+            )
+        )
+        await previewTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible, "Preferences preview must preempt live speech HUD and stay HUD-suppressed")
+        let leaseDuringPreview = await arbiter.activeKind
+        XCTAssertEqual(leaseDuringPreview, .preferencesPreview)
+        XCTAssertEqual(backend.stopCount, 1)
+
+        // System lifecycle revokeAll() stops active speech and clears the lease.
+        await arbiter.revokeAll()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(speechController.isSpeaking)
+        let leaseAfterRevoke = await arbiter.currentLease
+        XCTAssertNil(leaseAfterRevoke)
+    }
+
+    func testSpeechAndPreviewAreRefusedWhileDictationHoldsArbiterLease() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let arbiter = VoiceAudioSessionArbiter()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            arbiter: arbiter,
+            hudProvider: { hud }
+        )
+
+        guard let dictationLease = await arbiter.acquire(.dictation, onRevoke: {}) else {
+            return XCTFail("Expected dictation lease")
+        }
+
+        let liveTask = speechController.speak("Should not speak during dictation")
+        await liveTask.value
+        let previewTask = speechController.preview(
+            "Should not preview during dictation",
+            configuration: .defaults
+        )
+        await previewTask.value
+
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+
+        await arbiter.release(dictationLease)
     }
 }
