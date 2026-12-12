@@ -27,9 +27,12 @@ final class PermissionOnboardingController: NSViewController {
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
 
+    private let onDeferred: (() -> Void)?
     private let onFinished: (Bool) -> Void
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let defaults: UserDefaults
+    private let snapshotProvider: () -> PermissionSnapshot
     private var step: Step = .welcome
 
     // Permission-facing labels are localized through LocalizationManager so the first-run
@@ -77,6 +80,14 @@ final class PermissionOnboardingController: NSViewController {
     private var keyboardListeningRow: VerifyStatusRow?
     private var terminalSupportRow: VerifyStatusRow?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let limitedModeBanner = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackgroundStrong },
+        border: { DevTypeTheme.statusOrange.withAlphaComponent(0.32) },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let limitedModeLabel = NSTextField(wrappingLabelWithString: "")
     private let anomalyBanner = ThemedSurfaceView(
         background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
         border: { DevTypeTheme.statusOrange.withAlphaComponent(0.35) },
@@ -145,6 +156,10 @@ final class PermissionOnboardingController: NSViewController {
     /// even when the grant never materialises — see `canAdvanceFromInputMonitoring`.
     private var didAttemptInputMonitoringRequest = false
 
+    /// Set once the user has asked macOS for Accessibility on Step 3. When Accessibility remains
+    /// denied, reveals the limited-mode deferral callout and `Open Home (Limited Mode)` action.
+    private var didAttemptAccessibilityRequest = false
+
     /// Live re-render while visible, plus the state fingerprint that decides whether a tick is
     /// worth acting on. Re-rendering unconditionally would wipe the transient "still missing…"
     /// hints a moment after they appear.
@@ -165,10 +180,16 @@ final class PermissionOnboardingController: NSViewController {
     init(
         store: SnippetStore = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        defaults: UserDefaults = .standard,
+        permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
         self.store = store
         self.checklistStore = checklistStore
+        self.defaults = defaults
+        self.snapshotProvider = permissionSnapshotProvider
+        self.onDeferred = onDeferred
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
     }
@@ -277,6 +298,40 @@ final class PermissionOnboardingController: NSViewController {
             verifyRowsStack.bottomAnchor.constraint(equalTo: verifyStatusList.bottomAnchor)
         ])
 
+        // Recessed limited-mode deferral strip — shown on Step 3 after an Accessibility request
+        // attempt when Text Replacement is still denied.
+        limitedModeBanner.translatesAutoresizingMaskIntoConstraints = false
+        limitedModeBanner.isHidden = true
+
+        let limitedModeIcon = NSImageView()
+        limitedModeIcon.image = DevTypeTheme.tintedSymbol(
+            "info.circle",
+            size: 15,
+            weight: .medium,
+            color: DevTypeTheme.statusOrange
+        )
+        limitedModeIcon.imageScaling = .scaleProportionallyDown
+        limitedModeIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        limitedModeLabel.font = DevTypeTheme.font(11.5)
+        limitedModeLabel.textColor = DevTypeTheme.textSecondary
+        limitedModeLabel.preferredMaxLayoutWidth = 450
+        limitedModeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        limitedModeBanner.addSubview(limitedModeIcon)
+        limitedModeBanner.addSubview(limitedModeLabel)
+        NSLayoutConstraint.activate([
+            limitedModeIcon.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 10),
+            limitedModeIcon.leadingAnchor.constraint(equalTo: limitedModeBanner.leadingAnchor, constant: 12),
+            limitedModeIcon.widthAnchor.constraint(equalToConstant: 16),
+            limitedModeIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            limitedModeLabel.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 9),
+            limitedModeLabel.leadingAnchor.constraint(equalTo: limitedModeIcon.trailingAnchor, constant: 8),
+            limitedModeLabel.trailingAnchor.constraint(equalTo: limitedModeBanner.trailingAnchor, constant: -12),
+            limitedModeLabel.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -9)
+        ])
+
         // Calm inline anomaly banner — only shown when an actual install anomaly is detected
         // (unpackaged binary, duplicate running copy, dual install, or stale legacy process).
         anomalyBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -324,7 +379,7 @@ final class PermissionOnboardingController: NSViewController {
             identityLabel.bottomAnchor.constraint(equalTo: identityBlock.bottomAnchor, constant: -10)
         ])
 
-        for label in [titleLabel, bodyLabel, statusLabel, anomalyLabel, identityLabel] {
+        for label in [titleLabel, bodyLabel, statusLabel, limitedModeLabel, anomalyLabel, identityLabel] {
             label.setContentCompressionResistancePriority(.required, for: .vertical)
         }
 
@@ -340,6 +395,7 @@ final class PermissionOnboardingController: NSViewController {
             verifyStatusList,
             sandboxContainer,
             statusLabel,
+            limitedModeBanner,
             anomalyBanner,
             troubleshootingSeparator,
             troubleshootingDisclosureButton,
@@ -544,7 +600,7 @@ final class PermissionOnboardingController: NSViewController {
 
     /// Fingerprint of everything `render()` branches on.
     private func currentRenderSignature() -> String {
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = snapshotProvider()
         return [
             String(step.rawValue),
             String(snapshot.canListenTap),
@@ -553,7 +609,8 @@ final class PermissionOnboardingController: NSViewController {
             String(EventTapEngine.shared.isTapRunning),
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
-            String(requestInFlight)
+            String(requestInFlight),
+            String(didAttemptAccessibilityRequest)
         ].joined(separator: "|")
     }
 
@@ -667,7 +724,7 @@ final class PermissionOnboardingController: NSViewController {
         updateTroubleshootingDisclosure()
 
         let identity = ProcessIdentity.shared
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = snapshotProvider()
         let siblings = identity.siblingPaths()
         let appsExists = FileManager.default.fileExists(atPath: ProcessIdentity.preferredInstalledAppPath)
         // Include on-disk `.build/DevType.app` even when that copy is not running. Read from the
@@ -749,6 +806,7 @@ final class PermissionOnboardingController: NSViewController {
         // step means anything — everything between them is revisitable.
         backButton?.isHidden = (step == .welcome || step == .done)
         verifyStatusList.isHidden = (step != .verify)
+        limitedModeBanner.isHidden = true
         statusLabel.isHidden = false
 
         switch step {
@@ -827,6 +885,13 @@ final class PermissionOnboardingController: NSViewController {
                 : loc.s("onboarding.openAccessibility")
             secondaryButton.isEnabled = !requestInFlight
             secondaryButton.isHidden = false
+            if !snapshot.canUseAX && didAttemptAccessibilityRequest {
+                limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
+                limitedModeBanner.isHidden = false
+                utilityButton.title = loc.s("onboarding.openHomeLimitedMode")
+                utilityButton.isEnabled = true
+                utilityButton.isHidden = false
+            }
 
         case .verify:
             DevTypeLog.permission.debug("[Permission] onboarding step=verify")
@@ -1108,7 +1173,7 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     @objc private func primaryAction() {
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = snapshotProvider()
         switch step {
         case .welcome:
             step = .inputMonitoring
@@ -1143,6 +1208,7 @@ final class PermissionOnboardingController: NSViewController {
             }
         case .accessibilityAndPost:
             if !snapshot.canUseAX {
+                didAttemptAccessibilityRequest = true
                 performRequest(
                     logLabel: "Accessibility",
                     request: {
@@ -1151,7 +1217,7 @@ final class PermissionOnboardingController: NSViewController {
                             preflightGranted: result.preflightGranted
                         )
                     },
-                    stillMissing: { !PermissionProbe().snapshot().canUseAX },
+                    stillMissing: { [weak self] in !(self?.snapshotProvider().canUseAX ?? PermissionProbe().snapshot().canUseAX) },
                     stillMissingHint: { [loc] in loc.s("onboarding.ax.stillMissing") }
                 )
                 return
@@ -1227,7 +1293,7 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     @objc private func secondaryAction() {
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = snapshotProvider()
         switch step {
         case .inputMonitoring:
             presentOpenSettings(for: .inputMonitoring)
@@ -1264,15 +1330,27 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     @objc private func dismissOnboarding() {
-        DevTypeLog.permission.info("[Permission] onboarding skipped")
-        // Allow skipping to recovery later; do not mark onboarding completed.
+        deferOnboardingToHome(source: "skip")
+    }
+
+    private func deferOnboardingToHome(source: String) {
+        DevTypeLog.permission.info(
+            "[Permission] onboarding deferred to Home (source=\(source, privacy: .public))"
+        )
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        onDeferred?()
+        // Explicit deferral never reports formal wizard completion (`canFinishOnboarding`).
         onFinished(false)
         view.window?.close()
     }
 
     @objc private func utilityAction() {
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = snapshotProvider()
         switch step {
+        case .accessibilityAndPost:
+            if !snapshot.canUseAX && didAttemptAccessibilityRequest {
+                deferOnboardingToHome(source: "limitedModeButton")
+            }
         case .verify:
             if SettingsDeepLinker.preferredKindForMissingCapabilities(
                 canListenTap: snapshot.canListenTap,
@@ -1539,10 +1617,18 @@ final class PermissionOnboardingController: NSViewController {
     var troubleshootingBlockForTesting: NSView { identityBlock }
     var troubleshootingTextForTesting: String { identityLabel.stringValue }
     var isTroubleshootingExpandedForTesting: Bool { isTroubleshootingExpanded }
+    var limitedModeBannerForTesting: NSView { limitedModeBanner }
+    var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
+    var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
 
     func setStepForTesting(_ newStep: Step) {
         step = newStep
         transientHint = nil
+        render()
+    }
+
+    func setDidAttemptAccessibilityRequestForTesting(_ attempted: Bool) {
+        didAttemptAccessibilityRequest = attempted
         render()
     }
 }

@@ -120,6 +120,7 @@
 "onboarding.requestPostEvents" = "Request Post Events";
 "onboarding.openSettings" = "Open Settings";
 "onboarding.openAccessibility" = "Open Accessibility";
+"onboarding.openHomeLimitedMode" = "Open Home (Limited Mode)";
 "onboarding.relaunch" = "Relaunch DevType";
 "onboarding.testExpansion" = "Test Expansion";
 "onboarding.troubleshooting.title" = "Troubleshooting details";
@@ -139,6 +140,7 @@
 "onboarding.ax.ok" = "✓ Text Replacement";
 "onboarding.ax.missing" = "✗ Text Replacement (required)";
 "onboarding.ax.stillMissing" = "Still waiting for Text Replacement — turn on DevType in Accessibility settings, then Relaunch DevType.";
+"onboarding.ax.limitedModeNote" = "Want to explore DevType first? Open Home in limited mode to manage snippets now, and enable Text Replacement later from Permission Recovery.";
 "onboarding.post.ok" = "✓ Terminal & Cursor Support";
 "onboarding.post.optional" = "○ Terminal & Cursor Support (optional)";
 "onboarding.post.stillMissing" = "Terminal & Cursor Support is still off — DevType will run in basic mode. There is no separate Settings list for this permission; try Request Post Events again after a relaunch.";

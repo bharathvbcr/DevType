@@ -114,6 +114,7 @@
 "onboarding.requestPostEvents" = "イベント送信をリクエスト";
 "onboarding.openSettings" = "設定を開く";
 "onboarding.openAccessibility" = "アクセシビリティを開く";
+"onboarding.openHomeLimitedMode" = "ホームを開く（制限モード）";
 "onboarding.relaunch" = "DevType を再起動";
 "onboarding.testExpansion" = "展開をテスト";
 "onboarding.troubleshooting.title" = "トラブルシューティングの詳細";
@@ -133,6 +134,7 @@
 "onboarding.ax.ok" = "✓ テキスト置換";
 "onboarding.ax.missing" = "✗ テキスト置換（必須）";
 "onboarding.ax.stillMissing" = "テキスト置換がまだ有効ではありません — アクセシビリティ設定で DevType をオンにしてから、DevType を再起動してください。";
+"onboarding.ax.limitedModeNote" = "まず DevType を試したい場合は、制限モードでホームを開いてスニペットを管理できます。テキスト置換はあとから権限の復旧で有効にできます。";
 "onboarding.post.ok" = "✓ ターミナル・カーソル対応";
 "onboarding.post.optional" = "○ ターミナル・カーソル対応（任意）";
 "onboarding.post.stillMissing" = "ターミナル・カーソル対応はまだオフです — DevType は基本モードで動作します。この権限には専用の設定一覧がないため、再起動後にもう一度「イベント送信をリクエスト」をお試しください。";

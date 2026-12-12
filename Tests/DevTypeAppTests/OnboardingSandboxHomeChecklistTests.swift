@@ -89,4 +89,15 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(onboardingSource.contains("StarterTriggers.select(from: store.loadSnippets()"))
         XCTAssertTrue(onboardingSource.contains("ProcessIdentity.canFinishOnboarding("))
     }
+
+    func testDeferredOnboardingRoutesToHomeAfterEndSetupActivationAndSkipsWizardOnRelaunch() throws {
+        let windowsSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Windows.swift")
+        let startupSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
+        let onboardingSource = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
+
+        XCTAssertTrue(windowsSource.contains("onDeferred:"))
+        XCTAssertTrue(onboardingSource.contains("ProcessIdentity.markOnboardingDeferred("))
+        XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
+        XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
+    }
 }
