@@ -4,7 +4,7 @@ import XCTest
 final class OnboardingIdentityTests: XCTestCase {
 
     func testCanFinishOnboardingGates() {
-        // Finish/Verify advance on Accessibility (+ CDHash load for Finish); Listen/tap optional.
+        // Finish advances on Accessibility only; Listen/tap and background CDHash load are non-blocking.
         XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: true,
@@ -35,7 +35,7 @@ final class OnboardingIdentityTests: XCTestCase {
             ),
             "AX required for Finish"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: true,
                 tapRunning: true,
@@ -43,7 +43,7 @@ final class OnboardingIdentityTests: XCTestCase {
                 cdHash: nil,
                 cdHashLoadFinished: false
             ),
-            "Block Finish while CDHash still loading"
+            "Finish must not block while CDHash loads in the background"
         )
         XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(

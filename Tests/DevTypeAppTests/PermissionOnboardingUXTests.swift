@@ -25,10 +25,14 @@ final class PermissionOnboardingUXTests: XCTestCase {
     }
 
     private func makeControllerInWindow(
+        snapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         onFinished: @escaping (Bool) -> Void = { _ in }
     ) -> (PermissionOnboardingController, NSWindow) {
         _ = NSApplication.shared
-        let controller = PermissionOnboardingController(onFinished: onFinished)
+        let controller = PermissionOnboardingController(
+            snapshotProvider: snapshotProvider,
+            onFinished: onFinished
+        )
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.setContentSize(NSSize(width: 620, height: 640))
@@ -181,5 +185,120 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testWizardHasFourFocusedStepsWithoutVerify() {
+        XCTAssertEqual(
+            PermissionOnboardingController.Step.allCases,
+            [.welcome, .inputMonitoring, .accessibilityAndPost, .done]
+        )
+    }
+
+    func testNextActionableStepSkipsGrantedSteps() {
+        let noneGranted = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        let bothGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: noneGranted), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: listenOnly), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: axOnly), .welcome)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: nil, snapshot: bothGranted), .done)
+
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: noneGranted), .inputMonitoring)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: listenOnly), .accessibilityAndPost)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: axOnly), .inputMonitoring)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .welcome, snapshot: bothGranted), .done)
+
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .inputMonitoring, snapshot: listenOnly), .accessibilityAndPost)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .inputMonitoring, snapshot: bothGranted), .done)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .accessibilityAndPost, snapshot: noneGranted), .done)
+        XCTAssertEqual(PermissionOnboardingController.nextActionableStep(after: .done, snapshot: bothGranted), .done)
+    }
+
+    func testInitialPresentationRoutesDirectlyToDoneWhenPermissionsAlreadyGranted() {
+        let granted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { granted })
+
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+    }
+
+    func testWelcomeAdvancesPastGrantedInputMonitoringToAccessibility() {
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { listenOnly })
+
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+    }
+
+    func testLiveRefreshAutoAdvancesWhenActivePermissionTransitionsToGranted() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        XCTAssertTrue(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+    }
+
+    func testAppActivationAutoAdvancesWhenAccessibilityTransitionsToGranted() {
+        var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        controller.refreshFromAppActivation()
+
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+    }
+
+    func testBackPausesAutoAdvanceUntilPrimaryActionResumes() {
+        var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
+
+        // Even if the permission flickers denied -> granted while reviewing via Back, stay put.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        _ = controller.handleLiveRefreshTickForTesting()
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        XCTAssertFalse(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+
+        // Clicking Continue clears the manual-review pause and advances.
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+    }
+
+    func testRelaunchUtilityButtonAppearsOnPermissionAndDoneStepsWhenNeeded() {
+        let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { missingAll })
+        let relaunchTitle = LocalizationManager.shared.s("onboarding.relaunch")
+
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+
+        controller.setStepForTesting(.done)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
     }
 }

@@ -126,12 +126,14 @@
 "onboarding.im.title" = "キーボード監視";
 "onboarding.im.body" = "キーボード監視を使うと、スニペットのショートカットを入力したときに DevType が反応できるようになります。\n\n「リクエスト」を押して macOS のダイアログに応答し、入力監視で DevType をオンにしてください（一覧にない場合はスクロールするか + を使います）。";
 "onboarding.im.granted" = "✓ キーボード監視が有効です";
+"onboarding.im.skipped" = "✓ キーボード監視はすでに許可済みのため、自動でスキップしました";
 "onboarding.im.missing" = "キーボード監視がまだ有効になっていません";
 "onboarding.im.stillMissing" = "キーボード監視がまだ有効ではありません — ダイアログを閉じた場合は「設定を開く」を押し、そのあと DevType を再起動してください。";
 "onboarding.ax.title" = "テキスト置換とカーソル対応";
 "onboarding.ax.body" = "テキスト置換（アクセシビリティ）は、入力中のアプリにスニペットを挿入するために必須です。\n\nターミナル・カーソル対応（イベント送信）は任意で、ターミナルでの貼り付けや展開後のカーソル位置調整を有効にします。\n\nまず「アクセシビリティをリクエスト」を押してください。「アクセシビリティを開く」はシステム設定を開きます。イベント送信は別の設定一覧ではなく macOS のダイアログから許可します。";
 "onboarding.ax.ok" = "✓ テキスト置換";
 "onboarding.ax.missing" = "✗ テキスト置換（必須）";
+"onboarding.ax.autoAdvance" = "テキスト置換が有効になると、このステップは自動で進みます。";
 "onboarding.ax.stillMissing" = "テキスト置換がまだ有効ではありません — アクセシビリティ設定で DevType をオンにしてから、DevType を再起動してください。";
 "onboarding.post.ok" = "✓ ターミナル・カーソル対応";
 "onboarding.post.optional" = "○ ターミナル・カーソル対応（任意）";
@@ -161,7 +163,7 @@
 "onboarding.verify.cannotContinue" = "続けるにはテキスト置換が必要です。アクセシビリティで DevType をオンにしてからもう一度お試しください。";
 "onboarding.done.title" = "セットアップ完了";
 "onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。キーボード監視は自動トリガーに推奨されますが、あとからでも有効にできます。\n\n「展開をテスト」を押すと DevType 内で安全にスニペットを試せます。";
-"onboarding.done.body.pending" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。";
+"onboarding.done.body.pending" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。";
 "onboarding.done.body.ready" = "完了の準備が整いました。セットアップ完了が記録されるため、このウィンドウは再表示されません。\n\n権限の設定はいつでも「権限の復旧（⌘⇧P）」から見直せます。";
 "onboarding.done.summary.allReady" = "すべての権限が有効です。";
 "onboarding.done.summary.readyOptional" = "テキスト置換とキーボード監視が有効です。";
@@ -175,7 +177,7 @@
 "onboarding.done.finishBlockedAX" = "セットアップを完了するには、アクセシビリティ設定でテキスト置換をオンにしてください。";
 "onboarding.done.finishBlockedHash" = "アプリのインストールを確認中です — 少し待ってからもう一度「完了」を押してください。";
 "onboarding.done.finishBlockedGeneric" = "セットアップを完了するにはテキスト置換が必要です。";
-"onboarding.done.body.pending.withTrigger" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: %@";
+"onboarding.done.body.pending.withTrigger" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: %@";
 "onboarding.sandbox.title" = "最初の展開を試す";
 "onboarding.sandbox.hint" = "スタータートリガーをクリックするか下に入力してライブ展開を確認してください:";
 "onboarding.sandbox.empty" = "有効なスニペットのトリガーを下に入力してライブ展開を確認してください:";
