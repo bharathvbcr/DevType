@@ -300,12 +300,14 @@ private final class PaletteHeaderCellView: NSView {
 // MARK: - Result cell
 
 /// One result row: crimson trigger/badge pill, title + preview, section/group tag, ⌘n jump hint.
-private final class SearchHitCellView: NSView {
+final class SearchHitCellView: NSView {
     private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, font: DevTypeTheme.mono(11.5, .bold), truncates: true)
-    private let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textPrimary)
-    private let previewLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
-    private let groupLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
-    private var jumpCap: KeyCapView?
+    let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textPrimary)
+    let previewLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
+    let groupLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
+    let jumpCap = KeyCapView("")
+    private var trailingToGroupConstraints: [NSLayoutConstraint] = []
+    private var trailingToJumpCapConstraints: [NSLayoutConstraint] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -315,11 +317,24 @@ private final class SearchHitCellView: NSView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         groupLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        previewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        jumpCap.isHidden = true
 
         addSubview(triggerPill)
         addSubview(titleLabel)
         addSubview(previewLabel)
         addSubview(groupLabel)
+        addSubview(jumpCap)
+
+        trailingToGroupConstraints = [
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupLabel.leadingAnchor, constant: -10),
+            previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupLabel.leadingAnchor, constant: -10)
+        ]
+        trailingToJumpCapConstraints = [
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: jumpCap.leadingAnchor, constant: -8),
+            previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: jumpCap.leadingAnchor, constant: -8)
+        ]
 
         NSLayoutConstraint.activate([
             triggerPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
@@ -328,16 +343,17 @@ private final class SearchHitCellView: NSView {
 
             titleLabel.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupLabel.leadingAnchor, constant: -10),
 
             previewLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             previewLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
-            previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupLabel.leadingAnchor, constant: -10),
+
+            jumpCap.trailingAnchor.constraint(equalTo: groupLabel.leadingAnchor, constant: -6),
+            jumpCap.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             groupLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             groupLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             groupLabel.widthAnchor.constraint(equalToConstant: 88)
-        ])
+        ] + trailingToGroupConstraints)
     }
 
     @available(*, unavailable)
@@ -470,16 +486,15 @@ private final class SearchHitCellView: NSView {
     }
 
     private func installJumpCap(_ jumpNumber: Int?) {
-        jumpCap?.removeFromSuperview()
-        jumpCap = nil
         if let jumpNumber {
-            let cap = KeyCapView("⌘\(jumpNumber)")
-            jumpCap = cap
-            addSubview(cap)
-            NSLayoutConstraint.activate([
-                cap.trailingAnchor.constraint(equalTo: groupLabel.leadingAnchor, constant: -6),
-                cap.centerYAnchor.constraint(equalTo: centerYAnchor)
-            ])
+            jumpCap.update(text: "⌘\(jumpNumber)")
+            jumpCap.isHidden = false
+            NSLayoutConstraint.deactivate(trailingToGroupConstraints)
+            NSLayoutConstraint.activate(trailingToJumpCapConstraints)
+        } else {
+            jumpCap.isHidden = true
+            NSLayoutConstraint.deactivate(trailingToJumpCapConstraints)
+            NSLayoutConstraint.activate(trailingToGroupConstraints)
         }
     }
 

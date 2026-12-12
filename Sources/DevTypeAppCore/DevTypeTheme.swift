@@ -2292,6 +2292,8 @@ final class KeyCapView: NSView {
         label.font = DevTypeTheme.font(10, .semibold)
         label.textColor = DevTypeTheme.textSecondary
         label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.setContentHuggingPriority(.required, for: .horizontal)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 5
