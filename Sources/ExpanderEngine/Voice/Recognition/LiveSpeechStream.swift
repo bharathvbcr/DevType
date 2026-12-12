@@ -62,7 +62,7 @@ public final class LiveSpeechStream: @unchecked Sendable {
     private var isFinished = false
 
     public convenience init(
-        locale: Locale = Locale.current,
+        locale: Locale = VoicePreferences.dictationLanguage.resolvedLocale(),
         contextualStrings: [String] = [],
         onSegment: @escaping @Sendable (SpeechSegment) -> Void,
         onFailure: @escaping @Sendable (VoiceFailure) -> Void = { _ in }

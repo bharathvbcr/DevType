@@ -76,6 +76,8 @@ public final class WhisperServerController: @unchecked Sendable {
     private var process: Process?
     /// Inference URL for `process`. Cleared in every assignment that drops that ownership.
     private var boundInferenceURL: URL?
+    /// Curated model ID loaded by `process`. Cleared whenever ownership is dropped.
+    private var runningModel: String?
     private var outputLog = ""
     private var isStarting = false
     private var isDownloadingModel = false
@@ -134,6 +136,14 @@ public final class WhisperServerController: @unchecked Sendable {
         }
     }
 
+    /// Model identifier currently served by the managed child, or `nil` when not running.
+    public var managedModel: String? {
+        lock.withLock {
+            guard process?.isRunning == true else { return nil }
+            return runningModel
+        }
+    }
+
     /// Recent server output, for diagnosing a model that will not load.
     public var recentLog: String {
         lock.withLock { outputLog }
@@ -168,6 +178,7 @@ public final class WhisperServerController: @unchecked Sendable {
             }
             self.process = nil
             self.boundInferenceURL = nil
+            self.runningModel = nil
             outputLog = ""
             isStarting = true
             return .admitted
@@ -271,6 +282,7 @@ public final class WhisperServerController: @unchecked Sendable {
         lock.withLock {
             self.process = process
             self.boundInferenceURL = inferenceURL
+            self.runningModel = model
         }
         guard !Task.isCancelled else {
             stopManagedProcess(process)
@@ -402,6 +414,7 @@ public final class WhisperServerController: @unchecked Sendable {
                 guard process === expected else { return }
                 process = nil
                 boundInferenceURL = nil
+                runningModel = nil
             }
         } else {
             clearProcess(ifMatching: expected)
@@ -480,6 +493,7 @@ public final class WhisperServerController: @unchecked Sendable {
             }
             process = nil
             boundInferenceURL = nil
+            runningModel = nil
         }
     }
 
@@ -767,6 +781,19 @@ enum WhisperModelDownloadPolicy {
         let sourceURL: URL
         let byteCount: Int
         let sha256: String
+        let isEnglishOnly: Bool
+
+        init(
+            sourceURL: URL,
+            byteCount: Int,
+            sha256: String,
+            isEnglishOnly: Bool = false
+        ) {
+            self.sourceURL = sourceURL
+            self.byteCount = byteCount
+            self.sha256 = sha256
+            self.isEnglishOnly = isEnglishOnly
+        }
     }
 
     enum VerificationError: Error, Equatable {
@@ -776,13 +803,19 @@ enum WhisperModelDownloadPolicy {
         case changedDuringVerification
     }
 
-    private static let artifacts: [String: Artifact] = [
-        WhisperServerSetup.defaultModel: Artifact(
-            sourceURL: WhisperServerSetup.modelDownloadURL(WhisperServerSetup.defaultModel),
-            byteCount: 147_964_211,
-            sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
-        ),
-    ]
+    private static let artifacts: [String: Artifact] = Dictionary(
+        uniqueKeysWithValues: WhisperServerSetup.curatedModels.map { descriptor in
+            (
+                descriptor.id,
+                Artifact(
+                    sourceURL: WhisperServerSetup.modelDownloadURL(descriptor.id),
+                    byteCount: descriptor.byteCount,
+                    sha256: descriptor.sha256,
+                    isEnglishOnly: descriptor.isEnglishOnly
+                )
+            )
+        }
+    )
 
     static func artifact(for model: String) -> Artifact? {
         guard isSafeModelIdentifier(model),

@@ -375,25 +375,39 @@ private enum SystemAppleSpeechAnalyzerRuntime {
 public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Sendable {
     public let descriptor: SpeechProviderDescriptor
 
-    private let locale: Locale
+    private let localeProvider: @Sendable () -> Locale
     private let authorizationStatus: @Sendable () -> SpeechAuthorization.Status
     private let runtime: AppleSpeechAnalyzerRuntime
     private let sessions = AppleSpeechAnalyzerSessions()
 
-    public convenience init(locale: Locale = Locale.current) {
+    public convenience init(locale: Locale? = nil) {
         self.init(
-            locale: locale,
+            localeProvider: {
+                locale ?? VoicePreferences.dictationLanguage.resolvedLocale()
+            },
             authorizationStatus: { SpeechAuthorization.status() },
             runtime: .system()
         )
     }
 
-    init(
+    convenience init(
         locale: Locale,
         authorizationStatus: @escaping @Sendable () -> SpeechAuthorization.Status,
         runtime: AppleSpeechAnalyzerRuntime
     ) {
-        self.locale = locale
+        self.init(
+            localeProvider: { locale },
+            authorizationStatus: authorizationStatus,
+            runtime: runtime
+        )
+    }
+
+    init(
+        localeProvider: @escaping @Sendable () -> Locale,
+        authorizationStatus: @escaping @Sendable () -> SpeechAuthorization.Status,
+        runtime: AppleSpeechAnalyzerRuntime
+    ) {
+        self.localeProvider = localeProvider
         self.authorizationStatus = authorizationStatus
         self.runtime = runtime
         self.descriptor = SpeechProviderDescriptor(
@@ -444,7 +458,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
         guard authorizationStatus() == .authorized else {
             return .requiresPermission(.speechRecognition)
         }
-        return readiness(for: await runtime.currentAssetState(locale))
+        return readiness(for: await runtime.currentAssetState(localeProvider()))
     }
 
     /// Explicit, cancellable model installation for a user-initiated setup action.
@@ -454,7 +468,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
     /// silently start a model download.
     @discardableResult
     public func installAssets(
-        for locale: Locale = Locale.current,
+        for locale: Locale = VoicePreferences.dictationLanguage.resolvedLocale(),
         deadline: Date
     ) async throws -> ProviderReadiness {
         guard runtime.isPlatformSupported() else {

@@ -5,6 +5,9 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
     public let generation: SessionGeneration
     public let createdAt: Date
     public let localeIdentifier: String
+    /// Selected dictation language policy captured when the session began. `nil` for legacy
+    /// stored manifests that only persisted `localeIdentifier`.
+    public let dictationLanguage: VoicePreferences.DictationLanguage?
     /// The provider requested when the session plan was created. This remains immutable even when
     /// readiness resolution selects a fallback, so recovery can explain both user intent and the
     /// component that actually handled the session.
@@ -25,6 +28,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         generation: SessionGeneration = SessionGeneration(rawValue: 1),
         createdAt: Date = Date(),
         localeIdentifier: String = Locale.current.identifier,
+        dictationLanguage: VoicePreferences.DictationLanguage? = nil,
         speechProvider: SpeechProviderDescriptor,
         resolvedSpeechProvider: SpeechProviderDescriptor? = nil,
         correctionProvider: CorrectionProviderDescriptor,
@@ -41,6 +45,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         self.generation = generation
         self.createdAt = createdAt
         self.localeIdentifier = localeIdentifier
+        self.dictationLanguage = dictationLanguage
         self.speechProvider = speechProvider
         self.resolvedSpeechProvider = resolvedSpeechProvider
         self.correctionProvider = correctionProvider
@@ -61,6 +66,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         generation: SessionGeneration = SessionGeneration(rawValue: 1),
         createdAt: Date = Date(),
         localeIdentifier: String = Locale.current.identifier,
+        dictationLanguage: VoicePreferences.DictationLanguage? = nil,
         speechProvider: SpeechProviderDescriptor,
         resolvedSpeechProvider: SpeechProviderDescriptor? = nil,
         correctionProvider: CorrectionProviderDescriptor,
@@ -77,6 +83,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
             generation: generation,
             createdAt: createdAt,
             localeIdentifier: localeIdentifier,
+            dictationLanguage: dictationLanguage,
             speechProvider: speechProvider,
             resolvedSpeechProvider: resolvedSpeechProvider,
             correctionProvider: correctionProvider,
@@ -96,6 +103,7 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         case generation
         case createdAt
         case localeIdentifier
+        case dictationLanguage
         case speechProvider
         case resolvedSpeechProvider
         case correctionProvider
@@ -115,6 +123,10 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         generation = try values.decode(SessionGeneration.self, forKey: .generation)
         createdAt = try values.decode(Date.self, forKey: .createdAt)
         localeIdentifier = try values.decode(String.self, forKey: .localeIdentifier)
+        dictationLanguage = try values.decodeIfPresent(
+            VoicePreferences.DictationLanguage.self,
+            forKey: .dictationLanguage
+        )
         speechProvider = try values.decode(SpeechProviderDescriptor.self, forKey: .speechProvider)
         resolvedSpeechProvider = try values.decodeIfPresent(
             SpeechProviderDescriptor.self,
@@ -137,6 +149,16 @@ public struct VoiceSessionSnapshot: Codable, Sendable, Equatable {
         timeoutSeconds = SessionWatchdog.normalizedSeconds(
             try values.decode(Double.self, forKey: .timeoutSeconds)
         )
+    }
+
+    /// Whether this session uses automatic language detection rather than a pinned locale.
+    public var autoDetectLanguage: Bool {
+        dictationLanguage == .auto
+    }
+
+    /// Explicit BCP-47 language identifier when the user selected a concrete language override.
+    public var explicitLanguageIdentifier: String? {
+        dictationLanguage?.explicitLocaleIdentifier
     }
 
     /// The descriptor to use for runtime attribution. A legacy or not-yet-resolved manifest has

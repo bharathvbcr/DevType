@@ -1019,6 +1019,8 @@ public actor VoiceSessionCoordinator {
                         generation: generation,
                         audio: audio,
                         locale: Locale(identifier: snapshot.localeIdentifier),
+                        autoDetectLanguage: snapshot.autoDetectLanguage,
+                        explicitLanguageIdentifier: snapshot.explicitLanguageIdentifier,
                         vocabulary: snapshot.vocabularySnapshot,
                         tone: snapshot.toneCategory,
                         verbatim: snapshot.correctionPolicy.tone == .exact,
@@ -1117,7 +1119,8 @@ public actor VoiceSessionCoordinator {
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
                         privacyRoute: snapshot.privacyRoute,
                         sessionID: snapshot.sessionID,
-                        generation: generation
+                        generation: generation,
+                        autoDetectLanguage: snapshot.autoDetectLanguage
                     )
 
                     // Some adapters have an internal, registered fallback. The candidate is the

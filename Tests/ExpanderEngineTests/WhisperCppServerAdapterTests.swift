@@ -160,6 +160,75 @@ final class WhisperCppServerAdapterTests: XCTestCase {
         XCTAssertEqual(transportCalls.value, 0)
     }
 
+    func testWhisperLanguageParameterUsesAutoOrSelectedISO639Code() throws {
+        let audioURL = try makeAudioFile(sampleCount: 10)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        let autoRequest = makeRequest(
+            audioURL: audioURL,
+            localeIdentifier: "en-US",
+            autoDetectLanguage: true,
+            explicitLanguageIdentifier: nil
+        )
+        XCTAssertEqual(WhisperCppServerAdapter.whisperLanguageParameter(for: autoRequest), "auto")
+
+        let japaneseRequest = makeRequest(
+            audioURL: audioURL,
+            localeIdentifier: "ja-JP",
+            autoDetectLanguage: false,
+            explicitLanguageIdentifier: "ja-JP"
+        )
+        XCTAssertEqual(WhisperCppServerAdapter.whisperLanguageParameter(for: japaneseRequest), "ja")
+
+        let koreanRequest = makeRequest(
+            audioURL: audioURL,
+            localeIdentifier: "ko-KR",
+            autoDetectLanguage: false,
+            explicitLanguageIdentifier: "ko-KR"
+        )
+        XCTAssertEqual(WhisperCppServerAdapter.whisperLanguageParameter(for: koreanRequest), "ko")
+    }
+
+    func testTranscribeSendsLanguageFormFieldInMultipartPayload() async throws {
+        let audioURL = try makeAudioFile(sampleCount: 100)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+        let capturedBody = LockedDataBox()
+        let saved = URL(string: "http://127.0.0.1:8080/inference")!
+        let adapter = WhisperCppServerAdapter(
+            endpointURL: saved,
+            transport: { request, body in
+                capturedBody.set(body)
+                let response = HTTPURLResponse(
+                    url: request.url ?? saved,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (Data("{\"text\":\"こんにちは\"}".utf8), response)
+            }
+        )
+
+        let autoRequest = makeRequest(
+            audioURL: audioURL,
+            localeIdentifier: "en-US",
+            autoDetectLanguage: true,
+            explicitLanguageIdentifier: nil
+        )
+        for try await _ in adapter.transcribe(autoRequest) {}
+        let autoPayload = String(decoding: capturedBody.value ?? Data(), as: UTF8.self)
+        XCTAssertTrue(autoPayload.contains("name=\"language\"\r\n\r\nauto\r\n"))
+
+        let jaRequest = makeRequest(
+            audioURL: audioURL,
+            localeIdentifier: "ja-JP",
+            autoDetectLanguage: false,
+            explicitLanguageIdentifier: "ja-JP"
+        )
+        for try await _ in adapter.transcribe(jaRequest) {}
+        let jaPayload = String(decoding: capturedBody.value ?? Data(), as: UTF8.self)
+        XCTAssertTrue(jaPayload.contains("name=\"language\"\r\n\r\nja\r\n"))
+    }
+
     private func assertProbeAndTranscribe(
         savedRaw: String,
         managed: Bool,
@@ -227,7 +296,12 @@ final class WhisperCppServerAdapterTests: XCTestCase {
         return url
     }
 
-    private func makeRequest(audioURL: URL) -> SpeechRequest {
+    private func makeRequest(
+        audioURL: URL,
+        localeIdentifier: String = Locale.current.identifier,
+        autoDetectLanguage: Bool = false,
+        explicitLanguageIdentifier: String? = nil
+    ) -> SpeechRequest {
         SpeechRequest(
             sessionID: VoiceSessionID(),
             generation: SessionGeneration(rawValue: 1),
@@ -242,6 +316,9 @@ final class WhisperCppServerAdapterTests: XCTestCase {
                 sha256Hex: "redacted",
                 gapCount: 0
             ),
+            localeIdentifier: localeIdentifier,
+            autoDetectLanguage: autoDetectLanguage,
+            explicitLanguageIdentifier: explicitLanguageIdentifier,
             deadline: Date().addingTimeInterval(10),
             privacyRoute: .localNetworkOnly
         )
@@ -262,4 +339,12 @@ private final class LockedURLBox: @unchecked Sendable {
 
     var value: URL? { lock.withLock { storage } }
     func set(_ url: URL?) { lock.withLock { storage = url } }
+}
+
+private final class LockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Data?
+
+    var value: Data? { lock.withLock { storage } }
+    func set(_ data: Data?) { lock.withLock { storage = data } }
 }

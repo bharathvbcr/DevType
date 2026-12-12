@@ -310,4 +310,124 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
         XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
     }
+
+    func testWhisperModelDefaultPersistenceAndCatalogValidation() {
+        VoicePreferences.resetAllForTesting()
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+
+        VoicePreferences.whisperModel = "small"
+        XCTAssertEqual(VoicePreferences.whisperModel, "small")
+
+        VoicePreferences.whisperModel = "large-v3-turbo-q5_0"
+        XCTAssertEqual(VoicePreferences.whisperModel, "large-v3-turbo-q5_0")
+
+        // Unmanifested values must fall back to the default curated model.
+        VoicePreferences.whisperModel = "../../untrusted"
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+
+        UserDefaults.standard.set("not-in-catalog", forKey: VoicePreferences.whisperModelKey)
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+
+        VoicePreferences.whisperModel = "base"
+        VoicePreferences.resetAllForTesting()
+        XCTAssertEqual(VoicePreferences.whisperModel, WhisperServerSetup.defaultModel)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.whisperModelKey))
+    }
+
+    func testDictationLanguagePersistenceAndResolution() {
+        VoicePreferences.resetAllForTesting()
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .system)
+
+        VoicePreferences.dictationLanguage = .jaJP
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .jaJP)
+        XCTAssertEqual(VoicePreferences.dictationLanguage.resolvedLocale().identifier, "ja-JP")
+        XCTAssertEqual(VoicePreferences.dictationLanguage.whisperLanguageCode(), "ja")
+        XCTAssertFalse(VoicePreferences.dictationLanguage.isEnglish())
+
+        VoicePreferences.dictationLanguage = .auto
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .auto)
+        XCTAssertEqual(VoicePreferences.dictationLanguage.whisperLanguageCode(), "auto")
+        XCTAssertFalse(VoicePreferences.dictationLanguage.isEnglish(systemLocale: Locale(identifier: "en-US")))
+        XCTAssertEqual(
+            VoicePreferences.dictationLanguage.resolvedLocale(systemLocale: Locale(identifier: "ko-KR")).identifier,
+            "ko-KR"
+        )
+
+        XCTAssertTrue(
+            VoicePreferences.DictationLanguage.system.isEnglish(systemLocale: Locale(identifier: "en-US"))
+        )
+        XCTAssertFalse(
+            VoicePreferences.DictationLanguage.system.isEnglish(systemLocale: Locale(identifier: "ja-JP"))
+        )
+        XCTAssertEqual(
+            VoicePreferences.DictationLanguage.system.whisperLanguageCode(systemLocale: Locale(identifier: "ko-KR")),
+            "ko"
+        )
+
+        VoicePreferences.resetAllForTesting()
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .system)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.dictationLanguageKey))
+    }
+
+    func testVoiceSessionSnapshotRoundTripsDictationLanguageAndLegacyDecodesWithoutIt() throws {
+        VoicePreferences.resetAllForTesting()
+        VoicePreferences.dictationLanguage = .auto
+        let autoSnapshot = VoiceSessionSnapshotFactory.make(
+            bundleIdentifier: "com.apple.Notes",
+            processIdentifier: 100,
+            generation: SessionGeneration(rawValue: 1),
+            engine: .whisperLocal
+        )
+        XCTAssertEqual(autoSnapshot.dictationLanguage, .auto)
+        XCTAssertTrue(autoSnapshot.autoDetectLanguage)
+        XCTAssertNil(autoSnapshot.explicitLanguageIdentifier)
+
+        let encoded = try JSONEncoder().encode(autoSnapshot)
+        let decoded = try JSONDecoder().decode(VoiceSessionSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.dictationLanguage, .auto)
+        XCTAssertTrue(decoded.autoDetectLanguage)
+        XCTAssertNil(decoded.explicitLanguageIdentifier)
+
+        // Legacy manifests without `dictationLanguage` must still decode cleanly.
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        legacyObject.removeValue(forKey: "dictationLanguage")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let decodedLegacy = try JSONDecoder().decode(VoiceSessionSnapshot.self, from: legacyData)
+        XCTAssertNil(decodedLegacy.dictationLanguage)
+        XCTAssertFalse(decodedLegacy.autoDetectLanguage)
+        XCTAssertEqual(decodedLegacy.explicitLanguageIdentifier, decodedLegacy.localeIdentifier)
+
+        VoicePreferences.dictationLanguage = .jaJP
+        let japaneseSnapshot = VoiceSessionSnapshotFactory.make(
+            bundleIdentifier: "com.apple.Notes",
+            processIdentifier: 100,
+            generation: SessionGeneration(rawValue: 2),
+            engine: .whisperLocal
+        )
+        XCTAssertEqual(japaneseSnapshot.dictationLanguage, .jaJP)
+        XCTAssertEqual(japaneseSnapshot.localeIdentifier, "ja-JP")
+        XCTAssertFalse(japaneseSnapshot.autoDetectLanguage)
+        XCTAssertEqual(japaneseSnapshot.explicitLanguageIdentifier, "ja-JP")
+    }
+
+    func testCorrectionPromptBuilderRespectsAutoDetectLanguage() {
+        let policy = CorrectionPolicy(tone: .neutral)
+        let autoPrompt = CorrectionPromptBuilder.systemPrompt(
+            policy: policy,
+            locale: Locale(identifier: "en-US"),
+            autoDetectLanguage: true
+        )
+        XCTAssertTrue(autoPrompt.contains("Preserve the transcript's detected language"))
+        XCTAssertFalse(autoPrompt.contains("for locale en-US"))
+
+        let pinnedPrompt = CorrectionPromptBuilder.systemPrompt(
+            policy: policy,
+            locale: Locale(identifier: "ja-JP"),
+            autoDetectLanguage: false
+        )
+        XCTAssertTrue(pinnedPrompt.contains("for locale ja-JP"))
+        XCTAssertFalse(pinnedPrompt.contains("detected language"))
+    }
 }

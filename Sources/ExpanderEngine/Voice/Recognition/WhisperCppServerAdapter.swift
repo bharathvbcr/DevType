@@ -56,6 +56,22 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
         )
     }
 
+    static func whisperLanguageParameter(for request: SpeechRequest) -> String? {
+        if request.autoDetectLanguage {
+            return "auto"
+        }
+        if let code = request.locale.language.languageCode?.identifier.lowercased(), !code.isEmpty {
+            return code
+        }
+        let prefix = request.locale.identifier
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .first
+        if let prefix, !prefix.isEmpty {
+            return String(prefix).lowercased()
+        }
+        return nil
+    }
+
     static let maximumPromptCharacters = 500
 
     static func vocabularyPrompt(
@@ -170,8 +186,8 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
                     // and the decode below would fail on a perfectly good transcription.
                     field("response_format", "json")
                     field("temperature", "0.0")
-                    if !request.locale.identifier.isEmpty {
-                        field("language", String(request.locale.identifier.prefix(2)))
+                    if let language = Self.whisperLanguageParameter(for: request) {
+                        field("language", language)
                     }
                     if let prompt = Self.vocabularyPrompt(from: request.vocabulary.terms) {
                         field("prompt", prompt)

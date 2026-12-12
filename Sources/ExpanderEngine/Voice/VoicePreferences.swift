@@ -19,6 +19,8 @@ public enum VoicePreferences {
     public static let localLLMModelKey = "devtype.voice.localLLMModel"
     public static let localLLMTimeoutKey = "devtype.voice.localLLMTimeout"
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
+    public static let whisperModelKey = "devtype.voice.whisperModel"
+    public static let dictationLanguageKey = "devtype.voice.dictationLanguage"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
@@ -64,6 +66,121 @@ public enum VoicePreferences {
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: activationModeKey)
+        }
+    }
+
+    // MARK: - Dictation Language
+
+    /// User-selected dictation language across all speech recognizers and correction prompts.
+    public enum DictationLanguage: String, CaseIterable, Equatable, Hashable, Sendable, Codable {
+        case system
+        case auto
+        case enUS = "en-US"
+        case jaJP = "ja-JP"
+        case koKR = "ko-KR"
+        case zhCN = "zh-CN"
+        case esES = "es-ES"
+        case frFR = "fr-FR"
+        case deDE = "de-DE"
+
+        public var isAutoDetect: Bool {
+            self == .auto
+        }
+
+        /// Concrete BCP-47 identifier when the user explicitly pinned a language, or `nil`
+        /// for `.system` and `.auto`.
+        public var explicitLocaleIdentifier: String? {
+            switch self {
+            case .system, .auto:
+                return nil
+            default:
+                return rawValue
+            }
+        }
+
+        /// Concrete `Locale` for recognizers that require a specific locale (such as Apple Speech).
+        /// Both `.system` and `.auto` fall back to `systemLocale`.
+        public func resolvedLocale(systemLocale: Locale = .current) -> Locale {
+            if let explicit = explicitLocaleIdentifier {
+                return Locale(identifier: explicit)
+            }
+            return systemLocale
+        }
+
+        /// ISO-639-1 language code for whisper.cpp, or `"auto"` when automatic detection is active.
+        public func whisperLanguageCode(systemLocale: Locale = .current) -> String {
+            if self == .auto {
+                return "auto"
+            }
+            let locale = resolvedLocale(systemLocale: systemLocale)
+            if let code = locale.language.languageCode?.identifier.lowercased(), !code.isEmpty {
+                return code
+            }
+            let prefix = locale.identifier.split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+            if let prefix, !prefix.isEmpty {
+                return String(prefix).lowercased()
+            }
+            return "en"
+        }
+
+        /// Whether this language selection targets English only. Returns `false` for `.auto`
+        /// because auto-detect may receive non-English speech.
+        public func isEnglish(systemLocale: Locale = .current) -> Bool {
+            switch self {
+            case .auto:
+                return false
+            case .enUS:
+                return true
+            case .system:
+                return whisperLanguageCode(systemLocale: systemLocale) == "en"
+            case .jaJP, .koKR, .zhCN, .esES, .frFR, .deDE:
+                return false
+            }
+        }
+
+        public var localizationKey: String {
+            switch self {
+            case .system: return "prefs.voice.language.system"
+            case .auto: return "prefs.voice.language.auto"
+            case .enUS: return "prefs.voice.language.enUS"
+            case .jaJP: return "prefs.voice.language.jaJP"
+            case .koKR: return "prefs.voice.language.koKR"
+            case .zhCN: return "prefs.voice.language.zhCN"
+            case .esES: return "prefs.voice.language.esES"
+            case .frFR: return "prefs.voice.language.frFR"
+            case .deDE: return "prefs.voice.language.deDE"
+            }
+        }
+    }
+
+    public static var dictationLanguage: DictationLanguage {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: dictationLanguageKey),
+                  let language = DictationLanguage(rawValue: raw) else {
+                return .system
+            }
+            return language
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: dictationLanguageKey)
+        }
+    }
+
+    // MARK: - Whisper Model
+
+    /// Selected curated GGML Whisper model ID. Unrecognized or unmanifested values fall back
+    /// to `WhisperServerSetup.defaultModel` (`base.en`).
+    public static var whisperModel: String {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: whisperModelKey),
+                  WhisperServerSetup.modelDescriptor(for: raw) != nil else {
+                return WhisperServerSetup.defaultModel
+            }
+            return raw
+        }
+        set {
+            guard WhisperServerSetup.modelDescriptor(for: newValue) != nil else { return }
+            UserDefaults.standard.set(newValue, forKey: whisperModelKey)
         }
     }
 
@@ -720,6 +837,8 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: localLLMModelKey)
         UserDefaults.standard.removeObject(forKey: localLLMTimeoutKey)
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
+        UserDefaults.standard.removeObject(forKey: whisperModelKey)
+        UserDefaults.standard.removeObject(forKey: dictationLanguageKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
