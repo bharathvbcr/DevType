@@ -178,6 +178,52 @@ public final class VoiceSpeechController: @unchecked Sendable {
         await stopAndClearHUD()
     }
 
+    /// Synchronously tears down active speech synthesis during `applicationWillTerminate(_:)`.
+    /// Main-actor HUD cleanup runs before waiting on a bounded semaphore for coordinator stop
+    /// so the main thread cannot deadlock on a `MainActor.run` hop.
+    @MainActor
+    @discardableResult
+    public func stopForTermination(
+        timeout: TimeInterval = DurableVoiceCapture.drainJoinTimeout
+    ) -> Bool {
+        let coordinator = self.coordinator
+        return stopForTermination(timeout: timeout) {
+            await coordinator.stop()
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func stopForTermination(
+        timeout: TimeInterval,
+        stopCoordinator: @escaping @Sendable () async -> Void
+    ) -> Bool {
+        let wasActive = lock.withLock { () -> Bool in
+            let active = isActivePlayback
+            isActivePlayback = false
+            activeGeneration = nil
+            activeText = ""
+            return active
+        }
+        if wasActive {
+            hudProvider()?.hide()
+        }
+
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await stopCoordinator()
+            semaphore.signal()
+        }
+        let boundedTimeout = max(0, timeout)
+        let waitResult = semaphore.wait(timeout: .now() + boundedTimeout)
+        if waitResult == .timedOut {
+            DevTypeLog.app.error(
+                "[Voice] termination speech stop timed out after \(boundedTimeout, privacy: .public)s"
+            )
+        }
+        return waitResult == .success
+    }
+
     private func stopAndClearHUD() async {
         let wasActive = lock.withLock { () -> Bool in
             let active = isActivePlayback

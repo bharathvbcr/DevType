@@ -53,6 +53,19 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     }
 }
 
+private final class LockedSpeechCounter: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var storage = 0
+
+    func increment() {
+        lock.withLock { storage += 1 }
+    }
+
+    var value: Int {
+        lock.withLock { storage }
+    }
+}
+
 @MainActor
 final class VoiceSpeechControllerTests: XCTestCase {
 
@@ -213,5 +226,125 @@ final class VoiceSpeechControllerTests: XCTestCase {
             hud.accessibilityValue() as? String,
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
+    }
+
+    func testStopForTerminationStopsActiveSpeechAndHidesHUDWithoutDeadlockingMainThread() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let speakTask = speechController.speak("Stopping on quit")
+        await speakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        let completed = speechController.stopForTermination(timeout: DurableVoiceCapture.drainJoinTimeout)
+        XCTAssertTrue(completed, "Termination speech stop must finish without deadlocking the main thread.")
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible, "HUD must hide synchronously on the main actor during termination.")
+        XCTAssertEqual(backend.stopCount, 1)
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+    }
+
+    func testStopForTerminationWaitsForCoordinatorAndRespectsTimeout() {
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil }
+        )
+        let stopCalls = LockedSpeechCounter()
+
+        let completed = speechController.stopForTermination(timeout: 1.0) {
+            stopCalls.increment()
+        }
+        XCTAssertTrue(completed)
+        XCTAssertEqual(stopCalls.value, 1)
+
+        let timedOutResult = speechController.stopForTermination(timeout: 0.05) {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertFalse(
+            timedOutResult,
+            "Termination speech stop must remain bounded instead of hanging indefinitely."
+        )
+    }
+
+    func testSystemLifecycleObserverStopsActiveVoiceSpeechOnSleepAndLock() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let workspaceCenter = NotificationCenter()
+        let distributedCenter = NotificationCenter()
+        let observer = VoiceSystemLifecycleObserver(
+            workspaceCenter: workspaceCenter,
+            distributedCenter: distributedCenter
+        ) {
+            speechController.stop()
+        }
+        defer { observer.invalidate() }
+
+        let sleepSpeakTask = speechController.speak("Reading before sleep")
+        await sleepSpeakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(backend.stopCount, 1)
+        let stateAfterSleep = await coordinator.currentState
+        XCTAssertEqual(stateAfterSleep, .idle)
+
+        let lockSpeakTask = speechController.speak("Reading before lock")
+        await lockSpeakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        distributedCenter.post(name: VoiceSystemLifecycleObserver.screenIsLockedNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(backend.stopCount, 2)
+        let stateAfterLock = await coordinator.currentState
+        XCTAssertEqual(stateAfterLock, .idle)
     }
 }
