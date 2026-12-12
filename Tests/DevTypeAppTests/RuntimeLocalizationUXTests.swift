@@ -108,11 +108,13 @@ final class RuntimeLocalizationUXTests: XCTestCase {
         XCTAssertEqual(SnippetStore.ImportPreview.Status.isNew.localizationKey, "import.preview.status.new")
         XCTAssertEqual(SnippetStore.ImportPreview.Status.isUpdate.localizationKey, "import.preview.status.update")
         XCTAssertEqual(SnippetStore.ImportPreview.Status.isConflict.localizationKey, "import.preview.status.conflict")
+        XCTAssertEqual(SnippetStore.ImportPreview.Status.isSkipped.localizationKey, "import.preview.status.skipped")
 
         let requiredKeys = [
             "import.preview.status.new",
             "import.preview.status.update",
             "import.preview.status.conflict",
+            "import.preview.status.skipped",
             "ai.palette.quick",
             "ai.palette.empty",
             "ai.palette.emptyHint",
@@ -137,14 +139,22 @@ final class RuntimeLocalizationUXTests: XCTestCase {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift")
 
         XCTAssertTrue(
-            source.contains("root.addSubview(modeRow)"),
-            "The localized import-mode label must be attached with its popup, not constructed and discarded."
+            source.contains("root.addSubview(modeStrip)"),
+            "The mode comparison strip must be attached to the preview sheet root view."
         )
         XCTAssertTrue(
-            source.contains("modePopup.setAccessibilityLabel(loc.s(\"import.preview.mode\"))"),
-            "VoiceOver needs the import-mode popup's purpose, not only its selected item."
+            source.contains("modeStrip.setAccessibilityRole(NSAccessibility.Role.radioGroup)"),
+            "VoiceOver needs the mode comparison strip exposed as a radio group."
         )
-        XCTAssertFalse(source.contains("root.addSubview(modePopup)"))
+        XCTAssertTrue(
+            source.contains("modeStrip.setAccessibilityLabel(loc.s(\"import.preview.mode\"))"),
+            "VoiceOver needs the mode comparison strip's localized purpose."
+        )
+        XCTAssertTrue(
+            source.contains("setAccessibilityRole(NSAccessibility.Role.radioButton)"),
+            "Each selectable mode card must expose the radioButton accessibility role."
+        )
+        XCTAssertFalse(source.contains("modePopup"))
     }
 
     func testLongLivedWindowLanguageRefreshPreservesUserState() throws {
