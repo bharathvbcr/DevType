@@ -48,6 +48,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var menuHeaderAccessibilityHost: NSView?
     var menuHeaderVersion = "1.0.0"
     var recentSubmenu: NSMenu?
+    var recentDictationsSubmenu: NSMenu?
+    var recentDictationsMenuController: RecentDictationsMenuController?
     /// IDs only: each menu rebuild and click resolves through the live library so edits,
     /// disables, deletions, and secret conversions cannot insert a stale snapshot.
     var recentSnippetIDs: [UUID] = []
@@ -318,6 +320,10 @@ extension AppDelegate {
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
+    var recentDictationsSubmenuForTesting: NSMenu? { recentDictationsSubmenu }
+    var recentDictationsMenuControllerForTesting: RecentDictationsMenuController? {
+        recentDictationsMenuController
+    }
     func rebuildMenuForTesting() { rebuildMenu() }
     func updateDynamicMenuItemsForTesting() { updateDynamicMenuItems() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }

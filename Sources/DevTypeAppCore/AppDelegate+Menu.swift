@@ -237,6 +237,26 @@ extension AppDelegate {
         recentSubmenu = recentMenu
         rebuildRecentMenu()
         menu.addItem(recentItem)
+
+        // Recent dictations submenu (populated lazily in menuWillOpen).
+        let recentDictationsItem = NSMenuItem(
+            title: loc.s("menu.recentDictations"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        recentDictationsItem.image = DevTypeTheme.menuIcon("waveform")
+        let recentDictationsMenu = NSMenu()
+        let dictationsController = MainActor.assumeIsolated {
+            let controller = recentDictationsMenuController
+                ?? RecentDictationsMenuController(localization: loc)
+            recentDictationsMenuController = controller
+            return controller
+        }
+        recentDictationsMenu.delegate = dictationsController
+        recentDictationsItem.submenu = recentDictationsMenu
+        recentDictationsSubmenu = recentDictationsMenu
+        menu.addItem(recentDictationsItem)
+
         menu.addItem(item(
             loc.s("menu.recentActivity"),
             "list.bullet.rectangle",

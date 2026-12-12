@@ -16,6 +16,16 @@
 "menu.recent" = "최근 확장";
 "menu.recent.empty" = "최근 확장 없음";
 "menu.recent.unavailable" = "해당 최근 스니펫은 더 이상 사용할 수 없습니다.";
+"menu.recentDictations" = "최근 받아쓰기";
+"menu.recentDictations.empty" = "최근 받아쓰기 없음";
+"menu.recentDictations.clear" = "최근 받아쓰기 지우기";
+"menu.recentDictations.cleared" = "전달된 최근 받아쓰기를 지웠습니다";
+"menu.recentDictations.copied" = "받아쓰기 복사됨";
+"menu.recentDictations.unavailable" = "해당 받아쓰기는 더 이상 사용할 수 없습니다.";
+"menu.recentDictations.review" = "검토";
+"menu.recentDictations.state.delivered" = "전달됨";
+"menu.recentDictations.state.undelivered" = "미전달";
+"menu.recentDictations.itemTooltip" = "클릭하여 전사문을 복사합니다. Option 키를 누른 채 클릭하면 검토, 다시 삽입 또는 삭제할 수 있습니다.";
 "menu.openAtLogin" = "로그인 시 열기";
 "menu.language" = "언어";
 "menu.troubleshooting" = "문제 해결";
@@ -258,6 +268,10 @@
 "activity.recovery.activityDetails" = "%d자 · %@에 녹음";
 "activity.recovery.title" = "복구된 받아쓰기";
 "activity.recovery.subtitle" = "전달되지 않은 음성 세션 검토";
+"activity.recovery.subtitle.delivered" = "최근 음성 받아쓰기 검토";
+"activity.recovery.insertPreviousApp" = "이전 앱에 삽입";
+"activity.recovery.inserted" = "이전 앱에 받아쓰기를 삽입했습니다";
+"activity.recovery.noPreviousApp" = "삽입할 이전 앱이 없습니다. 대신 전사문을 복사하세요.";
 "activity.recovery.guidance" = "이 받아쓰기는 %d자이며 %@에 녹음되었습니다. 삭제할 때까지 보관된 음성 세션에 텍스트가 남아 있습니다.";
 "activity.recovery.transcript" = "복구된 받아쓰기 전사문";
 "activity.recovery.copied" = "복구된 받아쓰기 복사됨";
