@@ -1073,8 +1073,14 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     var contentHost: NSView { surfaceContainer.contentView }
 
     var isUsingLiquidGlass: Bool { surfaceContainer.isUsingLiquidGlass }
+    var usesVisualEffectBackdrop: Bool { surfaceContainer.usesVisualEffectBackdrop }
+    var hasVisualEffectMask: Bool { surfaceContainer.hasVisualEffectMask }
+    private(set) var maskRasterizationCount = 0
+
+    private static let maskThrottleInterval: CFTimeInterval = 0.05
 
     private let surfaceContainer: AdaptivePanelContainer
+    private let nowProvider: () -> CFTimeInterval
     private let rimLayer = CAShapeLayer()
     private var displayLink: CADisplayLink?
     private var phase: Double = 0.0
@@ -1082,13 +1088,24 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     private var smoothedAudioLevel: Float = 0.06
     private var animationEnabled = false
     private var glowActive = true
+    private var lastMaskSize: CGSize?
+    private var lastMaskRasterizedAt: CFTimeInterval?
 
-    override init(frame frameRect: NSRect) {
+    override convenience init(frame frameRect: NSRect) {
+        self.init(frame: frameRect, prefersLiquidGlass: true, nowProvider: CACurrentMediaTime)
+    }
+
+    init(
+        frame frameRect: NSRect,
+        prefersLiquidGlass: Bool,
+        nowProvider: @escaping () -> CFTimeInterval = CACurrentMediaTime
+    ) {
+        self.nowProvider = nowProvider
         self.surfaceContainer = AdaptivePanelContainer(
             usesPillCornerRadius: true,
             material: .hudWindow,
             blendingMode: .behindWindow,
-            prefersLiquidGlass: true,
+            prefersLiquidGlass: prefersLiquidGlass,
             glassTintProvider: { DevTypeTheme.accent.withAlphaComponent(0.09) },
             borderColorProvider: { _ in nil }
         )
@@ -1128,6 +1145,7 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         } else if animationEnabled {
             startDisplayLinkIfNeeded()
         }
+        resetMaskCache()
         updateBlobPath()
     }
 
@@ -1178,6 +1196,10 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
+        stepAnimationTick()
+    }
+
+    func stepAnimationTick() {
         guard animationEnabled, !DevTypeAccessibility.reduceMotion else { return }
         let idleFloor: Float = glowActive ? 0.04 : 0
         let target = max(idleFloor, currentAudioLevel)
@@ -1196,6 +1218,11 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         applyTheme(ThemeEngine.shared.snapshot)
     }
 
+    private func resetMaskCache() {
+        lastMaskSize = nil
+        lastMaskRasterizedAt = nil
+    }
+
     private func updateBlobPath() {
         let width = bounds.width
         let height = bounds.height
@@ -1211,14 +1238,39 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         clip.path = path
         layer?.mask = clip
 
-        surfaceContainer.setVisualEffectMaskImage(
-            LiquidBlobGeometry.maskImage(path: path, size: bounds.size)
-        )
+        updateVisualEffectMaskIfNeeded(path: path, level: level)
 
         if rimLayer.superlayer != nil {
             rimLayer.path = path
             rimLayer.frame = bounds
         }
+    }
+
+    private func updateVisualEffectMaskIfNeeded(path: CGPath, level: CGFloat) {
+        guard surfaceContainer.usesVisualEffectBackdrop else {
+            resetMaskCache()
+            return
+        }
+
+        let now = nowProvider()
+        let size = bounds.size
+        let hasValidMask = surfaceContainer.hasVisualEffectMask && lastMaskSize == size
+        if hasValidMask {
+            if level == 0 {
+                return
+            }
+            if let lastMaskRasterizedAt,
+               now - lastMaskRasterizedAt < Self.maskThrottleInterval {
+                return
+            }
+        }
+
+        surfaceContainer.setVisualEffectMaskImage(
+            LiquidBlobGeometry.maskImage(path: path, size: size)
+        )
+        lastMaskSize = size
+        lastMaskRasterizedAt = now
+        maskRasterizationCount += 1
     }
 }
 
