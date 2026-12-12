@@ -1361,6 +1361,62 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
+    /// Every deliberate copy from the app layer must route through `ClipboardCopyRouter` so
+    /// plain text snippets and palette commands are never concealed or auto-cleared as secrets,
+    /// and every user copy reconciles superseded secret ownership in one step.
+    func testDevTypeAppCoreRoutesCopiesThroughClipboardCopyRouter() throws {
+        let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
+        let applyBody = try SourceTree.functionBody("func applyCopyResult(", in: appDelegate)
+        let paletteBody = try SourceTree.functionBody("func openCopyPalette(", in: appDelegate)
+
+        XCTAssertTrue(
+            applyBody.contains("clipboardCopyRouter.copy(.secret("),
+            "Secret snippet copies must route through ClipboardCopyRouter as .secret."
+        )
+        XCTAssertTrue(
+            applyBody.contains("clipboardCopyRouter.copy(.userText("),
+            "Plain text snippet copies must route through ClipboardCopyRouter as .userText."
+        )
+        XCTAssertTrue(
+            applyBody.contains("clipboardCopyRouter.copy(.userImage("),
+            "Image snippet copies must route through ClipboardCopyRouter as .userImage."
+        )
+        XCTAssertTrue(
+            paletteBody.contains("clipboardCopyRouter.copy(.userText("),
+            "Copy palette command text must route through ClipboardCopyRouter as .userText."
+        )
+
+        let directCopyResultCallers = try sourceFilesContaining(".copyResult(")
+            .filter { $0.hasPrefix("Sources/DevTypeAppCore/") }
+        XCTAssertEqual(
+            directCopyResultCallers,
+            [],
+            "DevTypeAppCore must route copies through ClipboardCopyRouter rather than calling SecretClipboard.copyResult directly."
+        )
+
+        let directCopyCallers = try sourceFilesContaining("SecretClipboard.shared.copy(")
+            .filter { $0.hasPrefix("Sources/DevTypeAppCore/") }
+        XCTAssertEqual(
+            directCopyCallers,
+            [],
+            "DevTypeAppCore must not bypass ClipboardCopyRouter via SecretClipboard.shared.copy."
+        )
+
+        let router = try source("Sources/ExpanderEngine/Engine/ClipboardCopyRouter.swift")
+        XCTAssertTrue(
+            router.contains("secretClipboard.copyResult("),
+            "ClipboardCopyRouter must dispatch .secret requests to SecretClipboard.copyResult."
+        )
+        XCTAssertTrue(
+            router.contains("pasteboardBroker.writeUserClipboardString("),
+            "ClipboardCopyRouter must dispatch .userText requests to PasteboardBroker.writeUserClipboardString."
+        )
+        XCTAssertTrue(
+            router.contains("pasteboardBroker.writeUserClipboardImage("),
+            "ClipboardCopyRouter must dispatch .userImage requests to PasteboardBroker.writeUserClipboardImage."
+        )
+    }
+
     /// The toast must never become key or activate the app — that is the whole reason it exists.
     func testToastNeverTakesFocus() throws {
         let toast = try source("Sources/DevTypeAppCore/ToastPanel.swift")

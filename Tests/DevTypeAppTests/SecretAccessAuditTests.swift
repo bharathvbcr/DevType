@@ -28,7 +28,7 @@ final class SecretAccessAuditTests: XCTestCase {
         let values = SecretStore(backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"]))
         try JSONEncoder().encode(SnippetDocument(groups: [])).write(to: library.activeLocationURL, options: .atomic)
         XCTAssertEqual(library.loadSecrets(), [secret], "The watcher has not adopted the external edit")
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: values, libraryStore: library,
                                preferenceEnabled: false) { result = $0 }
         XCTAssertEqual(result, .failure(.selectionChanged))
@@ -38,7 +38,7 @@ final class SecretAccessAuditTests: XCTestCase {
         let secret = SecretModel(title: "Disabled", enabled: false)
         let library = try library(secret)
         let values = SecretStore(backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"]))
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: values, libraryStore: library,
                                preferenceEnabled: false) { result = $0 }
         guard case .failure = result else { return XCTFail("Disabled secrets must never resolve") }
@@ -51,7 +51,7 @@ final class SecretAccessAuditTests: XCTestCase {
             let values = SecretStore(backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"]))
             let auth = Authenticator()
             let gate = BiometricGate(authenticator: auth)
-            var result: Result<String, SecretMenuFlow.ResolveFailure>?
+            var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
             SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: values, libraryStore: library,
                                    gate: gate, preferenceEnabled: true) { result = $0 }
             XCTAssertNotNil(auth.reply)
@@ -71,11 +71,11 @@ final class SecretAccessAuditTests: XCTestCase {
         let library = try library(secret)
         let values = SecretStore(backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"]))
         let auth = Authenticator()
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: values, libraryStore: library,
                                gate: BiometricGate(authenticator: auth), preferenceEnabled: true) { result = $0 }
         auth.reply?(.authorized)
-        XCTAssertEqual(result, .success("synthetic"))
+        XCTAssertEqual(result, .success(.secret("synthetic")))
     }
 
     func testDuplicateAuthenticationCallbacksDeliverOnlyOneResult() throws {
@@ -84,12 +84,12 @@ final class SecretAccessAuditTests: XCTestCase {
         let values = SecretStore(backing: InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"]))
         let auth = Authenticator()
         let gate = BiometricGate(authenticator: auth)
-        var results: [Result<String, SecretMenuFlow.ResolveFailure>] = []
+        var results: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
         SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: values, libraryStore: library,
                                gate: gate, preferenceEnabled: true) { results.append($0) }
         auth.reply?(.authorized)
         auth.reply?(.authorized)
         auth.reply?(.cancelled)
-        XCTAssertEqual(results, [.success("synthetic")])
+        XCTAssertEqual(results, [.success(.secret("synthetic"))])
     }
 }

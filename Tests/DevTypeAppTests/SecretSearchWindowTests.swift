@@ -139,7 +139,7 @@ final class SecretSearchWindowTests: XCTestCase {
             guard case .snippet(let snippet, _) = pick else { return XCTFail("Unexpected command") }
             picked = snippet.id
             SecretMenuFlow.resolve(snippet, secretStore: fixture.values, libraryStore: fixture.store, gate: gate, preferenceEnabled: true) { result in
-                guard case .success(let value) = result else { return XCTFail("Expected authorized copy") }
+                guard case .success(.secret(let value)) = result else { return XCTFail("Expected authorized copy") }
                 copied = clipboard.copy(value, pasteboard: board, broker: nil, schedule: { _, _ in }) != nil
             }
         }
@@ -180,8 +180,10 @@ final class SecretSearchWindowTests: XCTestCase {
                 guard case .snippet(let snippet, _) = pick else { return XCTFail("Unexpected command") }
                 SecretMenuFlow.resolve(snippet, secretStore: fixture.values, libraryStore: fixture.store, gate: gate, preferenceEnabled: true) { result in
                     switch result {
-                    case .success(let text):
+                    case .success(.secret(let text)):
                         clipboard.copy(text, pasteboard: board, broker: nil, schedule: { _, _ in })
+                    case .success(.plainText):
+                        XCTFail("Expected secret payload")
                     case .failure(let error): failure = error
                     }
                 }

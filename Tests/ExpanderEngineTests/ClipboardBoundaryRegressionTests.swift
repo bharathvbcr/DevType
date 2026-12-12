@@ -6,8 +6,10 @@ import SourceTreeTestSupport
 final class ClipboardBoundaryRegressionTests: XCTestCase {
     func testImageCopyRequiresCheckedPublicationBeforeReportingSuccess() throws {
         let source = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
-        XCTAssertTrue(source.contains("guard PasteboardBroker.shared.writeUserClipboardImage(image) else"))
+        XCTAssertTrue(source.contains("guard clipboardCopyRouter.copy(.userImage(image)).didCopy else"))
         XCTAssertFalse(source.contains("NSPasteboard.general.writeObjects([image])"))
+        let router = try SourceTree.text("Sources/ExpanderEngine/Engine/ClipboardCopyRouter.swift")
+        XCTAssertTrue(router.contains("guard pasteboardBroker.writeUserClipboardImage(image, pasteboard: pasteboard) else"))
     }
 
     func testInvalidCopyTimingRefusesBeforePosting() {

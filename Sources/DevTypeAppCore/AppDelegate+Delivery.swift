@@ -106,7 +106,7 @@ extension AppDelegate {
             SecretMenuFlow.resolve(snippet, loc: loc) { [weak self] result in
                 guard let self else { return }
                 switch result {
-                case .success(let value):
+                case .success(.secret(let value)):
                     self.injectSearchExpansion(
                         snippet: snippet,
                         resolved: MacroExpansionResult(
@@ -118,6 +118,8 @@ extension AppDelegate {
                         ),
                         sourceApp: sourceApp
                     )
+                case .success(.plainText):
+                    break
                 case .failure(.migrationRequired(let pendingCount)):
                     self.offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
                         self?.expandFromSearch(snippet, sourceApp: sourceApp)
