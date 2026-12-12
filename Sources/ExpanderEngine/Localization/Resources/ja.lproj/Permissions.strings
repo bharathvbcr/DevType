@@ -319,3 +319,20 @@
 "recovery.health.last.failed" = " · 直前の挿入: 失敗（ペーストが届きませんでした）";
 "recovery.stillMissing" = "まだ許可されていません — ダイアログを閉じた場合は設定を開くを押し、DevType を再起動してください。";
 "recovery.stillMissingPost" = "まだ許可されていません — もう一度リクエストしてください。イベント送信には専用の設定一覧がありません。";
+
+/* システム設定ディープリンク時のフローティングドラッグ補助パネル。 */
+"permission.dragCompanion.title.accessibility" = "アクセシビリティに DevType を追加";
+"permission.dragCompanion.title.inputMonitoring" = "入力監視に DevType を追加";
+"permission.dragCompanion.instruction.accessibility" = "このアイコンをアクセシビリティの一覧へドラッグし、DevType をオンにしてください。";
+"permission.dragCompanion.instruction.inputMonitoring" = "このアイコンを入力監視の一覧へドラッグし、DevType をオンにしてください。";
+"permission.dragCompanion.unpackaged.instruction" = "未パッケージのビルドではドラッグできません。DevType.app を /Applications に移動するか、「Finder で表示」をクリックしてこのバイナリを確認してください。";
+"permission.dragCompanion.status.waiting.accessibility" = "アクセシビリティを待機中…";
+"permission.dragCompanion.status.waiting.inputMonitoring" = "入力監視を待機中…";
+"permission.dragCompanion.status.granted.accessibility" = "アクセシビリティが許可されました";
+"permission.dragCompanion.status.granted.inputMonitoring" = "入力監視が許可されました";
+"permission.dragCompanion.status.unpackaged" = "/Applications にインストール";
+"permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
+"permission.dragCompanion.revealInFinder" = "Finder で表示";
+"permission.dragCompanion.close" = "閉じる";
+"permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグ";
+"permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";

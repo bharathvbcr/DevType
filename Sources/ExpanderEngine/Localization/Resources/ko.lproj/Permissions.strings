@@ -319,3 +319,20 @@
 "recovery.health.last.failed" = " · 마지막 삽입: 실패 (붙여넣기 미적용)";
 "recovery.stillMissing" = "아직 없습니다 — 프롬프트를 닫았다면 설정 열기를 누른 뒤 DevType를 다시 실행하세요.";
 "recovery.stillMissingPost" = "아직 없습니다 — 다시 요청하세요. 이벤트 전송에는 전용 설정 목록이 없습니다.";
+
+/* 시스템 설정 딥링크 시 표시되는 플로팅 드래그 도우미 패널. */
+"permission.dragCompanion.title.accessibility" = "손쉬운 사용에 DevType 추가";
+"permission.dragCompanion.title.inputMonitoring" = "입력 모니터링에 DevType 추가";
+"permission.dragCompanion.instruction.accessibility" = "이 아이콘을 손쉬운 사용 목록으로 드래그한 다음 DevType를 켜세요.";
+"permission.dragCompanion.instruction.inputMonitoring" = "이 아이콘을 입력 모니터링 목록으로 드래그한 다음 DevType를 켜세요.";
+"permission.dragCompanion.unpackaged.instruction" = "패키지되지 않은 빌드에서는 드래그할 수 없습니다. DevType.app을 /Applications로 이동하거나 Finder에서 보기를 클릭해 이 바이너리를 확인하세요.";
+"permission.dragCompanion.status.waiting.accessibility" = "손쉬운 사용 대기 중…";
+"permission.dragCompanion.status.waiting.inputMonitoring" = "입력 모니터링 대기 중…";
+"permission.dragCompanion.status.granted.accessibility" = "손쉬운 사용 허용됨";
+"permission.dragCompanion.status.granted.inputMonitoring" = "입력 모니터링 허용됨";
+"permission.dragCompanion.status.unpackaged" = "/Applications에 설치";
+"permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
+"permission.dragCompanion.revealInFinder" = "Finder에서 보기";
+"permission.dragCompanion.close" = "닫기";
+"permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그";
+"permission.dragCompanion.ax.panel" = "DevType 권한 도우미";

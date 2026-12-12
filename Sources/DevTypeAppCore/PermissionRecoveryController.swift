@@ -84,6 +84,7 @@ final class PermissionRecoveryController: NSViewController {
     private var permissionCopy: PermissionCopy.Localized {
         PermissionCopy.localized(using: loc)
     }
+    private let dragCompanion = PermissionDragCompanionController()
 
     init(onStatusChanged: @escaping () -> Void = {}) {
         self.onStatusChanged = onStatusChanged
@@ -365,6 +366,7 @@ final class PermissionRecoveryController: NSViewController {
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
+        dragCompanion.dismiss()
         SettingsDeepLinker.shared.cancelPendingOpen()
         requestGeneration &+= 1
         pendingRequestSettle?.cancel()
@@ -388,6 +390,7 @@ final class PermissionRecoveryController: NSViewController {
         }
         tabControl?.setLabel(loc.s("recovery.tab.status"), forSegment: Tab.status.rawValue)
         tabControl?.setLabel(loc.s("recovery.tab.diagnostics"), forSegment: Tab.diagnostics.rawValue)
+        dragCompanion.refreshLocalization()
         refreshPermissions()
     }
 
@@ -955,6 +958,7 @@ final class PermissionRecoveryController: NSViewController {
             )
         }
         settingsFallbackLabel.isHidden = false
+        dragCompanion.show(for: kind)
         refreshPermissions()
     }
 
