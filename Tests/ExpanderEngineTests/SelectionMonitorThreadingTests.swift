@@ -50,6 +50,7 @@ final class SelectionMonitorThreadingTests: XCTestCase {
     private func makeMonitor(
         _ reads: Reads,
         enabled: Bool = true,
+        isElementSecure: @escaping (AXUIElement) -> Bool = { _ in false },
         selectedText: @escaping () -> String? = { "picked text" }
     ) -> SelectionMonitor {
         let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
@@ -65,6 +66,10 @@ final class SelectionMonitorThreadingTests: XCTestCase {
                     reads.gate.wait()
                 }
                 return .available(self.element)
+            },
+            isElementSecure: { element in
+                reads.read("isElementSecure")
+                return isElementSecure(element)
             },
             ownerBundleID: { _ in reads.read("ownerBundleID"); return nil },
             copySelectedText: { _, _ in reads.read("copySelectedText"); return selectedText() }
@@ -87,7 +92,7 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         monitor.waitForRefreshesForTesting()
         XCTAssertEqual(reads.axReadsOnMain, [])
         XCTAssertEqual(reads.axReadsOffMain,
-                       ["isProcessTrusted", "queryFocusedElement", "ownerBundleID", "copySelectedText"],
+                       ["isProcessTrusted", "queryFocusedElement", "isElementSecure", "ownerBundleID", "copySelectedText"],
                        "The whole read ran off main, in order, with the cheap attribute first")
         XCTAssertEqual(reads.frontmostReads, 1)
         XCTAssertEqual(reads.frontmostReadsOffMain, 0, "NSWorkspace is main-only: resolved in the callback")
@@ -153,6 +158,26 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         monitor.waitForRefreshesForTesting()
         XCTAssertEqual(reads.axReadsOnMain + reads.axReadsOffMain, [])
         XCTAssertEqual(reads.frontmostReads, 0)
+    }
+
+    /// Focusing an `AXSecureTextField` clears any cached selection and returns before reading
+    /// `copySelectedText`, with the secure-field check running off main.
+    func testSecureFocusedElementClearsCacheSkipsSelectedTextReadOffMain() {
+        let reads = Reads()
+        let monitor = makeMonitor(reads, isElementSecure: { _ in true })
+        seed(monitor, element: element)
+        XCTAssertNotNil(monitor.rawCachedSelection())
+
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+
+        XCTAssertNil(monitor.rawCachedSelection(), "Secure focus must clear any previously cached selection")
+        XCTAssertEqual(reads.axReadsOnMain, [], "Secure-field check must run off main")
+        XCTAssertEqual(
+            reads.axReadsOffMain,
+            ["isProcessTrusted", "queryFocusedElement", "isElementSecure"],
+            "Refresh must stop before owner lookup and copySelectedText when focus is secure"
+        )
     }
 
     // MARK: - consumeSelection

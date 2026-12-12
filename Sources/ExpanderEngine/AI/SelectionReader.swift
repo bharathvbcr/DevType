@@ -191,6 +191,8 @@ public enum SelectionReader {
         var isAXTrusted: (AXContextChecker) -> Bool
         var canPostEvents: () -> Bool
         var isSecureInputActive: () -> Bool
+        /// Whether `element` is a secure text field (`AXSecureTextField` role or subrole); safe off main.
+        var isElementSecure: (AXContextChecker, AXUIElement) -> Bool = { $0.isFocusedElementSecure(element: $1) }
         /// Whether `pid` is the active app *now*; safe off main (`NSRunningApplication`).
         var isProcessFrontmost: (pid_t) -> Bool
 
@@ -202,6 +204,7 @@ public enum SelectionReader {
             isAXTrusted: { $0.isProcessTrusted() },
             canPostEvents: { CGPreflightPostEventAccess() },
             isSecureInputActive: { AXContextChecker.isSecureEventInputEnabledLive() },
+            isElementSecure: { $0.isFocusedElementSecure(element: $1) },
             isProcessFrontmost: { NSRunningApplication(processIdentifier: $0)?.isActive == true }
         )
     }
@@ -386,6 +389,7 @@ public enum SelectionReader {
 
         var candidates: [Candidate] = []
         var focusAvailable = false
+        var secureFieldFocused = false
         var probeSummary = "skipped"
 
         // Skip the AX round-trips entirely when a hard block already applies — they would only
@@ -413,6 +417,12 @@ public enum SelectionReader {
             var stalling = false
             for (index, element) in elements.enumerated() {
                 guard Date() < deadline else { budgetExhausted = true; break }
+
+                if platform.isElementSecure(checker, element) {
+                    secureFieldFocused = true
+                    probeSummary += " secureField"
+                    break
+                }
 
                 let read = readSelectedText(
                     from: element,
@@ -448,7 +458,8 @@ public enum SelectionReader {
             // extra hop is latency spent on an answer that is not coming. Not when we are
             // frontmost either — widening from our own panel would surface our own UI text, and
             // the cache is the correct recovery for that case.
-            if !budgetExhausted,
+            if !secureFieldFocused,
+               !budgetExhausted,
                !stalling,
                !frontmostIsOwnProcess,
                candidates.allSatisfy({
@@ -482,6 +493,7 @@ public enum SelectionReader {
         var outcome = evaluate(
             axTrusted: axTrusted,
             secureInputActive: secureInput,
+            secureFieldFocused: secureFieldFocused,
             frontmostBundleID: frontmostBundleID,
             frontmostIsOwnProcess: frontmostIsOwnProcess,
             focusAvailable: focusAvailable,

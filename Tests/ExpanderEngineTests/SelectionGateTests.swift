@@ -41,6 +41,7 @@ final class SelectionGateTests: XCTestCase {
     private func evaluate(
         axTrusted: Bool = true,
         secureInputActive: Bool = false,
+        secureFieldFocused: Bool = false,
         frontmostBundleID: String? = "com.apple.Safari",
         frontmostIsOwnProcess: Bool = false,
         focusAvailable: Bool = true,
@@ -52,6 +53,7 @@ final class SelectionGateTests: XCTestCase {
         SelectionReader.evaluate(
             axTrusted: axTrusted,
             secureInputActive: secureInputActive,
+            secureFieldFocused: secureFieldFocused,
             frontmostBundleID: frontmostBundleID,
             frontmostIsOwnProcess: frontmostIsOwnProcess,
             focusAvailable: focusAvailable,
@@ -100,6 +102,43 @@ final class SelectionGateTests: XCTestCase {
         XCTAssertEqual(all.failure, .accessibilityUntrusted)
 
         let secureAndMuted = evaluate(secureInputActive: true, muted: ["com.apple.Safari"])
+        XCTAssertEqual(secureAndMuted.failure, .secureInputActive)
+    }
+
+    /// Focusing an `AXSecureTextField` without Secure Event Input must still fail closed with
+    /// `.secureInputActive`, blocking live text, cache fallback, and clipboard fallback.
+    func testSecureFieldFocusedBlocksLiveCacheAndClipboardFallback() {
+        let outcome = evaluate(
+            secureFieldFocused: true,
+            candidates: [candidate("hunter2")],
+            cached: cached("previous selection")
+        )
+        XCTAssertEqual(outcome.failure, .secureInputActive)
+        XCTAssertFalse(
+            SelectionReader.shouldAttemptClipboardFallback(
+                failure: .secureInputActive,
+                frontmostIsOwnProcess: false,
+                canPostEvents: true,
+                secureInputActive: false,
+                sourceAppStillFrontmost: true
+            )
+        )
+    }
+
+    /// `secureFieldFocused` shares hard-block precedence with `secureInputActive`: AX-untrusted
+    /// still outranks it, and it still outranks a muted frontmost app.
+    func testSecureFieldFocusedPrecedenceMatchesSecureInput() {
+        let untrusted = evaluate(
+            axTrusted: false,
+            secureFieldFocused: true,
+            muted: ["com.apple.Safari"]
+        )
+        XCTAssertEqual(untrusted.failure, .accessibilityUntrusted)
+
+        let secureAndMuted = evaluate(
+            secureFieldFocused: true,
+            muted: ["com.apple.Safari"]
+        )
         XCTAssertEqual(secureAndMuted.failure, .secureInputActive)
     }
 

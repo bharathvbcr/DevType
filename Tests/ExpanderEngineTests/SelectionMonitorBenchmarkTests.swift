@@ -33,6 +33,7 @@ final class SelectionMonitorBenchmarkTests: XCTestCase {
         environment.axReads = SelectionMonitor.AXReads(
             isProcessTrusted: { true },
             queryFocusedElement: { self.spin(self.queryMicros); return .available(element) },
+            isElementSecure: { _ in false },
             ownerBundleID: { _ in self.spin(self.ownerMicros); return nil },
             copySelectedText: { _, _ in self.spin(self.selectedTextMicros); return "benchmark selection" }
         )

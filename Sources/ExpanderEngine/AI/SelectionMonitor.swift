@@ -172,12 +172,14 @@ public final class SelectionMonitor {
     struct AXReads {
         var isProcessTrusted: () -> Bool
         var queryFocusedElement: () -> AXContextChecker.FocusQueryResult
+        var isElementSecure: (AXUIElement) -> Bool = { _ in false }
         var ownerBundleID: (AXUIElement) -> String?
         var copySelectedText: (_ element: AXUIElement, _ allowFallbackAttributes: Bool) -> String?
 
         static let live = AXReads(
             isProcessTrusted: { AXContextChecker.shared.isProcessTrusted() },
             queryFocusedElement: { AXContextChecker.shared.queryFocusedElement() },
+            isElementSecure: { AXContextChecker.shared.isFocusedElementSecure(element: $0) },
             ownerBundleID: { SelectionMonitor.bundleID(owning: $0) },
             // No `kAXValue` slice: that rung pulls the element's whole value (up to 2M
             // characters) over AX IPC, and an empty `kAXSelectedText` is the normal answer while
@@ -770,6 +772,11 @@ public final class SelectionMonitor {
             clearCache(ifEpoch: context.epoch)
             return
         case .axFailure, .untrusted:
+            return
+        }
+
+        if environment.axReads.isElementSecure(element) {
+            clearCache(ifEpoch: context.epoch)
             return
         }
 

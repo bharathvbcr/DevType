@@ -247,6 +247,7 @@ public extension SelectionReader {
     static func evaluate(
         axTrusted: Bool,
         secureInputActive: Bool,
+        secureFieldFocused: Bool = false,
         frontmostBundleID: String?,
         frontmostIsOwnProcess: Bool,
         focusAvailable: Bool,
@@ -258,7 +259,7 @@ public extension SelectionReader {
         isWeakAX: (String) -> Bool = { SelectionReader.isWeakAXApp(bundleID: $0) }
     ) -> Outcome {
         guard axTrusted else { return .failure(.accessibilityUntrusted) }
-        guard !secureInputActive else { return .failure(.secureInputActive) }
+        guard !secureInputActive, !secureFieldFocused else { return .failure(.secureInputActive) }
 
         if let frontmostBundleID,
            !frontmostBundleID.isEmpty,
