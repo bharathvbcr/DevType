@@ -35,6 +35,14 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
         glassView != nil
     }
 
+    var usesVisualEffectBackdrop: Bool {
+        visualEffectView != nil
+    }
+
+    var hasVisualEffectMask: Bool {
+        visualEffectView?.maskImage != nil
+    }
+
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.card,
         usesPillCornerRadius: Bool = false,
