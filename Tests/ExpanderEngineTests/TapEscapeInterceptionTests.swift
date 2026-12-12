@@ -62,7 +62,8 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
         type("`sl")
         let result = key("", keyCode: Int64(kVK_Escape))
 
-        XCTAssertNotNil(result, "bare Escape must pass through when onEscapeKey returns false")
+        XCTAssertTrue(
+            result != nil, "bare Escape must pass through when onEscapeKey returns false")
         XCTAssertEqual(probe.callCount, 1)
         XCTAssertEqual(ring, "", "passthrough Escape still resets the expansion buffer")
     }
@@ -73,7 +74,8 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
 
         let result = key("", keyCode: Int64(kVK_Escape), autorepeat: true)
 
-        XCTAssertNotNil(result, "autorepeat Escape must not be swallowed by onEscapeKey")
+        XCTAssertTrue(
+            result != nil, "autorepeat Escape must not be swallowed by onEscapeKey")
         XCTAssertEqual(probe.callCount, 0)
     }
 
@@ -89,8 +91,8 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
         ]
         for modifier in modifiers {
             let result = key("", keyCode: Int64(kVK_Escape), flags: modifier)
-            XCTAssertNotNil(
-                result,
+            XCTAssertTrue(
+            result != nil,
                 "Escape with modifier \(modifier.rawValue) must not be intercepted"
             )
         }
@@ -152,7 +154,7 @@ final class TapEscapeInterceptionTests: TapEventTestCase {
         let probe = EscapeProbe(returning: true)
         engine.onEscapeKey = { probe.handle() }
 
-        XCTAssertNotNil(key("", keyCode: Int64(kVK_Escape), synthetic: true))
+        XCTAssertTrue(key("", keyCode: Int64(kVK_Escape), synthetic: true) != nil)
         XCTAssertEqual(probe.callCount, 0, "synthetic Escape must not invoke onEscapeKey")
 
         engine.lock.lock()
