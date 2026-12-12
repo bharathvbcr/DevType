@@ -300,4 +300,181 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertEqual(snippet.contentFormat, .markdown)
         XCTAssertTrue(snippet.replacementText.contains("**bold**"))
     }
+
+    // MARK: - URI scheme allowlisting
+
+    private func hasLinkAttribute(in attributed: NSAttributedString) -> Bool {
+        var found = false
+        attributed.enumerateAttribute(
+            .link,
+            in: NSRange(location: 0, length: attributed.length),
+            options: []
+        ) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    func testMarkdownLinkPolicyAllowsOnlySafeSchemes() throws {
+        let allowed = [
+            "https://example.com/path",
+            "HTTPS://EXAMPLE.COM/path",
+            "http://example.com",
+            "HTTP://example.com",
+            "mailto:user@example.com",
+            "MAILTO:user@example.com"
+        ]
+        for raw in allowed {
+            XCTAssertTrue(MarkdownLinkPolicy.isAllowed(raw), "Expected allowed string: \(raw)")
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertTrue(MarkdownLinkPolicy.isAllowed(url), "Expected allowed URL: \(raw)")
+            XCTAssertTrue(MarkdownLinkPolicy.isAllowed(link: url))
+            XCTAssertTrue(MarkdownLinkPolicy.isAllowed(link: raw))
+        }
+
+        let disallowed = [
+            "file:///System/Applications/Calculator.app",
+            "smb://server/share",
+            "javascript:inert",
+            "data:text/html,hi",
+            "custom-marker:inert-test",
+            "//example.com/scheme-relative",
+            "/relative/path",
+            "",
+            "   "
+        ]
+        for raw in disallowed {
+            XCTAssertFalse(MarkdownLinkPolicy.isAllowed(raw), "Expected blocked string: \(raw)")
+            XCTAssertFalse(MarkdownLinkPolicy.isAllowed(link: raw))
+            if let url = URL(string: raw) {
+                XCTAssertFalse(MarkdownLinkPolicy.isAllowed(url), "Expected blocked URL: \(raw)")
+                XCTAssertFalse(MarkdownLinkPolicy.isAllowed(link: url))
+            }
+        }
+        XCTAssertFalse(MarkdownLinkPolicy.isAllowed(link: 42))
+    }
+
+    func testCompileBlocksDisallowedURISchemesAcrossHTMLRTFAndAttributedString() throws {
+        let disallowedTargets = [
+            "file:///System/Applications/Calculator.app",
+            "smb://server/share",
+            "javascript:inert",
+            "data:text/html,hi",
+            "custom-marker:inert-test",
+            "//example.com/scheme-relative"
+        ]
+        for target in disallowedTargets {
+            let compiled = MarkdownRichTextCompiler.compile("[Check](\(target))")
+            XCTAssertEqual(compiled.plainText, "Check", "Unexpected plainText for \(target)")
+            XCTAssertFalse(
+                hasLinkAttribute(in: compiled.attributedString),
+                "Expected no .link attribute for \(target)"
+            )
+            let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+            XCTAssertFalse(html.contains("<a href"), "Expected no <a> tag for \(target): \(html)")
+
+            let rtfAttr = try XCTUnwrap(NSAttributedString(rtf: compiled.rtf, documentAttributes: nil))
+            XCTAssertFalse(hasLinkAttribute(in: rtfAttr), "Expected no .link in RTF for \(target)")
+        }
+
+        let allowedTargets = [
+            "https://example.com/docs",
+            "http://example.com/docs",
+            "mailto:user@example.com"
+        ]
+        for target in allowedTargets {
+            let compiled = MarkdownRichTextCompiler.compile("[Check](\(target))")
+            XCTAssertEqual(compiled.plainText, "Check")
+            XCTAssertTrue(hasLinkAttribute(in: compiled.attributedString), "Expected .link for \(target)")
+            let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+            XCTAssertTrue(html.contains("<a href=\"\(target)\">Check</a>"), "Expected <a> for \(target): \(html)")
+        }
+    }
+
+    func testLiteralRangesEscapeParenthesesAndBlockUnsafeLinkInjection() throws {
+        XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString("a(b)c"), #"a\(b\)c"#)
+
+        let jsExpanded = MacroRenderer.expand(
+            content: "[Open]({{clipboard}})",
+            clipboardText: "javascript:inert"
+        )
+        let jsCompiled = MarkdownRichTextCompiler.compile(
+            jsExpanded.text,
+            literalRanges: jsExpanded.literalRanges
+        )
+        let jsHTML = try XCTUnwrap(String(data: jsCompiled.html, encoding: .utf8))
+        XCTAssertEqual(jsCompiled.plainText, "Open")
+        XCTAssertFalse(jsHTML.contains("<a href"), jsHTML)
+        XCTAssertFalse(hasLinkAttribute(in: jsCompiled.attributedString))
+        let jsRTF = try XCTUnwrap(NSAttributedString(rtf: jsCompiled.rtf, documentAttributes: nil))
+        XCTAssertFalse(hasLinkAttribute(in: jsRTF))
+
+        let breakoutExpanded = MacroRenderer.expand(
+            content: "[Open]({{clipboard}})",
+            clipboardText: "https://example.test/) [Injected](https://evil.test"
+        )
+        let breakoutCompiled = MarkdownRichTextCompiler.compile(
+            breakoutExpanded.text,
+            literalRanges: breakoutExpanded.literalRanges
+        )
+        let breakoutHTML = try XCTUnwrap(String(data: breakoutCompiled.html, encoding: .utf8))
+        XCTAssertFalse(breakoutHTML.contains("<a href"), breakoutHTML)
+        XCTAssertFalse(hasLinkAttribute(in: breakoutCompiled.attributedString))
+        let breakoutRTF = try XCTUnwrap(NSAttributedString(rtf: breakoutCompiled.rtf, documentAttributes: nil))
+        XCTAssertFalse(hasLinkAttribute(in: breakoutRTF))
+    }
+
+    func testMarkdownImportConverterEnforcesURISchemeAllowlist() throws {
+        let allowed = [
+            "https://example.com/path",
+            "http://example.com/path",
+            "mailto:user@example.com"
+        ]
+        for target in allowed {
+            let doubleQuoted = MarkdownImportConverter.htmlToMarkdown("<a href=\"\(target)\">Check</a>")
+            XCTAssertEqual(doubleQuoted, "[Check](\(target))")
+            let singleQuoted = MarkdownImportConverter.htmlToMarkdown("<a href='\(target)'>Check</a>")
+            XCTAssertEqual(singleQuoted, "[Check](\(target))")
+
+            let url = try XCTUnwrap(URL(string: target))
+            let urlAttr = NSAttributedString(string: "Check", attributes: [.link: url])
+            XCTAssertEqual(MarkdownImportConverter.attributedStringToMarkdown(urlAttr), "[Check](\(target))")
+
+            let strAttr = NSAttributedString(string: "Check", attributes: [.link: target])
+            XCTAssertEqual(MarkdownImportConverter.attributedStringToMarkdown(strAttr), "[Check](\(target))")
+        }
+
+        let disallowed = [
+            "file:///System/Applications/Calculator.app",
+            "smb://server/share",
+            "javascript:inert",
+            "data:text/html,hi",
+            "custom-marker:inert-test",
+            "//example.com/scheme-relative"
+        ]
+        for target in disallowed {
+            let doubleQuoted = MarkdownImportConverter.htmlToMarkdown("<a href=\"\(target)\">Check</a>")
+            XCTAssertEqual(doubleQuoted, "Check", "Expected stripped HTML double-quoted link for \(target)")
+            let singleQuoted = MarkdownImportConverter.htmlToMarkdown("<a href='\(target)'>Check</a>")
+            XCTAssertEqual(singleQuoted, "Check", "Expected stripped HTML single-quoted link for \(target)")
+
+            let strAttr = NSAttributedString(string: "Check", attributes: [.link: target])
+            XCTAssertEqual(
+                MarkdownImportConverter.attributedStringToMarkdown(strAttr),
+                "Check",
+                "Expected stripped NSAttributedString string link for \(target)"
+            )
+            if let url = URL(string: target) {
+                let urlAttr = NSAttributedString(string: "Check", attributes: [.link: url])
+                XCTAssertEqual(
+                    MarkdownImportConverter.attributedStringToMarkdown(urlAttr),
+                    "Check",
+                    "Expected stripped NSAttributedString URL link for \(target)"
+                )
+            }
+        }
+    }
 }

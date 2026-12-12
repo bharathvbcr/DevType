@@ -86,6 +86,7 @@ extension SnippetEditorController {
         markdownPreviewView.isRichText = true
         markdownPreviewView.isEditable = false
         markdownPreviewView.isSelectable = true
+        markdownPreviewView.delegate = self
         markdownPreviewView.drawsBackground = false
         markdownPreviewView.backgroundColor = .clear
         markdownPreviewView.textColor = DevTypeTheme.textPrimary
@@ -108,6 +109,10 @@ extension SnippetEditorController {
 
         scroll.documentView = markdownPreviewView
         return scroll
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        return !MarkdownLinkPolicy.isAllowed(link: link)
     }
 
     func updateMarkdownBarVisibility() {
