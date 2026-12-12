@@ -376,8 +376,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                 lastRetryableAICommand = nil
             }
             Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
-            let handoff = speechHandoff
-            Task { await handoff() }
+            Task { await self.performSpeechHandoff() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
             startDictation(
                 attempt: attempt,
@@ -405,6 +404,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        Task { await self.performSpeechHandoff() }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -442,6 +442,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        Task { await self.performSpeechHandoff() }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,

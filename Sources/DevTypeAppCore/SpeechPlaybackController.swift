@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 /// Minimal playback interface connecting speech trigger surfaces (global hotkey, Command Palette,
@@ -12,86 +11,71 @@ protocol SpeechPlaybackControlling: AnyObject {
     func removeStateObserver(_ token: UUID)
 }
 
-/// Default AppKit speech playback controller backed by `NSSpeechSynthesizer`.
-final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpeechSynthesizerDelegate {
+/// Default speech playback adapter delegating to `VoiceSpeechController` so live triggers honor
+/// `VoicePreferences`, `OnDeviceVoiceFilter`, and `SpeechSynthesisAdmissionGate`.
+final class SpeechPlaybackController: SpeechPlaybackControlling, @unchecked Sendable {
     static let shared = SpeechPlaybackController()
 
-    private let synthesizer: NSSpeechSynthesizer
+    private let voiceSpeechController: VoiceSpeechController
+    private let lock = NSLock()
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
-    private(set) var isSpeaking = false
+    private var voiceObserverToken: UUID?
 
-    override init() {
-        self.synthesizer = NSSpeechSynthesizer()
-        super.init()
-        self.synthesizer.delegate = self
+    init(voiceSpeechController: VoiceSpeechController = .shared) {
+        self.voiceSpeechController = voiceSpeechController
+        self.voiceObserverToken = voiceSpeechController.addStateObserver { [weak self] speaking in
+            self?.notifyObserversOnMain(speaking)
+        }
+    }
+
+    deinit {
+        if let token = voiceObserverToken {
+            voiceSpeechController.removeStateObserver(token)
+        }
+    }
+
+    var isSpeaking: Bool {
+        voiceSpeechController.isSpeaking
     }
 
     func speak(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if Thread.isMainThread {
-            startSpeakingOnMain(trimmed)
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.startSpeakingOnMain(trimmed)
-            }
-        }
+        voiceSpeechController.speak(trimmed)
     }
 
     func stop() {
-        if Thread.isMainThread {
-            stopSpeakingOnMain()
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.stopSpeakingOnMain()
-            }
-        }
+        voiceSpeechController.stop()
     }
 
     @discardableResult
     func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
         let token = UUID()
-        stateObservers[token] = observer
+        lock.withLock {
+            stateObservers[token] = observer
+        }
         return token
     }
 
     func removeStateObserver(_ token: UUID) {
-        stateObservers.removeValue(forKey: token)
+        lock.withLock {
+            stateObservers.removeValue(forKey: token)
+        }
     }
 
-    // MARK: - NSSpeechSynthesizerDelegate
-
-    func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
+    private func notifyObserversOnMain(_ speaking: Bool) {
         if Thread.isMainThread {
-            setSpeaking(false)
+            deliverStateChange(speaking)
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.setSpeaking(false)
+                self?.deliverStateChange(speaking)
             }
         }
     }
 
-    // MARK: - Main-thread helpers
-
-    private func startSpeakingOnMain(_ text: String) {
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking()
-        }
-        let started = synthesizer.startSpeaking(text)
-        setSpeaking(started)
-    }
-
-    private func stopSpeakingOnMain() {
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking()
-        }
-        setSpeaking(false)
-    }
-
-    private func setSpeaking(_ speaking: Bool) {
-        guard isSpeaking != speaking else { return }
-        isSpeaking = speaking
-        for observer in stateObservers.values {
+    private func deliverStateChange(_ speaking: Bool) {
+        let observers = lock.withLock { Array(stateObservers.values) }
+        for observer in observers {
             observer(speaking)
         }
     }

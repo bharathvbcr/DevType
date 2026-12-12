@@ -1,16 +1,27 @@
 import AppKit
 import XCTest
 import ExpanderEngine
+import SourceTreeTestSupport
 @testable import DevTypeAppCore
 
 private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    struct SpokenCall: Equatable, Sendable {
+        let text: String
+        let voiceIdentifier: String
+        let rate: Float
+        let pitchMultiplier: Float
+        let volume: Float
+    }
+
     private let lock = UnfairLock()
     private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
     private var speakCountStorage = 0
     private var stopCountStorage = 0
+    private var spokenCallsStorage: [SpokenCall] = []
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
+    var spokenCalls: [SpokenCall] { lock.withLock { spokenCallsStorage } }
 
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock { self.handler = handler }
@@ -34,7 +45,16 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         volume: Float,
         generation: SessionGeneration
     ) -> Bool {
-        lock.withLock { speakCountStorage += 1 }
+        lock.withLock {
+            speakCountStorage += 1
+            spokenCallsStorage.append(SpokenCall(
+                text: text,
+                voiceIdentifier: voiceIdentifier,
+                rate: rate,
+                pitchMultiplier: pitchMultiplier,
+                volume: volume
+            ))
+        }
         return true
     }
 
@@ -212,6 +232,136 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(
             hud.accessibilityValue() as? String,
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+    }
+
+    func testSpeechPlaybackControllerDelegatesToVoiceSpeechControllerWithPreferencesAndAdmissionGate() async {
+        _ = NSApplication.shared
+        VoicePreferences.resetAllForTesting()
+        defer { VoicePreferences.resetAllForTesting() }
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        VoicePreferences.speechRate = 0.68
+        VoicePreferences.speechPitch = 1.25
+        VoicePreferences.speechVolume = 0.75
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let voiceController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let playbackController = SpeechPlaybackController(voiceSpeechController: voiceController)
+
+        var observedOnMain: [(Bool, Bool)] = []
+        let token = playbackController.addStateObserver { speaking in
+            observedOnMain.append((speaking, Thread.isMainThread))
+        }
+        defer { playbackController.removeStateObserver(token) }
+
+        playbackController.speak("Speak with saved preferences")
+        for _ in 0..<20 {
+            if !backend.spokenCalls.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(playbackController.isSpeaking)
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls.first?.voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(backend.spokenCalls.first?.rate ?? 0, 0.68, accuracy: 0.001)
+        XCTAssertEqual(backend.spokenCalls.first?.pitchMultiplier ?? 0, 1.25, accuracy: 0.001)
+        XCTAssertEqual(backend.spokenCalls.first?.volume ?? 0, 0.75, accuracy: 0.001)
+        XCTAssertTrue(observedOnMain.contains(where: { $0.0 && $0.1 }))
+
+        playbackController.stop()
+        for _ in 0..<20 {
+            if backend.stopCount > 0 { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(playbackController.isSpeaking)
+        XCTAssertEqual(backend.stopCount, 1)
+        XCTAssertTrue(observedOnMain.contains(where: { !$0.0 && $0.1 }))
+    }
+
+    func testPreferencesPreviewOnSharedCoordinatorDoesNotCorruptVoiceSpeechControllerHUD() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let voiceController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        // Wire voiceController once by speaking and stopping.
+        let initialTask = voiceController.speak("Live utterance")
+        await initialTask.value
+        await voiceController.stopForDictationHandoff()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(voiceController.isSpeaking)
+
+        // Now run a Preferences preview on the same shared coordinator.
+        let previewService = AVSpeechOutputService(
+            coordinator: coordinator,
+            voicesProvider: { backend.availableVoices() }
+        )
+        XCTAssertTrue(previewService.speak("Preferences sample phrase", configuration: .defaults))
+        for _ in 0..<20 {
+            if backend.spokenCalls.count >= 2 { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(voiceController.isSpeaking, "Preferences preview must not mark VoiceSpeechController active")
+        XCTAssertFalse(hud.isVisible, "Preferences preview must not display VoiceHUDPanel")
+
+        previewService.stop()
+        for _ in 0..<20 {
+            let state = await coordinator.currentState
+            if state == .idle { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(previewService.isSpeaking)
+    }
+
+    func testLegacySpeechAdaptersContainNoDirectSynthesizersAndDictationHandoffCoversAllEntryPoints() throws {
+        let playbackSource = try SourceTree.text("Sources/DevTypeAppCore/SpeechPlaybackController.swift")
+        XCTAssertFalse(
+            playbackSource.contains("NSSpeechSynthesizer"),
+            "SpeechPlaybackController must not reference NSSpeechSynthesizer"
+        )
+
+        let outputSource = try SourceTree.text("Sources/ExpanderEngine/Voice/SpeechOutputService.swift")
+        XCTAssertFalse(
+            outputSource.contains("AVSpeechSynthesizer"),
+            "AVSpeechOutputService must not instantiate AVSpeechSynthesizer directly"
+        )
+
+        let dictationSource = try SourceTree.text("Sources/DevTypeAppCore/VoiceDictationController.swift")
+        let handoffCallCount = dictationSource.components(separatedBy: "performSpeechHandoff()").count - 1
+        // Declaration + toggleDictation + startHoldDictation + startHandsFreeDictation
+        XCTAssertGreaterThanOrEqual(
+            handoffCallCount,
+            4,
+            "VoiceDictationController must invoke performSpeechHandoff() across toggle, hold, and hands-free entry points"
         )
     }
 }
