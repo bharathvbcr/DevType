@@ -280,6 +280,9 @@ private final class GroupEditorController: NSViewController {
     )
     private var iconButtons: [IconChoiceButton] = []
     private var swatchButtons: [ColorSwatchButton] = []
+    /// The policy the controls were seeded with. A group with no stored policy is shown
+    /// `.default`, but that must not be written back unless the user changes the controls.
+    private var shownExpansionPolicy: ExpansionPolicy = .default
 
     init(
         existing: SnippetGroup?,
@@ -505,6 +508,7 @@ private final class GroupEditorController: NSViewController {
         root.addSubview(delimiterDetailsStack)
 
         let initialPolicy = existing?.effectiveExpansionPolicy ?? .default
+        shownExpansionPolicy = initialPolicy
         switch initialPolicy.delimiterMode {
         case .immediate: expansionModeControl.selectedSegment = 0
         case .keepDelimiter: expansionModeControl.selectedSegment = 1
@@ -745,9 +749,13 @@ private final class GroupEditorController: NSViewController {
             showError(conflict)
             return
         }
-        let policy = ExpansionPolicy(
-            delimiterMode: selectedDelimiterMode(),
-            delimiterSet: selectedDelimiterSet()
+        let policy = Self.expansionPolicyToSave(
+            selected: ExpansionPolicy(
+                delimiterMode: selectedDelimiterMode(),
+                delimiterSet: selectedDelimiterSet()
+            ),
+            shown: shownExpansionPolicy,
+            existing: existing?.expansionPolicy
         )
         onFinish(GroupDraft(
             name: name,
@@ -757,6 +765,18 @@ private final class GroupEditorController: NSViewController {
             scope: groupScope,
             expansionPolicy: policy
         ))
+    }
+
+    /// A stored group policy overrides every inheriting snippet's legacy firing rule (for example,
+    /// punctuation-started triggers stop firing immediately under `.default`). So the editor only
+    /// writes a policy when the user actually changed the controls; otherwise the group keeps
+    /// what it had, including no policy at all.
+    static func expansionPolicyToSave(
+        selected: ExpansionPolicy,
+        shown: ExpansionPolicy,
+        existing: ExpansionPolicy?
+    ) -> ExpansionPolicy? {
+        selected == shown ? existing : selected
     }
 
     private func showError(_ message: String) {
