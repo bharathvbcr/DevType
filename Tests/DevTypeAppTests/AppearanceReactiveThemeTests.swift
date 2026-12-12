@@ -269,6 +269,162 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertNotEqual(iconLight, iconDark, "IconBadgeView must update on appearance change")
     }
 
+    // MARK: - Semantic surface & button builders
+
+    func testMakeEditorWellUpdatesOnAppearanceAndIncreaseContrastChanges() throws {
+        DevTypeAccessibility.increaseContrastOverride = false
+        let well = DevTypeTheme.makeEditorWell(cornerRadius: 8)
+        let window = hostInWindow(well)
+
+        XCTAssertFalse(well.translatesAutoresizingMaskIntoConstraints)
+        XCTAssertEqual(well.layer?.cornerRadius, 8)
+        XCTAssertEqual(well.layer?.borderWidth, 1)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let lightBG = try resolved(well.layer?.backgroundColor)
+        let lightBorder = try resolved(well.layer?.borderColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let darkBG = try resolved(well.layer?.backgroundColor)
+        let darkBorder = try resolved(well.layer?.borderColor)
+
+        XCTAssertNotEqual(lightBG, darkBG, "makeEditorWell background must update on appearance change")
+        XCTAssertNotEqual(lightBorder, darkBorder, "makeEditorWell border must update on appearance change")
+        XCTAssertEqual(lightBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .aqua))
+        XCTAssertEqual(darkBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .darkAqua))
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        postDisplayOptionsDidChange()
+        let highContrastBorder = try resolved(well.layer?.borderColor)
+        XCTAssertGreaterThan(
+            highContrastBorder.a,
+            darkBorder.a,
+            "makeEditorWell hairline border opacity must increase live when Increase Contrast turns on"
+        )
+    }
+
+    func testMakeSubtleChipUpdatesOnAppearanceAndIncreaseContrastChanges() throws {
+        DevTypeAccessibility.increaseContrastOverride = false
+        let chip = DevTypeTheme.makeSubtleChip(cornerRadius: 4, borderWidth: 0.75)
+        let window = hostInWindow(chip)
+
+        XCTAssertFalse(chip.translatesAutoresizingMaskIntoConstraints)
+        XCTAssertEqual(chip.layer?.cornerRadius, 4)
+        XCTAssertEqual(chip.layer?.borderWidth, 0.75)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let lightBG = try resolved(chip.layer?.backgroundColor)
+        let lightBorder = try resolved(chip.layer?.borderColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let darkBG = try resolved(chip.layer?.backgroundColor)
+        let darkBorder = try resolved(chip.layer?.borderColor)
+
+        XCTAssertNotEqual(lightBG, darkBG, "makeSubtleChip background must update on appearance change")
+        XCTAssertNotEqual(lightBorder, darkBorder, "makeSubtleChip border must update on appearance change")
+        XCTAssertEqual(lightBG, try resolved(DevTypeTheme.subtleControlFill, appearance: .aqua))
+        XCTAssertEqual(darkBG, try resolved(DevTypeTheme.subtleControlFill, appearance: .darkAqua))
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        postDisplayOptionsDidChange()
+        let highContrastBorder = try resolved(chip.layer?.borderColor)
+        XCTAssertGreaterThan(
+            highContrastBorder.a,
+            darkBorder.a,
+            "makeSubtleChip hairline border opacity must increase live when Increase Contrast turns on"
+        )
+    }
+
+    func testMakeStatusBannerUpdatesOnAppearanceChanges() throws {
+        let banner = DevTypeTheme.makeStatusBanner(tint: { DevTypeTheme.statusOrange })
+        let window = hostInWindow(banner)
+
+        XCTAssertFalse(banner.translatesAutoresizingMaskIntoConstraints)
+        XCTAssertEqual(banner.layer?.cornerRadius, DevTypeTheme.Radius.control)
+        XCTAssertEqual(banner.layer?.borderWidth, 1)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let lightBG = try resolved(banner.layer?.backgroundColor)
+        let lightBorder = try resolved(banner.layer?.borderColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let darkBG = try resolved(banner.layer?.backgroundColor)
+        let darkBorder = try resolved(banner.layer?.borderColor)
+
+        XCTAssertNotEqual(lightBG, darkBG, "makeStatusBanner background must update on appearance change")
+        XCTAssertNotEqual(lightBorder, darkBorder, "makeStatusBanner border must update on appearance change")
+        XCTAssertEqual(lightBG, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.14), appearance: .aqua))
+        XCTAssertEqual(darkBG, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.14), appearance: .darkAqua))
+        XCTAssertEqual(lightBorder, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.32), appearance: .aqua))
+        XCTAssertEqual(darkBorder, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.32), appearance: .darkAqua))
+    }
+
+    func testMakeCircleIconButtonAndTintedPillButtonUpdateOnAppearanceChanges() throws {
+        let circleButton = DevTypeTheme.makeCircleIconButton(symbol: "xmark", size: 22)
+        let bareButton = DevTypeTheme.makeCircleIconButton(symbol: "pin", size: 16, background: nil)
+        let pillButton = DevTypeTheme.makeTintedPillButton(title: "Lock", symbol: "lock.open")
+
+        XCTAssertTrue(circleButton.title.isEmpty)
+        XCTAssertEqual(circleButton.layer?.cornerRadius, 11)
+        XCTAssertEqual(bareButton.layer?.cornerRadius, 0)
+        XCTAssertNil(bareButton.layer?.backgroundColor)
+        XCTAssertEqual(pillButton.layer?.cornerRadius, 9)
+        XCTAssertEqual(pillButton.layer?.borderWidth, 0.75)
+
+        let stack = NSStackView(views: [circleButton, bareButton, pillButton])
+        let window = hostInWindow(stack)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let circleLightBG = try resolved(circleButton.layer?.backgroundColor)
+        let pillLightBG = try resolved(pillButton.layer?.backgroundColor)
+        let pillLightBorder = try resolved(pillButton.layer?.borderColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let circleDarkBG = try resolved(circleButton.layer?.backgroundColor)
+        let pillDarkBG = try resolved(pillButton.layer?.backgroundColor)
+        let pillDarkBorder = try resolved(pillButton.layer?.borderColor)
+
+        XCTAssertNotEqual(circleLightBG, circleDarkBG, "makeCircleIconButton background must update on appearance change")
+        XCTAssertEqual(circleLightBG, try resolved(DevTypeTheme.contrastOverlay(0.06), appearance: .aqua))
+        XCTAssertEqual(circleDarkBG, try resolved(DevTypeTheme.contrastOverlay(0.06), appearance: .darkAqua))
+        XCTAssertNil(bareButton.layer?.backgroundColor)
+
+        XCTAssertNotEqual(pillLightBG, pillDarkBG, "makeTintedPillButton background must update on appearance change")
+        XCTAssertNotEqual(pillLightBorder, pillDarkBorder, "makeTintedPillButton border must update on appearance change")
+        XCTAssertEqual(pillLightBG, try resolved(DevTypeTheme.accent.withAlphaComponent(0.14), appearance: .aqua))
+        XCTAssertEqual(pillDarkBG, try resolved(DevTypeTheme.accent.withAlphaComponent(0.14), appearance: .darkAqua))
+        XCTAssertEqual(pillLightBorder, try resolved(DevTypeTheme.accent.withAlphaComponent(0.32), appearance: .aqua))
+        XCTAssertEqual(pillDarkBorder, try resolved(DevTypeTheme.accent.withAlphaComponent(0.32), appearance: .darkAqua))
+    }
+
+    func testSemanticBuildersDeallocateCleanly() {
+        weak var weakWell: ThemedSurfaceView?
+        weak var weakChip: ThemedSurfaceView?
+        weak var weakBanner: ThemedSurfaceView?
+        weak var weakCircleButton: ThemedButton?
+        weak var weakPillButton: ThemedButton?
+
+        autoreleasepool {
+            let well = DevTypeTheme.makeEditorWell()
+            let chip = DevTypeTheme.makeSubtleChip()
+            let banner = DevTypeTheme.makeStatusBanner(tint: { DevTypeTheme.statusOrange })
+            let circleButton = DevTypeTheme.makeCircleIconButton(symbol: "xmark")
+            let pillButton = DevTypeTheme.makeTintedPillButton(title: "Lock", symbol: "lock.open")
+
+            weakWell = well
+            weakChip = chip
+            weakBanner = banner
+            weakCircleButton = circleButton
+            weakPillButton = pillButton
+        }
+
+        XCTAssertNil(weakWell, "makeEditorWell must not leak via display options observer")
+        XCTAssertNil(weakChip, "makeSubtleChip must not leak via display options observer")
+        XCTAssertNil(weakBanner, "makeStatusBanner must deallocate cleanly")
+        XCTAssertNil(weakCircleButton, "makeCircleIconButton must deallocate cleanly")
+        XCTAssertNil(weakPillButton, "makeTintedPillButton must deallocate cleanly")
+    }
+
     // MARK: - Observer lifecycle (no retain cycles)
 
     func testDisplayOptionObservingViewsDeallocateCleanly() {

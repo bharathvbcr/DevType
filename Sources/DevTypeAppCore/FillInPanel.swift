@@ -361,10 +361,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         root.addSubview(formScroll)
 
         // Optional right-hand live preview pane.
-        let verticalDivider = NSView()
-        verticalDivider.wantsLayer = true
-        verticalDivider.translatesAutoresizingMaskIntoConstraints = false
-        verticalDivider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
+        let verticalDivider = HairlineView(axis: .vertical)
 
         let previewCaption = DevTypeTheme.makeLabel(
             loc.s("fillin.preview"),
@@ -374,13 +371,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         previewCaption.translatesAutoresizingMaskIntoConstraints = false
         previewCaption.setAccessibilityElement(false)
 
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
-        previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer?.cornerRadius = 10
-        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        let previewBox = DevTypeTheme.makeEditorWell(cornerRadius: 10)
 
         if showsPreview {
             let previewScroll = NSScrollView()
@@ -522,7 +513,6 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
                 verticalDivider.topAnchor.constraint(equalTo: headerHairline.bottomAnchor),
                 verticalDivider.bottomAnchor.constraint(equalTo: hairline.topAnchor),
                 verticalDivider.leadingAnchor.constraint(equalTo: formScroll.trailingAnchor, constant: 16),
-                verticalDivider.widthAnchor.constraint(equalToConstant: 1),
 
                 previewCaption.topAnchor.constraint(equalTo: headerHairline.bottomAnchor, constant: 14),
                 previewCaption.leadingAnchor.constraint(equalTo: verticalDivider.trailingAnchor, constant: 18),
@@ -866,14 +856,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             orderedControls.append(input)
             container.addArrangedSubview(input)
         case .area:
-            let editorContainer = ThemedSurfaceView(
-                background: { DevTypeTheme.editorWellBackground },
-                border: { DevTypeTheme.hairline },
-                borderWidth: 1,
-                cornerRadius: 10,
-                observesDisplayOptions: true
-            )
-            editorContainer.translatesAutoresizingMaskIntoConstraints = false
+            let editorContainer = DevTypeTheme.makeEditorWell()
 
             let scroll = NSScrollView()
             scroll.translatesAutoresizingMaskIntoConstraints = false

@@ -511,13 +511,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     private func makeWarningBanner(notes: [SnippetImporter.ImportNote]) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.cornerRadius = DevTypeTheme.Radius.control
-        container.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.14).cgColor
-        container.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.32).cgColor
-        container.layer?.borderWidth = 1
-        container.translatesAutoresizingMaskIntoConstraints = false
+        let container = DevTypeTheme.makeStatusBanner(tint: { DevTypeTheme.statusOrange })
 
         let iconView = NSImageView()
         iconView.image = DevTypeTheme.symbol(

@@ -281,57 +281,30 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     private func makeHeaderButton(symbol: String, action: Selector, size: CGFloat = 16) -> NSButton {
-        let iconSize: CGFloat = size >= 22 ? 11 : 10.5
-        let btn = NSButton(
-            image: DevTypeTheme.tintedSymbol(symbol, size: iconSize, weight: .medium, color: DevTypeTheme.textSecondary) ?? NSImage(),
+        DevTypeTheme.makeCircleIconButton(
+            symbol: symbol,
+            size: size,
+            background: size >= 22 ? { DevTypeTheme.contrastOverlay(0.06) } : nil,
             target: self,
             action: action
         )
-        btn.isBordered = false
-        btn.bezelStyle = .regularSquare
-        btn.setAccessibilityRole(.button)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        if size >= 22 {
-            btn.wantsLayer = true
-            btn.layer?.cornerRadius = size / 2
-            btn.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.06).cgColor
-        }
-        btn.widthAnchor.constraint(equalToConstant: size).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: size).isActive = true
-        return btn
     }
 
     private func makeLockButton(title: String, tooltip: String) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: #selector(lockHandsFree))
-        btn.isBordered = false
-        btn.wantsLayer = true
-        btn.dtBindFont(style: .tiny, weight: .semibold)
-        btn.contentTintColor = DevTypeTheme.accent
-        btn.image = DevTypeTheme.tintedSymbol("lock.open", size: 9.5, weight: .semibold, color: DevTypeTheme.accent)
-        btn.imagePosition = .imageLeading
-        btn.layer?.cornerRadius = 9
-        btn.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.14).cgColor
-        btn.layer?.borderWidth = 0.75
-        btn.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
+        let btn = DevTypeTheme.makeTintedPillButton(
+            title: title,
+            symbol: "lock.open",
+            target: self,
+            action: #selector(lockHandsFree)
+        )
         btn.toolTip = tooltip
-        btn.setAccessibilityRole(.button)
-        btn.setAccessibilityLabel(title)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.setContentHuggingPriority(.required, for: .horizontal)
-        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
         btn.heightAnchor.constraint(equalToConstant: 20).isActive = true
         btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         return btn
     }
 
     private func makeEscHintBadge(text: String) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.cornerRadius = 4
-        container.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
-        container.layer?.borderWidth = 0.75
-        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        let container = DevTypeTheme.makeSubtleChip(cornerRadius: 4, borderWidth: 0.75)
         container.setAccessibilityElement(false)
 
         let label = DevTypeTheme.makeLabel(

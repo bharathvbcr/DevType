@@ -10,12 +10,12 @@ final class ExpansionStageView: NSView {
     private let chip = NSView()
     private let chipLabel: NSTextField
     private let delimiterPlusLabel: NSTextField
-    private let delimiterChip = NSView()
+    private let delimiterChip = DevTypeTheme.makeSubtleChip(cornerRadius: 6)
     private let delimiterChipLabel: NSTextField
     private let caret = NSView()
     private let arrowView = NSImageView()
     private let previewLabel: NSTextField
-    private let keptDelimiterChip = NSView()
+    private let keptDelimiterChip = DevTypeTheme.makeSubtleChip(cornerRadius: 5)
     private let keptDelimiterLabel: NSTextField
     private let fillPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
 
@@ -54,22 +54,10 @@ final class ExpansionStageView: NSView {
         delimiterPlusLabel.translatesAutoresizingMaskIntoConstraints = false
         delimiterPlusLabel.isHidden = true
 
-        delimiterChip.wantsLayer = true
-        delimiterChip.translatesAutoresizingMaskIntoConstraints = false
-        delimiterChip.layer?.cornerRadius = 6
-        delimiterChip.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-        delimiterChip.layer?.borderWidth = 1
-        delimiterChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
         delimiterChip.isHidden = true
         delimiterChipLabel.translatesAutoresizingMaskIntoConstraints = false
         delimiterChip.addSubview(delimiterChipLabel)
 
-        keptDelimiterChip.wantsLayer = true
-        keptDelimiterChip.translatesAutoresizingMaskIntoConstraints = false
-        keptDelimiterChip.layer?.cornerRadius = 5
-        keptDelimiterChip.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor
-        keptDelimiterChip.layer?.borderWidth = 1
-        keptDelimiterChip.layer?.borderColor = DevTypeTheme.hairline.cgColor
         keptDelimiterChip.isHidden = true
         keptDelimiterLabel.translatesAutoresizingMaskIntoConstraints = false
         keptDelimiterChip.addSubview(keptDelimiterLabel)
