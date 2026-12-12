@@ -251,10 +251,14 @@ final class SnippetEditorFormStateTests: XCTestCase {
         _ = NSApplication.shared
         let loc = self.loc
         var announcements: [String] = []
+        // A new draft starts case-sensitive (the editor's §5 default), so the existing trigger
+        // must be case-sensitive too for ":eml" to be an exact duplicate rather than a case
+        // shadow of a case-insensitive ":eml".
         let existingSnippet = SnippetModel(
             title: "Existing",
             triggerKeyword: ":eml",
-            replacementText: "team@devtype.app"
+            replacementText: "team@devtype.app",
+            isCaseSensitive: true
         )
         let controller = SnippetEditorController(
             existing: nil,
