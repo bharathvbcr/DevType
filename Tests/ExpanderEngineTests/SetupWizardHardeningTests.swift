@@ -219,7 +219,7 @@ final class SetupWizardHardeningTests: XCTestCase {
         )
     }
 
-    /// The three step gates must agree that Accessibility is the only hard requirement.
+    /// The three step gates must agree that Listen is never the sole reason setup cannot complete.
     func testListenIsNeverTheSoleReasonSetupCannotComplete() {
         XCTAssertTrue(
             ProcessIdentity.canAdvanceFromInputMonitoring(
@@ -242,6 +242,75 @@ final class SetupWizardHardeningTests: XCTestCase {
                 cdHash: "abc",
                 cdHashLoadFinished: true
             )
+        )
+    }
+
+    // MARK: - Accessibility advance rule
+
+    func testCanAdvanceFromAccessibilityWhenGranted() {
+        XCTAssertTrue(
+            ProcessIdentity.canAdvanceFromAccessibility(
+                canUseAX: true,
+                didAttemptRequest: false
+            )
+        )
+    }
+
+    func testCanAdvanceFromAccessibilityBlocksBeforeAnyRequest() {
+        XCTAssertFalse(
+            ProcessIdentity.canAdvanceFromAccessibility(
+                canUseAX: false,
+                didAttemptRequest: false
+            )
+        )
+    }
+
+    func testCanAdvanceFromAccessibilityAfterAFailedRequest() {
+        XCTAssertTrue(
+            ProcessIdentity.canAdvanceFromAccessibility(
+                canUseAX: false,
+                didAttemptRequest: true
+            )
+        )
+    }
+
+    /// Declining Accessibility once must still allow Verify and Finish once CDHash load finishes,
+    /// so first-run users can reach Home in limited mode and recover permissions later.
+    func testDeferredAccessibilityCanAdvanceThroughVerifyAndFinish() {
+        XCTAssertTrue(
+            ProcessIdentity.canAdvanceFromAccessibility(
+                canUseAX: false,
+                didAttemptRequest: true
+            )
+        )
+        XCTAssertTrue(
+            ProcessIdentity.canAdvanceFromVerify(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true
+            )
+        )
+        XCTAssertTrue(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true,
+                cdHash: "abc",
+                cdHashLoadFinished: true
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true,
+                cdHash: nil,
+                cdHashLoadFinished: false
+            ),
+            "CDHash load must still finish before completing onboarding in limited mode"
         )
     }
 }

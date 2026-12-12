@@ -77,6 +77,14 @@ final class PermissionOnboardingController: NSViewController {
     private var keyboardListeningRow: VerifyStatusRow?
     private var terminalSupportRow: VerifyStatusRow?
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let deferredNoticeBanner = ThemedSurfaceView(
+        background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
+        border: { DevTypeTheme.statusOrange.withAlphaComponent(0.35) },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let deferredNoticeLabel = NSTextField(wrappingLabelWithString: "")
     private let anomalyBanner = ThemedSurfaceView(
         background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
         border: { DevTypeTheme.statusOrange.withAlphaComponent(0.35) },
@@ -144,6 +152,11 @@ final class PermissionOnboardingController: NSViewController {
     /// Set once the user has actually asked macOS for Input Monitoring. Lets that step advance
     /// even when the grant never materialises — see `canAdvanceFromInputMonitoring`.
     private var didAttemptInputMonitoringRequest = false
+
+    /// Set once the user has actually asked macOS for Accessibility. Lets setup continue through
+    /// Verify and Done in limited mode so users can reach Home and recover permissions later —
+    /// see `canAdvanceFromAccessibility`.
+    private var didAttemptAccessibilityRequest = false
 
     /// Live re-render while visible, plus the state fingerprint that decides whether a tick is
     /// worth acting on. Re-rendering unconditionally would wipe the transient "still missing…"
@@ -277,6 +290,23 @@ final class PermissionOnboardingController: NSViewController {
             verifyRowsStack.bottomAnchor.constraint(equalTo: verifyStatusList.bottomAnchor)
         ])
 
+        // Calm inline notice shown when Accessibility was declined so users know they can still
+        // finish setup in limited mode and enable Text Replacement later.
+        deferredNoticeBanner.translatesAutoresizingMaskIntoConstraints = false
+        deferredNoticeBanner.isHidden = true
+
+        deferredNoticeLabel.font = DevTypeTheme.font(11.5, .medium)
+        deferredNoticeLabel.textColor = DevTypeTheme.statusOrange
+        deferredNoticeLabel.preferredMaxLayoutWidth = 476
+        deferredNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        deferredNoticeBanner.addSubview(deferredNoticeLabel)
+        NSLayoutConstraint.activate([
+            deferredNoticeLabel.topAnchor.constraint(equalTo: deferredNoticeBanner.topAnchor, constant: 9),
+            deferredNoticeLabel.leadingAnchor.constraint(equalTo: deferredNoticeBanner.leadingAnchor, constant: 12),
+            deferredNoticeLabel.trailingAnchor.constraint(equalTo: deferredNoticeBanner.trailingAnchor, constant: -12),
+            deferredNoticeLabel.bottomAnchor.constraint(equalTo: deferredNoticeBanner.bottomAnchor, constant: -9)
+        ])
+
         // Calm inline anomaly banner — only shown when an actual install anomaly is detected
         // (unpackaged binary, duplicate running copy, dual install, or stale legacy process).
         anomalyBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -324,7 +354,7 @@ final class PermissionOnboardingController: NSViewController {
             identityLabel.bottomAnchor.constraint(equalTo: identityBlock.bottomAnchor, constant: -10)
         ])
 
-        for label in [titleLabel, bodyLabel, statusLabel, anomalyLabel, identityLabel] {
+        for label in [titleLabel, bodyLabel, statusLabel, deferredNoticeLabel, anomalyLabel, identityLabel] {
             label.setContentCompressionResistancePriority(.required, for: .vertical)
         }
 
@@ -340,6 +370,7 @@ final class PermissionOnboardingController: NSViewController {
             verifyStatusList,
             sandboxContainer,
             statusLabel,
+            deferredNoticeBanner,
             anomalyBanner,
             troubleshootingSeparator,
             troubleshootingDisclosureButton,
@@ -553,7 +584,9 @@ final class PermissionOnboardingController: NSViewController {
             String(EventTapEngine.shared.isTapRunning),
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
-            String(requestInFlight)
+            String(requestInFlight),
+            String(didAttemptInputMonitoringRequest),
+            String(didAttemptAccessibilityRequest)
         ].joined(separator: "|")
     }
 
@@ -749,6 +782,7 @@ final class PermissionOnboardingController: NSViewController {
         // step means anything — everything between them is revisitable.
         backButton?.isHidden = (step == .welcome || step == .done)
         verifyStatusList.isHidden = (step != .verify)
+        deferredNoticeBanner.isHidden = true
         statusLabel.isHidden = false
 
         switch step {
@@ -806,15 +840,36 @@ final class PermissionOnboardingController: NSViewController {
             DevTypeLog.permission.debug("[Permission] onboarding step=accessibilityAndPost")
             titleLabel.stringValue = loc.s("onboarding.ax.title")
             bodyLabel.stringValue = loc.s("onboarding.ax.body")
+            let axDeferred = !snapshot.canUseAX && ProcessIdentity.canAdvanceFromAccessibility(
+                canUseAX: false,
+                didAttemptRequest: didAttemptAccessibilityRequest
+            )
             var bits: [String] = []
-            bits.append(snapshot.canUseAX ? loc.s("onboarding.ax.ok") : loc.s("onboarding.ax.missing"))
+            if snapshot.canUseAX {
+                bits.append(loc.s("onboarding.ax.ok"))
+            } else if axDeferred {
+                bits.append(loc.s("onboarding.ax.notEnabled"))
+            } else {
+                bits.append(loc.s("onboarding.ax.missing"))
+            }
             bits.append(snapshot.canPostEvents ? loc.s("onboarding.post.ok") : loc.s("onboarding.post.optional"))
             statusLabel.stringValue = bits.joined(separator: " · ")
-            statusLabel.textColor = snapshot.canUseAX
-                ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
-            lastStatusSummaryForVoiceOver = statusLabel.stringValue
+            if snapshot.canUseAX {
+                statusLabel.textColor = DevTypeTheme.greenStatus
+            } else if axDeferred {
+                statusLabel.textColor = DevTypeTheme.statusOrange
+                deferredNoticeLabel.stringValue = loc.s("onboarding.ax.blocked")
+                deferredNoticeBanner.isHidden = false
+            } else {
+                statusLabel.textColor = DevTypeTheme.redBright
+            }
+            lastStatusSummaryForVoiceOver = axDeferred
+                ? "\(statusLabel.stringValue). \(deferredNoticeLabel.stringValue)"
+                : statusLabel.stringValue
             if !snapshot.canUseAX {
-                primaryButton.title = loc.s("onboarding.requestAccessibility")
+                primaryButton.title = axDeferred
+                    ? loc.s("onboarding.continueWithoutAX")
+                    : loc.s("onboarding.requestAccessibility")
             } else if !snapshot.canPostEvents {
                 // Allow advance without Post (basic mode).
                 primaryButton.title = loc.s("onboarding.continueAXOnly")
@@ -836,25 +891,43 @@ final class PermissionOnboardingController: NSViewController {
             let canAdvance = ProcessIdentity.canAdvanceFromVerify(
                 canListenTap: snapshot.canListenTap,
                 tapRunning: tap,
-                canUseAX: snapshot.canUseAX
+                canUseAX: snapshot.canUseAX,
+                didAttemptAccessibilityRequest: didAttemptAccessibilityRequest
             )
+            let axDeferred = !snapshot.canUseAX && didAttemptAccessibilityRequest
             let listenReady = snapshot.canListenTap && tap
             let listenTapIncomplete = !listenReady
             if !snapshot.canUseAX {
-                bodyLabel.stringValue = loc.s("onboarding.verify.body.blocked")
+                bodyLabel.stringValue = axDeferred
+                    ? loc.s("onboarding.verify.body.deferredAX")
+                    : loc.s("onboarding.verify.body.blocked")
             } else if listenReady && snapshot.canPostEvents {
                 bodyLabel.stringValue = loc.s("onboarding.verify.body.allReady")
             } else {
                 bodyLabel.stringValue = loc.s("onboarding.verify.body.ok")
             }
 
+            let textReplacementState: String
+            let textReplacementSymbol: String
+            let textReplacementTint: NSColor
+            if snapshot.canUseAX {
+                textReplacementState = loc.s("onboarding.verify.state.granted")
+                textReplacementSymbol = "checkmark.circle.fill"
+                textReplacementTint = DevTypeTheme.greenStatus
+            } else if axDeferred {
+                textReplacementState = loc.s("onboarding.verify.state.notEnabled")
+                textReplacementSymbol = "clock.fill"
+                textReplacementTint = DevTypeTheme.statusOrange
+            } else {
+                textReplacementState = loc.s("onboarding.verify.state.required")
+                textReplacementSymbol = "exclamationmark.circle.fill"
+                textReplacementTint = DevTypeTheme.redBright
+            }
             textReplacementRow?.update(
                 title: loc.s("onboarding.verify.row.textReplacement"),
-                state: snapshot.canUseAX
-                    ? loc.s("onboarding.verify.state.granted")
-                    : loc.s("onboarding.verify.state.required"),
-                symbol: snapshot.canUseAX ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
-                tint: snapshot.canUseAX ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
+                state: textReplacementState,
+                symbol: textReplacementSymbol,
+                tint: textReplacementTint
             )
             keyboardListeningRow?.update(
                 title: loc.s("onboarding.verify.row.keyboardListening"),
@@ -888,9 +961,15 @@ final class PermissionOnboardingController: NSViewController {
                     : loc.s("onboarding.verify.tap.stopped")
             ]
             if !snapshot.canUseAX {
-                statusLabel.stringValue = loc.s("onboarding.verify.blocked")
-                statusLabel.textColor = DevTypeTheme.redBright
-                voiceOverLines.append(loc.s("onboarding.verify.blocked"))
+                if axDeferred {
+                    statusLabel.stringValue = loc.s("onboarding.verify.deferredAX")
+                    statusLabel.textColor = DevTypeTheme.statusOrange
+                    voiceOverLines.append(loc.s("onboarding.verify.deferredAX"))
+                } else {
+                    statusLabel.stringValue = loc.s("onboarding.verify.blocked")
+                    statusLabel.textColor = DevTypeTheme.redBright
+                    voiceOverLines.append(loc.s("onboarding.verify.blocked"))
+                }
             } else if listenTapIncomplete {
                 statusLabel.stringValue = loc.s("onboarding.verify.incomplete")
                 statusLabel.textColor = DevTypeTheme.statusOrange
@@ -901,14 +980,11 @@ final class PermissionOnboardingController: NSViewController {
             }
             lastStatusSummaryForVoiceOver = voiceOverLines.joined(separator: ". ")
 
-            // Continue when Accessibility is OK; Post optional; Listen/tap incomplete does not block.
+            // Continue when Accessibility is OK or deferred after a request attempt;
+            // Post is optional and Listen/tap incomplete does not block.
             primaryButton.title = loc.s("onboarding.continue")
             primaryButton.isEnabled = canAdvance
-            if let missing = SettingsDeepLinker.preferredKindForMissingCapabilities(
-                canListenTap: snapshot.canListenTap,
-                canUseAX: snapshot.canUseAX,
-                canPostEvents: snapshot.canPostEvents
-            ) {
+            if let missing = preferredSettingsKindForSummaryStep(snapshot: snapshot) {
                 secondaryButton.title = permissionCopy.openSettingsButtonTitle(for: missing)
                 utilityButton.title = loc.s("onboarding.relaunch")
                 utilityButton.isHidden = false
@@ -927,11 +1003,13 @@ final class PermissionOnboardingController: NSViewController {
                 canListenTap: snapshot.canListenTap,
                 tapRunning: tap,
                 canUseAX: snapshot.canUseAX,
+                didAttemptAccessibilityRequest: didAttemptAccessibilityRequest,
                 cdHash: cdHash,
                 cdHashLoadFinished: cdHashLoadFinished
             )
+            let axDeferred = !snapshot.canUseAX && didAttemptAccessibilityRequest
             let listenTapIncomplete = !snapshot.canListenTap || !tap
-            if !snapshot.canUseAX {
+            if !snapshot.canUseAX && !axDeferred {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.blocked")
             } else if !canFinish {
                 if let sampleTrigger = StarterTriggers.firstTrigger(from: store.loadSnippets()) {
@@ -939,6 +1017,8 @@ final class PermissionOnboardingController: NSViewController {
                 } else {
                     bodyLabel.stringValue = loc.s("onboarding.done.body.pending")
                 }
+            } else if axDeferred {
+                bodyLabel.stringValue = loc.s("onboarding.done.body.deferredAX")
             } else {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.ready")
             }
@@ -951,6 +1031,8 @@ final class PermissionOnboardingController: NSViewController {
                 summaryLine = loc.s("onboarding.done.summary.readyOptional")
             } else if snapshot.canUseAX {
                 summaryLine = loc.s("onboarding.done.summary.textOnly")
+            } else if axDeferred {
+                summaryLine = loc.s("onboarding.done.summary.deferredAX")
             } else {
                 summaryLine = loc.s("onboarding.done.summary.missingRequired")
             }
@@ -961,9 +1043,11 @@ final class PermissionOnboardingController: NSViewController {
                 doneLines.append(loc.s("onboarding.done.noHash"))
             }
             if !canFinish {
-                if !snapshot.canUseAX {
+                if !snapshot.canUseAX && !axDeferred {
                     doneLines.append(loc.s("onboarding.done.blockedAX"))
                 }
+            } else if axDeferred {
+                doneLines.append(loc.s("onboarding.done.deferredAX"))
             } else {
                 if listenTapIncomplete {
                     doneLines.append(loc.s("onboarding.done.incomplete"))
@@ -986,11 +1070,7 @@ final class PermissionOnboardingController: NSViewController {
                 utilityButton.title = loc.s("onboarding.requestPostEvents")
                 utilityButton.isEnabled = !requestInFlight
                 utilityButton.isHidden = false
-            } else if let missing = SettingsDeepLinker.preferredKindForMissingCapabilities(
-                canListenTap: snapshot.canListenTap,
-                canUseAX: snapshot.canUseAX,
-                canPostEvents: snapshot.canPostEvents
-            ), missing != .postEvent {
+            } else if let missing = preferredSettingsKindForSummaryStep(snapshot: snapshot), missing != .postEvent {
                 utilityButton.title = permissionCopy.openSettingsButtonTitle(for: missing)
                 utilityButton.isHidden = false
             } else {
@@ -1142,7 +1222,21 @@ final class PermissionOnboardingController: NSViewController {
                 return
             }
         case .accessibilityAndPost:
-            if !snapshot.canUseAX {
+            if snapshot.canUseAX {
+                // AX granted — advance even without Post (degraded AX-only).
+                step = .verify
+            } else if ProcessIdentity.canAdvanceFromAccessibility(
+                canUseAX: false,
+                didAttemptRequest: didAttemptAccessibilityRequest
+            ) {
+                // Requested once and still denied — continue to Verify rather than dead-end.
+                // Verify/Done surface limited mode honestly and expansion stays fail-closed.
+                DevTypeLog.permission.notice(
+                    "[Permission] onboarding advancing past Accessibility without a grant (request already attempted)"
+                )
+                step = .verify
+            } else {
+                didAttemptAccessibilityRequest = true
                 performRequest(
                     logLabel: "Accessibility",
                     request: {
@@ -1156,8 +1250,6 @@ final class PermissionOnboardingController: NSViewController {
                 )
                 return
             }
-            // AX granted — advance even without Post (degraded AX-only).
-            step = .verify
         case .verify:
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             let tap = EventTapEngine.shared.isTapRunning
@@ -1165,7 +1257,8 @@ final class PermissionOnboardingController: NSViewController {
             guard ProcessIdentity.canAdvanceFromVerify(
                 canListenTap: latest.canListenTap,
                 tapRunning: tap,
-                canUseAX: latest.canUseAX
+                canUseAX: latest.canUseAX,
+                didAttemptAccessibilityRequest: didAttemptAccessibilityRequest
             ) else {
                 DevTypeLog.permission.notice(
                     "[Permission] onboarding Verify blocked — Accessibility missing"
@@ -1186,6 +1279,7 @@ final class PermissionOnboardingController: NSViewController {
                 canListenTap: latest.canListenTap,
                 tapRunning: tap,
                 canUseAX: latest.canUseAX,
+                didAttemptAccessibilityRequest: didAttemptAccessibilityRequest,
                 cdHash: hash,
                 cdHashLoadFinished: cdHashLoadFinished
             ) else {
@@ -1193,7 +1287,7 @@ final class PermissionOnboardingController: NSViewController {
                     "[Permission] onboarding Finish blocked — Accessibility missing or CDHash still loading"
                 )
                 let reason: String
-                if !latest.canUseAX {
+                if !latest.canUseAX && !didAttemptAccessibilityRequest {
                     reason = loc.s("onboarding.done.finishBlockedAX")
                 } else if !cdHashLoadFinished {
                     reason = loc.s("onboarding.done.finishBlockedHash")
@@ -1240,11 +1334,7 @@ final class PermissionOnboardingController: NSViewController {
             presentOpenSettings(for: .accessibility)
             return
         case .verify:
-            if let missing = SettingsDeepLinker.preferredKindForMissingCapabilities(
-                canListenTap: snapshot.canListenTap,
-                canUseAX: snapshot.canUseAX,
-                canPostEvents: snapshot.canPostEvents
-            ) {
+            if let missing = preferredSettingsKindForSummaryStep(snapshot: snapshot) {
                 presentOpenSettings(for: missing)
                 return
             }
@@ -1256,6 +1346,19 @@ final class PermissionOnboardingController: NSViewController {
             break
         }
         render()
+    }
+
+    /// On Verify and Done, keep Open Accessibility directly available whenever Accessibility is
+    /// missing, even if Input Monitoring is also missing.
+    private func preferredSettingsKindForSummaryStep(snapshot: PermissionSnapshot) -> PermissionKind? {
+        if !snapshot.canUseAX {
+            return .accessibility
+        }
+        return SettingsDeepLinker.preferredKindForMissingCapabilities(
+            canListenTap: snapshot.canListenTap,
+            canUseAX: snapshot.canUseAX,
+            canPostEvents: snapshot.canPostEvents
+        )
     }
 
     /// In-app Test Expansion: real inject into a controlled NSTextView lab.
@@ -1274,11 +1377,7 @@ final class PermissionOnboardingController: NSViewController {
         let snapshot = PermissionProbe().snapshot()
         switch step {
         case .verify:
-            if SettingsDeepLinker.preferredKindForMissingCapabilities(
-                canListenTap: snapshot.canListenTap,
-                canUseAX: snapshot.canUseAX,
-                canPostEvents: snapshot.canPostEvents
-            ) != nil {
+            if preferredSettingsKindForSummaryStep(snapshot: snapshot) != nil {
                 relaunchApp()
             }
         case .done:
@@ -1286,11 +1385,7 @@ final class PermissionOnboardingController: NSViewController {
                 requestPostEvents()
                 return
             }
-            if let missing = SettingsDeepLinker.preferredKindForMissingCapabilities(
-                canListenTap: snapshot.canListenTap,
-                canUseAX: snapshot.canUseAX,
-                canPostEvents: snapshot.canPostEvents
-            ), missing != .postEvent {
+            if let missing = preferredSettingsKindForSummaryStep(snapshot: snapshot), missing != .postEvent {
                 presentOpenSettings(for: missing)
             }
         default:
@@ -1539,10 +1634,24 @@ final class PermissionOnboardingController: NSViewController {
     var troubleshootingBlockForTesting: NSView { identityBlock }
     var troubleshootingTextForTesting: String { identityLabel.stringValue }
     var isTroubleshootingExpandedForTesting: Bool { isTroubleshootingExpanded }
+    var statusTextForTesting: String { statusLabel.stringValue }
+    var bodyTextForTesting: String { bodyLabel.stringValue }
+    var deferredNoticeBannerForTesting: NSView { deferredNoticeBanner }
+    var deferredNoticeTextForTesting: String { deferredNoticeLabel.stringValue }
 
     func setStepForTesting(_ newStep: Step) {
         step = newStep
         transientHint = nil
+        render()
+    }
+
+    func setDidAttemptAccessibilityRequestForTesting(_ attempted: Bool) {
+        didAttemptAccessibilityRequest = attempted
+        render()
+    }
+
+    func setCDHashLoadFinishedForTesting(_ finished: Bool) {
+        cdHashLoadFinished = finished
         render()
     }
 }

@@ -76,6 +76,37 @@ final class OnboardingIdentityTests: XCTestCase {
                 canUseAX: false
             )
         )
+        XCTAssertTrue(
+            ProcessIdentity.canAdvanceFromVerify(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true
+            ),
+            "Verify advances when Accessibility was deferred after a request attempt"
+        )
+        XCTAssertTrue(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true,
+                cdHash: "abc",
+                cdHashLoadFinished: true
+            ),
+            "Finish succeeds in limited mode when Accessibility was deferred and CDHash load finished"
+        )
+        XCTAssertFalse(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true,
+                cdHash: nil,
+                cdHashLoadFinished: false
+            ),
+            "Block Finish while CDHash still loading even with deferred Accessibility"
+        )
     }
 
     func testIdentityChangeDetectionNilToHash() {

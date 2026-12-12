@@ -154,32 +154,79 @@ final class PermissionOnboardingUXTests: XCTestCase {
     func testOnboardingLabelsFitAtFixed620x640GeometryAcrossLanguages() {
         for language in AppLanguage.concreteCases {
             LocalizationManager.shared.language = language
-            let (controller, window) = makeControllerInWindow()
+            for deferredAX in [false, true] {
+                let (controller, window) = makeControllerInWindow()
+                controller.setDidAttemptAccessibilityRequestForTesting(deferredAX)
+                controller.setCDHashLoadFinishedForTesting(true)
 
-            for step in PermissionOnboardingController.Step.allCases {
-                controller.setStepForTesting(step)
-                window.contentView?.layoutSubtreeIfNeeded()
-                controller.view.layoutSubtreeIfNeeded()
+                for step in PermissionOnboardingController.Step.allCases {
+                    controller.setStepForTesting(step)
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    controller.view.layoutSubtreeIfNeeded()
 
-                let visibleLabels = descendants(of: controller.view)
-                    .compactMap { $0 as? NSTextField }
-                    .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+                    let visibleLabels = descendants(of: controller.view)
+                        .compactMap { $0 as? NSTextField }
+                        .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
 
-                XCTAssertFalse(visibleLabels.isEmpty)
-                for label in visibleLabels where label.cell?.wraps == true {
-                    let width = max(1, label.bounds.width)
-                    let required = ceil(label.attributedStringValue.boundingRect(
-                        with: NSSize(width: width, height: .greatestFiniteMagnitude),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading]
-                    ).height)
-                    let cellDecoration = (label.font?.pointSize ?? 11) + 4
-                    XCTAssertGreaterThanOrEqual(
-                        label.bounds.height + cellDecoration,
-                        required,
-                        "[\(language.rawValue)] step \(step) label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
-                    )
+                    XCTAssertFalse(visibleLabels.isEmpty)
+                    for label in visibleLabels where label.cell?.wraps == true {
+                        let width = max(1, label.bounds.width)
+                        let required = ceil(label.attributedStringValue.boundingRect(
+                            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading]
+                        ).height)
+                        let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                        XCTAssertGreaterThanOrEqual(
+                            label.bounds.height + cellDecoration,
+                            required,
+                            "[\(language.rawValue)] deferredAX=\(deferredAX) step \(step) label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    func testDeferredAccessibilityShowsLimitedModeCopyAndEnablesProgressionAcrossLanguages() {
+        guard !PermissionProbe().snapshot().canUseAX else { return }
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let (controller, _) = makeControllerInWindow()
+            controller.setCDHashLoadFinishedForTesting(true)
+
+            // Step 3 before request attempt: asks to Request Accessibility.
+            controller.setStepForTesting(.accessibilityAndPost)
+            XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.requestAccessibility"))
+            XCTAssertEqual(controller.secondaryButtonForTesting?.title, loc.s("onboarding.openAccessibility"))
+            XCTAssertTrue(controller.deferredNoticeBannerForTesting.isHidden)
+
+            // Step 3 after declined request attempt: switches to Continue without Text Replacement
+            // and reveals the calm amber notice while keeping Open Accessibility visible.
+            controller.setDidAttemptAccessibilityRequestForTesting(true)
+            XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.continueWithoutAX"))
+            XCTAssertEqual(controller.secondaryButtonForTesting?.title, loc.s("onboarding.openAccessibility"))
+            XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, false)
+            XCTAssertFalse(controller.deferredNoticeBannerForTesting.isHidden)
+            XCTAssertEqual(controller.deferredNoticeTextForTesting, loc.s("onboarding.ax.blocked"))
+
+            // Step 4 (Verify): allows advancing with honest limited-mode copy and Open Accessibility.
+            controller.setStepForTesting(.verify)
+            XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+            XCTAssertEqual(controller.bodyTextForTesting, loc.s("onboarding.verify.body.deferredAX"))
+            XCTAssertEqual(controller.statusTextForTesting, loc.s("onboarding.verify.deferredAX"))
+            XCTAssertEqual(controller.secondaryButtonForTesting?.title, loc.s("permission.button.openAccessibility"))
+
+            // Step 5 (Done): allows finishing with limited-mode copy and Open Accessibility.
+            controller.setStepForTesting(.done)
+            XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+            XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.finish"))
+            XCTAssertEqual(controller.bodyTextForTesting, loc.s("onboarding.done.body.deferredAX"))
+            XCTAssertTrue(controller.statusTextForTesting.contains(loc.s("onboarding.done.summary.deferredAX")))
+            XCTAssertTrue(controller.statusTextForTesting.contains(loc.s("onboarding.done.deferredAX")))
+            XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+            XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("permission.button.openAccessibility"))
         }
     }
 }

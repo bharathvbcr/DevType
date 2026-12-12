@@ -472,19 +472,24 @@ public final class ProcessIdentity {
     }
 
     /// True when Finish / markOnboardingCompleted is allowed.
-    /// Requires Accessibility + finished CDHash load. Listen + running tap are not required to
-    /// Finish (menu/Recovery stay honest about Active vs incomplete Listen/tap).
+    /// Requires Accessibility (or a deferred Accessibility request attempt) + finished CDHash load.
+    /// Listen + running tap are not required to Finish (menu/Recovery stay honest about Active vs
+    /// incomplete Listen/tap/AX, and core snippet expansion remains fail-closed until AX is granted).
     /// `canListenTap` / `tapRunning` remain in the signature for call-site compatibility.
     public static func canFinishOnboarding(
         canListenTap: Bool,
         tapRunning: Bool,
         canUseAX: Bool,
+        didAttemptAccessibilityRequest: Bool = false,
         cdHash: String?,
         cdHashLoadFinished: Bool
     ) -> Bool {
         _ = canListenTap
         _ = tapRunning
-        guard canUseAX, cdHashLoadFinished else { return false }
+        guard canAdvanceFromAccessibility(
+            canUseAX: canUseAX,
+            didAttemptRequest: didAttemptAccessibilityRequest
+        ), cdHashLoadFinished else { return false }
         // `cdHash` is recorded by the caller when non-nil; nil after load means codesign unavailable.
         _ = cdHash
         return true
@@ -506,16 +511,33 @@ public final class ProcessIdentity {
         canListenTap || didAttemptRequest
     }
 
-    /// Verify → Done advances when Accessibility is granted.
+    /// Accessibility → Verify advance rule.
+    ///
+    /// Mirrors `canAdvanceFromInputMonitoring`: Accessibility is required for text expansion
+    /// (which remains fail-closed until granted), but declining it must not trap first-run users
+    /// outside Home. Advancing after one request attempt lets users finish setup in limited mode
+    /// and recover permissions later from Home or Permission Recovery.
+    public static func canAdvanceFromAccessibility(
+        canUseAX: Bool,
+        didAttemptRequest: Bool
+    ) -> Bool {
+        canUseAX || didAttemptRequest
+    }
+
+    /// Verify → Done advances when Accessibility is granted or deferred after a request attempt.
     /// Listen + tap may still be incomplete (surfaced in UI; not blocking).
     public static func canAdvanceFromVerify(
         canListenTap: Bool,
         tapRunning: Bool,
-        canUseAX: Bool
+        canUseAX: Bool,
+        didAttemptAccessibilityRequest: Bool = false
     ) -> Bool {
         _ = canListenTap
         _ = tapRunning
-        return canUseAX
+        return canAdvanceFromAccessibility(
+            canUseAX: canUseAX,
+            didAttemptRequest: didAttemptAccessibilityRequest
+        )
     }
 
     public static func parseCDHash(fromCodesignOutput output: String) -> String? {

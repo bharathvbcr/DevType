@@ -414,14 +414,47 @@ final class ProcessIdentityOnboardingTests: XCTestCase {
         )
     }
 
+    func testCanFinishOnboardingAllowsDeferredAccessibilityAfterRequestAttempt() {
+        XCTAssertTrue(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true,
+                cdHash: nil,
+                cdHashLoadFinished: true
+            ),
+            "Deferred Accessibility after a request attempt must not block Finish once CDHash load finishes"
+        )
+        XCTAssertFalse(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: true,
+                tapRunning: true,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true,
+                cdHash: nil,
+                cdHashLoadFinished: false
+            ),
+            "CDHash load must still be finished even when Accessibility is deferred"
+        )
+    }
+
     // MARK: - canAdvanceFromVerify
 
-    func testCanAdvanceFromVerifyRequiresAX() {
+    func testCanAdvanceFromVerifyRequiresAXOrDeferredAttempt() {
         XCTAssertTrue(
             ProcessIdentity.canAdvanceFromVerify(canListenTap: false, tapRunning: false, canUseAX: true)
         )
         XCTAssertFalse(
             ProcessIdentity.canAdvanceFromVerify(canListenTap: true, tapRunning: true, canUseAX: false)
+        )
+        XCTAssertTrue(
+            ProcessIdentity.canAdvanceFromVerify(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: false,
+                didAttemptAccessibilityRequest: true
+            )
         )
     }
 
