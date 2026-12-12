@@ -63,6 +63,10 @@ final class AITransformFlowTests: XCTestCase {
             AITransformFlow.localizedAvailability(.modelNotReady, loc: loc),
             loc.s("ai.availability.modelNotReady")
         )
+        XCTAssertEqual(
+            AITransformFlow.localizedAvailability(.localLLMUnreachable, loc: loc),
+            loc.s("ai.availability.localLLMUnreachable")
+        )
     }
 
     func testLocalizedErrorMapsErrorsToLocalizedStrings() {

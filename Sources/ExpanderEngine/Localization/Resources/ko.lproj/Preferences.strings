@@ -128,6 +128,11 @@
 "prefs.ai.enable" = "온디바이스 AI 변환 사용";
 "prefs.ai.privacy" = "켜면 입력형 AI 트리거에 쓸 수 있도록 최상위 앱의 선택 텍스트를 관찰할 수 있습니다. 텍스트는 이 Mac에만 머물며 클라우드 API로 전송되지 않습니다. 기본값은 꺼짐입니다.";
 "prefs.ai.availability" = "모델 상태: %@";
+"prefs.ai.availability.localFallback" = "로컬 LLM 폴백 사용 중";
+"prefs.ai.localLLMFallback" = "로컬 LLM 폴백 사용";
+"prefs.ai.localLLMFallback.hint" = "Apple Intelligence를 사용할 수 없는 경우(예: macOS 14–25) 음성 환경설정에 구성된 루프백 Ollama 또는 OpenAI 호환 서버로 AI 변환을 실행합니다. 요청은 이 Mac에만 머뭅니다. 기본값은 꺼짐입니다.";
+"prefs.ai.localLLMFallback.endpointSummary" = "공유 음성 엔드포인트: %@ · 모델: %@";
+"prefs.ai.localLLMFallback.configureVoice" = "음성에서 구성…";
 "prefs.ai.unsupported.hint" = "온디바이스 AI 변환에는 Apple Intelligence가 있는 macOS 26 이상이 필요합니다.";
 "prefs.ai.hotkey" = "AI 팔레트 단축키";
 "prefs.ai.hotkey.hint" = "현재 선택 위에 AI 동작 팔레트를 엽니다. 기본값은 ⌘⌥A입니다.";

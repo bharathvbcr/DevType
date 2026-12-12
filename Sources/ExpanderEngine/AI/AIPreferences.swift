@@ -149,6 +149,19 @@ public enum AIPreferences {
         get { UserDefaults.standard.bool(forKey: semanticRoutingEnabledKey) }
         set { UserDefaults.standard.set(newValue, forKey: semanticRoutingEnabledKey) }
     }
+
+    // MARK: - Local LLM HTTP fallback
+
+    public static let useLocalLLMFallbackKey = "devtype.ai.useLocalLLMFallback"
+
+    /// When true, AI text transforms fall back to the shared local loopback LLM endpoint
+    /// configured in Voice preferences (`VoicePreferences.localLLMEndpoint` / `localLLMModel`)
+    /// whenever Apple Foundation Models are unavailable (for example on macOS 14–25).
+    /// Off by default: any local HTTP path is strictly opt-in.
+    public static var useLocalLLMFallback: Bool {
+        get { UserDefaults.standard.bool(forKey: useLocalLLMFallbackKey) }
+        set { UserDefaults.standard.set(newValue, forKey: useLocalLLMFallbackKey) }
+    }
 }
 
 // MARK: - Localization keys for AI errors / availability
@@ -173,6 +186,7 @@ public extension AIModelAvailability.Reason {
         case .deviceNotEligible: return "ai.availability.deviceNotEligible"
         case .appleIntelligenceNotEnabled: return "ai.availability.notEnabled"
         case .modelNotReady: return "ai.availability.modelNotReady"
+        case .localLLMUnreachable: return "ai.availability.localLLMUnreachable"
         }
     }
 }

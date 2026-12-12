@@ -11,6 +11,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
     private let loc = LocalizationManager.shared
 
     private var savedAIEnabled = false
+    private var savedLocalLLMFallback = false
     private var savedRemovesMarkdown = true
     private var savedSemanticRouting = false
     private var savedTagSuggestions = false
@@ -24,6 +25,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         savedAIEnabled = AIPreferences.isEnabled
+        savedLocalLLMFallback = AIPreferences.useLocalLLMFallback
         savedRemovesMarkdown = AIPreferences.removesMarkdown
         savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
         savedTagSuggestions = SnippetTagSuggester.isEnabled
@@ -44,6 +46,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
         AIPreferences.isEnabled = savedAIEnabled
+        AIPreferences.useLocalLLMFallback = savedLocalLLMFallback
         AIPreferences.removesMarkdown = savedRemovesMarkdown
         AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
         SnippetTagSuggester.isEnabled = savedTagSuggestions
@@ -87,9 +90,10 @@ final class AISnippetsPreferencesTests: XCTestCase {
             switchLabels,
             [
                 loc.s("prefs.ai.enable"),
+                loc.s("prefs.ai.localLLMFallback"),
                 loc.s("prefs.ai.removeMarkdown"),
                 loc.s("prefs.ai.semanticRouting"),
-                loc.s("prefs.ai.tagSuggestions"),
+                loc.s("prefs.ai.tagSuggestions")
             ]
         )
         XCTAssertFalse(switchLabels.contains(loc.s("prefs.ai.lappiAsk")))
@@ -183,6 +187,32 @@ final class AISnippetsPreferencesTests: XCTestCase {
         XCTAssertFalse(AIPreferences.removesMarkdown)
         XCTAssertTrue(AIPreferences.isSemanticRoutingEnabled)
         XCTAssertTrue(SnippetTagSuggester.isEnabled)
+    }
+
+    func testDefaultAIPaneIsUnlockedOnMacOS14AndPersistsLocalLLMFallbackToggle() throws {
+        AIPreferences.useLocalLLMFallback = false
+        var openedVoice = false
+
+        let pane = AIPreferencesViewController(showExperimentalLappi: false)
+        pane.onOpenVoicePreferences = { openedVoice = true }
+        _ = pane.view
+        pane.reload()
+
+        let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
+        XCTAssertEqual(cards.count, 5, "AI preferences must be unlocked on macOS 14+ instead of showing a static disclaimer card")
+
+        let switches = allSubviews(of: pane.view).compactMap { $0 as? NSSwitch }
+        let fallbackSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.localLLMFallback") })
+        XCTAssertEqual(fallbackSwitch.state, .off)
+
+        fallbackSwitch.state = .on
+        trigger(fallbackSwitch)
+        XCTAssertTrue(AIPreferences.useLocalLLMFallback)
+
+        let buttons = allSubviews(of: pane.view).compactMap { $0 as? CapsuleButton }
+        let voiceButton = try XCTUnwrap(buttons.first { $0.title == loc.s("prefs.ai.localLLMFallback.configureVoice") })
+        trigger(voiceButton)
+        XCTAssertTrue(openedVoice)
     }
 
     // MARK: - Output Mode per Action disclosure, grouping, summary, and restore defaults

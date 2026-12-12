@@ -10,6 +10,7 @@
 "ai.availability.deviceNotEligible" = "This Mac is not eligible for Apple Intelligence";
 "ai.availability.notEnabled" = "Turn on Apple Intelligence in System Settings";
 "ai.availability.modelNotReady" = "On-device model is downloading or not ready yet";
+"ai.availability.localLLMUnreachable" = "Local LLM server is unreachable. Start your loopback server or check Preferences → Voice.";
 "ai.alert.disabled.title" = "AI Is Off";
 "ai.alert.disabled.message" = "Turn on on-device AI transforms in Preferences → AI.";
 "ai.alert.unavailable.title" = "AI Unavailable";

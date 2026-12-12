@@ -10,6 +10,7 @@
 "ai.availability.deviceNotEligible" = "이 Mac은 Apple Intelligence를 사용할 수 없습니다";
 "ai.availability.notEnabled" = "시스템 설정에서 Apple Intelligence를 켜세요";
 "ai.availability.modelNotReady" = "온디바이스 모델을 다운로드 중이거나 아직 준비되지 않았습니다";
+"ai.availability.localLLMUnreachable" = "로컬 LLM 서버에 연결할 수 없습니다. 루프백 서버를 시작하거나 환경설정 → 음성을 확인하세요.";
 "ai.alert.disabled.title" = "AI 꺼짐";
 "ai.alert.disabled.message" = "환경설정 → AI에서 온디바이스 AI 변환을 켜세요.";
 "ai.alert.unavailable.title" = "AI 사용 불가";
