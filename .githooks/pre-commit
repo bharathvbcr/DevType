@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Native Git pre-commit hook for fast staged-file repository hygiene.
+# Installed via ./Scripts/install-hooks.sh (git config --local core.hooksPath .githooks).
+# Intentionally excludes Swift compilation and XCTest suites to keep commits fast;
+# run ./Scripts/test.sh or ./Scripts/ci-local.sh for full verification.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "${ROOT}"
+
+run_release_fixtures=0
+
+while IFS= read -r file; do
+  [[ -n "${file}" ]] || continue
+  [[ -f "${file}" ]] || continue
+
+  case "${file}" in
+    Scripts/*.sh|.githooks/*|ci:local)
+      if ! bash -n "${file}"; then
+        echo "error: shell syntax check failed for ${file}" >&2
+        echo "hint: fix syntax and verify with: bash -n ${file}" >&2
+        exit 1
+      fi
+      ;;
+  esac
+
+  case "${file}" in
+    *.plist|*.entitlements|*.strings)
+      if command -v plutil >/dev/null 2>&1; then
+        if ! plutil -lint "${file}"; then
+          echo "error: property list lint failed for ${file}" >&2
+          echo "hint: fix formatting and verify with: plutil -lint ${file}" >&2
+          exit 1
+        fi
+      else
+        echo "note: plutil not available; skipping property list lint for ${file}" >&2
+      fi
+      ;;
+  esac
+
+  if [[ "${file}" == "Sources/ExpanderEngine/Localization/LocalizationManager.swift" ]]; then
+    if ! grep -c 'case ko' Sources/ExpanderEngine/Localization/LocalizationManager.swift >/dev/null; then
+      echo "error: Korean enum case ('case ko') missing from ${file}" >&2
+      echo "hint: verify with: grep -c 'case ko' Sources/ExpanderEngine/Localization/LocalizationManager.swift" >&2
+      exit 1
+    fi
+  fi
+
+  case "${file}" in
+    Scripts/*|.githooks/*)
+      run_release_fixtures=1
+      ;;
+  esac
+done < <(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)
+
+if [[ "${run_release_fixtures}" -eq 1 && -f "./Scripts/ci-release-fixtures.sh" ]]; then
+  if ! ./Scripts/ci-release-fixtures.sh; then
+    echo "error: release and installer fixtures failed" >&2
+    echo "hint: re-run and fix failures with: ./Scripts/ci-release-fixtures.sh" >&2
+    exit 1
+  fi
+fi
