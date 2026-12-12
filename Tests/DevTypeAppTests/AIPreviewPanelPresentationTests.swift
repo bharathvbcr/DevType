@@ -412,4 +412,96 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         )
         XCTAssertEqual(textView.string, "Two\n\nbody two")
     }
+
+    // MARK: - Accessible Diff Modes
+
+    func testDiffToolbarAndSideBySidePanesRespectBoundsAndAccessibilityAcrossLanguages() throws {
+        for language in AppLanguage.allCases where language != .system {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let input = "# Heading\n\n**bold** body"
+            let panel = try present(input, kind: .removeMarkdown)
+            let content = try XCTUnwrap(panel.contentView)
+
+            let diffControl = try XCTUnwrap(
+                descendants(of: content).compactMap { $0 as? NSSegmentedControl }.first
+            )
+            XCTAssertTrue(
+                diffControl.isHiddenOrHasHiddenAncestor,
+                "\(language.rawValue): diff toolbar must stay hidden in normal preview mode"
+            )
+
+            let diffButton = try button(action: "diffTapped", in: panel)
+            XCTAssertTrue(diffButton.isEnabled)
+            diffButton.performClick(nil)
+            content.layoutSubtreeIfNeeded()
+
+            XCTAssertFalse(
+                diffControl.isHiddenOrHasHiddenAncestor,
+                "\(language.rawValue): diff toolbar must appear when diff mode is active"
+            )
+            XCTAssertEqual(diffControl.segmentCount, 2)
+            XCTAssertEqual(diffControl.label(forSegment: 0), loc.s("ai.preview.mode.unified"))
+            XCTAssertEqual(diffControl.label(forSegment: 1), loc.s("ai.preview.mode.split"))
+            XCTAssertLessThanOrEqual(content.frame.width, AIPreviewPanel.panelSize.width)
+            XCTAssertLessThanOrEqual(content.frame.height, AIPreviewPanel.panelSize.height)
+
+            let unifiedControlFrame = diffControl.convert(diffControl.bounds, to: content)
+            XCTAssertTrue(
+                content.bounds.contains(unifiedControlFrame),
+                "\(language.rawValue): diff mode control escapes panel in unified mode"
+            )
+
+            // Switch to Side by Side mode
+            diffControl.selectedSegment = 1
+            diffControl.sendAction(diffControl.action, to: diffControl.target)
+            content.layoutSubtreeIfNeeded()
+
+            XCTAssertLessThanOrEqual(content.frame.width, AIPreviewPanel.panelSize.width)
+            XCTAssertLessThanOrEqual(content.frame.height, AIPreviewPanel.panelSize.height)
+
+            let visibleButtons = descendants(of: content).compactMap { $0 as? NSButton }
+                .filter { !$0.isHiddenOrHasHiddenAncestor && !($0 is NSPopUpButton) }
+            for btn in visibleButtons {
+                let frame = btn.convert(btn.bounds, to: content)
+                XCTAssertTrue(
+                    content.bounds.contains(frame),
+                    "\(language.rawValue): \(btn.title) escapes panel in Side by Side mode"
+                )
+            }
+
+            let visibleTextViews = descendants(of: content).compactMap { $0 as? NSTextView }
+                .filter { !$0.isHiddenOrHasHiddenAncestor }
+            XCTAssertEqual(
+                visibleTextViews.count,
+                2,
+                "\(language.rawValue): Side by Side mode must display two visible text panes"
+            )
+
+            let labels = Set(visibleTextViews.compactMap { $0.accessibilityLabel() })
+            XCTAssertEqual(
+                labels,
+                Set([loc.s("ai.preview.diff.original"), loc.s("ai.preview.diff.transformed")]),
+                "\(language.rawValue): Side by Side panes must expose distinct VoiceOver labels"
+            )
+
+            let originalPane = try XCTUnwrap(
+                visibleTextViews.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.original") }
+            )
+            let transformedPane = try XCTUnwrap(
+                visibleTextViews.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.transformed") }
+            )
+            XCTAssertEqual(originalPane.string, input)
+            XCTAssertEqual(transformedPane.string, "Heading\n\nbold body")
+
+            // Toggle diff off -> back to single normal preview with no diff chrome
+            diffButton.performClick(nil)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertTrue(
+                diffControl.isHiddenOrHasHiddenAncestor,
+                "\(language.rawValue): diff toolbar must hide when exiting diff mode"
+            )
+            AIPreviewPanel.close()
+        }
+    }
 }

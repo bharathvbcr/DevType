@@ -21,20 +21,21 @@ enum DevTypeAccessibility {
 
     // MARK: System display preferences (§5.2)
 
+    /// Internal test overrides; `nil` in production so system preferences govern.
+    static var differentiateWithoutColorOverride: Bool?
+    static var reduceTransparencyOverride: Bool?
+    static var increaseContrastOverride: Bool?
+
     /// User asked for status to be legible without relying on hue.
     /// Every colour-coded affordance in DevType pairs with a glyph or text when true.
     static var differentiateWithoutColor: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
+        differentiateWithoutColorOverride ?? NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
     }
 
     /// User asked for reduced motion — the palette fade/scale is skipped when true.
     static var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
-
-    /// Internal test overrides; `nil` in production so system preferences govern.
-    static var reduceTransparencyOverride: Bool?
-    static var increaseContrastOverride: Bool?
 
     /// User asked for reduced transparency — glass surfaces fall back to solid fills.
     static var reduceTransparency: Bool {

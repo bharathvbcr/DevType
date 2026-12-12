@@ -272,4 +272,22 @@ final class AppStringKeyCoverageTests: XCTestCase {
             }
         }
     }
+
+    func testAIPreviewDiffModeAndAccessibilityKeysResolve() {
+        for key in [
+            "ai.preview.mode.unified",
+            "ai.preview.mode.split",
+            "ai.preview.diff.mode",
+            "ai.preview.diff.removed",
+            "ai.preview.diff.added",
+            "ai.preview.diff.original",
+            "ai.preview.diff.transformed",
+            "ai.preview.diff.announced.unified",
+            "ai.preview.diff.announced.split",
+            "ai.preview.announce.showingDiff",
+            "ai.preview.announce.showingResult"
+        ] {
+            assertResolves(key, origin: "AIPreviewPanel")
+        }
+    }
 }

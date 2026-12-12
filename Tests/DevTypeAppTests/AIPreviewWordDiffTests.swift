@@ -6,6 +6,12 @@ import XCTest
 /// Word-level preview diff. The panel's button calls this type; the controller is private.
 final class AIPreviewWordDiffTests: XCTestCase {
 
+    override func tearDown() {
+        DevTypeAccessibility.differentiateWithoutColorOverride = nil
+        DevTypeAccessibility.increaseContrastOverride = nil
+        super.tearDown()
+    }
+
     func testInsertKeepsTheSurroundingWords() {
         let changes = AIPreviewWordDiff.changes(from: "red fox", to: "red quick fox")
         XCTAssertTrue(changes.contains(.insert("quick")))
@@ -57,27 +63,132 @@ final class AIPreviewWordDiffTests: XCTestCase {
     }
 
     func testRenderedDiffMarksTheEditInline() {
+        DevTypeAccessibility.differentiateWithoutColorOverride = false
+        DevTypeAccessibility.increaseContrastOverride = false
+
         let rendered = AIPreviewWordDiff.attributed(from: "alpha beta", to: "alpha gamma")
-        XCTAssertEqual(rendered.string, "alpha betagamma")
+        XCTAssertEqual(rendered.string, "alpha beta gamma")
         XCTAssertFalse(rendered.string.contains("\u{2212}"))
         XCTAssertFalse(rendered.string.contains("\n"))
 
         let full = rendered.string as NSString
+        let unchanged = full.range(of: "alpha ")
+        let unchangedAttrs = rendered.attributes(at: unchanged.location, effectiveRange: nil)
+        XCTAssertEqual((unchangedAttrs[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(unchangedAttrs[.foregroundColor] as? NSColor)
+
         let beta = full.range(of: "beta")
-        var struck = false
-        rendered.enumerateAttribute(.strikethroughStyle, in: beta) { value, _, _ in
-            if let style = value as? Int, style == NSUnderlineStyle.single.rawValue {
-                struck = true
-            }
-        }
-        XCTAssertTrue(struck)
+        let betaAttrs = rendered.attributes(at: beta.location, effectiveRange: nil)
+        XCTAssertEqual((betaAttrs[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertEqual(betaAttrs[.strikethroughStyle] as? Int, NSUnderlineStyle.single.rawValue)
 
         let gamma = full.range(of: "gamma")
-        var inserted = false
-        rendered.enumerateAttribute(.foregroundColor, in: gamma) { value, _, _ in
-            if value != nil { inserted = true }
+        let gammaAttrs = rendered.attributes(at: gamma.location, effectiveRange: nil)
+        XCTAssertEqual((gammaAttrs[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(gammaAttrs[.foregroundColor] as? NSColor)
+        XCTAssertEqual(gammaAttrs[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
+    }
+
+    func testUnchangedTextUsesAdaptivePrimaryColorInLightAndDarkMode() throws {
+        let rendered = AIPreviewWordDiff.attributed(from: "alpha beta", to: "alpha gamma")
+        let color = try XCTUnwrap(rendered.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+
+        let light = try resolvedSRGB(color, appearance: .aqua)
+        let dark = try resolvedSRGB(color, appearance: .darkAqua)
+        XCTAssertNotEqual(light, dark, "Unchanged diff text must adapt between Light Mode and Dark Mode")
+        XCTAssertGreaterThan(dark.r, 0.85, "Dark Mode unchanged diff text must remain bright, not black")
+        XCTAssertLessThan(light.r, 0.20, "Light Mode unchanged diff text must remain dark")
+    }
+
+    func testSideBySideBuildersHighlightDeletionsAndInsertionsAt13pt() throws {
+        DevTypeAccessibility.differentiateWithoutColorOverride = false
+        DevTypeAccessibility.increaseContrastOverride = false
+
+        let original = AIPreviewWordDiff.attributedOriginal(
+            from: "alpha beta delta",
+            to: "alpha gamma delta"
+        )
+        XCTAssertEqual(original.string, "alpha beta delta")
+        let originalNS = original.string as NSString
+        let origUnchanged = original.attributes(at: originalNS.range(of: "alpha ").location, effectiveRange: nil)
+        XCTAssertEqual((origUnchanged[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(origUnchanged[.foregroundColor] as? NSColor)
+        XCTAssertNil(origUnchanged[.strikethroughStyle])
+
+        let origDeleted = original.attributes(at: originalNS.range(of: "beta").location, effectiveRange: nil)
+        XCTAssertEqual((origDeleted[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertEqual(origDeleted[.strikethroughStyle] as? Int, NSUnderlineStyle.single.rawValue)
+
+        let updated = AIPreviewWordDiff.attributedUpdated(
+            from: "alpha beta delta",
+            to: "alpha gamma delta"
+        )
+        XCTAssertEqual(updated.string, "alpha gamma delta")
+        let updatedNS = updated.string as NSString
+        let updUnchanged = updated.attributes(at: updatedNS.range(of: "alpha ").location, effectiveRange: nil)
+        XCTAssertEqual((updUnchanged[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(updUnchanged[.foregroundColor] as? NSColor)
+        XCTAssertNil(updUnchanged[.underlineStyle])
+
+        let updInserted = updated.attributes(at: updatedNS.range(of: "gamma").location, effectiveRange: nil)
+        XCTAssertEqual((updInserted[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertEqual(updInserted[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
+    }
+
+    func testDisplayPreferenceOverridesStrengthenDiffCues() throws {
+        DevTypeAccessibility.differentiateWithoutColorOverride = false
+        DevTypeAccessibility.increaseContrastOverride = false
+        let standard = AIPreviewWordDiff.attributed(from: "alpha beta", to: "alpha gamma")
+        let standardNS = standard.string as NSString
+        let standardDeleteBG = try XCTUnwrap(
+            standard.attribute(.backgroundColor, at: standardNS.range(of: "beta").location, effectiveRange: nil) as? NSColor
+        )
+        let standardInsertBG = try XCTUnwrap(
+            standard.attribute(.backgroundColor, at: standardNS.range(of: "gamma").location, effectiveRange: nil) as? NSColor
+        )
+
+        DevTypeAccessibility.differentiateWithoutColorOverride = true
+        DevTypeAccessibility.increaseContrastOverride = true
+        let accessible = AIPreviewWordDiff.attributed(from: "alpha beta", to: "alpha gamma")
+        let accessibleNS = accessible.string as NSString
+        let betaAttrs = accessible.attributes(at: accessibleNS.range(of: "beta").location, effectiveRange: nil)
+        let gammaAttrs = accessible.attributes(at: accessibleNS.range(of: "gamma").location, effectiveRange: nil)
+
+        XCTAssertEqual(betaAttrs[.strikethroughStyle] as? Int, NSUnderlineStyle.thick.rawValue)
+        XCTAssertEqual(gammaAttrs[.underlineStyle] as? Int, NSUnderlineStyle.thick.rawValue)
+
+        let highContrastDeleteBG = try XCTUnwrap(betaAttrs[.backgroundColor] as? NSColor)
+        let highContrastInsertBG = try XCTUnwrap(gammaAttrs[.backgroundColor] as? NSColor)
+        XCTAssertGreaterThan(highContrastDeleteBG.alphaComponent, standardDeleteBG.alphaComponent)
+        XCTAssertGreaterThan(highContrastInsertBG.alphaComponent, standardInsertBG.alphaComponent)
+    }
+
+    private struct SRGBColor: Equatable {
+        let r: CGFloat
+        let g: CGFloat
+        let b: CGFloat
+        let a: CGFloat
+    }
+
+    private func resolvedSRGB(_ color: NSColor, appearance name: NSAppearance.Name) throws -> SRGBColor {
+        let appearance = try XCTUnwrap(NSAppearance(named: name))
+        var resolved: SRGBColor?
+        var thrown: Error?
+        appearance.performAsCurrentDrawingAppearance {
+            do {
+                let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+                resolved = SRGBColor(
+                    r: srgb.redComponent,
+                    g: srgb.greenComponent,
+                    b: srgb.blueComponent,
+                    a: srgb.alphaComponent
+                )
+            } catch {
+                thrown = error
+            }
         }
-        XCTAssertTrue(inserted)
+        if let thrown { throw thrown }
+        return try XCTUnwrap(resolved)
     }
 
     func testEveryKindIsOfferedTheDiffWhenTheTextChanges() {

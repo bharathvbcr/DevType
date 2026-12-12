@@ -686,8 +686,8 @@ enum DevTypeTheme {
         return card
     }
 
-    static func makeHairline() -> HairlineView {
-        HairlineView(axis: .horizontal)
+    static func makeHairline(axis: HairlineView.Axis = .horizontal) -> HairlineView {
+        HairlineView(axis: axis)
     }
 
     /// Brand lockup: rounded logo with crimson ring + title/subtitle stack.

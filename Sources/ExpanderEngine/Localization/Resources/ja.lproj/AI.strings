@@ -131,6 +131,13 @@
 "ai.preview.delta.chars" = "%d 文字";
 "ai.preview.mode.split" = "左右分割";
 "ai.preview.mode.unified" = "統合差分";
+"ai.preview.diff.mode" = "差分の表示モード";
+"ai.preview.diff.removed" = "削除";
+"ai.preview.diff.added" = "追加";
+"ai.preview.diff.original" = "元のテキスト";
+"ai.preview.diff.transformed" = "変換後";
+"ai.preview.diff.announced.unified" = "統合差分を表示中";
+"ai.preview.diff.announced.split" = "左右分割差分を表示中";
 "ai.preview.replaceAndCopy" = "置換してコピー";
 "ai.preview.undoToast" = "AI変換が適用されました。元のアプリで ⌘Z または元に戻すで復元できます。";
 "ai.preview.tone.label" = "トーン/スタイル:";
