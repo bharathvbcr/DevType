@@ -9,6 +9,7 @@ public final class ProcessIdentity {
     public static let legacyStaleBundleIdentifier = "app.devtype.DevType"
 
     public static let onboardingCompletedDefaultsKey = "devtype.permissions.onboardingCompleted"
+    public static let onboardingDeferredDefaultsKey = "devtype.permissions.onboardingDeferred"
     public static let onboardingCDHashDefaultsKey = "devtype.permissions.onboardingCDHash"
     public static let onboardingPathDefaultsKey = "devtype.permissions.onboardingPath"
     /// Designated requirement string from `codesign -d -r-`. TCC pins grants to this, not CDHash,
@@ -71,6 +72,14 @@ public final class ProcessIdentity {
         defer { cacheLock.unlock() }
         guard cachedCDHashPath == Self.normalizedBundlePath(bundlePath) else { return nil }
         return cachedDesignatedRequirement
+    }
+
+    /// True once async binary identity loading has finished for the current bundle path,
+    /// even if `codesign` returned no hash.
+    public var hasResolvedIdentityForCurrentPath: Bool {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cachedCDHashPath == Self.normalizedBundlePath(bundlePath)
     }
 
     /// Loads CDHash + designated requirement off the main thread and caches them. Safe to call repeatedly.
@@ -701,6 +710,7 @@ public final class ProcessIdentity {
         defaults: UserDefaults = .standard
     ) {
         defaults.set(true, forKey: onboardingCompletedDefaultsKey)
+        defaults.set(false, forKey: onboardingDeferredDefaultsKey)
         defaults.set(normalizedBundlePath(path), forKey: onboardingPathDefaultsKey)
         if let cdHash, !cdHash.isEmpty {
             defaults.set(cdHash, forKey: onboardingCDHashDefaultsKey)
@@ -713,6 +723,43 @@ public final class ProcessIdentity {
         DevTypeLog.identity.info(
             "[Identity] onboardingCompleted=true \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
         )
+    }
+
+    /// Marks first-run onboarding as explicitly deferred so users who decline Accessibility can
+    /// open Home in limited mode without repeating the full five-step wizard on the next launch.
+    public static func markOnboardingDeferred(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: onboardingDeferredDefaultsKey)
+        DevTypeLog.identity.info("[Identity] onboardingDeferred=true")
+    }
+
+    public static func isOnboardingDeferred(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: onboardingDeferredDefaultsKey)
+    }
+
+    /// Promotes a deferred onboarding state to completed once Accessibility is granted and
+    /// binary identity loading has finished. Returns `true` when promotion occurred.
+    @discardableResult
+    public static func promoteDeferredOnboardingIfReady(
+        canUseAX: Bool,
+        cdHash: String?,
+        path: String,
+        designatedRequirement: String? = nil,
+        cdHashLoadFinished: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard isOnboardingDeferred(defaults: defaults),
+              !isOnboardingCompleted(defaults: defaults),
+              canUseAX,
+              cdHashLoadFinished else {
+            return false
+        }
+        markOnboardingCompleted(
+            cdHash: cdHash,
+            path: path,
+            designatedRequirement: designatedRequirement,
+            defaults: defaults
+        )
+        return true
     }
 
     /// After Recovery re-grant for a new binary identity, update stored onboarding CDHash/path

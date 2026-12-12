@@ -350,4 +350,100 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
         XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
     }
+
+    func testStep3RevealsOpenHomeLimitedModeAfterAccessibilityDeclineAndPersistsDeferredState() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.onboarding.step3Defer.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var deferredCount = 0
+        var completedFlags: [Bool] = []
+        let deniedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { deniedSnapshot },
+            onDeferred: { deferredCount += 1 },
+            onFinished: { completed in completedFlags.append(completed) }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
+        // PR #108 shows Relaunch DevType in the utility slot on Step 3 while Accessibility is
+        // missing, so before a request attempt the slot is not empty: it must just not be the
+        // limited-mode deferral.
+        XCTAssertNotEqual(
+            utility.title,
+            LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
+            "Open Home (Limited Mode) stays hidden before an Accessibility request attempt"
+        )
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+        XCTAssertFalse(utility.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(utility.keyEquivalent.isEmpty, "utilityButton must keep an empty keyEquivalent")
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.requestAccessibility"))
+        XCTAssertEqual(controller.secondaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.openAccessibility"))
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeTextForTesting, LocalizationManager.shared.s("onboarding.ax.limitedModeNote"))
+
+        utility.performClick(nil)
+        XCTAssertEqual(deferredCount, 1)
+        XCTAssertEqual(completedFlags, [false])
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+    }
+
+    func testStep3LimitedModeCalloutFitsAtFixed620x640GeometryAcrossLanguages() {
+        _ = NSApplication.shared
+        let deniedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let controller = PermissionOnboardingController(
+                permissionSnapshotProvider: { deniedSnapshot },
+                onFinished: { _ in }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.setContentSize(NSSize(width: 620, height: 640))
+            controller.setStepForTesting(.accessibilityAndPost)
+            controller.setDidAttemptAccessibilityRequestForTesting(true)
+            window.contentView?.layoutSubtreeIfNeeded()
+            controller.view.layoutSubtreeIfNeeded()
+
+            XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            let visibleLabels = descendants(of: controller.view)
+                .compactMap { $0 as? NSTextField }
+                .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+
+            for label in visibleLabels where label.cell?.wraps == true {
+                let width = max(1, label.bounds.width)
+                let required = ceil(label.attributedStringValue.boundingRect(
+                    with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                ).height)
+                let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                XCTAssertGreaterThanOrEqual(
+                    label.bounds.height + cellDecoration,
+                    required,
+                    "[\(language.rawValue)] Step 3 limited-mode label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                )
+            }
+        }
+    }
 }

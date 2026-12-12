@@ -114,6 +114,7 @@
 "onboarding.requestPostEvents" = "이벤트 전송 요청";
 "onboarding.openSettings" = "설정 열기";
 "onboarding.openAccessibility" = "손쉬운 사용 열기";
+"onboarding.openHomeLimitedMode" = "홈 열기 (제한 모드)";
 "onboarding.relaunch" = "DevType 다시 실행";
 "onboarding.testExpansion" = "확장 테스트";
 "onboarding.troubleshooting.title" = "문제 해결 세부 정보";
@@ -135,6 +136,7 @@
 "onboarding.ax.missing" = "✗ 텍스트 대체 (필수)";
 "onboarding.ax.autoAdvance" = "텍스트 대체가 활성화되면 이 단계는 자동으로 다음으로 진행됩니다.";
 "onboarding.ax.stillMissing" = "텍스트 대체가 아직 허용되지 않았습니다 — 손쉬운 사용 설정에서 DevType를 켠 뒤 DevType 다시 실행을 눌러주세요.";
+"onboarding.ax.limitedModeNote" = "먼저 DevType을 둘러보고 싶으신가요? 제한 모드로 홈을 열어 스니펫을 관리하고, 텍스트 대체는 나중에 권한 복구에서 켤 수 있습니다.";
 "onboarding.post.ok" = "✓ 터미널 및 커서 지원";
 "onboarding.post.optional" = "○ 터미널 및 커서 지원 (선택 사항)";
 "onboarding.post.stillMissing" = "터미널 및 커서 지원이 아직 꺼져 있습니다 — DevType은 기본 모드로 실행됩니다. 이 권한은 별도의 설정 목록이 없으므로 다시 실행한 뒤 이벤트 전송 요청을 다시 시도하세요.";
