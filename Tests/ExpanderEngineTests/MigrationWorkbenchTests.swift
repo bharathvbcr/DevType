@@ -53,7 +53,7 @@ final class MigrationWorkbenchTests: XCTestCase {
 
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ":greet"
-                && $0.groupName == "work"
+                && $0.groupName == "\(dir.lastPathComponent)/work"
                 && $0.severity == .translated
                 && $0.reason == .formTranslated
         })
@@ -263,11 +263,11 @@ final class MigrationWorkbenchTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path), "Shell/script vars must never execute")
         XCTAssertEqual(result.groups.flatMap(\.snippets).map(\.triggerKeyword), [":safe"])
         XCTAssertTrue(result.diagnostics.contains {
-            $0.trigger == ":deploy" && $0.title == "Deploy Script" && $0.groupName == "devops"
+            $0.trigger == ":deploy" && $0.title == "Deploy Script" && $0.groupName == "\(dir.lastPathComponent)/devops"
                 && $0.severity == .skipped && $0.reason == .shellVariable
         })
         XCTAssertTrue(result.diagnostics.contains {
-            $0.trigger == ":py" && $0.title == "Python Script" && $0.groupName == "devops"
+            $0.trigger == ":py" && $0.title == "Python Script" && $0.groupName == "\(dir.lastPathComponent)/devops"
                 && $0.severity == .skipped && $0.reason == .scriptVariable
         })
     }
@@ -395,9 +395,15 @@ final class MigrationWorkbenchTests: XCTestCase {
         let report = SnippetImporter.formatMigrationReport(for: preview.plan, loc: LocalizationManager())
         XCTAssertTrue(report.contains(":sh"))
         XCTAssertTrue(report.contains("Shell Cmd"))
-        XCTAssertTrue(report.contains("team"))
+        // A loose file's group is "<parent>/<file>" (EspansoImporter.makeGroupName), so the
+        // parent directory's own name is part of the group name the report is allowed to show.
+        let groupName = "\(dir.lastPathComponent)/team"
+        XCTAssertTrue(report.contains(groupName))
         XCTAssertFalse(report.contains(dir.path), "Report must never leak private filesystem paths")
-        XCTAssertFalse(report.contains("private-user-secret-path"))
+        XCTAssertFalse(
+            report.replacingOccurrences(of: groupName, with: "").contains("private-user-secret-path"),
+            "The directory name may appear only inside the group name"
+        )
         XCTAssertFalse(report.contains("/etc/passwd"))
 
         // Without calling commitImport (equivalent to Cancel or Export Report), stores stay unchanged.
