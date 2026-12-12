@@ -93,6 +93,10 @@
 "prefs.hotkeys.macros.kind" = "Action";
 "prefs.hotkeys.macros.kind.insertText" = "Insert Text";
 "prefs.hotkeys.macros.kind.openURL" = "Open URL";
+"prefs.hotkeys.macros.kind.aiTransform" = "AI Transform";
+"prefs.hotkeys.macros.aiTarget" = "AI Command";
+"prefs.hotkeys.macros.ai.savedItem" = "Saved: %@";
+"prefs.hotkeys.macros.ai.stale" = "Missing or disabled AI command — remove to clean up";
 "prefs.hotkeys.macros.argument" = "Text or URL";
 "prefs.hotkeys.macros.shortcut" = "Shortcut";
 "prefs.hotkeys.failed.title" = "Shortcut Not Registered";

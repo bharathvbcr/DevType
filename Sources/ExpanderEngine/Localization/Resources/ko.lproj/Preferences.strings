@@ -91,6 +91,10 @@
 "prefs.hotkeys.macros.kind" = "동작";
 "prefs.hotkeys.macros.kind.insertText" = "텍스트 삽입";
 "prefs.hotkeys.macros.kind.openURL" = "URL 열기";
+"prefs.hotkeys.macros.kind.aiTransform" = "AI 변환";
+"prefs.hotkeys.macros.aiTarget" = "AI 명령";
+"prefs.hotkeys.macros.ai.savedItem" = "저장됨: %@";
+"prefs.hotkeys.macros.ai.stale" = "AI 명령이 없거나 비활성화됨 — 삭제하여 정리하세요";
 "prefs.hotkeys.macros.argument" = "텍스트 또는 URL";
 "prefs.hotkeys.macros.shortcut" = "단축키";
 "prefs.hotkeys.failed.title" = "단축키를 등록하지 못했습니다";

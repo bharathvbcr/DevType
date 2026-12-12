@@ -92,7 +92,11 @@ extension AppDelegate {
         }
     }
 
-    func expandFromSearch(_ snippet: SnippetModel, sourceApp: NSRunningApplication?) {
+    func expandFromSearch(
+        _ snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome = .failure(.noFocusedElement)
+    ) {
         let sourceApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
         // Inline search: erase 0, no quiescence (palette typing would always abort).
         let clipboard = NSPasteboard.general.string(forType: .string)
@@ -146,6 +150,13 @@ extension AppDelegate {
                     )
                 }
             }
+            return
+        }
+
+        // AI snippets store prompt instructions in `replacementText`; pasting them as plain
+        // text would corrupt the user's document. Route them through the shared AI coordinator.
+        if !snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            runPaletteAISnippet(snippet, sourceApp: sourceApp, selection: selection)
             return
         }
 

@@ -15,6 +15,8 @@ enum AITransformFlow {
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
+        onSnippetUsed: ((UUID) -> Void)? = nil,
         onInject: @escaping Inject
     ) {
         guard AIPreferences.isEnabled else {
@@ -104,19 +106,251 @@ enum AITransformFlow {
                 // `picked.customInstructions` is the whole contract of a `.custom` pick — the
                 // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
                 // argument was hard-coded `nil`) ran the model on nothing.
-                run(
+                resolvePromptAndRun(
                     input: selection.text,
-                    kind: picked.kind,
+                    picked: picked,
                     sourceApp: sourceApp,
-                    customInstructions: picked.customInstructions,
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
+                    nestedSnippetLookup: nestedSnippetLookup(),
                     loc: loc,
                     checklistStore: checklistStore,
+                    onSnippetUsed: onSnippetUsed,
                     onInject: onInject
                 )
             }
         }
+    }
+
+    /// Direct global AI hotkey path: bypasses `AIActionPanel` to run a specific built-in
+    /// transform or saved AI command snippet directly over the active selection.
+    ///
+    /// Enforces `AIPreferences.isEnabled`, model availability (for model-requiring kinds),
+    /// `SourceAppDelivery.entryUnavailability`, generation-serialized selection reading,
+    /// safe prompt macro expansion, and `AIPromptLeakGuard` via `onInject`.
+    static func presentFromDirectHotkey(
+        selection picked: AIActionSelection,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
+        onSnippetUsed: ((UUID) -> Void)? = nil,
+        onInject: @escaping Inject
+    ) {
+        guard AIPreferences.isEnabled else {
+            softAlert(
+                title: loc.s("ai.alert.disabled.title"),
+                message: loc.s("ai.alert.disabled.message"),
+                loc: loc
+            )
+            return
+        }
+
+        if picked.kind.requiresModel {
+            switch AITextTransformSupport.availability {
+            case .available:
+                break
+            case .unavailable(let reason):
+                softAlert(
+                    title: loc.s("ai.alert.unavailable.title"),
+                    message: localizedAvailability(reason, loc: loc),
+                    loc: loc
+                )
+                return
+            }
+        }
+
+        let frontmostApp = NSWorkspace.shared.frontmostApplication
+        if SourceAppDelivery.entryUnavailability(sourceApp: frontmostApp) == .ownProcess {
+            softAlert(
+                title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
+                message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
+                loc: loc
+            )
+            return
+        }
+
+        hotkeyReadGeneration &+= 1
+        let generation = hotkeyReadGeneration
+        SelectionReader.readSelectionForExplicitAIAction { outcome in
+            guard generation == hotkeyReadGeneration else { return }
+            let selection: SelectionReader.Result
+            switch outcome {
+            case .selection(let resolved):
+                selection = resolved
+            case .failure(let failure):
+                softAlert(
+                    title: failure.title(loc: loc),
+                    message: failure.message(loc: loc),
+                    loc: loc
+                )
+                return
+            }
+
+            resolvePromptAndRun(
+                input: selection.text,
+                picked: picked,
+                sourceApp: frontmostApp,
+                forcePreview: picked.requiresPreview,
+                replacing: selection.replacement,
+                nestedSnippetLookup: nestedSnippetLookup(),
+                loc: loc,
+                checklistStore: checklistStore,
+                onSnippetUsed: onSnippetUsed,
+                onInject: onInject
+            )
+        }
+    }
+
+    /// Shared execution coordinator for palette picks, saved AI commands, and direct global
+    /// AI hotkeys: expands safe DevType macros and fill-in fields in custom prompt templates
+    /// before invoking `AITransformFlow.run`.
+    static func resolvePromptAndRun(
+        input: String,
+        picked: AIActionSelection,
+        sourceApp: NSRunningApplication?,
+        forcePreview: Bool,
+        restoreOnCancel: String? = nil,
+        replacing: SelectionReplacement?,
+        nestedSnippetLookup: @escaping (String) -> String?,
+        clipboardText: String? = NSPasteboard.general.string(forType: .string),
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        onSnippetUsed: ((UUID) -> Void)? = nil,
+        onInject: @escaping Inject
+    ) {
+        let shouldForcePreview = forcePreview || picked.requiresPreview
+        guard let rawInstructions = picked.customInstructions else {
+            if picked.kind == .custom {
+                softAlert(
+                    title: loc.s("ai.alert.failed.title"),
+                    message: loc.s("ai.error.missingInstructions"),
+                    loc: loc
+                )
+                sourceApp?.activate()
+                return
+            }
+            if let snippetID = picked.snippetID {
+                onSnippetUsed?(snippetID)
+            }
+            run(
+                input: input,
+                kind: picked.kind,
+                sourceApp: sourceApp,
+                customInstructions: picked.customInstructions,
+                forcePreview: shouldForcePreview,
+                restoreOnCancel: restoreOnCancel,
+                replacing: replacing,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
+            )
+            return
+        }
+
+        switch AIPromptTemplateRenderer.prepare(
+            template: rawInstructions,
+            lookup: nestedSnippetLookup,
+            clipboardText: clipboardText
+        ) {
+        case .ready(let expandedInstructions):
+            if let snippetID = picked.snippetID {
+                onSnippetUsed?(snippetID)
+            }
+            run(
+                input: input,
+                kind: picked.kind,
+                sourceApp: sourceApp,
+                customInstructions: expandedInstructions,
+                forcePreview: shouldForcePreview,
+                restoreOnCancel: restoreOnCancel,
+                replacing: replacing,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
+            )
+        case .empty:
+            softAlert(
+                title: loc.s("ai.alert.failed.title"),
+                message: loc.s("ai.error.missingInstructions"),
+                loc: loc
+            )
+            sourceApp?.activate()
+        case .failed(let failure):
+            softAlert(
+                title: loc.s("ai.alert.failed.title"),
+                message: failure.message,
+                loc: loc
+            )
+            sourceApp?.activate()
+        case .needsFillIn(let fields, let renderContext):
+            let fillTitle = picked.snippetTitle ?? loc.s(picked.kind.localizationKey)
+            let preview: ([Int: String]) -> FillInPreview = { values in
+                AIPromptTemplateRenderer.preview(
+                    template: rawInstructions,
+                    fillValues: values,
+                    lookup: nestedSnippetLookup,
+                    clipboardText: clipboardText,
+                    context: renderContext
+                )
+            }
+            FillInPanel.present(
+                title: fillTitle,
+                fields: fields,
+                loc: loc,
+                preview: preview
+            ) { values in
+                guard let values else {
+                    sourceApp?.activate()
+                    return
+                }
+                switch AIPromptTemplateRenderer.resolve(
+                    template: rawInstructions,
+                    fillValues: values,
+                    lookup: nestedSnippetLookup,
+                    clipboardText: clipboardText,
+                    context: renderContext
+                ) {
+                case .ready(let expandedInstructions):
+                    if let snippetID = picked.snippetID {
+                        onSnippetUsed?(snippetID)
+                    }
+                    run(
+                        input: input,
+                        kind: picked.kind,
+                        sourceApp: sourceApp,
+                        customInstructions: expandedInstructions,
+                        forcePreview: shouldForcePreview,
+                        restoreOnCancel: restoreOnCancel,
+                        replacing: replacing,
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        onInject: onInject
+                    )
+                case .empty:
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: loc.s("ai.error.missingInstructions"),
+                        loc: loc
+                    )
+                    sourceApp?.activate()
+                case .failed(let failure):
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: failure.message,
+                        loc: loc
+                    )
+                    sourceApp?.activate()
+                }
+            }
+        }
+    }
+
+    private static func defaultNestedSnippetLookup() -> (String) -> String? {
+        let snippets = SnippetStore.shared.loadGroups().flatMap(\.snippets)
+        return NestedSnippetResolver(
+            snippets: snippets,
+            frontmostBundleID: { AppDelegate.nestedSnippetFrontmostBundleID() }
+        ).lookup
     }
 
     /// The hotkey press whose selection read may still act. Main-thread only.
@@ -195,13 +429,13 @@ enum AITransformFlow {
             loc: loc,
             modelUnavailable: modelUnavailable
         ) { picked, _ in
-            run(
+            resolvePromptAndRun(
                 input: input,
-                kind: picked.kind,
+                picked: picked,
                 sourceApp: nil,
-                customInstructions: picked.customInstructions,
                 forcePreview: true,
                 replacing: nil,
+                nestedSnippetLookup: defaultNestedSnippetLookup(),
                 loc: loc,
                 checklistStore: checklistStore,
                 onInject: { text, _, _ in
