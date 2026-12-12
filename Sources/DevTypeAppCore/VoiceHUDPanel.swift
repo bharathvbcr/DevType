@@ -76,7 +76,8 @@ public final class VoiceHUDPanel: NSPanel {
     private var lockBtn: NSButton!
     private var escHintBadge: NSView!
 
-    /// Injectable stop hook for speech playback; defaults to `VoiceSpeechController.shared.stop()`.
+    /// Injectable stop hook for speech playback; defaults to stopping `SpeechPlaybackController.shared`
+    /// and `VoiceSpeechController.shared`.
     var onStopSpeaking: (() -> Void)?
     private var pinBtn: NSButton!
     private var compactBtn: NSButton!
@@ -413,6 +414,7 @@ public final class VoiceHUDPanel: NSPanel {
             if let onStopSpeaking {
                 onStopSpeaking()
             } else {
+                SpeechPlaybackController.shared.stop()
                 VoiceSpeechController.shared.stop()
             }
         } else {

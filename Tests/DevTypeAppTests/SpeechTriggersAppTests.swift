@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon
 import ExpanderEngine
 import XCTest
@@ -20,6 +21,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: HotkeyPreferences.speakSelectionKey)
         }
+        VoicePreferences.resetSpeechOutputDefaults()
         super.tearDown()
     }
 
@@ -173,5 +175,161 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    // MARK: - AVSpeechSynthesizer Preferences, HUD, Menu Bar, and Dictation Handoff
+
+    func testSpeechPlaybackControllerAppliesVoicePreferencesAndFallbackVoice() throws {
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        let selectedVoice = voices.first
+
+        VoicePreferences.speechVoiceIdentifier = selectedVoice?.identifier
+        VoicePreferences.speechRate = 0.62
+        VoicePreferences.speechPitch = 1.25
+        VoicePreferences.speechVolume = 0.75
+
+        var capturedUtterances: [AVSpeechUtterance] = []
+        let controller = SpeechPlaybackController(
+            hudProvider: { nil },
+            speakUtteranceAction: { utterance in
+                capturedUtterances.append(utterance)
+            },
+            stopSynthesizerAction: {}
+        )
+
+        controller.speak("Applying saved speech preferences")
+        let utterance = try XCTUnwrap(capturedUtterances.last)
+        XCTAssertEqual(utterance.speechString, "Applying saved speech preferences")
+        XCTAssertEqual(utterance.rate, VoicePreferences.clampSpeechRate(0.62), accuracy: 0.001)
+        XCTAssertEqual(utterance.pitchMultiplier, VoicePreferences.clampSpeechPitch(1.25), accuracy: 0.001)
+        XCTAssertEqual(utterance.volume, VoicePreferences.clampSpeechVolume(0.75), accuracy: 0.001)
+        if let selectedVoice {
+            XCTAssertEqual(utterance.voice?.identifier, selectedVoice.identifier)
+        }
+
+        // Unavailable saved voice identifier falls back cleanly without crashing.
+        VoicePreferences.speechVoiceIdentifier = "com.devtype.nonexistent.voice"
+        let fallback = SpeechPlaybackController.resolveVoice(
+            for: VoicePreferences.speechVoiceIdentifier,
+            availableVoices: voices
+        )
+        if !voices.isEmpty {
+            XCTAssertNotNil(fallback)
+            XCTAssertNotEqual(fallback?.identifier, "com.devtype.nonexistent.voice")
+        }
+    }
+
+    func testSpeechPlaybackControllerDrivesVoiceHUDPanelProgressAndStopButton() throws {
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        var capturedUtterances: [AVSpeechUtterance] = []
+        var stopCalls = 0
+        let controller = SpeechPlaybackController(
+            hudProvider: { hud },
+            speakUtteranceAction: { utterance in
+                capturedUtterances.append(utterance)
+            },
+            stopSynthesizerAction: {
+                stopCalls += 1
+            }
+        )
+
+        let text = "Hello AVSpeechSynthesizer HUD"
+        controller.speak(text)
+        let firstUtterance = try XCTUnwrap(capturedUtterances.last)
+        XCTAssertTrue(controller.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityLabel(), LocalizationManager.shared.s("voice.hud.status.speaking"))
+        XCTAssertEqual(hud.accessibilityValue() as? String, text)
+
+        // Progress delegate updates the HUD on the main thread.
+        controller.speechSynthesizer(
+            AVSpeechSynthesizer(),
+            willSpeakRangeOfSpeechString: NSRange(location: 6, length: 19),
+            utterance: firstUtterance
+        )
+        XCTAssertTrue(hud.isVisible)
+
+        // Preempting with a second utterance ignores stale didCancel for the first utterance.
+        controller.speak("Second utterance")
+        XCTAssertEqual(capturedUtterances.count, 2)
+        XCTAssertEqual(stopCalls, 1)
+        controller.speechSynthesizer(AVSpeechSynthesizer(), didCancel: firstUtterance)
+        XCTAssertTrue(controller.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        // Clicking the HUD stop button invokes onStopSpeaking and stops playback.
+        let contentView = try XCTUnwrap(hud.contentView)
+        var queue: [NSView] = [contentView]
+        var cancelButton: NSButton?
+        while !queue.isEmpty {
+            let view = queue.removeFirst()
+            if let button = view as? NSButton, button.action == NSSelectorFromString("cancelRecording") {
+                cancelButton = button
+                break
+            }
+            queue.append(contentsOf: view.subviews)
+        }
+        try XCTUnwrap(cancelButton).performClick(nil)
+
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(stopCalls, 2)
+
+        // Natural didFinish also clears speaking state and dismisses the HUD.
+        controller.speak("Finish naturally")
+        let thirdUtterance = try XCTUnwrap(capturedUtterances.last)
+        XCTAssertTrue(controller.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        controller.speechSynthesizer(AVSpeechSynthesizer(), didFinish: thirdUtterance)
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+    }
+
+    func testAppDelegateObserverUpdatesSpeakingStatusAndStopMenuItem() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let stopItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertTrue(stopItem.isHidden)
+        XCTAssertFalse(delegate.isSpeaking)
+
+        speech.speak("Menu bar indicator active")
+        XCTAssertTrue(delegate.isSpeaking)
+        XCTAssertFalse(stopItem.isHidden)
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopItem.isHidden)
+    }
+
+    func testDictationHandoffStopsActiveSpeechPlaybackController() async {
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        var stopCalls = 0
+        let controller = SpeechPlaybackController(
+            hudProvider: { hud },
+            speakUtteranceAction: { _ in },
+            stopSynthesizerAction: { stopCalls += 1 }
+        )
+        let dictation = VoiceDictationController(speechHandoff: {
+            await controller.stopForDictationHandoff()
+        })
+
+        controller.speak("Speaking before dictation starts")
+        XCTAssertTrue(controller.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        await dictation.performSpeechHandoff()
+
+        XCTAssertFalse(controller.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(stopCalls, 1)
     }
 }
