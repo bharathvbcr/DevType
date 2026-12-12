@@ -301,6 +301,13 @@ public enum CSVImporter {
         case unexpectedCharacterAfterQuote
     }
 
+    /// Swift folds CR LF into one `Character` ("\r\n"), which equals neither "\r" nor "\n".
+    /// Without this, every CRLF file -- RFC 4180's own line ending and what
+    /// `SnippetExporter.csv` writes -- parses as a single row.
+    private static func isLineBreak(_ ch: Character) -> Bool {
+        ch == "\r\n" || ch == "\n" || ch == "\r"
+    }
+
     /// Parses RFC 4180 CSV text supporting quoted fields, doubled quotes (`""`),
     /// multiline quoted values, and CRLF / LF / CR line endings.
     internal static func parseRFC4180(_ input: String) throws -> [[String]] {
@@ -327,7 +334,7 @@ public enum CSVImporter {
                     // After closing quote, only comma, newline, or EOF is valid in RFC 4180.
                     if index < input.endIndex {
                         let trailing = input[index]
-                        if trailing != "," && trailing != "\r" && trailing != "\n" {
+                        if trailing != "," && !isLineBreak(trailing) {
                             throw ParseError.unexpectedCharacterAfterQuote
                         }
                     }
@@ -353,7 +360,7 @@ public enum CSVImporter {
                 continue
             }
 
-            if ch == "\r" || ch == "\n" {
+            if isLineBreak(ch) {
                 currentRow.append(currentField)
                 currentField = ""
                 rows.append(currentRow)
