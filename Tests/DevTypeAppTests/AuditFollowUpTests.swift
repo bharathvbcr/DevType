@@ -195,17 +195,31 @@ final class AuditFollowUpTests: XCTestCase {
 
     /// `reloadData()` clears selection, so refining a search after selecting rows for a bulk
     /// operation used to silently drop the selection.
+    ///
+    /// #126 added the mutation clamp, so both the declaration and the call now carry more
+    /// arguments after `ids:`; the guard still requires that the filter pass captures the
+    /// selected IDs and hands them back after the reload.
     func testSelectionSurvivesAFilterReload() throws {
         let manager = try SnippetManagerSource.read()
-        XCTAssertTrue(manager.contains("func restoreSelection(ids: Set<UUID>)"))
-        XCTAssertTrue(manager.contains("restoreSelection(ids: selectedIDs)"))
+        XCTAssertNotNil(
+            manager.range(of: #"func restoreSelection\(\s*ids: Set<UUID>"#, options: .regularExpression),
+            "the manager must declare a restoreSelection(ids:) that takes the selected snippet IDs"
+        )
+        let body = try SourceTree.functionBody(
+            "func applyFilterAndReloadTable(clampSelectionOnRemoval: Bool = false)", in: manager)
+        XCTAssertNotNil(
+            body.range(of: #"tableView\.reloadData\(\)\s*restoreSelection\(\s*ids: selectedIDs"#,
+                       options: .regularExpression),
+            "the filter pass must restore the captured selection right after reloadData()"
+        )
     }
 
     /// The stats pill used to build a second full copy of the library immediately after the
     /// pool did.
     func testTheLibraryIsFlattenedOncePerFilterPass() throws {
         let manager = try SnippetManagerSource.read()
-        let body = try SourceTree.functionBody("func applyFilterAndReloadTable()", in: manager)
+        let body = try SourceTree.functionBody(
+            "func applyFilterAndReloadTable(clampSelectionOnRemoval: Bool = false)", in: manager)
         let flattens = body.components(separatedBy: "groups.flatMap(\\.snippets)").count - 1
         XCTAssertLessThanOrEqual(
             flattens, 1,
