@@ -51,7 +51,7 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
             triggerKeyword: ";intro",
             replacementText: "Hi %filltext:name=Recipient%, welcome to %filltext:name=Team:default=DevType%!"
         )
-        let context = MacroRenderContext()
+        let context = MacroRenderContext(clipboardText: "")
 
         let initial = SecretMenuFlow.resolveForCopy(
             snippet,
