@@ -152,4 +152,15 @@ final class AppStringKeyCoverageTests: XCTestCase {
             origin: "AppleSpeechReadinessDisplayState.buildLacksSpeechAnalyzer"
         )
     }
+
+    func testFillInDraftAndPinKeysResolve() {
+        for key in [
+            "fillin.pin",
+            "fillin.unpin",
+            "fillin.draft.restored",
+            "fillin.hint.newline",
+        ] {
+            assertResolves(key, origin: "FillInPanel")
+        }
+    }
 }

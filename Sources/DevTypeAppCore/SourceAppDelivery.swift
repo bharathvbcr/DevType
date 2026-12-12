@@ -47,6 +47,7 @@ enum SourceAppDelivery {
 
     static func perform(
         sourceApp: NSRunningApplication?,
+        allowInitialThirdApp: Bool = false,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
     ) {
@@ -54,6 +55,7 @@ enum SourceAppDelivery {
         perform(
             sourcePID: sourceApp?.processIdentifier ?? 0,
             ownPID: ownPID,
+            allowInitialThirdApp: allowInitialThirdApp,
             environment: Environment(
                 frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
                 sourceTerminated: { sourceApp?.isTerminated ?? true },
@@ -116,6 +118,7 @@ enum SourceAppDelivery {
     static func perform(
         sourcePID: pid_t,
         ownPID: pid_t,
+        allowInitialThirdApp: Bool = false,
         environment: Environment,
         onUnavailable: @escaping (SelectionReader.SourceUnavailability) -> Void,
         operation: @escaping (@escaping @Sendable () -> Bool) -> Void
@@ -133,13 +136,21 @@ enum SourceAppDelivery {
         let shouldContinue: @Sendable () -> Bool = {
             !sourceTerminated() && frontmostPID() == sourcePID
         }
+        let initialFrontmostPID = allowInitialThirdApp ? frontmostPID() : nil
 
         func poll(remainingPolls: Int, previousFocus: SelectionReader.AXFocusObservation) {
             let currentPID = frontmostPID()
             // Activation may still be pending while our panel is frontmost (or
             // the window server reports no app). A third app is a user's focus
             // change: stop instead of waiting to paste when they switch back.
-            if let currentPID, currentPID != ownPID, currentPID != sourcePID {
+            // When returning from a pinned non-activating fill-in panel, the app
+            // the user was copying from may still be frontmost until `activate()`
+            // lands — tolerate that initial PID while still aborting if the user
+            // switches to a different app mid-activation.
+            let isToleratedInitialThirdApp = allowInitialThirdApp
+                && initialFrontmostPID != nil
+                && currentPID == initialFrontmostPID
+            if let currentPID, currentPID != ownPID, currentPID != sourcePID, !isToleratedInitialThirdApp {
                 onUnavailable(.replacedByAnotherApp)
                 return
             }

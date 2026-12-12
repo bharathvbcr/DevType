@@ -14,6 +14,45 @@ final class KeyablePanel: NSPanel {
     override var canBecomeMain: Bool { takesMainWindowStatus }
 }
 
+/// A borderless keyable panel for forms that mix single-line controls with multi-line
+/// `NSTextView` editors.
+///
+/// Return/Enter routing is resolved at the panel so view order does not matter:
+/// - `⌘Return` / `⌘Enter` invokes `submitHandler` from any focused control.
+/// - Plain `Return` / `Enter` inside a focused multi-line `NSTextView` (not a field editor,
+///   editable, and with no active IME composition) inserts a newline before a default
+///   button's `"\r"` key equivalent can swallow it.
+/// - Single-line fields (field editors) keep their `Return` → submit path.
+class FormKeyablePanel: NSPanel {
+    /// Set immediately after construction, before the panel is ordered front.
+    var takesMainWindowStatus = true
+
+    /// Wired by the controller so `⌘Return` submits even while a multi-line editor holds focus.
+    var submitHandler: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { takesMainWindowStatus }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76 {
+            let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if significant == .command, let submitHandler {
+                submitHandler()
+                return true
+            }
+            if significant.isEmpty,
+               let textView = firstResponder as? NSTextView,
+               !textView.isFieldEditor,
+               textView.isEditable,
+               !textView.hasMarkedText() {
+                textView.insertNewline(nil)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// Top-left origin, so a stack laid out inside a scroll view reads top-to-bottom.
 ///
 /// Four files declared their own one-line copy of this (`FillInFlippedDocumentView`,

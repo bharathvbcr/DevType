@@ -130,6 +130,8 @@ extension EventTapEngine {
             let fields = firstPass.fillFields
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                let targetApp = armedFocusPID.flatMap { NSRunningApplication(processIdentifier: $0) }
+                    ?? NSWorkspace.shared.frontmostApplication
                 let presenter = self.presentFillIn
                 guard let presenter else {
                     self.refuseAfterSwallow(
@@ -141,40 +143,52 @@ extension EventTapEngine {
                     return
                 }
                 presenter(snippet.displayTitle, fields) { values in
-                    self.processingQueue.async {
-                        guard let values else {
+                    guard let values else {
+                        self.processingQueue.async {
                             self.refuseAfterSwallow(
                                 reason: "Fill-in cancelled",
                                 drop: .fillInAborted,
                                 erasePlan: erasePlan,
                                 swallowed: swallowed
                             )
-                            return
                         }
-                        // Double-arm quiescence on panel close (panel Return must not abort).
-                        let postPanel = self.inputClock.arm()
-                        let resolved = MacroRenderer.expand(
-                            content: snippet.replacementText,
-                            fillValues: values,
-                            lookup: lookup,
-                            clipboardText: clipboardSnapshot,
-                            context: renderContext,
-                            caseShape: caseShape
-                        )
-                        self.finishDeferredInject(
-                            snippet: snippet,
-                            triggerUTF16Length: triggerUTF16Length,
-                            lastEventUTF16Count: lastEventUTF16Count,
-                            swallowed: swallowed,
-                            terminator: terminator,
-                            eraseCountOverride: eraseCountOverride,
-                            erasePlan: erasePlan,
-                            resolved: resolved,
-                            clipboardSnapshot: clipboardSnapshot,
-                            quiescence: postPanel,
-                            armedFocusPID: armedFocusPID,
-                            textSuffix: textSuffix
-                        )
+                        return
+                    }
+                    // When the user pinned the fill-in panel and switched to another app to
+                    // copy values, closing the panel returns focus to that other app instead
+                    // of the original target. Reactivate the captured target app first so
+                    // `finishDeferredInject` does not abort with `.focusMoved`.
+                    Self.reactivateFillInTarget(
+                        targetPID: armedFocusPID,
+                        isTerminated: { targetApp?.isTerminated ?? true },
+                        activate: { targetApp?.activate() }
+                    ) {
+                        self.processingQueue.async {
+                            // Double-arm quiescence on panel close (panel Return must not abort).
+                            let postPanel = self.inputClock.arm()
+                            let resolved = MacroRenderer.expand(
+                                content: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext,
+                                caseShape: caseShape
+                            )
+                            self.finishDeferredInject(
+                                snippet: snippet,
+                                triggerUTF16Length: triggerUTF16Length,
+                                lastEventUTF16Count: lastEventUTF16Count,
+                                swallowed: swallowed,
+                                terminator: terminator,
+                                eraseCountOverride: eraseCountOverride,
+                                erasePlan: erasePlan,
+                                resolved: resolved,
+                                clipboardSnapshot: clipboardSnapshot,
+                                quiescence: postPanel,
+                                armedFocusPID: armedFocusPID,
+                                textSuffix: textSuffix
+                            )
+                        }
                     }
                 }
             }
@@ -637,6 +651,38 @@ extension EventTapEngine {
             )
         }
         endExpansion()
+    }
+
+    /// Reactivates `targetPID` when focus moved away while a fill-in panel was open (for example,
+    /// after pinning the panel and switching to another app to copy text), polling until the
+    /// original target app is frontmost or the retry budget expires before invoking `completion`.
+    static func reactivateFillInTarget(
+        targetPID: pid_t?,
+        frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        isTerminated: @escaping () -> Bool,
+        activate: @escaping () -> Void,
+        schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+        },
+        maxPolls: Int = SelectionReader.sourceFocusMaxPolls,
+        pollInterval: TimeInterval = SelectionReader.sourceFocusPollInterval,
+        completion: @escaping () -> Void
+    ) {
+        guard let targetPID, frontmostPID() != targetPID, !isTerminated() else {
+            completion()
+            return
+        }
+        activate()
+        func poll(remaining: Int) {
+            if frontmostPID() == targetPID || isTerminated() || remaining <= 0 {
+                completion()
+                return
+            }
+            schedule(pollInterval) {
+                poll(remaining: remaining - 1)
+            }
+        }
+        poll(remaining: max(0, maxPolls))
     }
 
     /// Hop to main for AppKit/AX without nested `main.sync` when already on main.

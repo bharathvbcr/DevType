@@ -166,7 +166,12 @@ extension AppDelegate {
                     clipboardText: clipboard,
                     context: renderContext
                 )
-                self.injectSearchExpansion(snippet: snippet, resolved: filled, sourceApp: sourceApp)
+                self.injectSearchExpansion(
+                    snippet: snippet,
+                    resolved: filled,
+                    sourceApp: sourceApp,
+                    allowInitialThirdApp: true
+                )
             }
             return
         }
@@ -176,15 +181,20 @@ extension AppDelegate {
     private func injectSearchExpansion(
         snippet: SnippetModel,
         resolved: MacroExpansionResult,
-        sourceApp: NSRunningApplication?
+        sourceApp: NSRunningApplication?,
+        allowInitialThirdApp: Bool = false
     ) {
         if let failure = resolved.failure {
             ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
             return
         }
-        SourceAppDelivery.perform(sourceApp: sourceApp, onUnavailable: { [self] cause in
-            reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
-        }) { [self] shouldContinue in
+        SourceAppDelivery.perform(
+            sourceApp: sourceApp,
+            allowInitialThirdApp: allowInitialThirdApp,
+            onUnavailable: { [self] cause in
+                reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
+            }
+        ) { [self] shouldContinue in
             let snapshot = PermissionCoordinator.shared.cachedSnapshot
             let needsCursor = InjectionPlanner.needsCursorHID(
                 cursorOffset: resolved.cursorOffset,

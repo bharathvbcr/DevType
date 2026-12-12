@@ -15,6 +15,9 @@ enum FillInPanel {
     /// with — and pixel-identical centered forms make the stack invisible.
     private static var activePanel: NSPanel?
     private static var activeFinish: (([Int: String]?) -> Void)?
+    private static var activeController: FillInFormController?
+    private static var activeDraftKey: FillInDraftStore.Key?
+    private static var activeDraftStore: FillInDraftStore?
     private static let dismissWatchers = PanelDismissWatchers()
 
     @discardableResult
@@ -22,6 +25,7 @@ enum FillInPanel {
         title: String,
         fields: [FillField],
         loc: LocalizationManager = .shared,
+        draftStore: FillInDraftStore = .shared,
         completion: @escaping ([Int: String]?) -> Void
     ) -> NSPanel {
         // A second fill-in request cancels the pending form instead of stacking:
@@ -29,8 +33,10 @@ enum FillInPanel {
         activeFinish?(nil)
 
         let suspension = EventTapEngine.shared.suspendMatching(reason: "FillInPanel")
+        let draftKey = FillInDraftStore.Key(title: title, fields: fields)
+        let restoredDraft = draftStore.restore(for: draftKey)
 
-        let panel = KeyablePanel(
+        let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 240),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -38,6 +44,7 @@ enum FillInPanel {
         )
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
+        panel.autorecalculatesKeyViewLoop = false
 
         var finished = false
         let finish: ([Int: String]?) -> Void = { values in
@@ -49,6 +56,13 @@ enum FillInPanel {
             // until the next presentation. Every close path funnels through here —
             // submit, cancel, outside-dismissal, replacement, and the watcher itself.
             closeWatcher = nil
+            if activePanel === panel {
+                activePanel = nil
+                activeFinish = nil
+                activeController = nil
+                activeDraftKey = nil
+                activeDraftStore = nil
+            }
             suspension.release()
             removeDismissWatchers()
             panel.close()
@@ -62,15 +76,26 @@ enum FillInPanel {
         let controller = FillInFormController(
             title: title.isEmpty ? loc.s("fillin.title") : title,
             fields: fields,
+            restoredDraft: restoredDraft,
             loc: loc,
-            onSubmit: { finish($0) },
-            onCancel: { finish(nil) }
+            onSubmit: { values in
+                draftStore.clear(for: draftKey)
+                finish(values)
+            },
+            onCancel: { finish(nil) },
+            onClearDraft: {
+                draftStore.clear(for: draftKey)
+            }
         )
         panel.contentView = controller.view
         panel.setContentSize(controller.preferredSize)
         // Fixed for the life of the form: a snippet-authored title or field name must truncate
         // inside the panel, never push the Insert / Cancel buttons off it. See `dtLockContentSize`.
         panel.dtLockContentSize(controller.preferredSize)
+        panel.submitHandler = { [weak controller] in
+            controller?.submitFromKeyboard()
+        }
+        panel.initialFirstResponder = controller.firstFocusableControl
         panel.center()
 
         NSApp.activate(ignoringOtherApps: true)
@@ -79,15 +104,20 @@ enum FillInPanel {
 
         activePanel = panel
         activeFinish = finish
+        activeController = controller
+        activeDraftKey = draftKey
+        activeDraftStore = draftStore
         installDismissWatchers(for: panel)
         return panel
     }
 
     // MARK: - Dismissal on outside interaction
 
-    /// An abandoned form keeps matching suspended invisibly everywhere — the menu
-    /// bar still shows Active and nothing on screen says why. Like the palettes,
-    /// any outside interaction finishes the form as a cancellation.
+    /// An abandoned unpinned form keeps matching suspended invisibly everywhere —
+    /// the menu bar still shows Active and nothing on screen says why. When unpinned,
+    /// any outside interaction caches dirty values as an in-memory draft and finishes
+    /// the form so matching resumes immediately. When pinned, outside interactions
+    /// are ignored so the user can copy values from other apps.
     private static func installDismissWatchers(for panel: NSPanel) {
         dismissWatchers.install(
             for: panel,
@@ -100,12 +130,42 @@ enum FillInPanel {
         dismissWatchers.removeAll()
     }
 
-    private static func dismissFromOutsideInteraction() {
+    static func dismissFromOutsideInteraction() {
         guard activePanel != nil else { return }
+        if activeController?.isPinned == true { return }
+
+        if let controller = activeController,
+           let draftKey = activeDraftKey,
+           let draftStore = activeDraftStore {
+            if controller.isDirty {
+                draftStore.save(controller.collectValues(), for: draftKey)
+            } else if controller.hadRestoredDraft {
+                draftStore.clear(for: draftKey)
+            }
+        }
+
         let finish = activeFinish
         activePanel = nil
         activeFinish = nil
+        activeController = nil
+        activeDraftKey = nil
+        activeDraftStore = nil
         finish?(nil)
+    }
+}
+
+// MARK: - Draft restored banner
+
+/// Compact appearance-reactive banner displayed when an in-memory draft is restored.
+private final class FillInDraftBannerView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        DevTypeTheme.accent.withAlphaComponent(0.11).setFill()
+        path.fill()
+        DevTypeTheme.accent.withAlphaComponent(0.32).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 }
 
@@ -114,35 +174,66 @@ enum FillInPanel {
 private final class FillInFormController: NSViewController {
     private let formTitle: String
     private let fields: [FillField]
+    private let restoredDraft: [Int: String]?
     private let loc: LocalizationManager
     private let onSubmit: ([Int: String]) -> Void
     private let onCancel: () -> Void
+    private let onClearDraft: () -> Void
+
+    private var defaultValues: [Int: String] = [:]
     private var values: [Int: String] = [:]
     private var textFields: [Int: NSTextField] = [:]
     private var textViews: [Int: NSTextView] = [:]
     private var popups: [Int: NSPopUpButton] = [:]
     private var toggles: [Int: NSSwitch] = [:]
+    private var orderedControls: [NSView] = []
+
+    private var pinButton: GlassIconButton?
+    private var draftBanner: FillInDraftBannerView?
+    private var clearDraftButton: NSButton?
+    private var cancelButton: CapsuleButton?
+    private var insertButton: CapsuleButton?
+    private var formScrollTopToHeader: NSLayoutConstraint?
+    private var formScrollTopToBanner: NSLayoutConstraint?
+
+    private(set) var isPinned = false
+    var hadRestoredDraft: Bool { restoredDraft != nil }
+
+    var firstFocusableControl: NSView? { orderedControls.first }
+
+    var isDirty: Bool {
+        collectValues() != defaultValues
+    }
 
     var preferredSize: NSSize {
         let fieldHeight = fields.reduce(0) { total, field in
             total + (field.kind == .area ? 112 : 54)
         }
         let spacing = max(0, fields.count - 1) * 12
-        return NSSize(width: 460, height: min(540, max(240, 150 + fieldHeight + spacing)))
+        let bannerHeight = restoredDraft != nil ? 40 : 0
+        let footerHintHeight = 26
+        return NSSize(
+            width: 460,
+            height: min(540, max(240, 150 + fieldHeight + spacing + bannerHeight + footerHintHeight))
+        )
     }
 
     init(
         title: String,
         fields: [FillField],
+        restoredDraft: [Int: String]?,
         loc: LocalizationManager,
         onSubmit: @escaping ([Int: String]) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onClearDraft: @escaping () -> Void
     ) {
         self.formTitle = title
         self.fields = fields
+        self.restoredDraft = restoredDraft
         self.loc = loc
         self.onSubmit = onSubmit
         self.onCancel = onCancel
+        self.onClearDraft = onClearDraft
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -178,8 +269,26 @@ private final class FillInFormController: NSViewController {
         headerText.spacing = 1
         headerText.translatesAutoresizingMaskIntoConstraints = false
 
+        let pin = GlassIconButton(
+            symbol: "pin",
+            accessibilityLabel: loc.s("fillin.pin"),
+            diameter: 28,
+            target: self,
+            action: #selector(togglePinTapped)
+        )
+        pin.toolTip = loc.s("fillin.pin")
+        pinButton = pin
+
         root.addSubview(badge)
         root.addSubview(headerText)
+        root.addSubview(pin)
+
+        // Optional inline "Draft restored" banner
+        let banner: FillInDraftBannerView? = restoredDraft != nil ? makeDraftBanner() : nil
+        if let banner {
+            draftBanner = banner
+            root.addSubview(banner)
+        }
 
         // Field stack. Valid snippets can contain many fill-ins and multiline rows are taller
         // than single-line rows, so the form body scrolls independently while its title and
@@ -190,8 +299,11 @@ private final class FillInFormController: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         for field in fields {
-            values[field.id] = field.defaultValue
-            stack.addArrangedSubview(makeFieldView(field))
+            let baseline = canonicalDefaultValue(for: field)
+            defaultValues[field.id] = baseline
+            let initialValue = restoredDraft?[field.id] ?? baseline
+            values[field.id] = initialValue
+            stack.addArrangedSubview(makeFieldView(field, initialValue: initialValue))
         }
         // §4: name the form container; each control inside is labelled below.
         stack.setAccessibilityRole(NSAccessibility.Role.group)
@@ -211,9 +323,12 @@ private final class FillInFormController: NSViewController {
         formScroll.documentView = document
         root.addSubview(formScroll)
 
-        // Buttons
+        // Footer divider, inline keyboard hints, and action buttons
         let hairline = DevTypeTheme.makeHairline()
         root.addSubview(hairline)
+
+        let hintsRow = makeFooterHintsRow()
+        root.addSubview(hintsRow)
 
         let cancel = CapsuleButton(
             title: loc.s("common.cancel"),
@@ -222,6 +337,8 @@ private final class FillInFormController: NSViewController {
             action: #selector(cancelTapped)
         )
         cancel.keyEquivalent = "\u{1b}"
+        cancelButton = cancel
+
         let insert = CapsuleButton(
             title: loc.s("fillin.insert"),
             symbol: "checkmark",
@@ -230,17 +347,21 @@ private final class FillInFormController: NSViewController {
             action: #selector(submitTapped)
         )
         insert.keyEquivalent = "\r"
+        insertButton = insert
+
         root.addSubview(cancel)
         root.addSubview(insert)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
             headerText.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             headerText.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-            headerText.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            headerText.trailingAnchor.constraint(lessThanOrEqualTo: pin.leadingAnchor, constant: -10),
 
-            formScroll.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 16),
+            pin.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            pin.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+
             formScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             formScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             formScroll.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
@@ -253,39 +374,96 @@ private final class FillInFormController: NSViewController {
 
             hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            hairline.bottomAnchor.constraint(equalTo: cancel.topAnchor, constant: -12),
+            hairline.bottomAnchor.constraint(equalTo: hintsRow.topAnchor, constant: -9),
+
+            hintsRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            hintsRow.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            hintsRow.bottomAnchor.constraint(equalTo: cancel.topAnchor, constant: -9),
 
             cancel.trailingAnchor.constraint(equalTo: insert.leadingAnchor, constant: -10),
             cancel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             insert.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             insert.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
-        ])
+        ]
+
+        let topToHeader = formScroll.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 16)
+        formScrollTopToHeader = topToHeader
+
+        if let banner {
+            let topToBanner = formScroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
+            formScrollTopToBanner = topToBanner
+            constraints.append(contentsOf: [
+                banner.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
+                banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                topToBanner
+            ])
+        } else {
+            constraints.append(topToHeader)
+        }
+
+        NSLayoutConstraint.activate(constraints)
+        rebuildKeyViewLoop()
         view = glass
     }
 
     func focusFirstField() {
-        for field in fields {
-            switch field.kind {
-            case .text:
-                if let field = textFields[field.id] {
-                    view.window?.makeFirstResponder(field)
-                    return
-                }
-            case .area:
-                if let view = textViews[field.id] {
-                    self.view.window?.makeFirstResponder(view)
-                    return
-                }
-            default:
-                continue
-            }
-        }
+        guard let first = orderedControls.first else { return }
+        view.window?.makeFirstResponder(first)
+    }
+
+    func submitFromKeyboard() {
+        submitTapped()
     }
 
     @objc private func submitTapped() { onSubmit(collectValues()) }
     @objc private func cancelTapped() { onCancel() }
 
-    private func collectValues() -> [Int: String] {
+    @objc private func togglePinTapped() {
+        isPinned.toggle()
+        let label = loc.s(isPinned ? "fillin.unpin" : "fillin.pin")
+        pinButton?.update(
+            symbol: isPinned ? "pin.fill" : "pin",
+            tint: isPinned ? DevTypeTheme.accentBright : DevTypeTheme.textPrimary,
+            active: isPinned,
+            accessibilityLabel: label
+        )
+        pinButton?.toolTip = label
+        pinButton?.state = isPinned ? .on : .off
+    }
+
+    @objc private func clearDraftTapped() {
+        onClearDraft()
+        for field in fields {
+            let baseline = defaultValues[field.id] ?? canonicalDefaultValue(for: field)
+            values[field.id] = baseline
+            switch field.kind {
+            case .text:
+                textFields[field.id]?.stringValue = baseline
+            case .area:
+                textViews[field.id]?.string = baseline
+            case .popup(let options):
+                if let popup = popups[field.id] {
+                    if let idx = options.firstIndex(of: baseline) {
+                        popup.selectItem(at: idx)
+                    } else if !options.isEmpty {
+                        popup.selectItem(at: 0)
+                    }
+                }
+            case .part:
+                toggles[field.id]?.state = (baseline.lowercased() != "no") ? .on : .off
+            }
+        }
+        if let banner = draftBanner, !banner.isHidden {
+            banner.isHidden = true
+            formScrollTopToBanner?.isActive = false
+            formScrollTopToHeader?.isActive = true
+            rebuildKeyViewLoop()
+            view.needsLayout = true
+        }
+    }
+
+    func collectValues() -> [Int: String] {
         var out = values
         for (id, field) in textFields { out[id] = field.stringValue }
         for (id, view) in textViews { out[id] = view.string }
@@ -294,7 +472,120 @@ private final class FillInFormController: NSViewController {
         return out
     }
 
-    private func makeFieldView(_ field: FillField) -> NSView {
+    private func canonicalDefaultValue(for field: FillField) -> String {
+        switch field.kind {
+        case .text, .area:
+            return field.defaultValue
+        case .popup(let options):
+            if !field.defaultValue.isEmpty, options.contains(field.defaultValue) {
+                return field.defaultValue
+            }
+            return options.first ?? ""
+        case .part:
+            return (field.defaultValue.lowercased() != "no") ? "yes" : "no"
+        }
+    }
+
+    private func makeDraftBanner() -> FillInDraftBannerView {
+        let banner = FillInDraftBannerView()
+        banner.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.image = DevTypeTheme.tintedSymbol(
+            "clock.arrow.circlepath",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        icon.setAccessibilityElement(false)
+
+        let label = DevTypeTheme.makeLabel(
+            loc.s("fillin.draft.restored"),
+            font: DevTypeTheme.font(11.5, .medium),
+            color: DevTypeTheme.textPrimary
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let clear = NSButton(title: loc.s("common.clear"), target: self, action: #selector(clearDraftTapped))
+        clear.translatesAutoresizingMaskIntoConstraints = false
+        clear.bezelStyle = .rounded
+        clear.controlSize = .small
+        clear.font = DevTypeTheme.font(11, .semibold)
+        clear.setContentHuggingPriority(.required, for: .horizontal)
+        clear.setContentCompressionResistancePriority(.required, for: .horizontal)
+        clearDraftButton = clear
+
+        banner.addSubview(icon)
+        banner.addSubview(label)
+        banner.addSubview(clear)
+
+        NSLayoutConstraint.activate([
+            banner.heightAnchor.constraint(equalToConstant: 30),
+            icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
+            icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            label.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: clear.leadingAnchor, constant: -8),
+            clear.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
+            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
+        ])
+        return banner
+    }
+
+    private func makeFooterHintsRow() -> NSStackView {
+        var views: [NSView] = [
+            KeyCapView("⌘↩"),
+            DevTypeTheme.makeLabel(
+                loc.s("fillin.insert"),
+                font: DevTypeTheme.font(10.5, .medium),
+                color: DevTypeTheme.textTertiary
+            )
+        ]
+        if fields.contains(where: { $0.kind == .area }) {
+            views.append(KeyCapView("↩"))
+            views.append(
+                DevTypeTheme.makeLabel(
+                    loc.s("fillin.hint.newline"),
+                    font: DevTypeTheme.font(10.5, .medium),
+                    color: DevTypeTheme.textTertiary
+                )
+            )
+        }
+        views.append(KeyCapView("esc"))
+        views.append(
+            DevTypeTheme.makeLabel(
+                loc.s("common.cancel"),
+                font: DevTypeTheme.font(10.5, .medium),
+                color: DevTypeTheme.textTertiary
+            )
+        )
+
+        let row = NSStackView(views: views)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return row
+    }
+
+    private func rebuildKeyViewLoop() {
+        var loop: [NSView] = orderedControls
+        if let cancelButton { loop.append(cancelButton) }
+        if let insertButton { loop.append(insertButton) }
+        if let pinButton { loop.append(pinButton) }
+        if let clearDraftButton, draftBanner?.isHidden == false {
+            loop.append(clearDraftButton)
+        }
+        guard !loop.isEmpty else { return }
+        for index in loop.indices {
+            loop[index].nextKeyView = loop[(index + 1) % loop.count]
+        }
+    }
+
+    private func makeFieldView(_ field: FillField, initialValue: String) -> NSView {
         let container = NSStackView()
         container.orientation = .vertical
         container.spacing = 5
@@ -317,10 +608,11 @@ private final class FillInFormController: NSViewController {
         switch field.kind {
         case .text:
             let input = GlassTextField()
-            input.stringValue = field.defaultValue
+            input.stringValue = initialValue
             input.widthAnchor.constraint(equalToConstant: 400).isActive = true
             input.setAccessibilityLabel(field.name)
             textFields[field.id] = input
+            orderedControls.append(input)
             container.addArrangedSubview(input)
         case .area:
             let editorContainer = ThemedSurfaceView(
@@ -339,7 +631,7 @@ private final class FillInFormController: NSViewController {
             scroll.drawsBackground = false
 
             let text = NSTextView()
-            text.string = field.defaultValue
+            text.string = initialValue
             text.isRichText = false
             text.font = DevTypeTheme.font(12.5)
             text.textColor = DevTypeTheme.textPrimary
@@ -367,6 +659,7 @@ private final class FillInFormController: NSViewController {
             text.setAccessibilityLabel(field.name)
             scroll.documentView = text
             textViews[field.id] = text
+            orderedControls.append(text)
 
             editorContainer.addSubview(scroll)
             NSLayoutConstraint.activate([
@@ -385,11 +678,14 @@ private final class FillInFormController: NSViewController {
             let popup = NSPopUpButton()
             popup.translatesAutoresizingMaskIntoConstraints = false
             popup.addItems(withTitles: options)
-            if !field.defaultValue.isEmpty, let idx = options.firstIndex(of: field.defaultValue) {
+            if !initialValue.isEmpty, let idx = options.firstIndex(of: initialValue) {
+                popup.selectItem(at: idx)
+            } else if !field.defaultValue.isEmpty, let idx = options.firstIndex(of: field.defaultValue) {
                 popup.selectItem(at: idx)
             }
             popup.setAccessibilityLabel(field.name)
             popups[field.id] = popup
+            orderedControls.append(popup)
             container.addArrangedSubview(popup)
         case .part:
             let row = NSStackView()
@@ -399,7 +695,7 @@ private final class FillInFormController: NSViewController {
             let toggle = NSSwitch()
             toggle.translatesAutoresizingMaskIntoConstraints = false
             toggle.controlSize = .small
-            toggle.state = (field.defaultValue.lowercased() != "no") ? .on : .off
+            toggle.state = (initialValue.lowercased() != "no") ? .on : .off
             let label = DevTypeTheme.makeLabel(
                 loc.s("fillin.include", field.name),
                 font: DevTypeTheme.font(12, .medium),
@@ -412,6 +708,7 @@ private final class FillInFormController: NSViewController {
             row.addArrangedSubview(toggle)
             row.addArrangedSubview(label)
             toggles[field.id] = toggle
+            orderedControls.append(toggle)
             container.addArrangedSubview(row)
         }
         return container
