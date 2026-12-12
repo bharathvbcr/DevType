@@ -144,9 +144,12 @@
 "home.try.title" = "Try Typing";
 "home.try.hint" = "Type any enabled snippet trigger below to test expansion live:";
 "home.try.hint.dynamic" = "Type or click a starter trigger to test expansion live:";
+"home.try.hint.inactive" = "Keyboard Listening is not active right now. Enable or resume listening to test live snippet expansion here.";
 "home.try.placeholder" = "Type snippet trigger here…";
 "home.try.placeholder.triggers" = "Type %@…";
 "home.try.placeholder.single" = "Type %@ here to test live expansion…";
+"home.try.placeholder.inactive" = "Enable Keyboard Listening to test live typing…";
+"home.try.action.enableListening" = "Enable Listening";
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
 "home.checklist.dismiss" = "Dismiss";

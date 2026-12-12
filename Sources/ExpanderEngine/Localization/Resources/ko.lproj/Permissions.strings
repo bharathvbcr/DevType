@@ -179,8 +179,10 @@
 "onboarding.sandbox.title" = "첫 번째 확장 체험하기";
 "onboarding.sandbox.hint" = "시작 트리거를 클릭하거나 아래에 입력하여 실시간 확장을 확인해 보세요:";
 "onboarding.sandbox.empty" = "아래에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 확인해 보세요:";
+"onboarding.sandbox.inactiveHint" = "키보드 감지가 아직 활성화되지 않았습니다. 실시간 입력을 사용하려면 입력 모니터링을 켜거나 DevType 안에서 확장 테스트를 사용해 보세요.";
 "onboarding.sandbox.placeholder" = "여기에 스니펫 트리거 입력…";
 "onboarding.sandbox.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 확인…";
+"onboarding.sandbox.inactivePlaceholder" = "실시간 입력을 테스트하려면 키보드 감지를 켜세요…";
 "onboarding.sandbox.verified" = "확장이 확인되었습니다!";
 "onboarding.identity.bundleID" = "번들 ID: %@";
 "onboarding.identity.path" = "경로: %@";

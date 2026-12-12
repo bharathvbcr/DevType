@@ -182,4 +182,53 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testDoneSandboxInactiveCopyFitsAtFixed620x640GeometryAcrossLanguages() {
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            _ = NSApplication.shared
+            let controller = PermissionOnboardingController(
+                permissionSnapshotProvider: {
+                    PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+                },
+                isTapRunningProvider: { false },
+                onFinished: { _ in }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.setContentSize(NSSize(width: 620, height: 640))
+            controller.setStepForTesting(.done)
+            window.contentView?.layoutSubtreeIfNeeded()
+            controller.view.layoutSubtreeIfNeeded()
+
+            let loc = LocalizationManager.shared
+            XCTAssertFalse(controller.sandboxFieldForTesting.isEnabled)
+            XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.inactiveHint"))
+            XCTAssertEqual(
+                controller.sandboxFieldForTesting.placeholderString,
+                loc.s("onboarding.sandbox.inactivePlaceholder")
+            )
+            XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
+            XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+            XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+
+            let visibleLabels = descendants(of: controller.view)
+                .compactMap { $0 as? NSTextField }
+                .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+
+            for label in visibleLabels where label.cell?.wraps == true {
+                let width = max(1, label.bounds.width)
+                let required = ceil(label.attributedStringValue.boundingRect(
+                    with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]
+                ).height)
+                let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                XCTAssertGreaterThanOrEqual(
+                    label.bounds.height + cellDecoration,
+                    required,
+                    "[\(language.rawValue)] inactive Done sandbox label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                )
+            }
+        }
+    }
 }
