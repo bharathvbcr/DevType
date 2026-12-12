@@ -20,6 +20,16 @@ extension AppDelegate {
         manage.target = self
         manage.image = DevTypeTheme.menuIcon("key.fill")
         secretsSubmenu.addItem(manage)
+        if secretClipboard.hasOutstandingSecret {
+            let clearClipboard = NSMenuItem(
+                title: loc.s("secrets.clearClipboard"),
+                action: #selector(clearSecretClipboard(_:)),
+                keyEquivalent: ""
+            )
+            clearClipboard.target = self
+            clearClipboard.image = DevTypeTheme.menuIcon("trash")
+            secretsSubmenu.addItem(clearClipboard)
+        }
         secretsSubmenu.addItem(.separator())
         let allEnabled = SnippetStore.shared.loadSecrets().filter(\.enabled)
         let secrets = SecretMenuFlow.secretMenuEntries(from: allEnabled.map(\.snippetAdapter))
@@ -77,13 +87,78 @@ extension AppDelegate {
         appendBiometryToggle(to: secretsSubmenu)
     }
 
+    func bindSecretClipboard(
+        onToast: ((String, String) -> Void)? = nil
+    ) {
+        if let existing = secretClipboardObserverToken {
+            secretClipboard.removeObserver(existing)
+            secretClipboardObserverToken = nil
+        }
+        secretClipboardObserverToken = secretClipboard.addObserver { [weak self] event in
+            self?.handleSecretClipboardEvent(event, onToast: onToast)
+        }
+    }
+
+    func handleSecretClipboardEvent(
+        _ event: SecretClipboard.Event,
+        onToast: ((String, String) -> Void)? = nil
+    ) {
+        rebuildSecretsMenu()
+        if case .cleared(.cleared, automatic: true) = event {
+            let message = loc.s("secret.clipboard.autoCleared.toast")
+            let symbol = "checkmark.shield.fill"
+            if let onToast {
+                onToast(message, symbol)
+            } else {
+                ToastPanel.show(message, symbol: symbol)
+            }
+        }
+    }
+
+    @objc func clearSecretClipboard(_ sender: Any?) {
+        clearSecretClipboard(onToast: nil)
+    }
+
+    func clearSecretClipboard(
+        pasteboard: NSPasteboard = .general,
+        onToast: ((String, String) -> Void)? = nil
+    ) {
+        let outcome = secretClipboard.clearIfStillOurs(pasteboard: pasteboard)
+        rebuildSecretsMenu()
+        let message: String
+        let symbol: String
+        switch outcome {
+        case .cleared:
+            message = loc.s("secret.clipboard.cleared.toast")
+            symbol = "checkmark.shield.fill"
+        case .supersededByUser:
+            message = loc.s("secret.clipboard.superseded.toast")
+            symbol = "info.circle.fill"
+        case .nothingToClear:
+            message = loc.s("secret.clipboard.nothingToClear.toast")
+            symbol = "info.circle.fill"
+        }
+        if let onToast {
+            onToast(message, symbol)
+        } else {
+            ToastPanel.show(message, symbol: symbol)
+        }
+    }
+
     @objc func openSecretManager(_ sender: Any?) {
         if secretWindowController == nil {
-            let controller = SecretManagerViewController(onCopy: { [weak self] secret in
-                self?.copyToClipboard(secret.snippetAdapter)
-            }, onRepair: { [weak self] in
-                self?.openPreferences(nil, tab: .advanced)
-            })
+            let controller = SecretManagerViewController(
+                secretClipboard: secretClipboard,
+                onCopy: { [weak self] secret in
+                    self?.copyToClipboard(secret.snippetAdapter)
+                },
+                onRepair: { [weak self] in
+                    self?.openPreferences(nil, tab: .advanced)
+                },
+                onClearClipboard: { [weak self] in
+                    self?.clearSecretClipboard(nil)
+                }
+            )
             let window = NSWindow(contentViewController: controller)
             window.title = loc.s("secrets.title")
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

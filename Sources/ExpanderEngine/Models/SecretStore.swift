@@ -2059,7 +2059,11 @@ public enum SecretPreferences {
             // A requirement that is now in force has to bite on the next read rather than after
             // the current reuse window drains — including when it stayed on because the user
             // declined to switch it off.
-            if inForce { gate.invalidate() }
+            if inForce {
+                gate.invalidate()
+            } else {
+                gate.notifyStateChanged()
+            }
             if Thread.isMainThread {
                 completion(inForce)
             } else {

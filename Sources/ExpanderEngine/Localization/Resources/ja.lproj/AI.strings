@@ -139,3 +139,10 @@
 "ai.preview.tone.casual" = "カジュアル";
 "ai.preview.tone.concise" = "極めて簡潔";
 "ai.availability.requirement" = "オンデバイスAI変換にはApple Intelligence対応のmacOS 26以降が必要です。";
+"ai.preview.announce.started" = "%@を生成中…";
+"ai.preview.announce.completed" = "%@の準備ができました。";
+"ai.preview.announce.showingDiff" = "差分を表示中";
+"ai.preview.announce.showingResult" = "変換後のテキストを表示中";
+"ai.palette.row.axLabel" = "%@、%@";
+"ai.palette.row.axHelp" = "Return で実行。%@ でクイック選択。";
+"ai.palette.row.axHelpNoShortcut" = "Return で実行。";

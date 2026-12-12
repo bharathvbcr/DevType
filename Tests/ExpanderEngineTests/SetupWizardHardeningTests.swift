@@ -243,5 +243,14 @@ final class SetupWizardHardeningTests: XCTestCase {
                 cdHashLoadFinished: true
             )
         )
+        XCTAssertTrue(
+            ProcessIdentity.canFinishOnboarding(
+                canListenTap: false,
+                tapRunning: false,
+                canUseAX: true,
+                cdHash: nil,
+                cdHashLoadFinished: false
+            )
+        )
     }
 }
