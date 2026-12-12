@@ -372,7 +372,7 @@ final class MigrationWorkbenchTests: XCTestCase {
                 type: shell
                 params:
                   cmd: "echo hi"
-          - regex: ":re(?P<id>\\\\d+)"
+          - regex: ":(re|tk)(?P<id>[a-f0-9]{7})"
             label: "Ticket Regex"
             replace: "Ticket"
         """

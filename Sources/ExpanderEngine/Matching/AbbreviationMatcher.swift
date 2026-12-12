@@ -15,19 +15,23 @@ public struct AbbreviationMatch: Equatable {
     /// casing differs, and comparing against the wrong string is how erase guards produce false
     /// negatives. This is what the injection pipeline verifies against the live field.
     public let matchedText: String
+    /// Captured slot values when matched by a parameterized trigger (empty for static triggers).
+    public let capturedValues: [String: String]
 
     public init(
         snippet: SnippetModel,
         backspaces: Int,
         terminator: String,
         triggerLength: Int,
-        matchedText: String = ""
+        matchedText: String = "",
+        capturedValues: [String: String] = [:]
     ) {
         self.snippet = snippet
         self.backspaces = backspaces
         self.terminator = terminator
         self.triggerLength = triggerLength
         self.matchedText = matchedText.isEmpty ? snippet.triggerKeyword : matchedText
+        self.capturedValues = capturedValues
     }
 }
 
@@ -78,6 +82,8 @@ public struct AbbreviationMatcher {
     /// True when at least one enabled snippet uses `.custom(...)` delimiters (which may include
     /// word characters, so the boundary fast-path cannot skip word characters before lookup).
     private let hasCustomDelimiterSets: Bool
+    /// Precompiled prefix-indexed matcher for structured parameterized triggers.
+    public let parameterizedMatcher: ParameterizedTriggerMatcher
 
     /// Longest trigger the engine's fixed-capacity buffers can ever hold.
     /// Kept in sync with `EventTapEngine.maxBufferCapacity` / `LayoutBuffer.defaultMaxCount`.
@@ -128,7 +134,7 @@ public struct AbbreviationMatcher {
         )
     }
 
-    public init(snippets: [SnippetModel]) {
+    public init(snippets: [SnippetModel], parameterizedMatcher: ParameterizedTriggerMatcher? = nil) {
         var exact: [String: SnippetModel] = [:]
         var insensitive: [String: SnippetModel] = [:]
         var exactVariants: [String: [SnippetModel]] = [:]
@@ -139,6 +145,15 @@ public struct AbbreviationMatcher {
         var compiledDelimiters: [UUID: CompiledDelimiterSet] = [:]
         var hasCustomDelimiters = false
         for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
+            if snippet.isParameterizedTrigger {
+                if !snippet.includeApps.isEmpty || !snippet.excludeApps.isEmpty {
+                    scoped = true
+                }
+                if snippet.triggerKeyword.count > AbbreviationMatcher.matchableTriggerLimit {
+                    overlong.append(snippet.triggerKeyword)
+                }
+                continue
+            }
             let length = snippet.triggerKeyword.count
             maxLen = max(maxLen, length)
             if length > AbbreviationMatcher.matchableTriggerLimit {
@@ -181,13 +196,14 @@ public struct AbbreviationMatcher {
         self.overlongTriggers = overlong
         let indices = Self.makeLengthIndices(
             snippets
-                .filter { $0.enabled && !$0.triggerKeyword.isEmpty }
+                .filter { $0.enabled && !$0.triggerKeyword.isEmpty && !$0.isParameterizedTrigger }
                 .map { ($0.triggerKeyword, $0.resolvedDelimiterMode.requiresDelimiter) }
         )
         self.lengthsByFinalCharacter = indices.all
         self.boundaryLengthsByFinalCharacter = indices.boundary
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
+        self.parameterizedMatcher = parameterizedMatcher ?? ParameterizedTriggerMatcher(snippets: snippets)
     }
 
     public init(maxLength: Int, exact: [String: SnippetModel], insensitive: [String: SnippetModel]) {
@@ -253,6 +269,7 @@ public struct AbbreviationMatcher {
         self.boundaryLengthsByFinalCharacter = indices.boundary
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
+        self.parameterizedMatcher = .empty
     }
 
     /// Evaluates whether `character` is a valid trailing delimiter for `snippet` without allocating.
@@ -364,85 +381,91 @@ public struct AbbreviationMatcher {
     /// §4.4: `bundleID` is the cached frontmost app. `nil` means "unknown", which only matches
     /// snippets that are not restricted to a specific app list.
     public func match(characters chars: [Character], bundleID: String? = nil) -> AbbreviationMatch? {
-        guard maxLength > 0, !chars.isEmpty else { return nil }
+        guard (maxLength > 0 || !parameterizedMatcher.isEmpty), !chars.isEmpty else { return nil }
         let n = chars.count
-        let upper = min(maxLength, n)
+        if maxLength > 0 {
+            let upper = min(maxLength, n)
 
-        // Only lengths whose trigger could end at the buffer's last character are worth a
-        // `String`. Rules (1) and (2) end the trigger on the character just typed; rule (3)
-        // treats that character as the terminator and ends the trigger one earlier.
-        let suffixLengths = candidateLengths(
-            endingAt: chars[n - 1],
-            in: lengthsByFinalCharacter,
-            atMost: upper
-        )
-        let boundaryLengths = n >= 2
-            ? candidateLengths(
-                endingAt: chars[n - 2],
-                in: boundaryLengthsByFinalCharacter,
-                atMost: min(maxLength, n - 1)
+            // Only lengths whose trigger could end at the buffer's last character are worth a
+            // `String`. Rules (1) and (2) end the trigger on the character just typed; rule (3)
+            // treats that character as the terminator and ends the trigger one earlier.
+            let suffixLengths = candidateLengths(
+                endingAt: chars[n - 1],
+                in: lengthsByFinalCharacter,
+                atMost: upper
             )
-            : []
-        if suffixLengths.isEmpty && boundaryLengths.isEmpty { return nil }
+            let boundaryLengths = n >= 2
+                ? candidateLengths(
+                    endingAt: chars[n - 2],
+                    in: boundaryLengthsByFinalCharacter,
+                    atMost: min(maxLength, n - 1)
+                )
+                : []
 
-        // Merge both descending lists so candidates are still visited longest-first — a rule (3)
-        // match of length L must keep beating a rule (1)/(2) match of length L-1, exactly as it
-        // did when a single loop walked every length.
-        var suffixCursor = 0
-        var boundaryCursor = 0
-        while suffixCursor < suffixLengths.count || boundaryCursor < boundaryLengths.count {
-            let suffixCandidate = suffixCursor < suffixLengths.count ? suffixLengths[suffixCursor] : Int.min
-            let boundaryCandidate = boundaryCursor < boundaryLengths.count ? boundaryLengths[boundaryCursor] : Int.min
-            let len = Swift.max(suffixCandidate, boundaryCandidate)
-            let trySuffix = suffixCandidate == len
-            let tryBoundary = boundaryCandidate == len
-            if trySuffix { suffixCursor += 1 }
-            if tryBoundary { boundaryCursor += 1 }
+            // Merge both descending lists so candidates are still visited longest-first — a rule (3)
+            // match of length L must keep beating a rule (1)/(2) match of length L-1, exactly as it
+            // did when a single loop walked every length.
+            var suffixCursor = 0
+            var boundaryCursor = 0
+            while suffixCursor < suffixLengths.count || boundaryCursor < boundaryLengths.count {
+                let suffixCandidate = suffixCursor < suffixLengths.count ? suffixLengths[suffixCursor] : Int.min
+                let boundaryCandidate = boundaryCursor < boundaryLengths.count ? boundaryLengths[boundaryCursor] : Int.min
+                let len = Swift.max(suffixCandidate, boundaryCandidate)
+                let trySuffix = suffixCandidate == len
+                let tryBoundary = boundaryCandidate == len
+                if trySuffix { suffixCursor += 1 }
+                if tryBoundary { boundaryCursor += 1 }
 
-            let start = n - len
-            // (1) Immediate mode (bare-word or punctuation-started) — fire as soon as trigger ends.
-            if trySuffix {
-                let suffixKey = String(chars[start..<n])
-                if let snippet = lookup(suffixKey, bundleID: bundleID),
-                   snippet.resolvedDelimiterMode == .immediate {
-                    return AbbreviationMatch(
-                        snippet: snippet,
-                        backspaces: len,
-                        terminator: "",
-                        triggerLength: len,
-                        matchedText: suffixKey
-                    )
-                }
-            }
-
-            // (2) Delimiter mode (.keepDelimiter / .abandonDelimiter) for both bare-word and
-            // punctuation-started triggers → [<left-boundary>]<trigger><delimiter>.
-            // Bare-word triggers require a left non-word boundary (or start of buffer);
-            // punctuation-started triggers already carry their own leading boundary.
-            let abbrevEnd = n - 1
-            let abbrevStart = abbrevEnd - len
-            if tryBoundary, abbrevStart >= 0 {
-                let startsWithWord = Self.isWordCharacter(chars[abbrevStart])
-                let leftBoundaryOK = !startsWithWord
-                    || abbrevStart == 0
-                    || !Self.isWordCharacter(chars[abbrevStart - 1])
-                let trailingChar = chars[abbrevEnd]
-                if leftBoundaryOK, hasCustomDelimiterSets || !Self.isWordCharacter(trailingChar) {
-                    let innerKey = String(chars[abbrevStart..<abbrevEnd])
-                    if let snippet = lookup(innerKey, bundleID: bundleID),
-                       snippet.resolvedDelimiterMode.requiresDelimiter,
-                       isDelimiter(trailingChar, for: snippet) {
-                        let terminator = String(trailingChar)
+                let start = n - len
+                // (1) Immediate mode (bare-word or punctuation-started) — fire as soon as trigger ends.
+                if trySuffix {
+                    let suffixKey = String(chars[start..<n])
+                    if let snippet = lookup(suffixKey, bundleID: bundleID),
+                       snippet.resolvedDelimiterMode == .immediate {
                         return AbbreviationMatch(
                             snippet: snippet,
-                            backspaces: len + terminator.count,
-                            terminator: terminator,
+                            backspaces: len,
+                            terminator: "",
                             triggerLength: len,
-                            matchedText: innerKey
+                            matchedText: suffixKey
                         )
                     }
                 }
+
+                // (2) Delimiter mode (.keepDelimiter / .abandonDelimiter) for both bare-word and
+                // punctuation-started triggers → [<left-boundary>]<trigger><delimiter>.
+                // Bare-word triggers require a left non-word boundary (or start of buffer);
+                // punctuation-started triggers already carry their own leading boundary.
+                let abbrevEnd = n - 1
+                let abbrevStart = abbrevEnd - len
+                if tryBoundary, abbrevStart >= 0 {
+                    let startsWithWord = Self.isWordCharacter(chars[abbrevStart])
+                    let leftBoundaryOK = !startsWithWord
+                        || abbrevStart == 0
+                        || !Self.isWordCharacter(chars[abbrevStart - 1])
+                    let trailingChar = chars[abbrevEnd]
+                    if leftBoundaryOK, hasCustomDelimiterSets || !Self.isWordCharacter(trailingChar) {
+                        let innerKey = String(chars[abbrevStart..<abbrevEnd])
+                        if let snippet = lookup(innerKey, bundleID: bundleID),
+                           snippet.resolvedDelimiterMode.requiresDelimiter,
+                           isDelimiter(trailingChar, for: snippet) {
+                            let terminator = String(trailingChar)
+                            return AbbreviationMatch(
+                                snippet: snippet,
+                                backspaces: len + terminator.count,
+                                terminator: terminator,
+                                triggerLength: len,
+                                matchedText: innerKey
+                            )
+                        }
+                    }
+                }
             }
+        }
+
+        // (3) Structured parameterized triggers — always delimiter-terminated and prefix-indexed.
+        if !parameterizedMatcher.isEmpty {
+            return parameterizedMatcher.match(characters: chars, bundleID: bundleID)
         }
         return nil
     }

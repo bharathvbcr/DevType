@@ -181,7 +181,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .formTranslated,
             .variableTranslated,
             .matchReferenceTranslated,
-            .caseAdaptationPreserved
+            .caseAdaptationPreserved,
+            .regexTriggerTranslated
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 

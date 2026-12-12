@@ -52,6 +52,37 @@ final class SnippetEditorFormStateTests: XCTestCase {
         XCTAssertEqual(state.pendingAnnouncement, duplicateMessage)
     }
 
+    func testParameterizedTriggerValidationErrorsAndDelimiterRequirement() {
+        let loc = self.loc
+        var state = SnippetEditorFormState()
+
+        state.reduce(.triggerEvaluated(.invalidParameterizedTrigger(.unknownSlotKind("unknown"))), loc: loc)
+        XCTAssertFalse(state.isTriggerValid)
+        XCTAssertFalse(state.isSaveEnabled)
+        XCTAssertEqual(
+            state.triggerErrorMessage(loc: loc),
+            loc.s("editor.error.parameterized.unknownKind", "unknown")
+        )
+        XCTAssertEqual(state.pendingAnnouncement, state.triggerErrorMessage(loc: loc))
+
+        state.reduce(.triggerEvaluated(.invalidParameterizedTrigger(.missingPrefix)), loc: loc)
+        XCTAssertEqual(
+            state.triggerErrorMessage(loc: loc),
+            loc.s("editor.error.parameterized.missingPrefix", ParameterizedTriggerTemplate.minimumPrefixLength)
+        )
+
+        state.reduce(.triggerEvaluated(.parameterizedRequiresDelimiter), loc: loc)
+        XCTAssertEqual(
+            state.triggerErrorMessage(loc: loc),
+            loc.s("editor.error.parameterized.requiresDelimiter")
+        )
+
+        state.reduce(.triggerEvaluated(.valid), loc: loc)
+        XCTAssertTrue(state.isTriggerValid)
+        XCTAssertTrue(state.isSaveEnabled)
+        XCTAssertNil(state.triggerErrorMessage(loc: loc))
+    }
+
     func testSubmitWithInvalidTriggerRoutesFocusAndShakeToTriggerField() {
         let loc = self.loc
         var state = SnippetEditorFormState()

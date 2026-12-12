@@ -258,7 +258,17 @@
 "editor.section.identity" = "Identity";
 "editor.section.content" = "Content";
 "editor.trigger.hint" = "Punctuation-leading triggers fire instantly; bare words need a terminator.";
+"editor.trigger.parameterizedHint" = "Parameterized trigger — expands on a trailing delimiter. Use %@ in the replacement.";
 "editor.error.tooLong" = "Triggers longer than %d characters can never fire.";
+"editor.error.parameterized.missingPrefix" = "Parameterized triggers must start with at least %d literal characters before the first placeholder.";
+"editor.error.parameterized.missingSlot" = "Add at least one placeholder such as {num:digits} or {name:word}.";
+"editor.error.parameterized.tooManySlots" = "Parameterized triggers support at most %d placeholders.";
+"editor.error.parameterized.unbalancedBraces" = "Placeholder braces must be balanced (for example, :pr{num:digits}).";
+"editor.error.parameterized.malformed" = "Invalid placeholder “%@”. Use {name:type} with digits, word, alnum, or any.";
+"editor.error.parameterized.unknownKind" = "Unknown placeholder type “%@”. Use digits, word, alnum, or any.";
+"editor.error.parameterized.duplicateName" = "Placeholder name “%@” is used more than once.";
+"editor.error.parameterized.adjacentSlots" = "Placeholders must be separated by at least one literal character (for example, / or -).";
+"editor.error.parameterized.requiresDelimiter" = "Parameterized triggers require a trailing delimiter (Keep or Abandon delimiter).";
 "editor.error.duplicateLive" = "Another snippet already uses this trigger.";
 "editor.enabled.help" = "Turn this snippet off without deleting it. Disabled snippets never expand.";
 "appscope.title" = "Where this snippet works";
@@ -474,6 +484,7 @@
 "import.diagnostic.reason.variableTranslated" = "Translated: Built-in variable";
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";
 "import.diagnostic.reason.caseAdaptationPreserved" = "Translated: Adapt to case";
+"import.diagnostic.reason.regexTriggerTranslated" = "Translated: Parameterized trigger";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";

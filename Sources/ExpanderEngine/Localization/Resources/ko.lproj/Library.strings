@@ -249,7 +249,17 @@
 "editor.section.identity" = "기본 정보";
 "editor.section.content" = "내용";
 "editor.trigger.hint" = "문장 부호로 시작하는 트리거는 즉시 실행되고, 일반 단어는 종결 문자가 필요합니다.";
+"editor.trigger.parameterizedHint" = "매개변수 트리거 — 끝 구분 문자를 입력하면 확장됩니다. 치환 텍스트에서 %@을(를) 사용할 수 있습니다.";
 "editor.error.tooLong" = "%d자를 넘는 트리거는 실행되지 않습니다.";
+"editor.error.parameterized.missingPrefix" = "매개변수 트리거는 첫 번째 자리 표시자 앞에 최소 %d자의 고정 문자가 필요합니다.";
+"editor.error.parameterized.missingSlot" = "{num:digits} 또는 {name:word} 같은 자리 표시자를 하나 이상 추가하세요.";
+"editor.error.parameterized.tooManySlots" = "매개변수 트리거는 최대 %d개의 자리 표시자만 지원합니다.";
+"editor.error.parameterized.unbalancedBraces" = "자리 표시자 중괄호 짝이 맞지 않습니다(예: :pr{num:digits}).";
+"editor.error.parameterized.malformed" = "잘못된 자리 표시자 “%@”입니다. digits, word, alnum, any 중 하나와 {name:type} 형식을 사용하세요.";
+"editor.error.parameterized.unknownKind" = "알 수 없는 자리 표시자 유형 “%@”입니다. digits, word, alnum, any 중 하나를 사용하세요.";
+"editor.error.parameterized.duplicateName" = "자리 표시자 이름 “%@”이(가) 중복되었습니다.";
+"editor.error.parameterized.adjacentSlots" = "자리 표시자 사이에는 최소 한 글자의 고정 구분 문자(예: / 또는 -)가 필요합니다.";
+"editor.error.parameterized.requiresDelimiter" = "매개변수 트리거는 끝 구분 문자 모드(유지 또는 삭제)가 필요합니다.";
 "editor.error.duplicateLive" = "다른 스니펫이 이미 이 트리거를 사용하고 있습니다.";
 "editor.enabled.help" = "삭제하지 않고 스니펫을 끕니다. 비활성 스니펫은 확장되지 않습니다.";
 "appscope.title" = "이 스니펫이 동작하는 곳";
@@ -455,6 +465,7 @@
 "import.diagnostic.reason.variableTranslated" = "자동 변환: 내장 변수";
 "import.diagnostic.reason.matchReferenceTranslated" = "자동 변환: 중첩 스니펫";
 "import.diagnostic.reason.caseAdaptationPreserved" = "자동 변환: 대소문자 맞춤";
+"import.diagnostic.reason.regexTriggerTranslated" = "자동 변환: 매개변수 트리거";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "기본";

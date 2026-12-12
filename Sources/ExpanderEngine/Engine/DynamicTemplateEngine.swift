@@ -206,12 +206,13 @@ public final class DynamicTemplateEngine {
 
     public func resolve(
         _ template: String, currentDate: Date = Date(), clipboardText: String? = nil,
-        environment: MacroEnvironment
+        environment: MacroEnvironment,
+        capturedValues: [String: String] = [:]
     ) -> ExpansionResult {
         let clipboard = clipboardText ?? (Self.templateNeedsClipboard(template)
             ? NSPasteboard.general.string(forType: .string) ?? "" : "")
         let document = render(MacroDocument(template), currentDate: currentDate, clipboardText: clipboard,
-                              environment: environment)
+                              environment: environment, capturedValues: capturedValues)
         return result(document)
     }
 
@@ -225,7 +226,8 @@ public final class DynamicTemplateEngine {
     /// Replacements retain literal provenance and anchors; generated text is never reparsed.
     func render(
         _ input: MacroDocument, currentDate: Date, clipboardText: String,
-        environment: MacroEnvironment, resolveMustache: Bool = true
+        environment: MacroEnvironment, resolveMustache: Bool = true,
+        capturedValues: [String: String] = [:]
     ) -> MacroDocument {
         var document = input
         if resolveMustache, document.failure == nil { document.compileMustacheTags() }
@@ -284,7 +286,10 @@ public final class DynamicTemplateEngine {
                     case "counter":
                         let parsed = MacroCounterSpec.parse(spec ?? "")
                         replacement = MacroDocument(environment.counterValue(name: parsed.name, step: parsed.step), literal: true)
-                    default: break
+                    default:
+                        if spec == nil, let captured = capturedValues[name] {
+                            replacement = MacroDocument(captured, literal: true)
+                        }
                     }
                 }
                 if let replacement {

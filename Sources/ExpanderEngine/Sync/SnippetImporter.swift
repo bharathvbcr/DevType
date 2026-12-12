@@ -133,6 +133,7 @@ public enum SnippetImporter {
         case variableTranslated
         case matchReferenceTranslated
         case caseAdaptationPreserved
+        case regexTriggerTranslated
 
         public var localizationKey: String {
             switch self {
@@ -156,6 +157,7 @@ public enum SnippetImporter {
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
             case .caseAdaptationPreserved: return "import.diagnostic.reason.caseAdaptationPreserved"
+            case .regexTriggerTranslated: return "import.diagnostic.reason.regexTriggerTranslated"
             }
         }
 

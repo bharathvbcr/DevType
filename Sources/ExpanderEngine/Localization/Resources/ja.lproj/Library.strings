@@ -249,7 +249,17 @@
 "editor.section.identity" = "基本情報";
 "editor.section.content" = "内容";
 "editor.trigger.hint" = "記号で始まるトリガーは即座に、通常の単語は終端文字が必要です。";
+"editor.trigger.parameterizedHint" = "パラメータ付きトリガー — 末尾の区切り文字で展開されます。置換テキストで %@ を使用できます。";
 "editor.error.tooLong" = "%d 文字を超えるトリガーは展開されません。";
+"editor.error.parameterized.missingPrefix" = "パラメータ付きトリガーは、最初のプレースホルダの前に %d 文字以上の固定文字が必要です。";
+"editor.error.parameterized.missingSlot" = "{num:digits} や {name:word} のようなプレースホルダを 1 つ以上追加してください。";
+"editor.error.parameterized.tooManySlots" = "パラメータ付きトリガーで指定できるプレースホルダは最大 %d 個です。";
+"editor.error.parameterized.unbalancedBraces" = "プレースホルダの波括弧が一致していません（例: :pr{num:digits}）。";
+"editor.error.parameterized.malformed" = "無効なプレースホルダ「%@」です。{name:type} 形式で digits・word・alnum・any を指定してください。";
+"editor.error.parameterized.unknownKind" = "不明なプレースホルダ型「%@」です。digits・word・alnum・any のいずれかを指定してください。";
+"editor.error.parameterized.duplicateName" = "プレースホルダ名「%@」が重複しています。";
+"editor.error.parameterized.adjacentSlots" = "プレースホルダ同士の間には 1 文字以上の区切り文字（例: / や -）が必要です。";
+"editor.error.parameterized.requiresDelimiter" = "パラメータ付きトリガーには末尾の区切り文字（保持または削除）が必要です。";
 "editor.error.duplicateLive" = "別のスニペットがこのトリガーをすでに使っています。";
 "editor.enabled.help" = "削除せずにスニペットをオフにします。無効なスニペットは展開されません。";
 "appscope.title" = "このスニペットが動作する場所";
@@ -455,6 +465,7 @@
 "import.diagnostic.reason.variableTranslated" = "変換済み: 組み込み変数";
 "import.diagnostic.reason.matchReferenceTranslated" = "変換済み: ネストされたスニペット";
 "import.diagnostic.reason.caseAdaptationPreserved" = "変換済み: 大文字・小文字の追従";
+"import.diagnostic.reason.regexTriggerTranslated" = "変換済み: パラメータ付きトリガー";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "快適";
