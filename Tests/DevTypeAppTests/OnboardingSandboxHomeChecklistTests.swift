@@ -186,6 +186,88 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(capturedInputs.last, "DevType keeps your snippets local.")
     }
 
+    /// The Home scratchpad only accepts input while keyboard listening is live; #124's AI
+    /// sandbox writes into it, so with listening off the AI milestone row and the shortcut
+    /// launcher must route to recovery instead of filling the disabled field or running a
+    /// transform, and must not mark the milestone complete.
+    func testHomeAISandboxRespectsScratchpadListeningGate() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-ai-gate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.aiGate.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let engine = try makeListeningEngine()
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        var tapRunning = false
+        var capturedInputs: [String] = []
+        var openRecoveryCalls = 0
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            aiAvailabilityProvider: { .available },
+            launchAISandbox: { input, onComplete in
+                capturedInputs.append(input)
+                onComplete("transformed")
+            },
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            openPermissionRecovery: { openRecoveryCalls += 1 }
+        )
+        let loc = LocalizationManager.shared
+        let views = descendants(of: controller.view)
+        let scratchField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertFalse(scratchField.isEnabled)
+
+        let aiRow = try XCTUnwrap(
+            views.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        XCTAssertTrue(
+            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.try.action.enableListening")),
+            "with listening off the AI row offers recovery, like the live-expansion row"
+        )
+        aiRow.performClick(nil)
+        let launcher = try XCTUnwrap(
+            views.compactMap { $0 as? HomeShortcutPillButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
+            }
+        )
+        launcher.performClick(nil)
+
+        XCTAssertTrue(capturedInputs.isEmpty, "no transform may run into a disabled scratchpad")
+        XCTAssertEqual(scratchField.stringValue, "")
+        XCTAssertFalse(checklistStore.isAITransformCompleted)
+        XCTAssertEqual(openRecoveryCalls, 2)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        tapRunning = true
+        controller.refresh()
+        XCTAssertTrue(scratchField.isEnabled)
+        let liveAIRow = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        liveAIRow.performClick(nil)
+        XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
+        XCTAssertEqual(scratchField.stringValue, "transformed")
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+        XCTAssertEqual(openRecoveryCalls, 2)
+    }
+
     func testHomeQuickActionAndVaultChecklistOpenSecretManager() throws {
         _ = NSApplication.shared
         let tempDir = FileManager.default.temporaryDirectory

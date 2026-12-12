@@ -718,6 +718,12 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func tryAISandboxTapped() {
+        // The scratchpad only takes input while keyboard listening is live (main's rule); the
+        // AI sandbox writes into it, so it follows the same gate and routes to recovery instead.
+        guard isLiveExpansionReady else {
+            recoverLiveListening()
+            return
+        }
         let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let inputText: String
         if trimmed.isEmpty {
