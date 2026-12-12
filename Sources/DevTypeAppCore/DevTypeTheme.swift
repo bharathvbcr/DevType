@@ -154,6 +154,13 @@ enum DevTypeTheme {
         dark: NSColor(calibratedWhite: 1, alpha: 0.90)
     )
 
+    /// High-contrast keyboard focus ring used when macOS Increase Contrast is enabled.
+    static let focusRingHighContrast = dynamic(
+        "focusRingHighContrast",
+        light: NSColor(calibratedWhite: 0, alpha: 0.94),
+        dark: NSColor(calibratedWhite: 1, alpha: 0.96)
+    )
+
     /// Subtle row divider inside snippet lists; strengthens under Increase Contrast.
     static var rowSeparator: NSColor {
         DevTypeAccessibility.increaseContrast
@@ -2429,6 +2436,202 @@ final class GlassTextField: NSTextField {
         if result { onFocus?() }
         needsDisplay = true
         return result
+    }
+}
+
+// MARK: - Shared inset focus ring
+
+/// Shared keyboard focus-ring helper for custom borderless controls.
+///
+/// Draws an inset focus border strictly inside `view.bounds` so it is never clipped
+/// by horizontally scrolling containers (such as `chipsScroll`) or `masksToBounds`
+/// layers. Observes `NSWindow.didBecomeKeyNotification`, `NSWindow.didResignKeyNotification`,
+/// Full Keyboard Access, Light/Dark appearance, and `DevTypeAccessibility` display options.
+final class DevTypeFocusRing {
+    /// Internal test overrides; `nil` in production so live AppKit state governs.
+    static var fullKeyboardAccessOverride: Bool?
+    static var keyWindowOverride: Bool?
+
+    static let standardLineWidth: CGFloat = 2.0
+    static let highContrastLineWidth: CGFloat = 2.5
+
+    let requiresFullKeyboardAccess: Bool
+
+    private weak var observedView: NSView?
+    private var windowObservers: [NSObjectProtocol] = []
+    private var displayOptionsObserver: NSObjectProtocol?
+    private var observedKeyState: Bool?
+
+    init(requiresFullKeyboardAccess: Bool = true) {
+        self.requiresFullKeyboardAccess = requiresFullKeyboardAccess
+    }
+
+    deinit {
+        removeWindowObservers()
+        if let displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
+        }
+    }
+
+    /// Re-attaches window key observers whenever `view` moves to or leaves a window.
+    func attach(to view: NSView) {
+        observedView = view
+        removeWindowObservers()
+        observedKeyState = nil
+
+        if displayOptionsObserver == nil {
+            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+                self?.observedView?.needsDisplay = true
+            }
+        }
+
+        guard let window = view.window else {
+            view.needsDisplay = true
+            return
+        }
+
+        let becomeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.observedKeyState = true
+            self?.observedView?.needsDisplay = true
+        }
+        let resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.observedKeyState = false
+            self?.observedView?.needsDisplay = true
+        }
+        windowObservers = [becomeObserver, resignObserver]
+        view.needsDisplay = true
+    }
+
+    /// Call from `becomeFirstResponder()` after `super.becomeFirstResponder()` succeeds.
+    func didBecomeFirstResponder(in view: NSView) {
+        observedView = view
+        view.scrollToVisible(view.bounds)
+        view.needsDisplay = true
+    }
+
+    /// Call from `resignFirstResponder()` or `textDidEndEditing(_:)`.
+    func didResignFirstResponder(in view: NSView) {
+        observedView = view
+        view.needsDisplay = true
+    }
+
+    /// Returns `true` if `view` (or its active field editor) is currently first responder.
+    static func isFirstResponder(_ view: NSView) -> Bool {
+        guard let window = view.window, let responder = window.firstResponder else { return false }
+        if responder === view { return true }
+        if let textField = view as? NSTextField,
+           let editor = textField.currentEditor(),
+           responder === editor {
+            return true
+        }
+        return false
+    }
+
+    static var isFullKeyboardAccessEnabled: Bool {
+        fullKeyboardAccessOverride ?? NSApp?.isFullKeyboardAccessEnabled ?? false
+    }
+
+    static func lineWidth(increaseContrast: Bool = DevTypeAccessibility.increaseContrast) -> CGFloat {
+        increaseContrast ? highContrastLineWidth : standardLineWidth
+    }
+
+    static func strokeColor(increaseContrast: Bool = DevTypeAccessibility.increaseContrast) -> NSColor {
+        increaseContrast ? DevTypeTheme.focusRingHighContrast : DevTypeTheme.accentBright
+    }
+
+    /// Computes the stroked rect inset by half the stroke width so every pixel
+    /// of the ring remains strictly inside `bounds`.
+    static func ringRect(for bounds: NSRect, lineWidth: CGFloat) -> NSRect {
+        let inset = lineWidth / 2
+        return bounds.insetBy(dx: inset, dy: inset)
+    }
+
+    /// Returns `true` when the focus ring should currently be rendered for `view`.
+    func shouldDraw(for view: NSView) -> Bool {
+        guard let window = view.window else { return false }
+        guard Self.isFirstResponder(view) else { return false }
+        let isKey = Self.keyWindowOverride ?? observedKeyState ?? window.isKeyWindow
+        guard isKey else { return false }
+        if requiresFullKeyboardAccess && !Self.isFullKeyboardAccessEnabled {
+            return false
+        }
+        return true
+    }
+
+    /// Draws the inset focus ring if `view` currently qualifies for focus rendering.
+    /// When `cornerRadius` is `nil`, draws a full capsule (`ringRect.height / 2`).
+    func drawIfFocused(in view: NSView, cornerRadius: CGFloat? = nil) {
+        guard shouldDraw(for: view) else { return }
+        let width = Self.lineWidth()
+        let rect = Self.ringRect(for: view.bounds, lineWidth: width)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let maxRadius = min(rect.width, rect.height) / 2
+        let radius = min(cornerRadius ?? maxRadius, maxRadius)
+        view.dtPerformWithEffectiveAppearance {
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            Self.strokeColor().setStroke()
+            path.lineWidth = width
+            path.stroke()
+        }
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+}
+
+/// Borderless inline `NSTextField` that draws a shared `DevTypeFocusRing` inside its bounds.
+final class FocusRingTextField: NSTextField {
+    private let focusRing = DevTypeFocusRing(requiresFullKeyboardAccess: false)
+    var focusRingCornerRadius: CGFloat = 5
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        focusRing.didResignFirstResponder(in: self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        focusRing.drawIfFocused(in: self, cornerRadius: focusRingCornerRadius)
     }
 }
 

@@ -14,6 +14,7 @@ extension SnippetEditorController {
         stage.updateTrigger(raw, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
         guideView?.update(trigger: raw, requireWordBoundary: effectiveMode.requiresDelimiter)
         validateTriggerLive()
+        rebuildKeyViewLoop()
     }
 
     /// Live trigger check: a green ✓ when the trigger is usable, the conflict

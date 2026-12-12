@@ -13,6 +13,9 @@ final class ComposerPillButton: NSButton {
     private var symbolName: String
     private let shortcutHint: String?
     private var hovering = false { didSet { needsDisplay = true } }
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     override var isEnabled: Bool {
         didSet {
@@ -71,6 +74,32 @@ final class ComposerPillButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = isEnabled }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let activeHover = isEnabled && hovering
         let alpha: CGFloat = isEnabled ? 1.0 : 0.45
@@ -118,5 +147,6 @@ final class ComposerPillButton: NSButton {
                 withAttributes: hintAttributes
             )
         }
+        focusRing.drawIfFocused(in: self, cornerRadius: 7)
     }
 }

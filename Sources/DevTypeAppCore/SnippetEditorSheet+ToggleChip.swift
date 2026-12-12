@@ -20,6 +20,9 @@ final class ToggleChip: NSButton {
     private let symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
     private var helpText: String = ""
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     /// Non-nil when this toggle has no effect for the current trigger.
     ///
@@ -69,14 +72,10 @@ final class ToggleChip: NSButton {
     /// Property observers do not fire during `init`, so this is also called once
     /// explicitly above.
     private func refreshAccessibilityValue() {
-        let loc = LocalizationManager.shared
-        // VoiceOver must not read an inert toggle as a live "on" — that is the same lie the
-        // dimmed appearance exists to stop telling sighted users.
-        if inertReason != nil {
-            setAccessibilityValue(loc.s("ax.notApplicable"))
-            return
-        }
-        setAccessibilityValue(isOn ? loc.s("ax.enabled") : loc.s("ax.disabled"))
+        // VoiceOver expects numeric checkbox values (1 = checked, 0 = unchecked) for `.checkBox`.
+        // Inert state is communicated through `isEnabled = (inertReason == nil)` and
+        // `accessibilityHelp` carrying `inertReason`.
+        setAccessibilityValue(isOn ? 1 : 0)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -96,6 +95,32 @@ final class ToggleChip: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -145,5 +170,148 @@ final class ToggleChip: NSButton {
             x += imageWidth + spacing
         }
         (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: attributes)
+        focusRing.drawIfFocused(in: self)
+    }
+}
+
+// MARK: - Action chip
+
+/// Capsule button used for chip-styled modal triggers (such as per-app scope).
+///
+/// Unlike `ToggleChip`, activating an `ActionChip` opens an editor rather than toggling a
+/// boolean, so it exposes `NSAccessibility.Role.button` with no checkbox value and updates
+/// its title, `accessibilityLabel`, and `intrinsicContentSize` atomically.
+final class ActionChip: NSButton {
+    private(set) var isActive: Bool
+    private let symbolName: String
+    private var hovering = false { didSet { needsDisplay = true } }
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
+    init(title: String, symbol: String, isActive: Bool, help: String, target: AnyObject?, action: Selector?) {
+        self.symbolName = symbol
+        self.isActive = isActive
+        super.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        font = DevTypeTheme.font(11, .semibold)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        toolTip = help
+        setAccessibilityRole(NSAccessibility.Role.button)
+        setAccessibilityLabel(title)
+        setAccessibilityHelp(help)
+        setAccessibilityValue(nil)
+    }
+
+    override func accessibilityValue() -> Any? { nil }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(title: String, isActive: Bool) {
+        self.title = title
+        self.isActive = isActive
+        setAccessibilityLabel(title)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let textSize = (title as NSString).size(withAttributes: [
+            .font: font ?? DevTypeTheme.font(11, .semibold)
+        ])
+        return NSSize(width: ceil(textSize.width) + 36, height: 24)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let radius = rect.height / 2
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+
+        if isActive {
+            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.27 : 0.20).setFill()
+            path.fill()
+            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.68 : 0.58).setStroke()
+        } else {
+            (hovering ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill).setFill()
+            path.fill()
+            (hovering ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder).setStroke()
+        }
+        path.lineWidth = 1
+        path.stroke()
+
+        let tint: NSColor = isActive ? DevTypeTheme.accentBright : DevTypeTheme.textTertiary
+        let textColor: NSColor = isActive ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font ?? DevTypeTheme.font(11, .semibold),
+            .foregroundColor: textColor
+        ]
+        let textSize = (title as NSString).size(withAttributes: attributes)
+        let image = DevTypeTheme.tintedSymbol(symbolName, size: 10, weight: .bold, color: tint)
+        let imageWidth = image?.size.width ?? 0
+        let spacing: CGFloat = image == nil ? 0 : 5
+        let combined = imageWidth + spacing + textSize.width
+        var x = (bounds.width - combined) / 2
+        if let image {
+            image.draw(
+                in: NSRect(
+                    x: x,
+                    y: (bounds.height - image.size.height) / 2,
+                    width: image.size.width,
+                    height: image.size.height
+                ),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
+            x += imageWidth + spacing
+        }
+        (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: attributes)
+        focusRing.drawIfFocused(in: self)
     }
 }

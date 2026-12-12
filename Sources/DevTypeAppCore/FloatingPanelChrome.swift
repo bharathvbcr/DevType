@@ -53,6 +53,101 @@ class FormKeyablePanel: NSPanel {
     }
 }
 
+/// Declaratively builds and maintains an explicit closed key-view loop for
+/// borderless `FormKeyablePanel` forms.
+///
+/// Accepts ordered sections of candidate views in reading order, filters out
+/// hidden or disabled controls, clears stale `nextKeyView` links on excluded
+/// views, disables `autorecalculatesKeyViewLoop` and sets `initialFirstResponder`
+/// on `FormKeyablePanel`, and links the active controls into a closed cycle.
+final class KeyViewLoopCoordinator {
+    private struct WeakView {
+        weak var view: NSView?
+    }
+
+    private var registeredSections: [[WeakView]] = []
+    private var previousLoop: [WeakView] = []
+    private(set) var activeViews: [NSView] = []
+
+    /// Returns `true` when `view` is visible and interactive enough to participate
+    /// in keyboard traversal.
+    static func isEligible(_ view: NSView) -> Bool {
+        if view.isHiddenOrHasHiddenAncestor {
+            return false
+        }
+        if let control = view as? NSControl, !control.isEnabled {
+            return false
+        }
+        if let textView = view as? NSTextView, !textView.isSelectable && !textView.isEditable {
+            return false
+        }
+        return true
+    }
+
+    /// Replaces the ordered sections and immediately rebuilds the closed key-view loop.
+    @discardableResult
+    func update(
+        sections: [[NSView]],
+        in panel: FormKeyablePanel? = nil,
+        preferredInitialFirstResponder: NSView? = nil
+    ) -> [NSView] {
+        registeredSections = sections.map { section in
+            section.map { WeakView(view: $0) }
+        }
+        return apply(to: panel, preferredInitialFirstResponder: preferredInitialFirstResponder)
+    }
+
+    /// Re-evaluates eligibility for the currently registered sections and re-links
+    /// `nextKeyView` in reading order.
+    @discardableResult
+    func apply(
+        to panel: FormKeyablePanel? = nil,
+        preferredInitialFirstResponder: NSView? = nil
+    ) -> [NSView] {
+        let allCandidates = registeredSections.flatMap { section in
+            section.compactMap(\.view)
+        }
+        let staleViews = previousLoop.compactMap(\.view)
+
+        var seen = Set<ObjectIdentifier>()
+        var active: [NSView] = []
+        for view in allCandidates {
+            let id = ObjectIdentifier(view)
+            guard !seen.contains(id) else { continue }
+            seen.insert(id)
+            if Self.isEligible(view) {
+                active.append(view)
+            }
+        }
+
+        let activeIDs = Set(active.map(ObjectIdentifier.init))
+        for view in staleViews where !activeIDs.contains(ObjectIdentifier(view)) {
+            view.nextKeyView = nil
+        }
+        for view in allCandidates where !activeIDs.contains(ObjectIdentifier(view)) {
+            view.nextKeyView = nil
+        }
+
+        for index in active.indices {
+            active[index].nextKeyView = active[(index + 1) % active.count]
+        }
+
+        if let panel {
+            panel.autorecalculatesKeyViewLoop = false
+            if let preferred = preferredInitialFirstResponder,
+               active.contains(where: { $0 === preferred }) {
+                panel.initialFirstResponder = preferred
+            } else {
+                panel.initialFirstResponder = active.first
+            }
+        }
+
+        previousLoop = active.map { WeakView(view: $0) }
+        activeViews = active
+        return active
+    }
+}
+
 /// Top-left origin, so a stack laid out inside a scroll view reads top-to-bottom.
 ///
 /// Four files declared their own one-line copy of this (`FillInFlippedDocumentView`,

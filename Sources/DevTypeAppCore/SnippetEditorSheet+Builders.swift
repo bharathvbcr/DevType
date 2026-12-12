@@ -256,6 +256,7 @@ extension SnippetEditorController {
         removeButton.action = #selector(removeImage(_:))
         removeButton.setAccessibilityRole(NSAccessibility.Role.button)
         removeButton.setAccessibilityLabel(loc.s("editor.image.remove"))
+        removeImageButton = removeButton
 
         container.addSubview(imagePreviewView)
         container.addSubview(imageNameLabel)

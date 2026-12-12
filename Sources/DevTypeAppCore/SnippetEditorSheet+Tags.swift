@@ -48,7 +48,7 @@ extension SnippetEditorController {
     /// nothing about the snippet they save, which is the point: the model's read of a
     /// half-written body is a guess, and a guess should not be able to write to the library
     /// just because the user was typing quickly.
-    private func applyTagSuggestion(_ suggestion: SnippetTagSuggester.Suggestion) {
+    func applyTagSuggestion(_ suggestion: SnippetTagSuggester.Suggestion) {
         clearSuggestionChips()
         let acceptance = TagSuggestionAcceptance(suggestion: suggestion)
         guard acceptance.hasAnythingToOffer else {
@@ -83,7 +83,7 @@ extension SnippetEditorController {
             suggestionChips.append(chip)
             insertChipBeforeTagField(chip, in: chipsRow)
         }
-
+        rebuildKeyViewLoop()
     }
 
     private func insertChipBeforeTagField(_ chip: ToggleChip, in row: NSStackView) {
@@ -94,7 +94,7 @@ extension SnippetEditorController {
         }
     }
 
-    private func clearSuggestionChips() {
+    func clearSuggestionChips() {
         for chip in suggestionChips {
             chipsRow?.removeArrangedSubview(chip)
             chip.removeFromSuperview()
@@ -106,6 +106,7 @@ extension SnippetEditorController {
             selectGroup(id: previous)
         }
         groupSelectionBeforeSuggestion = nil
+        rebuildKeyViewLoop()
     }
 
     @objc private func existingTagChipTapped(_ sender: ToggleChip) {
@@ -123,11 +124,12 @@ extension SnippetEditorController {
         ) { [weak self] result in
             guard let self, let result else { return }
             self.appScope = result
-            self.appScopeChip?.isOn = result.isScoped
-            self.appScopeChip?.title = SnippetAppScopeSummary.chipTitle(
-                include: result.includeApps, exclude: result.excludeApps, loc: self.loc
+            self.appScopeChip?.update(
+                title: SnippetAppScopeSummary.chipTitle(
+                    include: result.includeApps, exclude: result.excludeApps, loc: self.loc
+                ),
+                isActive: result.isScoped
             )
-            self.appScopeChip?.needsDisplay = true
         }
     }
 
@@ -159,7 +161,7 @@ extension SnippetEditorController {
     /// Return in the tag field. The typed text goes through the same normalizer the model's
     /// suggestions do, so a hand-typed tag cannot carry a delimiter the exporter would read back
     /// as structure, and cannot duplicate one the snippet already has.
-    @objc private func newTagEntered() {
+    @objc func newTagEntered() {
         let raw = newTagField.stringValue
         let accepted = SnippetTagSuggester.normalizedTags([raw], existing: keptExistingTags)
         guard let tag = accepted.first else {
@@ -177,6 +179,7 @@ extension SnippetEditorController {
             chipsRow?.addArrangedSubview(chip)
         }
         newTagField.stringValue = ""
+        rebuildKeyViewLoop()
     }
 
     /// Tags the user left switched on, in their stored order.

@@ -36,7 +36,8 @@ extension SnippetEditorController {
             action: #selector(applyMarkdownList(_:))
         )
 
-        let formatStack = NSStackView(views: [boldBtn, italicBtn, linkBtn, codeBtn, listBtn])
+        markdownFormatButtons = [boldBtn, italicBtn, linkBtn, codeBtn, listBtn]
+        let formatStack = NSStackView(views: markdownFormatButtons)
         formatStack.orientation = .horizontal
         formatStack.alignment = .centerY
         formatStack.spacing = 4
@@ -67,7 +68,7 @@ extension SnippetEditorController {
         return bar
     }
 
-    private func makeMarkdownIconButton(symbol: String, title: String, action: Selector) -> NSButton {
+    private func makeMarkdownIconButton(symbol: String, title: String, action: Selector) -> MarkdownIconButton {
         let button = MarkdownIconButton(symbol: symbol, title: title, target: self, action: action)
         return button
     }
@@ -119,6 +120,7 @@ extension SnippetEditorController {
             applyMarkdownPreviewVisibility()
         }
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
+        rebuildKeyViewLoop()
     }
 
     func applyMarkdownPreviewVisibility() {
@@ -129,6 +131,7 @@ extension SnippetEditorController {
         if showPreview {
             refreshMarkdownPreviewContent()
         }
+        rebuildKeyViewLoop()
     }
 
     func refreshMarkdownPreviewContent() {
@@ -196,9 +199,12 @@ extension SnippetEditorController {
 
 // MARK: - Compact Markdown bar buttons
 
-private final class MarkdownIconButton: NSButton {
+final class MarkdownIconButton: NSButton {
     private let symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(symbol: String, title: String, target: AnyObject?, action: Selector?) {
         self.symbolName = symbol
@@ -230,6 +236,32 @@ private final class MarkdownIconButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
@@ -256,12 +288,15 @@ private final class MarkdownIconButton: NSButton {
                 hints: nil
             )
         }
+        focusRing.drawIfFocused(in: self, cornerRadius: 5)
     }
 }
 
 final class MarkdownPreviewToggleButton: NSButton {
     private let symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
+    private let focusRing = DevTypeFocusRing()
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
     var isOn: Bool = false {
         didSet {
             setAccessibilityValue(isOn ? 1 : 0)
@@ -303,6 +338,32 @@ final class MarkdownPreviewToggleButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -349,5 +410,6 @@ final class MarkdownPreviewToggleButton: NSButton {
             at: NSPoint(x: x, y: (bounds.height - size.height) / 2),
             withAttributes: attrs
         )
+        focusRing.drawIfFocused(in: self, cornerRadius: 6)
     }
 }

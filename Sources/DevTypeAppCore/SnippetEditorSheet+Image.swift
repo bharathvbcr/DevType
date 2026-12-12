@@ -83,5 +83,6 @@ extension SnippetEditorController {
             imageNameLabel.setAccessibilityLabel(loc.s("ax.editor.imagePreview", name))
         }
         refreshPreview()
+        rebuildKeyViewLoop()
     }
 }
