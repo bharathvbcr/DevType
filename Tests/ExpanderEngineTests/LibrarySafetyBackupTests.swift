@@ -336,7 +336,12 @@ final class LibraryWritePathContractTests: XCTestCase {
             source.components(separatedBy: "bypassLatch: latched").count - 1, 1,
             "restoreLibrary is the only other latch bypass, and it always requires a pre-restore copy"
         )
-        XCTAssertTrue(source.contains("safetyKind: .preRestore,\n            bypassLatch: latched"))
+        // Indentation-insensitive: the restore's commit sits inside `withRMWLock { }` since PR #94,
+        // and the contract is the argument pairing, not the column it is written at.
+        XCTAssertNotNil(
+            source.range(of: #"safetyKind: \.preRestore,\s*bypassLatch: latched"#, options: .regularExpression),
+            "the restore's latch bypass must always carry a required pre-restore copy"
+        )
         let force = try XCTUnwrap(source.range(of: "public func forceOverwriteLibrary("))
         let call = try XCTUnwrap(source.range(of: "writeGroupsToDisk(sanitized, force: true, bypassHardFailure: true)"))
         XCTAssertLessThan(force.lowerBound, call.lowerBound)
