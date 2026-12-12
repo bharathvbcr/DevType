@@ -194,8 +194,10 @@ final class AppStringKeyCoverageTests: XCTestCase {
     }
 
     func testKeyboardAndVoiceOverAnnouncementKeysResolve() {
+        // `ax.announce.resultsCount` is plural (`loc.p`): every table carries `.other`;
+        // en also carries `.one` so a single hit reads "1 result", not "1 results".
         let countKeys = [
-            "ax.announce.resultsCount",
+            "ax.announce.resultsCount.other",
             "ax.announce.bulkModeEntered"
         ]
         for key in countKeys {
@@ -207,6 +209,15 @@ final class AppStringKeyCoverageTests: XCTestCase {
                     "\(key) in \(language.rawValue) must include a %d placeholder"
                 )
             }
+        }
+
+        let english = LocalizationManager.stringTable(for: .en)
+        XCTAssertEqual(english["ax.announce.resultsCount.one"], "%d result")
+        for (language, table) in tables {
+            XCTAssertNil(
+                table["ax.announce.resultsCount"],
+                "ax.announce.resultsCount in \(language.rawValue) must be split into plural variants"
+            )
         }
 
         assertResolves("ax.announce.actionsOpened", origin: "InlineSearchPanel")

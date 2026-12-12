@@ -99,7 +99,7 @@
 "ax.groupRow.help" = "Return でこのグループを編集、Delete で削除します。";
 "ax.noTrigger" = "トリガーなし";
 "ax.preferences.tabs" = "環境設定のセクション";
-"ax.announce.resultsCount" = "%d件の結果";
+"ax.announce.resultsCount.other" = "%d件の結果";
 "ax.announce.bulkModeEntered" = "一括操作バーを表示しました、%d件選択中";
 "ax.announce.bulkModeExited" = "一括操作バーを非表示にしました";
 "ax.announce.actionsOpened" = "アクションメニューを開きました、%d件の項目。%@";

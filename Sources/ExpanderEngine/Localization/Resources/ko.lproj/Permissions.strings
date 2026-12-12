@@ -99,7 +99,7 @@
 "ax.groupRow.help" = "Return으로 이 그룹을 편집하고 Delete로 삭제합니다.";
 "ax.noTrigger" = "트리거 없음";
 "ax.preferences.tabs" = "환경설정 섹션";
-"ax.announce.resultsCount" = "결과 %d개";
+"ax.announce.resultsCount.other" = "결과 %d개";
 "ax.announce.bulkModeEntered" = "일괄 작업 막대 표시됨, %d개 선택됨";
 "ax.announce.bulkModeExited" = "일괄 작업 막대 숨겨짐";
 "ax.announce.actionsOpened" = "작업 메뉴 열림, %d개 항목. %@";

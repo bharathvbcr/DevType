@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ExpanderEngine
 
 // MARK: - Shared Keyboard & VoiceOver Ergonomics
 
@@ -158,6 +159,15 @@ enum TableSelectionRestoration {
 /// immediately. Posts through `DevTypeAccessibility.announce` so VoiceOver availability and
 /// `DevTypeAccessibility.isVoiceCaptureActive` suppression are always respected.
 final class VoiceOverAnnouncementCoordinator {
+    /// The "N results" announcement for a filtered list, plural-aware so a single hit reads
+    /// "1 result". Shared by every list that announces its count, so the wording has one owner.
+    static func resultsCountMessage(
+        _ count: Int,
+        localization: LocalizationManager = .shared
+    ) -> String {
+        localization.p("ax.announce.resultsCount", count: count, count)
+    }
+
     typealias Poster = (String, NSAccessibilityPriorityLevel, Bool) -> Void
     typealias Scheduler = (TimeInterval, @escaping () -> Void) -> () -> Void
 

@@ -258,6 +258,23 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         ))
     }
 
+    // MARK: - Result-count announcements
+
+    func testResultsCountAnnouncementIsPluralAware() {
+        let loc = LocalizationManager.shared
+        loc.language = .en
+        XCTAssertEqual(VoiceOverAnnouncementCoordinator.resultsCountMessage(1), "1 result")
+        XCTAssertEqual(VoiceOverAnnouncementCoordinator.resultsCountMessage(2), "2 results")
+        XCTAssertEqual(VoiceOverAnnouncementCoordinator.resultsCountMessage(0), "0 results")
+        for language: AppLanguage in [.ja, .ko] {
+            loc.language = language
+            defer { loc.language = .en }
+            let one = VoiceOverAnnouncementCoordinator.resultsCountMessage(1)
+            XCTAssertTrue(one.contains("1"), "\(language.rawValue): \(one)")
+            XCTAssertFalse(one.contains("ax.announce"), "\(language.rawValue) rendered the raw key: \(one)")
+        }
+    }
+
     // MARK: - KeyViewLoop & SecretEditorController
 
     func testKeyViewLoopConnectsVisibleViewsCircularly() {

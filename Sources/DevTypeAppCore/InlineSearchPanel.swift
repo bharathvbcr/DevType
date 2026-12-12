@@ -1011,7 +1011,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
                 announcementCoordinator.announceCoalesced(emptyAnnouncement)
             } else {
                 announcementCoordinator.announceCoalesced(
-                    loc.s("ax.announce.resultsCount", selectableCount)
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(selectableCount, localization: loc)
                 )
             }
         }

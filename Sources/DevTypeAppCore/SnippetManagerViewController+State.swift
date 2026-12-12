@@ -327,7 +327,7 @@ extension SnippetManagerViewController {
                 announcementCoordinator.announceCoalesced(emptyAnnouncement)
             } else {
                 announcementCoordinator.announceCoalesced(
-                    loc.s("ax.announce.resultsCount", snippets.count)
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(snippets.count, localization: loc)
                 )
             }
         }
