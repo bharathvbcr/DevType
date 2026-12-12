@@ -252,14 +252,44 @@ public enum VoicePreferences {
         }
     }
 
-    /// Resolves the effective tone category for a given app, checking user overrides first.
+    public static func setPerAppToneOverride(_ tone: ToneCategory, forBundleID bundleID: String) {
+        let cleanBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBundleID.isEmpty else { return }
+
+        var overrides = perAppToneOverrides
+        overrides[cleanBundleID] = tone.rawValue
+        perAppToneOverrides = overrides
+    }
+
+    public static func removePerAppToneOverride(forBundleID bundleID: String) {
+        let cleanBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBundleID.isEmpty else { return }
+
+        var overrides = perAppToneOverrides
+        overrides.removeValue(forKey: cleanBundleID)
+        perAppToneOverrides = overrides
+    }
+
+    /// Resolves the effective tone category for a given app, checking per-app overrides first,
+    /// then any non-natural global Output Tone selection, and finally the app's default category.
     public static func effectiveToneCategory(forBundleID bundleID: String?) -> ToneCategory {
         if let bundleID,
            let overrideRaw = perAppToneOverrides[bundleID],
            let override = ToneCategory(rawValue: overrideRaw) {
             return override
         }
-        return ToneCategory.category(forBundleID: bundleID)
+        switch tone {
+        case .natural:
+            return ToneCategory.category(forBundleID: bundleID)
+        case .email:
+            return .email
+        case .chat:
+            return .personalChat
+        case .code:
+            return .code
+        case .verbatim:
+            return .neutral
+        }
     }
 
     // MARK: - Local LLM Configuration

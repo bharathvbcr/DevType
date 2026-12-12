@@ -48,4 +48,24 @@ final class TranscriptionSteeringPromptTests: XCTestCase {
         XCTAssertEqual(ToneCategory.category(forBundleID: "unknown.app"), .neutral)
         XCTAssertEqual(ToneCategory.category(forBundleID: nil), .neutral)
     }
+
+    func testVerbatimOverridesToneAndVocabularyBlocks() {
+        let prompt = TranscriptionSteeringPrompt.build(
+            vocabulary: ["k8s": "Kubernetes"],
+            tone: .code,
+            verbatim: true
+        )
+        XCTAssertTrue(prompt.contains("Transcribe verbatim"))
+        XCTAssertFalse(prompt.contains("Technical dictation"))
+        XCTAssertFalse(prompt.contains("Spell these terms exactly"))
+    }
+
+    func testPersonalChatAndNeutralToneCategoryBlocks() {
+        let personalPrompt = TranscriptionSteeringPrompt.build(vocabulary: [:], tone: .personalChat, verbatim: false)
+        XCTAssertTrue(personalPrompt.contains("Tone: informal message"))
+
+        let neutralPrompt = TranscriptionSteeringPrompt.build(vocabulary: [:], tone: .neutral, verbatim: false)
+        XCTAssertFalse(neutralPrompt.contains("Tone:"))
+        XCTAssertFalse(neutralPrompt.contains("Technical dictation"))
+    }
 }

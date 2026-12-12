@@ -24,6 +24,18 @@ extension VoicePreferencesViewController {
             control: voiceTonePopup,
             font: DevTypeTheme.font(12, .semibold)
         )
+        let verbatimRow = makeToggleRow(
+            title: loc.s("prefs.voice.verbatim"),
+            toggle: voiceVerbatimSwitch,
+            action: #selector(voiceVerbatimChanged)
+        )
+        let verbatimHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.verbatim.hint"),
+            font: DevTypeTheme.font(10.5),
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        verbatimHint.translatesAutoresizingMaskIntoConstraints = false
 
         voiceLiveDeliveryPopup.translatesAutoresizingMaskIntoConstraints = false
         voiceLiveDeliveryPopup.removeAllItems()
@@ -64,14 +76,18 @@ extension VoicePreferencesViewController {
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
-            toneRow, realTimeTypingRow, disfluencyRow, autoPunctuateRow, proofreadRow,
-            soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
+            toneRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow, autoPunctuateRow,
+            proofreadRow, soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
         ])
         return optionsCard
     }
 
     @objc private func voiceProofreadChanged() {
         VoicePreferences.isProofreadBeforeInsertEnabled = voiceProofreadSwitch.state == .on
+    }
+
+    @objc private func voiceVerbatimChanged() {
+        VoicePreferences.isVerbatimModeEnabled = voiceVerbatimSwitch.state == .on
     }
 
     @objc private func voiceLiveDeliveryModeChanged(_ sender: NSPopUpButton) {

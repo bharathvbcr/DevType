@@ -421,6 +421,8 @@ public struct SpeechRequest: Sendable {
     public let audio: AudioArtifact
     public let locale: Locale
     public let vocabulary: VocabularySnapshot
+    public let tone: ToneCategory
+    public let verbatim: Bool
     public let deadline: Date
     public let privacyRoute: PrivacyRoute
 
@@ -430,6 +432,8 @@ public struct SpeechRequest: Sendable {
         audio: AudioArtifact,
         locale: Locale = Locale.current,
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
+        tone: ToneCategory = .neutral,
+        verbatim: Bool = false,
         deadline: Date,
         privacyRoute: PrivacyRoute
     ) {
@@ -438,6 +442,8 @@ public struct SpeechRequest: Sendable {
         self.audio = audio
         self.locale = locale
         self.vocabulary = vocabulary
+        self.tone = tone
+        self.verbatim = verbatim
         self.deadline = deadline
         self.privacyRoute = privacyRoute
     }

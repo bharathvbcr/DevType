@@ -32,6 +32,16 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceAutoPunctuateSwitch = NSSwitch()
     let voiceDisfluenciesSwitch = NSSwitch()
     let voiceSoundFeedbackSwitch = NSSwitch()
+    let voiceVerbatimSwitch = NSSwitch()
+    let voicePerAppToneTable = NSTableView()
+    let voicePerAppToneEmptyLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(11.5),
+        color: DevTypeTheme.textTertiary
+    )
+    let voicePerAppBundleField = NSTextField()
+    let voicePerAppTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var voicePerAppToneEntries: [(bundleID: String, tone: ToneCategory)] = []
     var voiceShortcutRecorder: ShortcutRecorderView?
     let voiceDictionaryTable = NSTableView()
     let voiceDictionaryEmptyLabel = DevTypeTheme.makeLabel(
@@ -133,14 +143,15 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let permCard = makeVoicePermissionCard()
         let modelsCard = makeVoiceModelsCard()
         let optionsCard = makeVoiceOptionsCard()
+        let perAppToneCard = makeVoicePerAppToneCard()
         let hotkeyCard = makeVoiceHotkeyCard()
         let dictCard = makeVoiceDictionaryCard()
         let triggersCard = makeVoiceTriggersCard()
 
-        for card in [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard] {
+        for card in [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard] {
             stack.addArrangedSubview(card)
         }
-        pinWidth(of: [permCard, modelsCard, optionsCard, hotkeyCard, dictCard, triggersCard], to: stack)
+        pinWidth(of: [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard], to: stack)
     }
 
     override func reload() {
@@ -228,9 +239,22 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             )
         }
         voiceProofreadSwitch.state = VoicePreferences.isProofreadBeforeInsertEnabled ? .on : .off
+        voiceVerbatimSwitch.state = VoicePreferences.isVerbatimModeEnabled ? .on : .off
         voiceAutoPunctuateSwitch.state = VoicePreferences.isAutoPunctuateEnabled ? .on : .off
         voiceDisfluenciesSwitch.state = VoicePreferences.isRemoveDisfluenciesEnabled ? .on : .off
         voiceSoundFeedbackSwitch.state = VoicePreferences.isSoundFeedbackEnabled ? .on : .off
+
+        let overrides = VoicePreferences.perAppToneOverrides
+        voicePerAppToneEntries = overrides.compactMap { bundleID, rawTone in
+            guard let tone = ToneCategory(rawValue: rawTone) else { return nil }
+            return (bundleID: bundleID, tone: tone)
+        }.sorted { $0.bundleID < $1.bundleID }
+        voicePerAppToneTable.reloadData()
+        voicePerAppToneEmptyLabel.stringValue = voicePerAppToneEntries.isEmpty
+            ? loc.s("prefs.voice.perAppTone.empty")
+            : ""
+        voicePerAppToneEmptyLabel.isHidden = !voicePerAppToneEntries.isEmpty
+        refreshRemovalButton(for: voicePerAppToneTable)
 
         voiceShortcutRecorder?.setShortcut(HotkeyPreferences.voiceShortcut)
 
@@ -263,6 +287,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     // MARK: Dictionary and trigger lists
 
     override func numberOfRows(in tableView: NSTableView) -> Int {
+        if tableView === voicePerAppToneTable { return voicePerAppToneEntries.count }
         if tableView === voiceDictionaryTable { return voiceDictEntries.count }
         if tableView === voiceTriggersTable { return voiceTriggerEntries.count }
         return 0
@@ -270,7 +295,15 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     override func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let text: String
-        if tableView === voiceDictionaryTable {
+        if tableView === voicePerAppToneTable {
+            guard voicePerAppToneEntries.indices.contains(row) else { return nil }
+            let entry = voicePerAppToneEntries[row]
+            switch tableColumn?.identifier.rawValue {
+            case "voicePerAppBundleID": text = entry.bundleID
+            case "voicePerAppTone": text = loc.s(entry.tone.localizationKey)
+            default: return nil
+            }
+        } else if tableView === voiceDictionaryTable {
             guard voiceDictEntries.indices.contains(row) else { return nil }
             let entry = voiceDictEntries[row]
             switch tableColumn?.identifier.rawValue {
