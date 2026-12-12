@@ -218,7 +218,8 @@ enum DevTypeAccessibility {
         "chevron.down": "ax.symbol.disclosureClosed",
         "chevron.up": "ax.symbol.disclosureOpen",
         "exclamationmark.triangle.fill": "ax.symbol.warning",
-        "xmark": "ax.symbol.close"
+        "xmark": "ax.symbol.close",
+        "line.3.horizontal": "ax.symbol.dragHandle"
     ]
 
 }

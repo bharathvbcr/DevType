@@ -78,6 +78,7 @@
 "ax.symbol.disclosureOpen" = "간략히 보기";
 "ax.symbol.warning" = "경고";
 "ax.symbol.close" = "닫기";
+"ax.symbol.dragHandle" = "드래그 핸들";
 "ax.enabled" = "활성화됨";
 "ax.disabled" = "비활성화됨";
 "ax.status.item" = "DevType 상태";
@@ -247,6 +248,18 @@
 "permission.summary.single" = "없음: %@";
 "permission.summary.two" = "없음: %@ 및 %@";
 "permission.summary.many" = "없음: %@, %@";
+"permission.drag.title.inputMonitoring" = "DevType을 입력 모니터링으로 드래그";
+"permission.drag.subtitle.inputMonitoring" = "시스템 설정 목록에 없나요? 이 아이콘을 입력 모니터링 목록으로 드래그하세요.";
+"permission.drag.title.accessibility" = "DevType을 손쉬운 사용으로 드래그";
+"permission.drag.subtitle.accessibility" = "시스템 설정 목록에 없나요? 이 아이콘을 손쉬운 사용 목록으로 드래그하세요.";
+"permission.drag.title.general" = "DevType을 시스템 설정으로 드래그";
+"permission.drag.subtitle.general" = "손쉬운 사용 또는 입력 모니터링 목록에 없나요? 이 아이콘을 목록으로 드래그하세요.";
+"permission.drag.unpackaged.title" = "DevType.app을 응용 프로그램으로 이동";
+"permission.drag.unpackaged.subtitle" = "패키지되지 않은 빌드에서는 드래그할 수 없습니다. DevType.app을 /Applications로 이동한 뒤 다시 여세요.";
+"permission.drag.revealInFinder" = "Finder에서 보기";
+"permission.drag.ax.iconLabel" = "DevType 앱 아이콘";
+"permission.drag.ax.iconHelp" = "시스템 설정으로 드래그해 DevType을 추가하거나 Finder에서 보기를 사용하세요.";
+"permission.drag.ax.revealHelp" = "Finder에서 DevType.app을 선택해 표시합니다.";
 "recovery.title" = "권한 복구";
 "recovery.subtitle" = "권한 구분 • 요청 ≠ 설정 열기";
 "recovery.tab.status" = "상태 및 해결";

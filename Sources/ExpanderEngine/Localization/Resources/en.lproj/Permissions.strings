@@ -80,6 +80,7 @@
 "ax.symbol.disclosureOpen" = "Show less";
 "ax.symbol.warning" = "Warning";
 "ax.symbol.close" = "Close";
+"ax.symbol.dragHandle" = "Drag handle";
 
 /* §5.1: composite row / control labels. */
 "ax.enabled" = "Enabled";
@@ -253,6 +254,18 @@
 "permission.summary.single" = "Missing: %@";
 "permission.summary.two" = "Missing: %@ and %@";
 "permission.summary.many" = "Missing: %@, and %@";
+"permission.drag.title.inputMonitoring" = "Drag DevType into Input Monitoring";
+"permission.drag.subtitle.inputMonitoring" = "Not listed in System Settings? Drag this icon onto the Input Monitoring list.";
+"permission.drag.title.accessibility" = "Drag DevType into Accessibility";
+"permission.drag.subtitle.accessibility" = "Not listed in System Settings? Drag this icon onto the Accessibility list.";
+"permission.drag.title.general" = "Drag DevType into System Settings";
+"permission.drag.subtitle.general" = "Not listed in Accessibility or Input Monitoring? Drag this icon onto the list.";
+"permission.drag.unpackaged.title" = "Move DevType.app to Applications";
+"permission.drag.unpackaged.subtitle" = "Dragging is disabled for unpackaged builds. Move DevType.app to /Applications and reopen it.";
+"permission.drag.revealInFinder" = "Reveal in Finder";
+"permission.drag.ax.iconLabel" = "DevType application icon";
+"permission.drag.ax.iconHelp" = "Drag onto System Settings to add DevType, or use Reveal in Finder.";
+"permission.drag.ax.revealHelp" = "Selects DevType.app in Finder.";
 
 /* §6.1: permission recovery. */
 "recovery.title" = "Permission Recovery";

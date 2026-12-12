@@ -40,6 +40,7 @@ final class PermissionRecoveryController: NSViewController {
     private let summaryLabel = NSTextField(wrappingLabelWithString: "")
     private let guidanceLabel = NSTextField(wrappingLabelWithString: "")
     private let settingsFallbackLabel = NSTextField(wrappingLabelWithString: "")
+    private let dragAppCard = DraggableAppBundleView(target: .general)
     private let extendedGuidanceLabel = NSTextField(wrappingLabelWithString: "")
     private var extendedGuidanceToggle: CapsuleButton?
     private var relaunchButton: CapsuleButton?
@@ -326,8 +327,12 @@ final class PermissionRecoveryController: NSViewController {
         extendedGuidanceLabel.preferredMaxLayoutWidth = 560
         extendedGuidanceLabel.isHidden = true
 
+        dragAppCard.translatesAutoresizingMaskIntoConstraints = false
+        dragAppCard.isHidden = true
+
         pane.addArrangedSubview(statusCard)
         pane.addArrangedSubview(settingsFallbackLabel)
+        pane.addArrangedSubview(dragAppCard)
         pane.addArrangedSubview(accessCard)
         pane.addArrangedSubview(inputCard)
         pane.addArrangedSubview(postCard)
@@ -335,7 +340,8 @@ final class PermissionRecoveryController: NSViewController {
         pane.addArrangedSubview(toggle)
         pane.addArrangedSubview(extendedGuidanceLabel)
 
-        for card in [statusCard, accessCard, inputCard, postCard] {
+        let fullWidthCards: [NSView] = [statusCard, dragAppCard, accessCard, inputCard, postCard]
+        for card in fullWidthCards {
             card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         }
         actionRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
@@ -388,7 +394,23 @@ final class PermissionRecoveryController: NSViewController {
         }
         tabControl?.setLabel(loc.s("recovery.tab.status"), forSegment: Tab.status.rawValue)
         tabControl?.setLabel(loc.s("recovery.tab.diagnostics"), forSegment: Tab.diagnostics.rawValue)
+        dragAppCard.refreshLocalization()
         refreshPermissions()
+    }
+
+    static func draggableCardTarget(
+        for snapshot: PermissionSnapshot
+    ) -> DraggableAppBundleView.Target? {
+        switch (snapshot.canUseAX, snapshot.canListenTap) {
+        case (true, true):
+            return nil
+        case (false, true):
+            return .accessibility
+        case (true, false):
+            return .inputMonitoring
+        case (false, false):
+            return .general
+        }
     }
 
     @objc private func tabChanged(_ sender: NSSegmentedControl) {
@@ -567,6 +589,12 @@ final class PermissionRecoveryController: NSViewController {
         updateStatusLabel(accessibilityStatusLabel, isGranted: snapshot.canUseAX)
         updateStatusLabel(inputMonitoringStatusLabel, isGranted: snapshot.canListenTap)
         updateStatusLabel(postEventStatusLabel, isGranted: snapshot.canPostEvents)
+        if let dragTarget = Self.draggableCardTarget(for: snapshot) {
+            dragAppCard.configure(target: dragTarget)
+            dragAppCard.isHidden = false
+        } else {
+            dragAppCard.isHidden = true
+        }
         styleRequestButton(accessibilityRequestButton, isGranted: snapshot.canUseAX)
         styleRequestButton(inputMonitoringRequestButton, isGranted: snapshot.canListenTap)
         styleRequestButton(postEventRequestButton, isGranted: snapshot.canPostEvents)
@@ -1092,4 +1120,8 @@ final class PermissionRecoveryController: NSViewController {
     @objc private func runTestExpansion() {
         TestExpansionLab.run(from: view.window)
     }
+
+    // MARK: - Testing hooks
+
+    var dragAppCardForTesting: DraggableAppBundleView { dragAppCard }
 }

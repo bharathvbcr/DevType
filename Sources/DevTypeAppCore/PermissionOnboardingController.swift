@@ -64,6 +64,7 @@ final class PermissionOnboardingController: NSViewController {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let dragAppCard = DraggableAppBundleView(target: .inputMonitoring)
     // Theme-reactive surfaces (ThemedSurfaceView) so Light/Dark and display-option
     // changes repaint them, matching the rest of the wizard chrome.
     private let verifyStatusList = ThemedSurfaceView(
@@ -331,12 +332,16 @@ final class PermissionOnboardingController: NSViewController {
         // Compact inline live expansion sandbox shown on the Done step.
         setupSandboxContainer()
 
+        dragAppCard.translatesAutoresizingMaskIntoConstraints = false
+        dragAppCard.isHidden = true
+
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         let contentStack = NSStackView(views: [
             titleLabel,
             bodyLabel,
+            dragAppCard,
             verifyStatusList,
             sandboxContainer,
             statusLabel,
@@ -570,8 +575,23 @@ final class PermissionOnboardingController: NSViewController {
         if let window = view.window {
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
         }
+        dragAppCard.refreshLocalization()
         transientHint = nil
         render()
+    }
+
+    static func draggableCardTarget(
+        for step: Step,
+        snapshot: PermissionSnapshot
+    ) -> DraggableAppBundleView.Target? {
+        switch step {
+        case .inputMonitoring:
+            return snapshot.canListenTap ? nil : .inputMonitoring
+        case .accessibilityAndPost:
+            return snapshot.canUseAX ? nil : .accessibility
+        case .welcome, .verify, .done:
+            return nil
+        }
     }
 
     private func updateStepIndicator() {
@@ -750,6 +770,12 @@ final class PermissionOnboardingController: NSViewController {
         backButton?.isHidden = (step == .welcome || step == .done)
         verifyStatusList.isHidden = (step != .verify)
         statusLabel.isHidden = false
+        if let dragTarget = Self.draggableCardTarget(for: step, snapshot: snapshot) {
+            dragAppCard.configure(target: dragTarget)
+            dragAppCard.isHidden = false
+        } else {
+            dragAppCard.isHidden = true
+        }
 
         switch step {
         case .welcome:
@@ -1539,6 +1565,7 @@ final class PermissionOnboardingController: NSViewController {
     var troubleshootingBlockForTesting: NSView { identityBlock }
     var troubleshootingTextForTesting: String { identityLabel.stringValue }
     var isTroubleshootingExpandedForTesting: Bool { isTroubleshootingExpanded }
+    var dragAppCardForTesting: DraggableAppBundleView { dragAppCard }
 
     func setStepForTesting(_ newStep: Step) {
         step = newStep

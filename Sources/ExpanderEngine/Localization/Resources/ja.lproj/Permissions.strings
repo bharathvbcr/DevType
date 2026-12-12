@@ -78,6 +78,7 @@
 "ax.symbol.disclosureOpen" = "詳細を隠す";
 "ax.symbol.warning" = "警告";
 "ax.symbol.close" = "閉じる";
+"ax.symbol.dragHandle" = "ドラッグハンドル";
 "ax.enabled" = "有効";
 "ax.disabled" = "無効";
 "ax.status.item" = "DevType の状態";
@@ -247,6 +248,18 @@
 "permission.summary.single" = "不足: %@";
 "permission.summary.two" = "不足: %@ と %@";
 "permission.summary.many" = "不足: %@、%@";
+"permission.drag.title.inputMonitoring" = "DevType を入力監視へドラッグ";
+"permission.drag.subtitle.inputMonitoring" = "システム設定の一覧にない場合は、このアイコンを入力監視の一覧へドラッグしてください。";
+"permission.drag.title.accessibility" = "DevType をアクセシビリティへドラッグ";
+"permission.drag.subtitle.accessibility" = "システム設定の一覧にない場合は、このアイコンをアクセシビリティの一覧へドラッグしてください。";
+"permission.drag.title.general" = "DevType をシステム設定へドラッグ";
+"permission.drag.subtitle.general" = "アクセシビリティや入力監視の一覧にない場合は、このアイコンを一覧へドラッグしてください。";
+"permission.drag.unpackaged.title" = "DevType.app をアプリケーションへ移動";
+"permission.drag.unpackaged.subtitle" = "パッケージ化されていないビルドではドラッグできません。DevType.app を /Applications に移動して開き直してください。";
+"permission.drag.revealInFinder" = "Finder で表示";
+"permission.drag.ax.iconLabel" = "DevType アプリアイコン";
+"permission.drag.ax.iconHelp" = "システム設定へドラッグして DevType を追加するか、「Finder で表示」を使用してください。";
+"permission.drag.ax.revealHelp" = "Finder で DevType.app を選択して表示します。";
 "recovery.title" = "権限の復旧";
 "recovery.subtitle" = "権限の分離 • リクエスト ≠ 設定を開く";
 "recovery.tab.status" = "状態と修正";
