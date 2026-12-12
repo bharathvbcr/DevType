@@ -122,8 +122,9 @@ extension AppDelegate {
         }
         DevTypeLog.permission.info("[Permission] UI → open onboarding wizard")
         if onboardingWindowController == nil || onboardingWindowController?.window == nil {
-            let viewController = PermissionOnboardingController { [weak self] in
+            let viewController = PermissionOnboardingController { [weak self] didComplete in
                 self?.onboardingPresentationInFlight = false
+                self?.openHomeAfterOnboardingClose = didComplete
                 self?.refreshStatusItemUI()
                 PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             }
@@ -147,6 +148,8 @@ extension AppDelegate {
             ) { [weak self] _ in
                 guard let self else { return }
                 self.onboardingPresentationInFlight = false
+                let shouldOpenHome = self.openHomeAfterOnboardingClose
+                self.openHomeAfterOnboardingClose = false
                 PermissionRequester.shared.endSetupActivation()
                 // Covers every dismissal, including the close button — which never reaches
                 // Skip or Finish, so nothing else would refresh the menu or set the latch.
@@ -158,6 +161,11 @@ extension AppDelegate {
                 }
                 PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
                 self.refreshStatusItemUI()
+                if shouldOpenHome {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.openPreferences(nil, tab: .home)
+                    }
+                }
             }
             onboardingWindowController = NSWindowController(window: window)
         }

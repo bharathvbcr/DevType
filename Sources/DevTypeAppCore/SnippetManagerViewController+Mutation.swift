@@ -309,6 +309,9 @@ extension SnippetManagerViewController {
                         }
                         self.groups = after
                         self.reloadGroups()
+                        if existing == nil {
+                            OnboardingChecklistStore.shared.markCustomSnippetCreated()
+                        }
                     }
                 )
             }

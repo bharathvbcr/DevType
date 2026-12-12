@@ -108,7 +108,7 @@
 "onboarding.relaunchFailed" = "再起動ヘルパーを開始できませんでした — DevType は実行中のままです。終了してから /Applications/DevType.app を開き直してください。";
 "onboarding.continue" = "続ける";
 "onboarding.continueAXOnly" = "続ける（基本モード）";
-"onboarding.finish" = "完了";
+"onboarding.finish" = "完了してホームを開く";
 "onboarding.request" = "リクエスト";
 "onboarding.requestAccessibility" = "アクセシビリティをリクエスト";
 "onboarding.requestPostEvents" = "イベント送信をリクエスト";
@@ -161,7 +161,7 @@
 "onboarding.verify.cannotContinue" = "続けるにはテキスト置換が必要です。アクセシビリティで DevType をオンにしてからもう一度お試しください。";
 "onboarding.done.title" = "セットアップ完了";
 "onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。キーボード監視は自動トリガーに推奨されますが、あとからでも有効にできます。\n\n「展開をテスト」を押すと DevType 内で安全にスニペットを試せます。";
-"onboarding.done.body.pending" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: :test";
+"onboarding.done.body.pending" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。";
 "onboarding.done.body.ready" = "完了の準備が整いました。セットアップ完了が記録されるため、このウィンドウは再表示されません。\n\n権限の設定はいつでも「権限の復旧（⌘⇧P）」から見直せます。";
 "onboarding.done.summary.allReady" = "すべての権限が有効です。";
 "onboarding.done.summary.readyOptional" = "テキスト置換とキーボード監視が有効です。";
@@ -175,6 +175,13 @@
 "onboarding.done.finishBlockedAX" = "セットアップを完了するには、アクセシビリティ設定でテキスト置換をオンにしてください。";
 "onboarding.done.finishBlockedHash" = "アプリのインストールを確認中です — 少し待ってからもう一度「完了」を押してください。";
 "onboarding.done.finishBlockedGeneric" = "セットアップを完了するにはテキスト置換が必要です。";
+"onboarding.done.body.pending.withTrigger" = "テキスト置換の準備とアプリのインストール確認が終わると完了できます。ターミナル・カーソル対応は任意です。\n\n完了後に試せるトリガー: %@";
+"onboarding.sandbox.title" = "最初の展開を試す";
+"onboarding.sandbox.hint" = "スタータートリガーをクリックするか下に入力してライブ展開を確認してください:";
+"onboarding.sandbox.empty" = "有効なスニペットのトリガーを下に入力してライブ展開を確認してください:";
+"onboarding.sandbox.placeholder" = "ここにスニペットのトリガーを入力…";
+"onboarding.sandbox.placeholder.single" = "ここに %@ と入力してライブ展開を確認…";
+"onboarding.sandbox.verified" = "展開を確認しました！";
 "onboarding.identity.bundleID" = "バンドル ID: %@";
 "onboarding.identity.path" = "パス: %@";
 "onboarding.identity.cdHash" = "CDHash: %@";

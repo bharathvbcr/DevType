@@ -61,6 +61,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the wizard thrown back in their face a beat later, on top of whatever they had moved on to.
     /// The latch is per-launch: the next launch still offers Setup, as it should.
     var onboardingDismissedThisLaunch = false
+    /// Set when the user completes onboarding via Finish & Open Home so the close observer
+    /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
+    var openHomeAfterOnboardingClose = false
     /// True while the Setup window is on screen. Recovery and the Tap Failed alert both defer to
     /// it rather than stacking a second permission surface over the first-run flow.
     var isOnboardingVisible: Bool {

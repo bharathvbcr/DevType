@@ -25,7 +25,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
     }
 
     private func makeControllerInWindow(
-        onFinished: @escaping () -> Void = {}
+        onFinished: @escaping (Bool) -> Void = { _ in }
     ) -> (PermissionOnboardingController, NSWindow) {
         _ = NSApplication.shared
         let controller = PermissionOnboardingController(onFinished: onFinished)
@@ -91,8 +91,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
     func testEscapeIsBoundExclusivelyToCancelButtonAndDismissesOnEveryStep() {
         for step in PermissionOnboardingController.Step.allCases {
             var finishedCount = 0
-            let (controller, _) = makeControllerInWindow {
+            var completedFlags: [Bool] = []
+            let (controller, _) = makeControllerInWindow { completed in
                 finishedCount += 1
+                completedFlags.append(completed)
             }
             controller.setStepForTesting(step)
 
@@ -111,6 +113,8 @@ final class PermissionOnboardingUXTests: XCTestCase {
 
             cancel.performClick(nil)
             XCTAssertEqual(finishedCount, 1, "Triggering cancelButton on \(step) must invoke onFinished()")
+            // Escape skips setup; it must never report onboarding as completed (PR #38's flag).
+            XCTAssertEqual(completedFlags, [false], "Dismissing on \(step) must call onFinished(false)")
         }
     }
 

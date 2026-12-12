@@ -108,7 +108,7 @@
 "onboarding.relaunchFailed" = "다시 실행 도우미를 시작할 수 없습니다 — DevType은 계속 실행 중입니다. 종료한 뒤 /Applications/DevType.app에서 다시 여세요.";
 "onboarding.continue" = "계속";
 "onboarding.continueAXOnly" = "계속 (기본 모드)";
-"onboarding.finish" = "완료";
+"onboarding.finish" = "완료하고 홈 열기";
 "onboarding.request" = "요청";
 "onboarding.requestAccessibility" = "손쉬운 사용 요청";
 "onboarding.requestPostEvents" = "이벤트 전송 요청";
@@ -161,7 +161,7 @@
 "onboarding.verify.cannotContinue" = "계속하려면 텍스트 대체 권한이 필요합니다. 손쉬운 사용에서 DevType를 켠 뒤 다시 시도하세요.";
 "onboarding.done.title" = "설정 완료";
 "onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 키보드 감지는 자동 트리거를 위해 권장되지만 나중에 켤 수 있습니다.\n\n확장 테스트를 누르면 DevType 안에서 안전하게 스니펫을 시험해 볼 수 있습니다.";
-"onboarding.done.body.pending" = "텍스트 대체 준비와 앱 설치 확인이 끝나면 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: :test";
+"onboarding.done.body.pending" = "텍스트 대체 준비와 앱 설치 확인이 끝나면 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.";
 "onboarding.done.body.ready" = "완료할 준비가 되었습니다. 설정 완료 상태가 저장되므로 이 창은 다시 나타나지 않습니다.\n\n권한은 언제든 권한 복구(⌘⇧P)에서 다시 확인할 수 있습니다.";
 "onboarding.done.summary.allReady" = "모든 권한이 활성화되었습니다.";
 "onboarding.done.summary.readyOptional" = "텍스트 대체와 키보드 감지가 활성화되었습니다.";
@@ -175,6 +175,13 @@
 "onboarding.done.finishBlockedAX" = "설정을 완료하려면 손쉬운 사용 설정에서 텍스트 대체를 켜세요.";
 "onboarding.done.finishBlockedHash" = "앱 설치를 아직 확인하는 중입니다 — 잠시 후 완료를 다시 눌러주세요.";
 "onboarding.done.finishBlockedGeneric" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다.";
+"onboarding.done.body.pending.withTrigger" = "텍스트 대체 준비와 앱 설치 확인이 끝나면 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: %@";
+"onboarding.sandbox.title" = "첫 번째 확장 체험하기";
+"onboarding.sandbox.hint" = "시작 트리거를 클릭하거나 아래에 입력하여 실시간 확장을 확인해 보세요:";
+"onboarding.sandbox.empty" = "아래에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 확인해 보세요:";
+"onboarding.sandbox.placeholder" = "여기에 스니펫 트리거 입력…";
+"onboarding.sandbox.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 확인…";
+"onboarding.sandbox.verified" = "확장이 확인되었습니다!";
 "onboarding.identity.bundleID" = "번들 ID: %@";
 "onboarding.identity.path" = "경로: %@";
 "onboarding.identity.cdHash" = "CDHash: %@";

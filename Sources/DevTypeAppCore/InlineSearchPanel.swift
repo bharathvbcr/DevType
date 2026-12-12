@@ -247,6 +247,7 @@ enum InlineSearchPanel {
 
         self.panel = panel
         self.controller = controller
+        OnboardingChecklistStore.shared.markSearchPaletteOpened()
         installDismissWatchers(for: panel)
     }
 

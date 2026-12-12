@@ -114,7 +114,7 @@
 "onboarding.relaunchFailed" = "Could not start the relaunch helper — DevType is still running. Quit and reopen it from /Applications/DevType.app.";
 "onboarding.continue" = "Continue";
 "onboarding.continueAXOnly" = "Continue (Basic Mode)";
-"onboarding.finish" = "Finish";
+"onboarding.finish" = "Finish & Open Home";
 "onboarding.request" = "Request";
 "onboarding.requestAccessibility" = "Request Accessibility";
 "onboarding.requestPostEvents" = "Request Post Events";
@@ -167,7 +167,7 @@
 "onboarding.verify.cannotContinue" = "Text Replacement is required to continue. Turn on DevType under Accessibility, then try again.";
 "onboarding.done.title" = "You're all set";
 "onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Keyboard Listening is recommended for automatic triggers, but you can turn it on later.\n\nClick Test Expansion to try a snippet safely inside DevType.";
-"onboarding.done.body.pending" = "Finishing setup once Text Replacement is ready and DevType finishes verifying your app installation. Terminal & Cursor Support stays optional.\n\nSample trigger to try after Finish: :test";
+"onboarding.done.body.pending" = "Finishing setup once Text Replacement is ready and DevType finishes verifying your app installation. Terminal & Cursor Support stays optional.";
 "onboarding.done.body.ready" = "You're ready to finish. DevType remembers that setup is complete so this window will not appear again.\n\nYou can revisit permissions anytime from Permission Recovery (⌘⇧P).";
 "onboarding.done.summary.allReady" = "All permissions are enabled.";
 "onboarding.done.summary.readyOptional" = "Text Replacement and Keyboard Listening are enabled.";
@@ -181,6 +181,13 @@
 "onboarding.done.finishBlockedAX" = "Turn on Text Replacement in Accessibility settings to finish setup.";
 "onboarding.done.finishBlockedHash" = "Still verifying your app installation — try Finish again in a moment.";
 "onboarding.done.finishBlockedGeneric" = "Text Replacement is required before finishing setup.";
+"onboarding.done.body.pending.withTrigger" = "Finishing setup once Text Replacement is ready and DevType finishes verifying your app installation. Terminal & Cursor Support stays optional.\n\nSample trigger to try after Finish: %@";
+"onboarding.sandbox.title" = "Try Your First Expansion";
+"onboarding.sandbox.hint" = "Click a starter trigger or type it below to verify live expansion:";
+"onboarding.sandbox.empty" = "Type any enabled snippet trigger below to verify live expansion:";
+"onboarding.sandbox.placeholder" = "Type a snippet trigger here…";
+"onboarding.sandbox.placeholder.single" = "Type %@ here to watch it expand live…";
+"onboarding.sandbox.verified" = "Expansion verified!";
 "onboarding.identity.bundleID" = "Bundle ID: %@";
 "onboarding.identity.path" = "Path: %@";
 "onboarding.identity.cdHash" = "CDHash: %@";
