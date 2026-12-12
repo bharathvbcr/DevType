@@ -1,0 +1,444 @@
+import AppKit
+import Carbon.HIToolbox
+import XCTest
+import ExpanderEngine
+@testable import DevTypeAppCore
+
+final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+    }
+
+    // MARK: - Helpers
+
+    private func makeStore(
+        snippets: [SnippetModel] = [],
+        secrets: [SecretModel] = []
+    ) throws -> SnippetStore {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyboardVoiceOverErgonomicsTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("snippets.json")
+        let suite = "KeyboardVoiceOverErgonomicsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = SnippetStore(
+            location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir
+        )
+        let groups = snippets.isEmpty ? [] : [SnippetGroup(name: "General", snippets: snippets)]
+        let document = SnippetDocument(groups: groups, secrets: secrets)
+        let outcome = store.saveGroups(document.transactionGroups)
+        XCTAssertTrue(outcome.didSave)
+        return store
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    private func walkKeyViewLoop(startingAt start: NSView, limit: Int = 32) -> [NSView] {
+        var visited: [NSView] = [start]
+        var current = start.nextKeyView
+        while let next = current, next !== start, visited.count < limit {
+            visited.append(next)
+            current = next.nextKeyView
+        }
+        return visited
+    }
+
+    private func makeCommandKeyEvent(
+        character: String,
+        keyCode: Int,
+        windowNumber: Int = 0
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: windowNumber,
+                context: nil,
+                characters: character,
+                charactersIgnoringModifiers: character,
+                isARepeat: false,
+                keyCode: UInt16(keyCode)
+            )
+        )
+    }
+
+    // MARK: - TableSelectionRestoration
+
+    func testSelectionRestorationPreservesSurvivingIDsFirst() {
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+
+        let restored = TableSelectionRestoration.restoredSelection(
+            previousIDs: [a, c],
+            anchorRow: 0,
+            newIDs: [b, c, a],
+            clampWhenRemoved: true
+        )
+        XCTAssertEqual(restored, IndexSet([1, 2]))
+    }
+
+    func testSelectionRestorationClampsToAdjacentRowAfterMutation() {
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+
+        // Removing middle row (index 1) selects the new row at index 1.
+        let middleRemoved = TableSelectionRestoration.restoredSelection(
+            previousIDs: [b],
+            anchorRow: 1,
+            newIDs: [a, c],
+            clampWhenRemoved: true
+        )
+        XCTAssertEqual(middleRemoved, IndexSet(integer: 1))
+
+        // Removing last row (index 2) clamps to new last row (index 1).
+        let lastRemoved = TableSelectionRestoration.restoredSelection(
+            previousIDs: [c],
+            anchorRow: 2,
+            newIDs: [a, b],
+            clampWhenRemoved: true
+        )
+        XCTAssertEqual(lastRemoved, IndexSet(integer: 1))
+
+        // Removing all rows leaves selection empty.
+        let allRemoved = TableSelectionRestoration.restoredSelection(
+            previousIDs: [a],
+            anchorRow: 0,
+            newIDs: [],
+            clampWhenRemoved: true
+        )
+        XCTAssertTrue(allRemoved.isEmpty)
+    }
+
+    func testSelectionRestorationLeavesSelectionEmptyWhenFilteringRemovesRow() {
+        let a = UUID()
+        let b = UUID()
+
+        let filteredOut = TableSelectionRestoration.restoredSelection(
+            previousIDs: [a],
+            anchorRow: 0,
+            newIDs: [b],
+            clampWhenRemoved: false
+        )
+        XCTAssertTrue(filteredOut.isEmpty)
+
+        // Empty previous selection never invents a selection even when clamping is enabled.
+        let noPriorSelection = TableSelectionRestoration.restoredSelection(
+            previousIDs: Set<UUID>(),
+            anchorRow: nil,
+            newIDs: [a, b],
+            clampWhenRemoved: true
+        )
+        XCTAssertTrue(noPriorSelection.isEmpty)
+    }
+
+    // MARK: - VoiceOverAnnouncementCoordinator
+
+    func testAnnouncementCoordinatorCoalescesBurstsAndDeduplicates() {
+        var posted: [(String, NSAccessibilityPriorityLevel)] = []
+        var scheduled: [(id: Int, cancelled: Bool, block: () -> Void)] = []
+        var nextID = 0
+
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                posted.append((message, priority))
+            },
+            schedule: { _, block in
+                let id = nextID
+                nextID += 1
+                scheduled.append((id: id, cancelled: false, block: block))
+                return {
+                    if let idx = scheduled.firstIndex(where: { $0.id == id }) {
+                        scheduled[idx].cancelled = true
+                    }
+                }
+            }
+        )
+
+        coordinator.announceCoalesced("10 results")
+        coordinator.announceCoalesced("4 results")
+        coordinator.announceCoalesced("2 results")
+
+        XCTAssertEqual(scheduled.count, 3)
+        XCTAssertTrue(scheduled[0].cancelled)
+        XCTAssertTrue(scheduled[1].cancelled)
+        XCTAssertFalse(scheduled[2].cancelled)
+
+        // Running only the active scheduled block posts the latest message once.
+        for item in scheduled where !item.cancelled {
+            item.block()
+        }
+        XCTAssertEqual(posted.map(\.0), ["2 results"])
+
+        // Repeating the same message is deduplicated.
+        coordinator.announceCoalesced("2 results")
+        scheduled.last?.block()
+        XCTAssertEqual(posted.map(\.0), ["2 results"])
+
+        // Blank announcements are ignored.
+        coordinator.announceImmediate("   ")
+        XCTAssertEqual(posted.map(\.0), ["2 results"])
+
+        // Immediate announcement cancels pending coalesced announcement and posts right away.
+        coordinator.announceCoalesced("5 results")
+        let pendingIndex = scheduled.count - 1
+        coordinator.announceImmediate("Actions menu opened, 3 options. Run Snippet")
+        XCTAssertTrue(scheduled[pendingIndex].cancelled)
+        XCTAssertEqual(
+            posted.map(\.0),
+            ["2 results", "Actions menu opened, 3 options. Run Snippet"]
+        )
+
+        // Resetting with clearHistory allows the same announcement again.
+        coordinator.reset(clearHistory: true)
+        coordinator.announceImmediate("Actions menu opened, 3 options. Run Snippet")
+        XCTAssertEqual(posted.count, 3)
+    }
+
+    // MARK: - KeyViewLoop & SecretEditorController
+
+    func testKeyViewLoopConnectsVisibleViewsCircularly() {
+        let first = NSView()
+        let hidden = NSView()
+        hidden.isHidden = true
+        let second = NSView()
+        let third = NSView()
+
+        KeyViewLoop.connect([first, hidden, second, third])
+
+        XCTAssertTrue(first.nextKeyView === second)
+        XCTAssertTrue(second.nextKeyView === third)
+        XCTAssertTrue(third.nextKeyView === first)
+        XCTAssertNil(hidden.nextKeyView)
+    }
+
+    func testSecretEditorKeyViewLoopSurvivesSwapValueTwins() throws {
+        let store = try makeStore()
+        let editor = SecretEditorController(existing: nil, store: store, onDismiss: {})
+        _ = editor.view
+
+        let initialLoop = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(initialLoop.count, 7)
+        XCTAssertTrue(initialLoop.last?.nextKeyView === editor.nameField)
+        XCTAssertTrue(initialLoop[1] === editor.valueField)
+        XCTAssertFalse(initialLoop.contains(where: { $0 === editor.revealedField }))
+        XCTAssertNotNil(editor.valueField.superview)
+        XCTAssertNil(editor.revealedField.superview)
+
+        let revealButton = try XCTUnwrap(
+            descendants(of: editor.view)
+                .compactMap { $0 as? NSButton }
+                .first { $0.title == LocalizationManager.shared.s("secrets.value.show") }
+        )
+
+        // Toggle Show -> revealedField replaces valueField in the closed loop.
+        revealButton.performClick(nil)
+
+        let revealedLoop = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(revealedLoop.count, 7)
+        XCTAssertTrue(revealedLoop.last?.nextKeyView === editor.nameField)
+        XCTAssertTrue(revealedLoop[1] === editor.revealedField)
+        XCTAssertFalse(revealedLoop.contains(where: { $0 === editor.valueField }))
+        XCTAssertNotNil(editor.revealedField.superview)
+        XCTAssertNil(editor.valueField.superview)
+        XCTAssertNil(editor.valueField.nextKeyView)
+
+        // Toggle Hide -> valueField returns to the closed loop and revealedField is detached.
+        revealButton.performClick(nil)
+
+        let concealedLoop = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(concealedLoop.count, 7)
+        XCTAssertTrue(concealedLoop.last?.nextKeyView === editor.nameField)
+        XCTAssertTrue(concealedLoop[1] === editor.valueField)
+        XCTAssertFalse(concealedLoop.contains(where: { $0 === editor.revealedField }))
+        XCTAssertNotNil(editor.valueField.superview)
+        XCTAssertNil(editor.revealedField.superview)
+        XCTAssertNil(editor.revealedField.nextKeyView)
+    }
+
+    // MARK: - SnippetManagerViewController
+
+    func testSnippetManagerFilterChipsExposeAccessibleSelectionState() throws {
+        let store = try makeStore(snippets: [
+            SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha")
+        ])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        _ = controller.view
+
+        let loc = LocalizationManager.shared
+        let allButton = try XCTUnwrap(controller.filterChipButtons[.all])
+        let enabledButton = try XCTUnwrap(controller.filterChipButtons[.enabled])
+
+        XCTAssertEqual(allButton.accessibilityRole(), .checkBox)
+        XCTAssertEqual(allButton.accessibilityValue() as? String, loc.s("ax.enabled"))
+        XCTAssertEqual(enabledButton.accessibilityRole(), .checkBox)
+        XCTAssertEqual(enabledButton.accessibilityValue() as? String, loc.s("ax.disabled"))
+
+        controller.filterChipTapped(enabledButton)
+
+        XCTAssertEqual(allButton.accessibilityValue() as? String, loc.s("ax.disabled"))
+        XCTAssertEqual(enabledButton.accessibilityValue() as? String, loc.s("ax.enabled"))
+    }
+
+    func testSnippetManagerCommandFFocusesSearchAndHandoffMovesToTable() throws {
+        let store = try makeStore(snippets: [
+            SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha"),
+            SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        ])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        _ = controller.view
+
+        // Command-F focuses the filter search field.
+        let cmdF = try makeCommandKeyEvent(
+            character: "f",
+            keyCode: kVK_ANSI_F,
+            windowNumber: window.windowNumber
+        )
+        XCTAssertTrue(controller.view.performKeyEquivalent(with: cmdF))
+        XCTAssertTrue(
+            window.firstResponder === controller.filterField ||
+            window.firstResponder === controller.filterField.currentEditor()
+        )
+
+        // Typing a debounced query and pressing Down/Return flushes the filter and selects row 0.
+        controller.filterField.stringValue = "Beta"
+        controller.filterChanged()
+        let handoff = try XCTUnwrap(controller.searchFieldHandoff)
+        XCTAssertTrue(handoff.handoffToTable())
+        XCTAssertEqual(controller.snippets.map(\.title), ["Beta"])
+        XCTAssertEqual(controller.tableView.selectedRow, 0)
+        XCTAssertTrue(window.firstResponder === controller.tableView)
+
+        // Escape clears a non-empty query; a second Escape returns focus to the table.
+        XCTAssertTrue(KeyboardNavigation.focusSearchField(controller.filterField))
+        XCTAssertTrue(handoff.handleEscape())
+        XCTAssertTrue(controller.filterField.stringValue.isEmpty)
+        XCTAssertEqual(controller.snippets.count, 2)
+
+        XCTAssertTrue(handoff.handleEscape())
+        XCTAssertTrue(window.firstResponder === controller.tableView)
+    }
+
+    func testSnippetManagerClampsSelectionOnDeleteButNotOnSearchFilter() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha")
+        let second = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        let third = SnippetModel(title: "Gamma", triggerKeyword: ";g", replacementText: "gamma")
+        let store = try makeStore(snippets: [first, second, third])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        _ = controller.view
+
+        // Filtering out the selected row leaves selection empty.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.filterField.stringValue = "Beta"
+        controller.applyFilterAndReloadTable()
+        XCTAssertEqual(controller.tableView.selectedRow, -1)
+
+        // Clear filter, select last row (Gamma), and delete it via mutate -> clamps to row 1 (Beta).
+        controller.clearFilter()
+        controller.tableView.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        let deleted = expectation(description: "delete mutation completed")
+        controller.mutate("Delete", completion: { _ in deleted.fulfill() }) { groups in
+            groups[0].snippets.removeAll { $0.id == third.id }
+        }
+        wait(for: [deleted], timeout: 5)
+        XCTAssertEqual(controller.snippets.count, 2)
+        XCTAssertEqual(controller.tableView.selectedRow, 1)
+        XCTAssertEqual(controller.snippets[1].id, second.id)
+    }
+
+    // MARK: - SecretManagerViewController
+
+    func testSecretManagerCommandFAndResponderCopyRespectFirstResponder() throws {
+        let enabledSecret = SecretModel(title: "Alpha", enabled: true)
+        let disabledSecret = SecretModel(title: "Beta", enabled: false)
+        let store = try makeStore(secrets: [enabledSecret, disabledSecret])
+        var copied: [UUID] = []
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { copied.append($0.id) },
+            onRepair: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = manager
+        _ = manager.view
+
+        let views = descendants(of: manager.view)
+        let search = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+        let table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+
+        // Verify closed nextKeyView loop includes search and table.
+        let loop = walkKeyViewLoop(startingAt: search)
+        XCTAssertTrue(loop.contains(where: { $0 === table }))
+        XCTAssertTrue(loop.last?.nextKeyView === search)
+
+        // Command-F focuses search.
+        let cmdF = try makeCommandKeyEvent(
+            character: "f",
+            keyCode: kVK_ANSI_F,
+            windowNumber: window.windowNumber
+        )
+        XCTAssertTrue(manager.view.performKeyEquivalent(with: cmdF))
+        XCTAssertTrue(
+            window.firstResponder === search ||
+            window.firstResponder === search.currentEditor()
+        )
+
+        // Select enabled secret, but keep search focused: responder copy(_:) must not copy secret.
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let copyMenuItem = NSMenuItem(
+            title: "Copy",
+            action: #selector(NSText.copy(_:)),
+            keyEquivalent: "c"
+        )
+        XCTAssertFalse(manager.validateMenuItem(copyMenuItem))
+        manager.copy(nil)
+        XCTAssertTrue(copied.isEmpty)
+
+        // Focus table: responder copy(_:) copies the enabled secret.
+        window.makeFirstResponder(table)
+        XCTAssertTrue(manager.validateMenuItem(copyMenuItem))
+        manager.copy(nil)
+        XCTAssertEqual(copied, [enabledSecret.id])
+
+        // Disabled secret cannot be copied via responder copy(_:).
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertFalse(manager.validateMenuItem(copyMenuItem))
+        manager.copy(nil)
+        XCTAssertEqual(copied, [enabledSecret.id])
+    }
+}

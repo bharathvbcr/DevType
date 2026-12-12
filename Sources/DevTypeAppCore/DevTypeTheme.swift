@@ -753,7 +753,15 @@ class ThemedSurfaceView: NSView {
     var borderWidthProvider: (() -> CGFloat)? {
         didSet { applyThemeColors() }
     }
+    var onPerformKeyEquivalent: ((NSEvent) -> Bool)?
     private var displayOptionsObserver: NSObjectProtocol?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if onPerformKeyEquivalent?(event) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

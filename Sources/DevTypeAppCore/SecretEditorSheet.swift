@@ -66,6 +66,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     private var isAuthenticating = false
     /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
     private(set) var isSaving = false
+    private var cancelButton: CapsuleButton?
     private var saveButton: CapsuleButton?
 
     init(existing: SecretModel?, store: SnippetStore = .shared,
@@ -147,6 +148,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         self.saveButton = save
         let cancel = CapsuleButton(title: loc.s("common.cancel"), target: self, action: #selector(cancelTapped))
         cancel.keyEquivalent = "\u{1b}"
+        self.cancelButton = cancel
         let buttonSpacer = NSView()
         buttonSpacer.translatesAutoresizingMaskIntoConstraints = false
         buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -232,6 +234,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
         ])
+        rebuildKeyViewLoop()
     }
 
     override func viewDidLoad() {
@@ -345,8 +348,10 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         outgoing.stringValue = ""
         valueRow.removeArrangedSubview(outgoing)
         outgoing.removeFromSuperview()
+        outgoing.nextKeyView = nil
         valueRow.insertArrangedSubview(incoming, at: 0)
         applyRevealState()
+        rebuildKeyViewLoop()
         announce(
             loc.s(isRevealed ? "secrets.value.revealed" : "secrets.value.concealed"),
             .medium
@@ -355,6 +360,13 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         if let editor = incoming.currentEditor() {
             editor.selectedRange = NSRange(location: carried.count, length: 0)
         }
+    }
+
+    private func rebuildKeyViewLoop() {
+        var chain: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton]
+        if let cancelButton { chain.append(cancelButton) }
+        if let saveButton { chain.append(saveButton) }
+        KeyViewLoop.connect(chain)
     }
 
     private func applyRevealState() {

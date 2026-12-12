@@ -69,6 +69,21 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     var tableView = KeyCommandTableView()
     var scrollView = NSScrollView()
     var filterField = NSSearchField()
+    var searchFieldHandoff: SearchFieldTableHandoffDelegate?
+    let announcementCoordinator = VoiceOverAnnouncementCoordinator()
+    var hasCompletedInitialLoad = false
+    var pendingMutationSelectionClamp = false
+    var keyLoopSecretsButton: NSView?
+    var keyLoopSettingsButton: NSView?
+    var keyLoopAddGroupButton: NSView?
+    var keyLoopNewGroupButton: NSView?
+    var keyLoopAddSnippetButton: NSView?
+    var keyLoopEditSnippetButton: NSView?
+    var keyLoopDeleteSnippetButton: NSView?
+    var keyLoopStatsButton: NSView?
+    var keyLoopUtilityOverflowButton: NSView?
+    var keyLoopBulkSelectAllButton: NSView?
+    var keyLoopBulkDeleteButton: NSView?
     /// Trailing-edge coalescing for `filterChanged`. Short enough to feel immediate, long
     /// enough that a burst of keystrokes runs the pipeline once.
     static let filterDebounceInterval: TimeInterval = 0.12
@@ -178,6 +193,17 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
     override func loadView() {
         let mainView = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        mainView.onPerformKeyEquivalent = { [weak self] event in
+            guard let self else { return false }
+            if KeyboardNavigation.handleSearchShortcut(event, searchField: self.filterField) {
+                return true
+            }
+            if KeyboardNavigation.isNewItemShortcut(event) {
+                self.addSnippet()
+                return true
+            }
+            return false
+        }
 
         // MARK: Header (below the 34pt traffic-light strip)
         let logo = ThemedImageView(
@@ -251,6 +277,8 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             action: #selector(openSettings)
         )
         settingsButton.toolTip = loc.s("manager.settings")
+        keyLoopSecretsButton = secretsButton
+        keyLoopSettingsButton = settingsButton
 
         mainView.addSubview(logo)
         mainView.addSubview(titleLabel)
@@ -291,6 +319,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         addGroupCaptionButton.target = self
         addGroupCaptionButton.action = #selector(addGroup)
         addGroupCaptionButton.translatesAutoresizingMaskIntoConstraints = false
+        keyLoopAddGroupButton = addGroupCaptionButton
         sidebarContent.addSubview(addGroupCaptionButton)
 
         groupScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -331,6 +360,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             target: self,
             action: #selector(addGroup)
         )
+        keyLoopNewGroupButton = newGroupButton
         newGroupBar.addSubview(barHairline)
         newGroupBar.addSubview(newGroupButton)
         sidebarContent.addSubview(newGroupBar)
@@ -387,6 +417,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             filterChipButtons[chip] = btn
             filterChipsStack.addArrangedSubview(btn)
         }
+        updateFilterChipStates()
         filterOverflow.identifier = NSUserInterfaceItemIdentifier("manager.filterOverflow")
         filterOverflow.translatesAutoresizingMaskIntoConstraints = false
         filterOverflow.hasHorizontalScroller = true
@@ -508,6 +539,11 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
                 (loc.s("manager.reset"), #selector(resetDefaults))
             ]
         )
+        keyLoopAddSnippetButton = addButton
+        keyLoopEditSnippetButton = editButton
+        keyLoopDeleteSnippetButton = deleteButton
+        keyLoopStatsButton = statsButton
+        keyLoopUtilityOverflowButton = utilityOverflow
 
         let primaryStack = NSStackView(views: [addButton, editButton, deleteButton])
         primaryStack.orientation = .horizontal
@@ -530,6 +566,8 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
         let bulkDeleteBtn = CapsuleButton(title: loc.s("manager.bulk.delete"), style: .destructive, target: self, action: #selector(bulkDeleteSelected))
         let bulkSelectAllBtn = CapsuleButton(title: loc.s("manager.bulk.selectAll"), style: .secondary, target: self, action: #selector(selectAllSnippets))
+        keyLoopBulkDeleteButton = bulkDeleteBtn
+        keyLoopBulkSelectAllButton = bulkSelectAllBtn
         let bulkOverflow = makeActionOverflow(
             identifier: "manager.bulkOverflow",
             title: loc.s("manager.bulk.actions"),
@@ -631,6 +669,16 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             bulkBar.heightAnchor.constraint(equalToConstant: 44)
         ])
 
+        let handoff = SearchFieldTableHandoffDelegate(
+            searchField: filterField,
+            tableView: tableView,
+            onFlushPendingFilter: { [weak self] in self?.flushPendingFilter() },
+            onClearSearch: { [weak self] in self?.clearFilter() }
+        )
+        searchFieldHandoff = handoff
+        filterField.delegate = handoff
+        rebuildKeyViewLoop()
+
         self.view = mainView
     }
 
@@ -686,6 +734,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             }
         }
         reloadGroups()
+        hasCompletedInitialLoad = true
         restoreLocalizationStateWhenLaidOut()
     }
 
@@ -698,6 +747,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
     deinit {
         filterDebounce?.cancel()
+        announcementCoordinator.reset()
         if let token = listenerToken {
             listenerStore?.removeListener(token: token)
         }

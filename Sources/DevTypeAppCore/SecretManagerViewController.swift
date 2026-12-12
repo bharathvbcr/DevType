@@ -9,6 +9,7 @@ import ExpanderEngine
 private final class SecretTableView: NSTableView {
     var onReturn: () -> Void = {}
     var onDelete: () -> Void = {}
+    var onCopy: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -16,6 +17,14 @@ private final class SecretTableView: NSTableView {
         case 51, 117: onDelete()         // Delete, forward delete
         default: super.keyDown(with: event)
         }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self && KeyboardNavigation.isCopyShortcut(event) {
+            onCopy()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
@@ -82,7 +91,7 @@ private final class SecretRowView: NSView {
     }
 }
 
-final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
     private let store: SnippetStore
     private let biometricGate: BiometricGate
     private let secretClipboard: SecretClipboard
@@ -92,6 +101,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let onClearClipboard: (() -> Void)?
     private let loc: LocalizationManager
     private let search = NSSearchField()
+    private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let table = SecretTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let lockStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusGray, showsDot: true)
@@ -103,7 +113,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var selectionButtons: [NSButton] = []
+    private var actionButtons: [NSButton] = []
     private var copyButton: NSButton?
+    private var repairButton: NSButton?
     private let emptyState = EmptyStateView(symbol: "key.fill", ctaIdentifier: "secrets.empty.cta")
 
     var lockStatusTextForTesting: String { lockStatusBadge.accessibilityValue() as? String ?? "" }
@@ -129,10 +141,15 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        view = ThemedSurfaceView(
+        let root = ThemedSurfaceView(
             frame: NSRect(x: 0, y: 0, width: 620, height: 470),
             background: { DevTypeTheme.windowBackground }
         )
+        root.onPerformKeyEquivalent = { [weak self] event in
+            guard let self else { return false }
+            return KeyboardNavigation.handleSearchShortcut(event, searchField: self.search)
+        }
+        view = root
 
         let badge = IconBadgeView(symbol: "key.fill", tint: DevTypeTheme.accent, size: 34, pointSize: 15)
         let title = DevTypeTheme.makeLabel(loc.s("secrets.title"),
@@ -174,7 +191,16 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         table.doubleAction = #selector(editSecret)
         table.onReturn = { [weak self] in self?.copySecret() }
         table.onDelete = { [weak self] in self?.deleteSecret() }
+        table.onCopy = { [weak self] in self?.copySecret() }
         table.setAccessibilityLabel(loc.s("secrets.title"))
+
+        let handoff = SearchFieldTableHandoffDelegate(
+            searchField: search,
+            tableView: table,
+            onClearSearch: { [weak self] in self?.reload() }
+        )
+        searchFieldHandoff = handoff
+        search.delegate = handoff
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -201,6 +227,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         buttons.spacing = 8
         // Symbols match the snippet manager's action bar: the two windows are siblings and should
         // not read as two different apps.
+        actionButtons = []
         for (key, symbol, action, style) in [
             ("secrets.add", "plus", #selector(addSecret), CapsuleButton.Style.primary),
             ("secrets.edit", "pencil", #selector(editSecret), .secondary),
@@ -209,6 +236,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         ] {
             let button = CapsuleButton(title: loc.s(key), symbol: symbol, style: style, target: self, action: action)
             buttons.addArrangedSubview(button)
+            actionButtons.append(button)
             if key != "secrets.add" { selectionButtons.append(button) }
             if key == "menu.copySecret" { copyButton = button }
             // Modifier-based only. An unmodified key equivalent fires from the search field too.
@@ -229,6 +257,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let repair = CapsuleButton(title: loc.s("secrets.repair"), target: self, action: #selector(repairStorage))
         repair.toolTip = loc.s("secrets.repair.hint")
         repair.font = DevTypeTheme.font(11, .medium)
+        repairButton = repair
 
         let footer = NSStackView(views: [keyboardHint, repair])
         footer.orientation = .horizontal
@@ -264,6 +293,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             emptyState.leadingAnchor.constraint(greaterThanOrEqualTo: card.contentView.leadingAnchor, constant: 24),
             emptyState.trailingAnchor.constraint(lessThanOrEqualTo: card.contentView.trailingAnchor, constant: -24)
         ])
+
+        rebuildKeyViewLoop()
     }
 
     override func viewDidLoad() {
@@ -357,6 +388,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     func refreshClipboardAction() {
         clearClipboardButton.isHidden = !secretClipboard.hasOutstandingSecret
+        if clearClipboardButton.isHidden {
+            clearClipboardButton.nextKeyView = nil
+        }
+        rebuildKeyViewLoop()
+    }
+
+    private func rebuildKeyViewLoop() {
+        var chain: [NSView] = [search, table, clearClipboardButton] + actionButtons
+        if let repairButton {
+            chain.append(repairButton)
+        }
+        KeyViewLoop.connect(chain)
     }
 
     @objc private func clearClipboardTapped() {
@@ -456,6 +499,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     @objc private func editSecret() {
         guard let secret = selection, let window = view.window else { return }
         SecretEditorSheet.present(from: window, existing: secret, store: store)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard view.window?.firstResponder === table else { return }
+        copySecret()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(NSText.copy(_:)) {
+            return view.window?.firstResponder === table && selection?.enabled == true
+        }
+        return true
     }
 
     @objc private func copySecret() {

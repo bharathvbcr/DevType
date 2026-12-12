@@ -31,13 +31,12 @@ extension SnippetManagerViewController {
         pendingRestoredSnippetIDs.removeAll()
         filterDebounce?.cancel()
         filterDebounce = nil
+        pendingMutationSelectionClamp = false
         filterField.stringValue = ""
         activeFilter = filter
         tableView.deselectAll(nil)
         groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        for (chip, button) in filterChipButtons {
-            button.style = chip == filter.chip ? .primary : .secondary
-        }
+        updateFilterChipStates()
         applyFilterAndReloadTable()
         if let button = filterChipButtons[filterChip] {
             button.scrollToVisible(button.bounds)
@@ -53,12 +52,11 @@ extension SnippetManagerViewController {
         pendingRestoredSnippetIDs.removeAll()
         filterDebounce?.cancel()
         filterDebounce = nil
+        pendingMutationSelectionClamp = false
         filterField.stringValue = ""
         activeFilter = .all
         groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        for (chip, button) in filterChipButtons {
-            button.style = chip == .all ? .primary : .secondary
-        }
+        updateFilterChipStates()
         reloadGroups()
         applyFilterAndReloadTable()
         if let row = snippets.firstIndex(where: { $0.id == snippetID }) {
@@ -106,12 +104,49 @@ extension SnippetManagerViewController {
         tableView.reloadData()
     }
 
+    func updateFilterChipStates() {
+        let activeChip = activeFilter.chip
+        for (chip, button) in filterChipButtons {
+            let isSelected = (chip == activeChip)
+            button.style = isSelected ? .primary : .secondary
+            button.setAccessibilityRole(.checkBox)
+            button.setAccessibilityLabel(loc.s(chip.localizationKey))
+            button.setAccessibilityValue(isSelected ? loc.s("ax.enabled") : loc.s("ax.disabled"))
+        }
+    }
+
+    func rebuildKeyViewLoop() {
+        var chain: [NSView] = [densityControl, sortPopup, filterField]
+        if let secrets = keyLoopSecretsButton { chain.append(secrets) }
+        if let settings = keyLoopSettingsButton { chain.append(settings) }
+        if let addGroup = keyLoopAddGroupButton { chain.append(addGroup) }
+        chain.append(groupOutline)
+        if let newGroup = keyLoopNewGroupButton { chain.append(newGroup) }
+        for chip in SnippetFilterChip.allCases {
+            if let button = filterChipButtons[chip] {
+                chain.append(button)
+            }
+        }
+        chain.append(tableView)
+        if bulkBar.isHidden {
+            if let add = keyLoopAddSnippetButton { chain.append(add) }
+            if let edit = keyLoopEditSnippetButton { chain.append(edit) }
+            if let delete = keyLoopDeleteSnippetButton { chain.append(delete) }
+            if let stats = keyLoopStatsButton { chain.append(stats) }
+            if let utility = keyLoopUtilityOverflowButton { chain.append(utility) }
+        } else {
+            if let overflow = bulkOverflowButton { chain.append(overflow) }
+            if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
+            if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
+        }
+        KeyViewLoop.connect(chain)
+    }
+
     @objc func filterChipTapped(_ sender: NSButton) {
         guard let chip = SnippetFilterChip(rawValue: sender.tag) else { return }
+        pendingMutationSelectionClamp = false
         activeFilter = chip.listFilter
-        for (c, btn) in filterChipButtons {
-            btn.style = (c == chip ? .primary : .secondary)
-        }
+        updateFilterChipStates()
         applyFilterAndReloadTable()
     }
 
@@ -119,6 +154,7 @@ extension SnippetManagerViewController {
     /// filter, apply the text filter, sort, rebuild the empty state, reload the table — on every
     /// keystroke, with no coalescing. Trailing-edge debounce so a fast typist pays for it once.
     @objc func filterChanged() {
+        pendingMutationSelectionClamp = false
         filterDebounce?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.filterDebounce = nil
@@ -141,7 +177,8 @@ extension SnippetManagerViewController {
         applyFilterAndReloadTable()
     }
 
-    @objc private func clearFilter() {
+    @objc func clearFilter() {
+        pendingMutationSelectionClamp = false
         filterField.stringValue = ""
         filterDebounce?.cancel()
         filterDebounce = nil
@@ -149,10 +186,9 @@ extension SnippetManagerViewController {
     }
 
     @objc private func resetFilterChip() {
+        pendingMutationSelectionClamp = false
         activeFilter = .all
-        for (c, btn) in filterChipButtons {
-            btn.style = (c == .all ? .primary : .secondary)
-        }
+        updateFilterChipStates()
         applyFilterAndReloadTable()
     }
 
@@ -162,10 +198,12 @@ extension SnippetManagerViewController {
         applyFilterAndReloadTable()
     }
 
-    func reloadGroups() {
+    func reloadGroups(clampSelectionOnRemoval: Bool = false) {
         let snapshot = library.loadGroupsWithRevision()
         // `groups` didSet clears `groupsRevision`, so the equality check has to run first.
         guard snapshot.revision != groupsRevision else { return }
+        let shouldClamp = clampSelectionOnRemoval || pendingMutationSelectionClamp
+        pendingMutationSelectionClamp = false
         appliedReloadCount += 1
         groups = SnippetDocument(groups: snapshot.groups).groups
         groupsRevision = snapshot.revision
@@ -181,10 +219,10 @@ extension SnippetManagerViewController {
             selectedGroupID = nil
             groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
-        applyFilterAndReloadTable()
+        applyFilterAndReloadTable(clampSelectionOnRemoval: shouldClamp)
     }
 
-    func applyFilterAndReloadTable() {
+    func applyFilterAndReloadTable(clampSelectionOnRemoval: Bool = false) {
         let filter = filterField.stringValue
         // Flattened once. The stats pill used to build a second copy of the whole library
         // immediately after the pool did.
@@ -228,7 +266,9 @@ extension SnippetManagerViewController {
         }
         // Selection survives the reload: refining a search after selecting rows for a bulk
         // operation used to silently drop the selection, because `reloadData()` clears it.
-        let selectedIDs = Set(tableView.selectedRowIndexes.compactMap {
+        let previousSelectedRows = tableView.selectedRowIndexes
+        let anchorRow = previousSelectedRows.first
+        let selectedIDs = Set(previousSelectedRows.compactMap {
             snippets.indices.contains($0) ? snippets[$0].id : nil
         })
         snippets = sorted(filtered)
@@ -237,6 +277,7 @@ extension SnippetManagerViewController {
         statsPill.update(text: loc.s("manager.stats", active, all.count), tint: DevTypeTheme.accent)
 
         emptyState.isHidden = !snippets.isEmpty
+        var emptyAnnouncement: String?
         if snippets.isEmpty {
             let title: String
             let subtitle: String
@@ -272,20 +313,42 @@ extension SnippetManagerViewController {
                 target: self,
                 action: action
             )
+            emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
         }
         tableView.reloadData()
-        restoreSelection(ids: selectedIDs)
+        restoreSelection(
+            ids: selectedIDs,
+            anchorRow: anchorRow,
+            clampWhenRemoved: clampSelectionOnRemoval
+        )
         updateBulkBar()
+        if hasCompletedInitialLoad {
+            if let emptyAnnouncement {
+                announcementCoordinator.announceCoalesced(emptyAnnouncement)
+            } else {
+                announcementCoordinator.announceCoalesced(
+                    loc.s("ax.announce.resultsCount", snippets.count)
+                )
+            }
+        }
     }
 
-    /// Re-selects the rows still present after a filter or sort change.
+    /// Re-selects the rows still present after a filter, sort, or mutation reload.
     ///
-    /// `reloadData()` clears selection, so without this every keystroke in the search field
-    /// discarded whatever the user had picked — including a multi-row selection they were
-    /// assembling for a bulk action.
-    private func restoreSelection(ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
-        let rows = IndexSet(snippets.indices.filter { ids.contains(snippets[$0].id) })
+    /// When `clampWhenRemoved` is `true` (after mutations such as Delete, Move, or Disable),
+    /// selection clamps to the nearest surviving row (`min(anchorRow, count - 1)`). When
+    /// `false` (search filtering), removed rows leave selection empty.
+    private func restoreSelection(
+        ids: Set<UUID>,
+        anchorRow: Int?,
+        clampWhenRemoved: Bool
+    ) {
+        let rows = TableSelectionRestoration.restoredSelection(
+            previousIDs: ids,
+            anchorRow: anchorRow,
+            newIDs: snippets.map(\.id),
+            clampWhenRemoved: clampWhenRemoved
+        )
         guard !rows.isEmpty else { return }
         tableView.selectRowIndexes(rows, byExtendingSelection: false)
         if let first = rows.first { tableView.scrollRowToVisible(first) }
@@ -304,6 +367,8 @@ extension SnippetManagerViewController {
     }
 
     func updateBulkBar() {
+        let wasHidden = bulkBar.isHidden
+        let previousLabel = selectedCountLabel.stringValue
         let count = tableView.selectedRowIndexes.count
         if count > 1 {
             bulkBar.isHidden = false
@@ -314,6 +379,24 @@ extension SnippetManagerViewController {
             bulkBar.isHidden = true
             primaryActionBar?.isHidden = false
             utilityActionBar?.isHidden = false
+        }
+        if wasHidden != bulkBar.isHidden {
+            rebuildKeyViewLoop()
+        }
+        if hasCompletedInitialLoad {
+            if count > 1 {
+                if wasHidden {
+                    announcementCoordinator.announceImmediate(
+                        loc.s("ax.announce.bulkModeEntered", count)
+                    )
+                } else if selectedCountLabel.stringValue != previousLabel {
+                    announcementCoordinator.announceImmediate(selectedCountLabel.stringValue)
+                }
+            } else if !wasHidden {
+                announcementCoordinator.announceImmediate(
+                    loc.s("ax.announce.bulkModeExited")
+                )
+            }
         }
     }
 
