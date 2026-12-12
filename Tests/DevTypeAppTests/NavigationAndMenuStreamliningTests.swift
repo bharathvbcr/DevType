@@ -185,6 +185,37 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         XCTAssertEqual(openedFilter, .conflicts)
     }
 
+    func testHomeConflictBannerKeepsItsResolveButtonClickable() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let first = SnippetModel(title: "One", triggerKeyword: ":dup", replacementText: "One")
+        let second = SnippetModel(title: "Two", triggerKeyword: ":dup", replacementText: "Two")
+        let store = try makeStore(snippets: [first, second])
+
+        let home = HomeViewController(store: store)
+        home.view.frame = NSRect(x: 0, y: 0, width: 760, height: 640)
+        home.view.layoutSubtreeIfNeeded()
+        home.refresh()
+        home.view.layoutSubtreeIfNeeded()
+
+        let banner = try XCTUnwrap(
+            descendants(of: home.view).compactMap { $0 as? HomeInteractiveBannerButton }.first
+        )
+        let resolve = try XCTUnwrap(
+            descendants(of: banner).compactMap { $0 as? NSButton }.first {
+                $0 !== banner && $0.title == loc.s("stats.insight.conflicts.action")
+            }
+        )
+        let superview = try XCTUnwrap(banner.superview)
+        // The banner opens the Conflicts filter, but the embedded Resolve button (PR #65)
+        // must still receive its own clicks rather than being swallowed by the banner.
+        let resolveCenter = superview.convert(NSPoint(x: resolve.bounds.midX, y: resolve.bounds.midY), from: resolve)
+        XCTAssertTrue(banner.hitTest(resolveCenter) === resolve)
+        let labelPoint = superview.convert(NSPoint(x: 20, y: banner.bounds.midY), from: banner)
+        XCTAssertTrue(banner.hitTest(labelPoint) === banner)
+    }
+
     func testHomeTopAndRecentRowsAreClickableAndSelectSnippet() throws {
         _ = NSApplication.shared
         LocalizationManager.shared.language = .en
