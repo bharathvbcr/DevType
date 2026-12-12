@@ -204,7 +204,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "ai.preview.diff.transformed",
             "ai.preview.diff.announced.unified",
             "ai.preview.diff.announced.split",
-            "ai.preview.diff.announced.hidden"
+            "ai.preview.announce.showingDiff",
+            "ai.preview.announce.showingResult"
         ] {
             assertResolves(key, origin: "AIPreviewPanel")
         }

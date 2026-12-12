@@ -1,6 +1,9 @@
 import AppKit
-import Carbon.HIToolbox
 import ExpanderEngine
+
+final class MacroPaletteKeyablePanel: FormKeyablePanel {
+    override var canBecomeMain: Bool { false }
+}
 
 // MARK: - §2: searchable macro palette
 //
@@ -25,11 +28,9 @@ enum MacroPalettePanel {
     /// Sized once here so the panel and the size lock can never disagree.
     static let panelSize = NSSize(width: 580, height: 440)
 
-    private static var activePanel: NSPanel?
-    private static var activeController: MacroPaletteController?
-    private static var activeHost: NSWindow?
+    private static let presenter = ModalSheetPresenter(context: "MacroPalette")
 
-    static var isOpen: Bool { activePanel != nil }
+    static var isOpen: Bool { presenter.isOpen }
 
     /// Returns `false` when the palette could not be presented, so the caller can
     /// fall back to a plain menu instead of leaving the button dead.
@@ -40,14 +41,15 @@ enum MacroPalettePanel {
         onInsert: @escaping (MacroDescriptor) -> Void
     ) -> Bool {
         guard let hostWindow else { return false }
-        if activePanel != nil { return true }
+        if presenter.isOpen { return true }
 
-        let panel = KeyablePanel(
+        let panel = MacroPaletteKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .palette
         // Presented with `beginSheet`, so the host window stays main; taking main-window
         // status here is what the private subclass declined, and this preserves it.
         panel.takesMainWindowStatus = false
@@ -60,39 +62,30 @@ enum MacroPalettePanel {
         let controller = MacroPaletteController(
             loc: loc,
             onPick: { descriptor in
-                dismiss()
-                onInsert(descriptor)
+                presenter.dismiss {
+                    onInsert(descriptor)
+                }
             },
-            onCancel: { dismiss() }
+            onCancel: { presenter.dismiss() }
         )
         panel.contentView = controller.view
         // Fixed-size sheet; the catalogue text inside truncates rather than resizing it.
         panel.dtLockContentSize(panelSize)
+        panel.submitHandler = { [weak controller] in
+            controller?.insertSelected()
+        }
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
 
-        activePanel = panel
-        activeController = controller
-        activeHost = hostWindow
-
-        hostWindow.beginSheet(panel, completionHandler: nil)
-        DispatchQueue.main.async { controller.focusSearch() }
+        presenter.present(window: panel, controller: controller, from: hostWindow) {
+            DispatchQueue.main.async { controller.focusSearch() }
+        }
         return true
     }
 
     static func dismiss() {
-        guard let panel = activePanel else { return }
-        let controller = activeController
-        let host = activeHost
-        activePanel = nil
-        activeController = nil
-        activeHost = nil
-
-        controller?.teardown()
-        host?.endSheet(panel)
-        panel.close()
-        // `dismiss()` is normally reached from a closure the controller owns.
-        // Hold the last strong reference until the next runloop turn so the
-        // closure is not deallocated while its own body is still executing.
-        DispatchQueue.main.async { _ = controller }
+        presenter.dismiss()
     }
 }
 
@@ -245,7 +238,6 @@ private final class MacroPaletteController: NSViewController,
 
     private var rows: [MacroPaletteRow] = []
     private var selection = 0
-    private var keyMonitor: Any?
 
     private let searchField = NSTextField()
     private let tableView = NSTableView()
@@ -273,19 +265,6 @@ private final class MacroPaletteController: NSViewController,
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit { removeKeyMonitor() }
-
-    /// Called by the panel before dismissal so the local monitor can never
-    /// outlive the palette and swallow arrow keys in the editor behind it.
-    func teardown() { removeKeyMonitor() }
-
-    private func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
-    }
 
     override func loadView() {
         let glass = GlassContainerView(
@@ -470,12 +449,6 @@ private final class MacroPaletteController: NSViewController,
     override func viewDidAppear() {
         super.viewDidAppear()
         rebuild()
-        installKeyMonitor()
-    }
-
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        removeKeyMonitor()
     }
 
     func focusSearch() {
@@ -525,41 +498,47 @@ private final class MacroPaletteController: NSViewController,
         return descriptor
     }
 
-    // MARK: Keyboard — identical grammar to InlineSearchPanel
+    // MARK: Keyboard — shared IME-safe palette command dispatch
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            switch Int(event.keyCode) {
-            case kVK_UpArrow, kVK_DownArrow:
-                let delta = Int(event.keyCode) == kVK_UpArrow ? -1 : 1
-                if let next = PaletteSelection.next(
-                    from: self.selection,
-                    delta: delta,
-                    count: self.rows.count,
-                    isSelectable: { self.rows[$0].isSelectable }
-                ) {
-                    self.selection = next
-                    PaletteSelection.apply(next, to: self.tableView, count: self.rows.count, scroll: true)
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        ModalSheetKeyboardPolicy.palette.dispatchPaletteCommand(
+            commandSelector,
+            in: textView,
+            actions: ModalSheetPaletteActions(
+                moveSelection: { [weak self] delta in
+                    self?.moveSelection(by: delta)
+                },
+                commit: { [weak self] in
+                    self?.insertSelected()
+                },
+                cancel: { [weak self] in
+                    self?.onCancel()
                 }
-                return nil
-            case kVK_Escape:
-                self.onCancel()
-                return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
-                    self.insertSelected()
-                    return nil
-                }
-                return event
-            default:
-                return event
-            }
+            )
+        )
+    }
+
+    private func moveSelection(by delta: Int) {
+        if let next = PaletteSelection.next(
+            from: selection,
+            delta: delta,
+            count: rows.count,
+            isSelectable: { rows[$0].isSelectable }
+        ) {
+            selection = next
+            PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
         }
     }
 
-    @objc private func insertSelected() {
+    func cancelFromKeyboard() {
+        onCancel()
+    }
+
+    @objc func insertSelected() {
         guard let descriptor = selectedDescriptor else { return }
         CommandUsageStatsStore.shared.recordUsage(for: MacroPaletteRanking.usageID(descriptor))
         onPick(descriptor)

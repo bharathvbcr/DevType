@@ -114,6 +114,7 @@
 "onboarding.requestPostEvents" = "이벤트 전송 요청";
 "onboarding.openSettings" = "설정 열기";
 "onboarding.openAccessibility" = "손쉬운 사용 열기";
+"onboarding.openHomeLimitedMode" = "홈 열기 (제한 모드)";
 "onboarding.relaunch" = "DevType 다시 실행";
 "onboarding.testExpansion" = "확장 테스트";
 "onboarding.troubleshooting.title" = "문제 해결 세부 정보";
@@ -126,13 +127,16 @@
 "onboarding.im.title" = "키보드 감지";
 "onboarding.im.body" = "키보드 감지를 허용하면 스니펫 단축어를 입력할 때 DevType가 인식할 수 있습니다.\n\n요청을 누르고 macOS 프롬프트에 응답한 뒤, 입력 모니터링에서 DevType를 켜세요(목록에 없으면 스크롤하거나 + 버튼을 사용하세요).";
 "onboarding.im.granted" = "✓ 키보드 감지가 활성화되었습니다";
+"onboarding.im.skipped" = "✓ 키보드 감지가 이미 허용되어 자동으로 건너뛰었습니다";
 "onboarding.im.missing" = "키보드 감지가 아직 활성화되지 않았습니다";
 "onboarding.im.stillMissing" = "키보드 감지가 아직 허용되지 않았습니다 — 프롬프트를 닫았다면 설정 열기를 누른 뒤 DevType 다시 실행을 눌러주세요.";
 "onboarding.ax.title" = "텍스트 대체 및 커서 지원";
 "onboarding.ax.body" = "텍스트 대체(손쉬운 사용)는 입력 중인 앱에 스니펫을 삽입하기 위해 필수입니다.\n\n터미널 및 커서 지원(이벤트 전송)은 선택 사항이며, 터미널 붙여넣기와 확장 후 커서 위치 이동을 지원합니다.\n\n먼저 손쉬운 사용 요청을 누르세요. 손쉬운 사용 열기는 시스템 설정을 열며, 이벤트 전송은 별도의 설정 목록 대신 macOS 프롬프트로 허용합니다.";
 "onboarding.ax.ok" = "✓ 텍스트 대체";
 "onboarding.ax.missing" = "✗ 텍스트 대체 (필수)";
+"onboarding.ax.autoAdvance" = "텍스트 대체가 활성화되면 이 단계는 자동으로 다음으로 진행됩니다.";
 "onboarding.ax.stillMissing" = "텍스트 대체가 아직 허용되지 않았습니다 — 손쉬운 사용 설정에서 DevType를 켠 뒤 DevType 다시 실행을 눌러주세요.";
+"onboarding.ax.limitedModeNote" = "먼저 DevType을 둘러보고 싶으신가요? 제한 모드로 홈을 열어 스니펫을 관리하고, 텍스트 대체는 나중에 권한 복구에서 켤 수 있습니다.";
 "onboarding.post.ok" = "✓ 터미널 및 커서 지원";
 "onboarding.post.optional" = "○ 터미널 및 커서 지원 (선택 사항)";
 "onboarding.post.stillMissing" = "터미널 및 커서 지원이 아직 꺼져 있습니다 — DevType은 기본 모드로 실행됩니다. 이 권한은 별도의 설정 목록이 없으므로 다시 실행한 뒤 이벤트 전송 요청을 다시 시도하세요.";
@@ -161,7 +165,7 @@
 "onboarding.verify.cannotContinue" = "계속하려면 텍스트 대체 권한이 필요합니다. 손쉬운 사용에서 DevType를 켠 뒤 다시 시도하세요.";
 "onboarding.done.title" = "설정 완료";
 "onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 키보드 감지는 자동 트리거를 위해 권장되지만 나중에 켤 수 있습니다.\n\n확장 테스트를 누르면 DevType 안에서 안전하게 스니펫을 시험해 볼 수 있습니다.";
-"onboarding.done.body.pending" = "텍스트 대체 준비와 앱 설치 확인이 끝나면 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.";
+"onboarding.done.body.pending" = "텍스트 대체가 준비되면 바로 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.";
 "onboarding.done.body.ready" = "완료할 준비가 되었습니다. 설정 완료 상태가 저장되므로 이 창은 다시 나타나지 않습니다.\n\n권한은 언제든 권한 복구(⌘⇧P)에서 다시 확인할 수 있습니다.";
 "onboarding.done.summary.allReady" = "모든 권한이 활성화되었습니다.";
 "onboarding.done.summary.readyOptional" = "텍스트 대체와 키보드 감지가 활성화되었습니다.";
@@ -173,14 +177,15 @@
 "onboarding.done.incomplete" = "키보드 감지가 아직 활성화되지 않았습니다 — 지금 완료하고 자동 트리거는 나중에 켤 수 있습니다.";
 "onboarding.done.axOnly" = "기본 모드로 완료합니다 (터미널 및 커서 지원은 선택 사항).";
 "onboarding.done.finishBlockedAX" = "설정을 완료하려면 손쉬운 사용 설정에서 텍스트 대체를 켜세요.";
-"onboarding.done.finishBlockedHash" = "앱 설치를 아직 확인하는 중입니다 — 잠시 후 완료를 다시 눌러주세요.";
 "onboarding.done.finishBlockedGeneric" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다.";
-"onboarding.done.body.pending.withTrigger" = "텍스트 대체 준비와 앱 설치 확인이 끝나면 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: %@";
+"onboarding.done.body.pending.withTrigger" = "텍스트 대체가 준비되면 바로 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.\n\n완료 후 사용해 볼 트리거: %@";
 "onboarding.sandbox.title" = "첫 번째 확장 체험하기";
 "onboarding.sandbox.hint" = "시작 트리거를 클릭하거나 아래에 입력하여 실시간 확장을 확인해 보세요:";
 "onboarding.sandbox.empty" = "아래에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 확인해 보세요:";
+"onboarding.sandbox.inactiveHint" = "키보드 감지가 아직 활성화되지 않았습니다. 실시간 입력을 사용하려면 입력 모니터링을 켜거나 DevType 안에서 확장 테스트를 사용해 보세요.";
 "onboarding.sandbox.placeholder" = "여기에 스니펫 트리거 입력…";
 "onboarding.sandbox.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 확인…";
+"onboarding.sandbox.inactivePlaceholder" = "실시간 입력을 테스트하려면 키보드 감지를 켜세요…";
 "onboarding.sandbox.verified" = "확장이 확인되었습니다!";
 "onboarding.identity.bundleID" = "번들 ID: %@";
 "onboarding.identity.path" = "경로: %@";
@@ -313,3 +318,20 @@
 "recovery.health.last.failed" = " · 마지막 삽입: 실패 (붙여넣기 미적용)";
 "recovery.stillMissing" = "아직 없습니다 — 프롬프트를 닫았다면 설정 열기를 누른 뒤 DevType를 다시 실행하세요.";
 "recovery.stillMissingPost" = "아직 없습니다 — 다시 요청하세요. 이벤트 전송에는 전용 설정 목록이 없습니다.";
+
+/* 시스템 설정 딥링크 시 표시되는 플로팅 드래그 도우미 패널. */
+"permission.dragCompanion.title.accessibility" = "손쉬운 사용에 DevType 추가";
+"permission.dragCompanion.title.inputMonitoring" = "입력 모니터링에 DevType 추가";
+"permission.dragCompanion.instruction.accessibility" = "이 아이콘을 손쉬운 사용 목록으로 드래그한 다음 DevType를 켜세요.";
+"permission.dragCompanion.instruction.inputMonitoring" = "이 아이콘을 입력 모니터링 목록으로 드래그한 다음 DevType를 켜세요.";
+"permission.dragCompanion.unpackaged.instruction" = "패키지되지 않은 빌드에서는 드래그할 수 없습니다. DevType.app을 /Applications로 이동하거나 Finder에서 보기를 클릭해 이 바이너리를 확인하세요.";
+"permission.dragCompanion.status.waiting.accessibility" = "손쉬운 사용 대기 중…";
+"permission.dragCompanion.status.waiting.inputMonitoring" = "입력 모니터링 대기 중…";
+"permission.dragCompanion.status.granted.accessibility" = "손쉬운 사용 허용됨";
+"permission.dragCompanion.status.granted.inputMonitoring" = "입력 모니터링 허용됨";
+"permission.dragCompanion.status.unpackaged" = "/Applications에 설치";
+"permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
+"permission.dragCompanion.revealInFinder" = "Finder에서 보기";
+"permission.dragCompanion.close" = "닫기";
+"permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그";
+"permission.dragCompanion.ax.panel" = "DevType 권한 도우미";

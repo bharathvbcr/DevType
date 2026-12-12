@@ -6,6 +6,16 @@ import ExpanderEngine
 final class StarterTriggerChipButton: NSButton {
     let snippet: SnippetModel
 
+    override var isEnabled: Bool {
+        didSet {
+            guard oldValue != isEnabled else { return }
+            if !isEnabled {
+                isHovered = false
+            }
+            updateAppearance()
+        }
+    }
+
     var isChipSelected: Bool = false {
         didSet {
             guard oldValue != isChipSelected else { return }
@@ -77,6 +87,7 @@ final class StarterTriggerChipButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
+        guard isEnabled else { return }
         isHovered = true
     }
 
@@ -99,9 +110,14 @@ final class StarterTriggerChipButton: NSButton {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.cornerRadius = max(bounds.height / 2, 12)
             layer?.borderWidth = 1
+            alphaValue = isEnabled ? 1.0 : 0.45
 
             let textColor: NSColor
-            if isChipSelected {
+            if !isEnabled {
+                layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.03).cgColor
+                layer?.borderColor = DevTypeTheme.hairline.cgColor
+                textColor = DevTypeTheme.textTertiary
+            } else if isChipSelected {
                 layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.20).cgColor
                 layer?.borderColor = DevTypeTheme.accent.cgColor
                 textColor = DevTypeTheme.accentBright

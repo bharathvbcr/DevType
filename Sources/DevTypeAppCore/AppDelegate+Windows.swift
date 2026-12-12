@@ -122,12 +122,19 @@ extension AppDelegate {
         }
         DevTypeLog.permission.info("[Permission] UI → open onboarding wizard")
         if onboardingWindowController == nil || onboardingWindowController?.window == nil {
-            let viewController = PermissionOnboardingController { [weak self] didComplete in
-                self?.onboardingPresentationInFlight = false
-                self?.openHomeAfterOnboardingClose = didComplete
-                self?.refreshStatusItemUI()
-                PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
-            }
+            let viewController = PermissionOnboardingController(
+                onDeferred: { [weak self] in
+                    self?.openHomeAfterOnboardingClose = true
+                },
+                onFinished: { [weak self] didComplete in
+                    self?.onboardingPresentationInFlight = false
+                    if didComplete {
+                        self?.openHomeAfterOnboardingClose = true
+                    }
+                    self?.refreshStatusItemUI()
+                    PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
+                }
+            )
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.setContentSize(NSSize(width: 620, height: 640))

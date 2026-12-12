@@ -138,7 +138,6 @@
 "ai.preview.diff.transformed" = "Transformed";
 "ai.preview.diff.announced.unified" = "Showing Unified Diff";
 "ai.preview.diff.announced.split" = "Showing Side by Side Diff";
-"ai.preview.diff.announced.hidden" = "Showing Transformed Text";
 "ai.preview.replaceAndCopy" = "Replace & Copy";
 "ai.preview.undoToast" = "AI transform applied. ⌘Z in source app or Undo in menu to revert.";
 "ai.preview.tone.label" = "Tone / Style:";
@@ -147,3 +146,10 @@
 "ai.preview.tone.casual" = "Casual";
 "ai.preview.tone.concise" = "Ultra Concise";
 "ai.availability.requirement" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
+"ai.preview.announce.started" = "Generating %@…";
+"ai.preview.announce.completed" = "%@ ready.";
+"ai.preview.announce.showingDiff" = "Showing diff";
+"ai.preview.announce.showingResult" = "Showing transformed text";
+"ai.palette.row.axLabel" = "%@, %@";
+"ai.palette.row.axHelp" = "Press Return to run. Press %@ for quick pick.";
+"ai.palette.row.axHelpNoShortcut" = "Press Return to run.";

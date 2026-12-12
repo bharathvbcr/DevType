@@ -1,0 +1,465 @@
+import AppKit
+
+/// Result of routing a key-equivalent event through `ModalSheetKeyboardPolicy`.
+enum ModalSheetKeyResolution: Equatable {
+    /// The policy handled the key event; `performKeyEquivalent(with:)` must return `true`.
+    case handled
+    /// Active IME marked text owns this keystroke; `performKeyEquivalent(with:)` must return
+    /// `false` without calling `super` so default/cancel button key equivalents cannot steal it.
+    case deferToTextInput
+    /// The policy does not intercept this key; forward to `super.performKeyEquivalent(with:)`.
+    case passthrough
+}
+
+/// Callbacks wired by a modal sheet window or panel for `ModalSheetKeyboardPolicy`.
+struct ModalSheetKeyboardHandlers {
+    var submit: (() -> Void)?
+    var cancel: (() -> Void)?
+    var cancelInlineEdit: (() -> Bool)?
+    var inlineReturnAction: ((NSControl) -> Bool)?
+
+    init(
+        submit: (() -> Void)? = nil,
+        cancel: (() -> Void)? = nil,
+        cancelInlineEdit: (() -> Bool)? = nil,
+        inlineReturnAction: ((NSControl) -> Bool)? = nil
+    ) {
+        self.submit = submit
+        self.cancel = cancel
+        self.cancelInlineEdit = cancelInlineEdit
+        self.inlineReturnAction = inlineReturnAction
+    }
+}
+
+/// Actions dispatched by a searchable palette's `NSTextFieldDelegate` command handler.
+struct ModalSheetPaletteActions {
+    let moveSelection: (Int) -> Void
+    let commit: () -> Void
+    let cancel: () -> Void
+}
+
+/// Declarative keyboard, IME, and Escape routing policy shared by modal authoring sheets.
+///
+/// Centralizes four macOS AppKit rules that otherwise drift across individual sheets:
+/// 1. Active IME composition (`NSTextInputClient.hasMarkedText()`) always takes precedence over
+///    Return, Escape, and palette navigation keys.
+/// 2. Plain Return inside a multi-line `NSTextView` inserts a newline, and plain Return inside
+///    a registered inline-action field runs only that field's action without dismissing the sheet.
+/// 3. `⌘Return` / `⌘Enter` submits form sheets from any focused control.
+/// 4. Escape cancels active inline editing before dismissing the sheet.
+struct ModalSheetKeyboardPolicy: Equatable {
+    enum ReturnBehavior: Equatable {
+        /// Plain Return triggers the sheet's default button unless a multi-line `NSTextView`
+        /// or registered inline-action field holds focus.
+        case formDefault
+        /// Plain Return commits the active palette selection directly.
+        case paletteCommit
+        /// Plain Return is left to the focused control.
+        case controlDefault
+    }
+
+    private enum KeyCode {
+        static let returnKey: UInt16 = 36
+        static let keypadEnter: UInt16 = 76
+        static let escape: UInt16 = 53
+    }
+
+    var returnBehavior: ReturnBehavior
+    var multilineReturnInsertsNewline: Bool
+    var plainReturnRoutesToInlineActionFields: Bool
+    var commandReturnSubmits: Bool
+    var escapeCancelsInlineEditBeforeDismiss: Bool
+    var escapeDismissesSheet: Bool
+    var respectsIMEMarkedText: Bool
+
+    /// Standard form sheet with optional multi-line editors and inline-action fields.
+    static let form = ModalSheetKeyboardPolicy(
+        returnBehavior: .formDefault,
+        multilineReturnInsertsNewline: true,
+        plainReturnRoutesToInlineActionFields: true,
+        commandReturnSubmits: true,
+        escapeCancelsInlineEditBeforeDismiss: false,
+        escapeDismissesSheet: true,
+        respectsIMEMarkedText: true
+    )
+
+    /// Searchable keyboard palette (↑/↓ navigate, Return commits, Esc dismisses, IME-safe).
+    static let palette = ModalSheetKeyboardPolicy(
+        returnBehavior: .paletteCommit,
+        multilineReturnInsertsNewline: false,
+        plainReturnRoutesToInlineActionFields: false,
+        commandReturnSubmits: true,
+        escapeCancelsInlineEditBeforeDismiss: false,
+        escapeDismissesSheet: true,
+        respectsIMEMarkedText: true
+    )
+
+    /// Windowed modal sheet with inline row editors where Escape cancels inline edit first.
+    static let inlineEditableSheet = ModalSheetKeyboardPolicy(
+        returnBehavior: .controlDefault,
+        multilineReturnInsertsNewline: false,
+        plainReturnRoutesToInlineActionFields: false,
+        commandReturnSubmits: false,
+        escapeCancelsInlineEditBeforeDismiss: true,
+        escapeDismissesSheet: true,
+        respectsIMEMarkedText: true
+    )
+
+    /// Returns `true` when the window's active first responder is composing IME marked text.
+    static func hasMarkedText(in window: NSWindow) -> Bool {
+        if let client = window.firstResponder as? NSTextInputClient {
+            return client.hasMarkedText()
+        }
+        return false
+    }
+
+    /// Resolves the focused `NSControl`, unwrapping AppKit's field editor to its delegate control.
+    static func focusedControl(in window: NSWindow) -> NSControl? {
+        if let control = window.firstResponder as? NSControl {
+            return control
+        }
+        if let textView = window.firstResponder as? NSTextView,
+           textView.isFieldEditor,
+           let control = textView.delegate as? NSControl {
+            return control
+        }
+        return nil
+    }
+
+    /// Evaluates a key-equivalent event against this policy for `window`.
+    func resolveKeyEquivalent(
+        _ event: NSEvent,
+        in window: NSWindow,
+        handlers: ModalSheetKeyboardHandlers
+    ) -> ModalSheetKeyResolution {
+        guard event.type == .keyDown else { return .passthrough }
+        if let eventWindow = event.window, eventWindow !== window {
+            return .passthrough
+        }
+
+        let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        if event.keyCode == KeyCode.returnKey || event.keyCode == KeyCode.keypadEnter {
+            if respectsIMEMarkedText && Self.hasMarkedText(in: window) {
+                return .deferToTextInput
+            }
+            if significant == .command, commandReturnSubmits, let submit = handlers.submit {
+                submit()
+                return .handled
+            }
+            if significant.isEmpty {
+                if multilineReturnInsertsNewline,
+                   let textView = window.firstResponder as? NSTextView,
+                   !textView.isFieldEditor,
+                   textView.isEditable {
+                    textView.insertNewline(nil)
+                    return .handled
+                }
+                if plainReturnRoutesToInlineActionFields,
+                   let control = Self.focusedControl(in: window),
+                   handlers.inlineReturnAction?(control) == true {
+                    return .handled
+                }
+                if returnBehavior == .paletteCommit, let submit = handlers.submit {
+                    submit()
+                    return .handled
+                }
+            }
+            return .passthrough
+        }
+
+        if event.keyCode == KeyCode.escape, significant.isEmpty {
+            if respectsIMEMarkedText && Self.hasMarkedText(in: window) {
+                return .deferToTextInput
+            }
+            if escapeCancelsInlineEditBeforeDismiss, handlers.cancelInlineEdit?() == true {
+                return .handled
+            }
+            if escapeDismissesSheet, let cancel = handlers.cancel {
+                cancel()
+                return .handled
+            }
+        }
+
+        return .passthrough
+    }
+
+    /// Evaluates a responder `cancelOperation(_:)` call against this policy for `window`.
+    func resolveCancelOperation(
+        in window: NSWindow,
+        handlers: ModalSheetKeyboardHandlers
+    ) -> Bool {
+        if respectsIMEMarkedText && Self.hasMarkedText(in: window) {
+            return false
+        }
+        if escapeCancelsInlineEditBeforeDismiss, handlers.cancelInlineEdit?() == true {
+            return true
+        }
+        if escapeDismissesSheet, let cancel = handlers.cancel {
+            cancel()
+            return true
+        }
+        return false
+    }
+
+    /// Shared IME-safe command dispatcher for searchable palette text fields.
+    func dispatchPaletteCommand(
+        _ commandSelector: Selector,
+        in inputClient: NSTextInputClient?,
+        actions: ModalSheetPaletteActions
+    ) -> Bool {
+        if respectsIMEMarkedText, inputClient?.hasMarkedText() == true {
+            return false
+        }
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            actions.moveSelection(-1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            actions.moveSelection(1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            guard returnBehavior == .paletteCommit else { return false }
+            actions.commit()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            guard escapeDismissesSheet else { return false }
+            actions.cancel()
+            return true
+        }
+        return false
+    }
+}
+
+/// Weak box used by policy-backed windows and panels to track inline-action controls without
+/// retaining them past view teardown.
+final class WeakModalActionControl {
+    weak var control: NSControl?
+
+    init(_ control: NSControl) {
+        self.control = control
+    }
+}
+
+/// Policy-backed `NSWindow` for titled modal sheets such as `SnippetConflictResolverSheet`.
+class ModalSheetWindow: NSWindow {
+    var keyboardPolicy: ModalSheetKeyboardPolicy = .inlineEditableSheet
+    var submitHandler: (() -> Void)?
+    var cancelHandler: (() -> Void)?
+    var inlineCancelHandler: (() -> Bool)?
+    private var inlineActionControls: [WeakModalActionControl] = []
+
+    func registerInlineReturnAction(for control: NSControl) {
+        inlineActionControls.removeAll { $0.control == nil }
+        guard !inlineActionControls.contains(where: { $0.control === control }) else { return }
+        inlineActionControls.append(WeakModalActionControl(control))
+    }
+
+    private func makeHandlers() -> ModalSheetKeyboardHandlers {
+        ModalSheetKeyboardHandlers(
+            submit: submitHandler,
+            cancel: cancelHandler,
+            cancelInlineEdit: inlineCancelHandler,
+            inlineReturnAction: { [weak self] control in
+                guard let self else { return false }
+                self.inlineActionControls.removeAll { $0.control == nil }
+                guard self.inlineActionControls.contains(where: { $0.control === control }) else {
+                    return false
+                }
+                if let action = control.action {
+                    control.sendAction(action, to: control.target)
+                }
+                return true
+            }
+        )
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        switch keyboardPolicy.resolveKeyEquivalent(event, in: self, handlers: makeHandlers()) {
+        case .handled:
+            return true
+        case .deferToTextInput:
+            return false
+        case .passthrough:
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if keyboardPolicy.resolveCancelOperation(in: self, handlers: makeHandlers()) {
+            return
+        }
+        super.cancelOperation(sender)
+    }
+}
+
+/// Centralized presenter for modal authoring sheets.
+///
+/// Owns single-instance locking, sheet vs. standalone presentation, close observation,
+/// deferred controller lifetime on dismissal, and automatic weak capture/restoration of
+/// `hostWindow.firstResponder`.
+final class ModalSheetPresenter {
+    private final class Session {
+        let window: NSWindow
+        let controller: AnyObject?
+        weak var hostWindow: NSWindow?
+        weak var previousFirstResponder: NSResponder?
+        let hostWasVisibleAtPresent: Bool
+        let teardown: (() -> Void)?
+        let onExternalClose: (() -> Void)?
+        var closeObserver: NSObjectProtocol?
+
+        init(
+            window: NSWindow,
+            controller: AnyObject?,
+            hostWindow: NSWindow?,
+            previousFirstResponder: NSResponder?,
+            hostWasVisibleAtPresent: Bool,
+            teardown: (() -> Void)?,
+            onExternalClose: (() -> Void)?
+        ) {
+            self.window = window
+            self.controller = controller
+            self.hostWindow = hostWindow
+            self.previousFirstResponder = previousFirstResponder
+            self.hostWasVisibleAtPresent = hostWasVisibleAtPresent
+            self.teardown = teardown
+            self.onExternalClose = onExternalClose
+        }
+    }
+
+    private let context: String
+    private var activeSession: Session?
+
+    init(context: String) {
+        self.context = context
+    }
+
+    var isOpen: Bool { activeSession != nil }
+
+    /// Captures the responder to restore when a nested sheet dismisses, unwrapping a shared
+    /// field editor to its owning control so restoration targets a stable view.
+    static func captureFirstResponder(from hostWindow: NSWindow?) -> NSResponder? {
+        guard let hostWindow else { return nil }
+        if let control = ModalSheetKeyboardPolicy.focusedControl(in: hostWindow) {
+            return control
+        }
+        return hostWindow.firstResponder
+    }
+
+    /// Presents `window` as a sheet on `hostWindow` (or centered standalone when `hostWindow`
+    /// is `nil`). Returns `false` if a session is already active on this presenter.
+    @discardableResult
+    func present(
+        window: NSWindow,
+        controller: AnyObject?,
+        from hostWindow: NSWindow?,
+        teardown: (() -> Void)? = nil,
+        onExternalClose: (() -> Void)? = nil,
+        initialFocus: (() -> Void)? = nil
+    ) -> Bool {
+        guard activeSession == nil else { return false }
+
+        let session = Session(
+            window: window,
+            controller: controller,
+            hostWindow: hostWindow,
+            previousFirstResponder: Self.captureFirstResponder(from: hostWindow),
+            hostWasVisibleAtPresent: hostWindow?.isVisible ?? false,
+            teardown: teardown,
+            onExternalClose: onExternalClose
+        )
+        session.closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak session] _ in
+            guard let self, let session, self.activeSession === session else { return }
+            self.finishSession(session, closeWindow: false, afterDismiss: session.onExternalClose)
+        }
+        activeSession = session
+
+        if let hostWindow {
+            hostWindow.beginSheet(window, completionHandler: nil)
+        } else {
+            window.center()
+            WindowOrdering.makeKeyAndOrderFront(window, context: context)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        initialFocus?()
+        return true
+    }
+
+    /// Dismisses the active sheet, runs `afterDismiss`, and restores the host window's
+    /// captured `firstResponder` unless `afterDismiss` explicitly moved focus.
+    func dismiss(afterDismiss: (() -> Void)? = nil) {
+        guard let session = activeSession else { return }
+        finishSession(session, closeWindow: true, afterDismiss: afterDismiss)
+    }
+
+    private func finishSession(
+        _ session: Session,
+        closeWindow: Bool,
+        afterDismiss: (() -> Void)?
+    ) {
+        if activeSession === session {
+            activeSession = nil
+        }
+        if let observer = session.closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            session.closeObserver = nil
+        }
+
+        let controller = session.controller
+        let host = session.hostWindow
+        let previousResponder = session.previousFirstResponder
+        let hostWasVisibleAtPresent = session.hostWasVisibleAtPresent
+
+        session.teardown?()
+
+        if closeWindow {
+            if let host, session.window.isSheet {
+                host.endSheet(session.window)
+            }
+            session.window.close()
+        }
+
+        let responderBeforeCallback = host?.firstResponder
+        afterDismiss?()
+        let responderAfterCallback = host?.firstResponder
+
+        let commitMovedFocus = responderAfterCallback !== responderBeforeCallback
+        if !commitMovedFocus {
+            restoreHostFocus(
+                previousResponder,
+                in: host,
+                hostWasVisibleAtPresent: hostWasVisibleAtPresent
+            )
+        }
+
+        // Hold the controller for one runloop turn so closures owned by it do not deallocate
+        // while their own body is still executing.
+        if let controller {
+            DispatchQueue.main.async { _ = controller }
+        }
+    }
+
+    private func restoreHostFocus(
+        _ responder: NSResponder?,
+        in host: NSWindow?,
+        hostWasVisibleAtPresent: Bool
+    ) {
+        guard let host, let responder else { return }
+        if hostWasVisibleAtPresent && !host.isVisible {
+            return
+        }
+        guard host.attachedSheet == nil else { return }
+        guard host.firstResponder !== responder else { return }
+        if let view = responder as? NSView {
+            guard view.window === host else { return }
+        }
+        host.makeFirstResponder(responder)
+    }
+}

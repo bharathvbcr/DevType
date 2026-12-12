@@ -572,4 +572,31 @@ final class LocalizationParityTests: XCTestCase {
     private static func describe(_ signature: [Int: Character]) -> String {
         signature.keys.sorted().map { "\($0):%\(signature[$0]!)" }.joined(separator: ",")
     }
+
+    func testBiometricAndClipboardFeedbackKeysExistAcrossAllConcreteLanguages() {
+        let requiredKeys = [
+            "secret.clipboard.cleared.toast",
+            "secret.clipboard.autoCleared.toast",
+            "secret.clipboard.superseded.toast",
+            "secret.clipboard.nothingToClear.toast",
+            "secrets.clearClipboard",
+            "secrets.lockStatus.required",
+            "secrets.lockStatus.passwordRequired",
+            "secrets.lockStatus.unlocked",
+            "secrets.lockStatus.disabled",
+            "secrets.lockStatus.unavailable",
+            "secrets.lockStatus.axLabel",
+            "secrets.value.authenticating",
+            "secrets.value.concealed"
+        ]
+        for (language, table) in concrete {
+            for key in requiredKeys {
+                let value = table[key] ?? ""
+                XCTAssertFalse(
+                    value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "\(language.rawValue) is missing \(key)"
+                )
+            }
+        }
+    }
 }
