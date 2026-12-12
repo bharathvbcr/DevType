@@ -52,30 +52,25 @@ public enum OnDeviceVoiceFilter {
         supportsProgressCallbacks: true
     )
 
-    /// Returns true only when the provider descriptor is permitted by `privacyRoute`,
-    /// the voice is not a third-party `AVSpeechSynthesisProviderAudioUnit` extension,
-    /// and its identifier belongs to Apple's built-in `com.apple.` namespace.
-    public static func isPermitted(
-        _ candidate: SynthesisVoiceCandidate,
+    /// Returns true only when `identifier` is a well-formed, non-empty identifier in Apple's
+    /// built-in `com.apple.` namespace and `descriptor` is permitted by `privacyRoute`.
+    public static func isPermittedIdentifier(
+        _ identifier: String,
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         descriptor: SynthesisProviderDescriptor = providerDescriptor
     ) -> Bool {
         guard privacyRoute.permits(descriptor.privacyRoute) else {
             return false
         }
-        guard !candidate.isThirdPartyAudioUnitExtension else {
+        guard identifier.hasPrefix(appleVoicePrefix) else {
             return false
         }
-        let id = candidate.identifier
-        guard id.hasPrefix(appleVoicePrefix) else {
-            return false
-        }
-        let suffix = id.dropFirst(appleVoicePrefix.count)
+        let suffix = identifier.dropFirst(appleVoicePrefix.count)
         guard !suffix.isEmpty else {
             return false
         }
         // Reject malformed identifiers containing whitespace, control characters, or path separators.
-        let hasDisallowedCharacters = id.unicodeScalars.contains { scalar in
+        let hasDisallowedCharacters = identifier.unicodeScalars.contains { scalar in
             CharacterSet.whitespacesAndNewlines.contains(scalar)
                 || CharacterSet.controlCharacters.contains(scalar)
                 || scalar == "/"
@@ -85,6 +80,24 @@ public enum OnDeviceVoiceFilter {
             return false
         }
         return true
+    }
+
+    /// Returns true only when the provider descriptor is permitted by `privacyRoute`,
+    /// the voice is not a third-party `AVSpeechSynthesisProviderAudioUnit` extension,
+    /// and its identifier belongs to Apple's built-in `com.apple.` namespace.
+    public static func isPermitted(
+        _ candidate: SynthesisVoiceCandidate,
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        descriptor: SynthesisProviderDescriptor = providerDescriptor
+    ) -> Bool {
+        guard !candidate.isThirdPartyAudioUnitExtension else {
+            return false
+        }
+        return isPermittedIdentifier(
+            candidate.identifier,
+            privacyRoute: privacyRoute,
+            descriptor: descriptor
+        )
     }
 
     /// Filters a list of candidate voices down to admitted built-in Apple voices.

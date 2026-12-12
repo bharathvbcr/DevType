@@ -267,14 +267,14 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(config.pitch, VoicePreferences.speechPitchRange.lowerBound, accuracy: 0.0001)
         XCTAssertEqual(config.volume, VoicePreferences.speechVolumeRange.lowerBound, accuracy: 0.0001)
 
-        final class StubSynthesizer: SpeechSynthesizing {
+        final class StubSynthesizer: SpeechSynthesizing, @unchecked Sendable {
             var isSpeaking: Bool = false
-            var onSpeakingStateChanged: ((Bool) -> Void)?
+            var onSpeakingStateChanged: (@MainActor @Sendable (Bool) -> Void)?
             let voices: [SpeechVoiceDescriptor]
             init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
-            func availableVoices() -> [SpeechVoiceDescriptor] { voices }
-            func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool { true }
-            func stop() { isSpeaking = false }
+            func availableVoices() async -> [SpeechVoiceDescriptor] { voices }
+            func speak(_ text: String, configuration: SpeechOutputConfiguration) async throws -> Bool { true }
+            func stop() async { isSpeaking = false }
         }
 
         let voices = [
@@ -286,6 +286,37 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertNil(synth.resolveVoiceIdentifier("com.apple.voice.removed", in: voices))
         XCTAssertNil(synth.resolveVoiceIdentifier("  ", in: voices))
         XCTAssertNil(synth.resolveVoiceIdentifier(nil, in: voices))
+    }
+
+    func testSpeechVoiceIdentifierRejectsAndSanitizesThirdPartyIdentifiers() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+
+        // Writing a non-Apple identifier clears the persisted value instead of saving it.
+        VoicePreferences.speechVoiceIdentifier = "com.thirdparty.audiounit.voice.Alice"
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple."
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        // Legacy persisted third-party values sanitize to nil and are removed on read.
+        UserDefaults.standard.set(
+            "com.thirdparty.neuraltts.voice.Cloud",
+            forKey: VoicePreferences.ttsVoiceIdentifierKey
+        )
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        UserDefaults.standard.set(
+            "com.apple.voice/../../escape",
+            forKey: VoicePreferences.ttsVoiceIdentifierKey
+        )
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
     /// The Speech Output card (#78) and the AVSpeechSynthesizer playback actor (#91) configure the
