@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 import Foundation
 
 /// Minimal playback interface connecting speech trigger surfaces (global hotkey, Command Palette,
@@ -12,18 +13,89 @@ protocol SpeechPlaybackControlling: AnyObject {
     func removeStateObserver(_ token: UUID)
 }
 
+/// Internal seam over `NSSpeechSynthesizer` so unit tests verify arbitration, preemption, and
+/// route-change recovery deterministically without invoking AppKit audio hardware.
+protocol SpeechPlaybackSynthesizing: AnyObject {
+    var isSpeaking: Bool { get }
+    var onDidFinish: ((Bool) -> Void)? { get set }
+    func startSpeaking(_ text: String) -> Bool
+    func stopSpeaking()
+}
+
+private final class LiveNSSpeechSynthesizerAdapter: NSObject, SpeechPlaybackSynthesizing, NSSpeechSynthesizerDelegate {
+    private let synthesizer = NSSpeechSynthesizer()
+    var onDidFinish: ((Bool) -> Void)?
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    var isSpeaking: Bool {
+        synthesizer.isSpeaking
+    }
+
+    func startSpeaking(_ text: String) -> Bool {
+        synthesizer.startSpeaking(text)
+    }
+
+    func stopSpeaking() {
+        synthesizer.stopSpeaking()
+    }
+
+    func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
+        onDidFinish?(finishedSpeaking)
+    }
+}
+
 /// Default AppKit speech playback controller backed by `NSSpeechSynthesizer`.
-final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpeechSynthesizerDelegate {
+final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, @unchecked Sendable {
     static let shared = SpeechPlaybackController()
 
-    private let synthesizer: NSSpeechSynthesizer
+    private let synthesizer: SpeechPlaybackSynthesizing
+    private let audioArbitrator: VoiceAudioArbitrator
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
     private(set) var isSpeaking = false
 
-    override init() {
-        self.synthesizer = NSSpeechSynthesizer()
+    /// Monotonic token incremented on every `speak` / `stop` / preemption on the main thread
+    /// so in-flight asynchronous lease acquisitions cannot leak or release the wrong lease.
+    private var playbackToken: UInt64 = 0
+    private var activeText: String?
+    private var activeLease: VoiceAudioArbitrator.OutputLease?
+    private var leaseAcquisitionTask: Task<Void, Never>?
+    private var isRestartingForRouteChange = false
+
+    convenience override init() {
+        self.init(
+            synthesizer: LiveNSSpeechSynthesizerAdapter(),
+            audioArbitrator: .shared
+        )
+    }
+
+    init(
+        synthesizer: SpeechPlaybackSynthesizing,
+        audioArbitrator: VoiceAudioArbitrator = .shared
+    ) {
+        self.synthesizer = synthesizer
+        self.audioArbitrator = audioArbitrator
         super.init()
-        self.synthesizer.delegate = self
+        self.synthesizer.onDidFinish = { [weak self] finishedSpeaking in
+            self?.handleSynthesizerDidFinish(finishedSpeaking)
+        }
+    }
+
+    deinit {
+        leaseAcquisitionTask?.cancel()
+        synthesizer.onDidFinish = nil
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking()
+        }
+        if let lease = activeLease {
+            let arbitrator = audioArbitrator
+            Task {
+                await arbitrator.releaseOutputLease(lease)
+            }
+        }
     }
 
     func speak(_ text: String) {
@@ -59,33 +131,198 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
         stateObservers.removeValue(forKey: token)
     }
 
-    // MARK: - NSSpeechSynthesizerDelegate
+    // MARK: - Synthesizer Callback
 
-    func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
+    private func handleSynthesizerDidFinish(_ finishedSpeaking: Bool) {
+        _ = finishedSpeaking
         if Thread.isMainThread {
-            setSpeaking(false)
+            completeSynthesizerOnMain()
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.setSpeaking(false)
+                self?.completeSynthesizerOnMain()
             }
         }
     }
 
     // MARK: - Main-thread helpers
 
-    private func startSpeakingOnMain(_ text: String) {
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking()
+    private func advancePlaybackToken() -> UInt64 {
+        playbackToken &+= 1
+        if playbackToken == 0 {
+            playbackToken = 1
         }
+        return playbackToken
+    }
+
+    private func startSpeakingOnMain(_ text: String) {
+        let token = advancePlaybackToken()
+        leaseAcquisitionTask?.cancel()
+        leaseAcquisitionTask = nil
+        isRestartingForRouteChange = false
+
+        if synthesizer.isSpeaking {
+            isRestartingForRouteChange = true
+            synthesizer.stopSpeaking()
+            isRestartingForRouteChange = false
+        }
+
+        activeText = text
+
+        if activeLease != nil {
+            let started = synthesizer.startSpeaking(text)
+            setSpeaking(started)
+            if !started {
+                activeText = nil
+                releaseLeaseAsyncOnMain()
+            }
+            return
+        }
+
+        setSpeaking(true)
+        let arbitrator = audioArbitrator
+        leaseAcquisitionTask = Task { [weak self] in
+            do {
+                let lease = try await arbitrator.acquireOutputLease(
+                    label: "speechPlaybackController",
+                    onPreempt: { [weak self] in
+                        await self?.handlePreemption()
+                    },
+                    onOutputRouteChange: { [weak self] route in
+                        await self?.handleOutputRouteChange(route)
+                    }
+                )
+                await MainActor.run { [weak self] in
+                    self?.completeLeaseAcquisitionOnMain(lease, for: token, text: text)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.handleLeaseAcquisitionCancelledOnMain(for: token)
+                }
+            }
+        }
+    }
+
+    private func completeLeaseAcquisitionOnMain(
+        _ lease: VoiceAudioArbitrator.OutputLease,
+        for token: UInt64,
+        text: String
+    ) {
+        guard token == playbackToken else {
+            let arbitrator = audioArbitrator
+            Task {
+                await arbitrator.releaseOutputLease(lease)
+            }
+            return
+        }
+
+        leaseAcquisitionTask = nil
+        activeLease = lease
+
         let started = synthesizer.startSpeaking(text)
         setSpeaking(started)
+        if !started {
+            activeText = nil
+            releaseLeaseAsyncOnMain()
+        }
+    }
+
+    private func handleLeaseAcquisitionCancelledOnMain(for token: UInt64) {
+        guard token == playbackToken else { return }
+        leaseAcquisitionTask = nil
+        activeText = nil
+        setSpeaking(false)
     }
 
     private func stopSpeakingOnMain() {
+        _ = advancePlaybackToken()
+        leaseAcquisitionTask?.cancel()
+        leaseAcquisitionTask = nil
+        activeText = nil
+        isRestartingForRouteChange = false
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking()
         }
         setSpeaking(false)
+        releaseLeaseAsyncOnMain()
+    }
+
+    private func completeSynthesizerOnMain() {
+        guard !isRestartingForRouteChange else { return }
+        guard leaseAcquisitionTask == nil, !synthesizer.isSpeaking else { return }
+        activeText = nil
+        setSpeaking(false)
+        releaseLeaseAsyncOnMain()
+    }
+
+    private func releaseLeaseAsyncOnMain() {
+        guard let lease = activeLease else { return }
+        activeLease = nil
+        let arbitrator = audioArbitrator
+        Task {
+            await arbitrator.releaseOutputLease(lease)
+        }
+    }
+
+    // MARK: - Audio Arbitration Callbacks
+
+    private func handlePreemption() async {
+        let leaseToRelease: VoiceAudioArbitrator.OutputLease? = await MainActor.run { [weak self] in
+            guard let self else { return nil }
+            _ = self.advancePlaybackToken()
+            self.leaseAcquisitionTask?.cancel()
+            self.leaseAcquisitionTask = nil
+            self.activeText = nil
+            self.isRestartingForRouteChange = false
+            if self.synthesizer.isSpeaking {
+                self.synthesizer.stopSpeaking()
+            }
+            self.setSpeaking(false)
+            let lease = self.activeLease
+            self.activeLease = nil
+            return lease
+        }
+        if let leaseToRelease {
+            await audioArbitrator.releaseOutputLease(leaseToRelease)
+        }
+    }
+
+    private func handleOutputRouteChange(_ route: AudioDeviceRoute) async {
+        let leaseToRelease: VoiceAudioArbitrator.OutputLease? = await MainActor.run { [weak self] in
+            guard let self, self.activeLease != nil, let text = self.activeText else {
+                return nil
+            }
+            guard route.deviceID != nil else {
+                _ = self.advancePlaybackToken()
+                self.leaseAcquisitionTask?.cancel()
+                self.leaseAcquisitionTask = nil
+                self.activeText = nil
+                self.isRestartingForRouteChange = false
+                if self.synthesizer.isSpeaking {
+                    self.synthesizer.stopSpeaking()
+                }
+                self.setSpeaking(false)
+                let lease = self.activeLease
+                self.activeLease = nil
+                return lease
+            }
+
+            self.isRestartingForRouteChange = true
+            if self.synthesizer.isSpeaking {
+                self.synthesizer.stopSpeaking()
+            }
+            self.isRestartingForRouteChange = false
+
+            let started = self.synthesizer.startSpeaking(text)
+            self.setSpeaking(started)
+            guard !started else { return nil }
+            self.activeText = nil
+            let lease = self.activeLease
+            self.activeLease = nil
+            return lease
+        }
+        if let leaseToRelease {
+            await audioArbitrator.releaseOutputLease(leaseToRelease)
+        }
     }
 
     private func setSpeaking(_ speaking: Bool) {

@@ -664,4 +664,336 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         let activeAfterCancel = await arbitrator.isCaptureLeaseActive
         XCTAssertFalse(activeAfterCancel)
     }
+
+    // MARK: - Output Lease Arbitration & Route Forwarding
+
+    private final class FakeSpeechOutputSynthesizer: SpeechOutputSynthesizing, @unchecked Sendable {
+        private final class UtteranceToken {}
+
+        private let lock = NSLock()
+        private var completionHandler: (@Sendable (ObjectIdentifier) -> Void)?
+        private var spokenTextsStorage: [String] = []
+        private var stopCountStorage = 0
+        private var activeTokens: [UtteranceToken] = []
+
+        var onUtteranceCompleted: (@Sendable (ObjectIdentifier) -> Void)? {
+            get { lock.withLock { completionHandler } }
+            set { lock.withLock { completionHandler = newValue } }
+        }
+
+        var spokenTexts: [String] {
+            lock.withLock { spokenTextsStorage }
+        }
+
+        var stopCount: Int {
+            lock.withLock { stopCountStorage }
+        }
+
+        func availableVoices() -> [SpeechVoiceDescriptor] { [] }
+
+        @discardableResult
+        func speak(_ text: String, configuration: SpeechOutputConfiguration) -> ObjectIdentifier {
+            _ = configuration
+            let token = UtteranceToken()
+            lock.withLock {
+                spokenTextsStorage.append(text)
+                activeTokens.append(token)
+            }
+            return ObjectIdentifier(token)
+        }
+
+        func stopImmediately() {
+            lock.withLock {
+                stopCountStorage += 1
+            }
+        }
+
+        func simulateFinishLatest() {
+            let (token, handler): (UtteranceToken?, (@Sendable (ObjectIdentifier) -> Void)?) = lock.withLock {
+                (activeTokens.last, completionHandler)
+            }
+            if let token {
+                handler?(ObjectIdentifier(token))
+            }
+        }
+    }
+
+    func testOutputLeaseAcquisitionAndRelease() async throws {
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let lease = try await arbitrator.acquireOutputLease(
+            label: "testSpeech",
+            onPreempt: {}
+        )
+        let isActive = await arbitrator.isOutputLeaseActive
+        let label = await arbitrator.currentOutputLeaseLabel
+        XCTAssertTrue(isActive)
+        XCTAssertEqual(label, "testSpeech")
+
+        await arbitrator.releaseOutputLease(lease)
+        let isActiveAfterRelease = await arbitrator.isOutputLeaseActive
+        let labelAfterRelease = await arbitrator.currentOutputLeaseLabel
+        XCTAssertFalse(isActiveAfterRelease)
+        XCTAssertNil(labelAfterRelease)
+    }
+
+    func testCaptureLeasePreemptsActiveOutputLeaseAndWaitsForRelease() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let timeline = EventTimeline()
+        let recorder = try makeDiagnosticsRecorder()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(timeline: timeline),
+            diagnosticsRecorder: recorder,
+            startCueSettlingNanoseconds: 0
+        )
+
+        final class LeaseBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: VoiceAudioArbitrator.OutputLease?
+            func set(_ lease: VoiceAudioArbitrator.OutputLease) { lock.withLock { value = lease } }
+            func get() -> VoiceAudioArbitrator.OutputLease? { lock.withLock { value } }
+        }
+        let leaseBox = LeaseBox()
+        let preemptGate = AsyncGate()
+
+        let outputLease = try await arbitrator.acquireOutputLease(
+            label: "speechSynthesisCoordinator",
+            onPreempt: {
+                timeline.record("output.preemptStart")
+                await preemptGate.enterAndWait()
+                if let lease = leaseBox.get() {
+                    await arbitrator.releaseOutputLease(lease)
+                }
+                timeline.record("output.released")
+            }
+        )
+        leaseBox.set(outputLease)
+
+        let captureTask = Task {
+            let lease = try await arbitrator.acquireCaptureLease(
+                for: SessionGeneration(rawValue: 1),
+                playStartCue: false
+            )
+            timeline.record("capture.granted")
+            return lease
+        }
+
+        await preemptGate.waitUntilEntered()
+        let captureActiveBeforeRelease = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(
+            captureActiveBeforeRelease,
+            "Capture must wait until the preempted output lease is released"
+        )
+
+        await preemptGate.open()
+        let captureLease = try await captureTask.value
+        let outputActiveAfterCapture = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputActiveAfterCapture)
+        XCTAssertEqual(
+            timeline.events,
+            ["output.preemptStart", "output.released", "capture.granted"]
+        )
+
+        await arbitrator.releaseCaptureLease(captureLease)
+        let trace = try XCTUnwrap(recorder.read())
+        XCTAssertTrue(trace.contains("audio.outputPreempted"))
+    }
+
+    func testNewOutputLeasePreemptsExistingOutputLease() async throws {
+        let timeline = EventTimeline()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        final class LeaseBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: VoiceAudioArbitrator.OutputLease?
+            func set(_ lease: VoiceAudioArbitrator.OutputLease) { lock.withLock { value = lease } }
+            func get() -> VoiceAudioArbitrator.OutputLease? { lock.withLock { value } }
+        }
+        let firstLeaseBox = LeaseBox()
+
+        let firstLease = try await arbitrator.acquireOutputLease(
+            label: "firstSpeech",
+            onPreempt: {
+                timeline.record("first.preempted")
+                if let lease = firstLeaseBox.get() {
+                    await arbitrator.releaseOutputLease(lease)
+                }
+            }
+        )
+        firstLeaseBox.set(firstLease)
+
+        let secondLease = try await arbitrator.acquireOutputLease(
+            label: "secondSpeech",
+            onPreempt: {}
+        )
+        timeline.record("second.granted")
+
+        let currentLabel = await arbitrator.currentOutputLeaseLabel
+        XCTAssertEqual(currentLabel, "secondSpeech")
+        XCTAssertEqual(timeline.events, ["first.preempted", "second.granted"])
+
+        await arbitrator.releaseOutputLease(secondLease)
+    }
+
+    func testOutputRouteChangeForwardsToActiveOutputLease() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let recorder = try makeDiagnosticsRecorder()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: recorder,
+            startCueSettlingNanoseconds: 0
+        )
+
+        final class RouteRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [AudioDeviceRoute] = []
+            func append(_ route: AudioDeviceRoute) { lock.withLock { items.append(route) } }
+            var values: [AudioDeviceRoute] { lock.withLock { items } }
+        }
+        let routes = RouteRecorder()
+
+        let lease = try await arbitrator.acquireOutputLease(
+            label: "avSpeechOutputService",
+            onPreempt: {},
+            onOutputRouteChange: { route in
+                routes.append(route)
+            }
+        )
+
+        let bluetoothRoute = AudioDeviceRoute(
+            deviceID: 77,
+            transportType: kAudioDeviceTransportTypeBluetooth
+        )
+        inspector.emitRouteChange(bluetoothRoute)
+
+        let deadline = Date().addingTimeInterval(2)
+        while routes.values.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(routes.values, [bluetoothRoute])
+        await arbitrator.releaseOutputLease(lease)
+
+        let trace = try XCTUnwrap(recorder.read())
+        XCTAssertTrue(trace.contains("audio.outputRouteChanged"))
+        XCTAssertTrue(trace.contains("outputLease=avSpeechOutputService"))
+    }
+
+    func testAVSpeechOutputServicePreemptsForDictationAndRecoversOnRouteChange() async throws {
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+        let fakeSynth = FakeSpeechOutputSynthesizer()
+        let service = AVSpeechOutputService(
+            synthesizer: fakeSynth,
+            audioArbitrator: arbitrator
+        )
+
+        XCTAssertTrue(service.speak("Preview voice sample", configuration: .defaults))
+
+        let acquireDeadline = Date().addingTimeInterval(2)
+        while fakeSynth.spokenTexts.isEmpty && Date() < acquireDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(fakeSynth.spokenTexts, ["Preview voice sample"])
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(leaseActive)
+
+        // Output route change to Bluetooth restarts the short preview on the new device.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 88, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        let restartDeadline = Date().addingTimeInterval(2)
+        while fakeSynth.spokenTexts.count < 2 && Date() < restartDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(fakeSynth.spokenTexts, ["Preview voice sample", "Preview voice sample"])
+        XCTAssertTrue(service.isSpeaking)
+
+        // Dictation capture lease preempts the active preview immediately.
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+        XCTAssertFalse(service.isSpeaking)
+        let outputLeaseAfterPreempt = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputLeaseAfterPreempt)
+        await arbitrator.releaseCaptureLease(captureLease)
+
+        // Starting again and losing all output devices stops cleanly and releases the lease.
+        XCTAssertTrue(service.speak("Second preview", configuration: .defaults))
+        let secondDeadline = Date().addingTimeInterval(2)
+        while fakeSynth.spokenTexts.count < 3 && Date() < secondDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        let stopDeadline = Date().addingTimeInterval(2)
+        while service.isSpeaking && Date() < stopDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(service.isSpeaking)
+        let outputLeaseAfterNoDevice = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputLeaseAfterNoDevice)
+
+        // Rapid stop-then-speak guarded by monotonic playback token must not leak a lease.
+        XCTAssertTrue(service.speak("Transient preview", configuration: .defaults))
+        service.stop()
+        XCTAssertTrue(service.speak("Final preview", configuration: .defaults))
+        let finalDeadline = Date().addingTimeInterval(2)
+        while fakeSynth.spokenTexts.last != "Final preview" && Date() < finalDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        fakeSynth.simulateFinishLatest()
+        let releaseDeadline = Date().addingTimeInterval(2)
+        while await arbitrator.isOutputLeaseActive && Date() < releaseDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let leaseAfterFinish = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseAfterFinish)
+    }
 }

@@ -254,10 +254,12 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
+    private var startDictationForTesting: (@Sendable (UInt64) -> Void)?
     private let speechHandoff: @Sendable () async -> Void
 
     private convenience init() {
         self.init(speechHandoff: {
+            await VoiceAudioArbitrator.shared.preemptActiveOutput(reason: "dictation")
             await VoiceSpeechController.shared.stopForDictationHandoff()
         })
     }
@@ -275,11 +277,15 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     static func makeForTesting(
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
-        onHideHUD: (@Sendable () -> Void)? = nil
+        onHideHUD: (@Sendable () -> Void)? = nil,
+        onStartDictation: (@Sendable (UInt64) -> Void)? = nil,
+        speechHandoff: (@Sendable () async -> Void)? = nil
     ) -> VoiceDictationController {
-        let controller = VoiceDictationController()
+        let controller = speechHandoff.map(VoiceDictationController.init(speechHandoff:))
+            ?? VoiceDictationController()
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
+        controller.startDictationForTesting = onStartDictation
         return controller
     }
 
@@ -405,6 +411,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        let handoff = speechHandoff
+        Task { await handoff() }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -442,6 +450,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        let handoff = speechHandoff
+        Task { await handoff() }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -669,6 +679,10 @@ public final class VoiceDictationController: @unchecked Sendable {
         engine: TranscriptionEngine,
         liveRecognitionRequested: Bool
     ) {
+        if let startDictationForTesting {
+            startDictationForTesting(attempt)
+            return
+        }
         guard lock.withLock({ lifecycle.isPreparing(attempt: attempt) }) else { return }
         lock.withLock { sessionSourceApp = app }
 
