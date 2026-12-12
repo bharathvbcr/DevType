@@ -328,7 +328,7 @@ final class SecretManagementTests: XCTestCase {
             revealStoredValue: { snippet, completion in
                 XCTAssertTrue(snippet.isSecret, "the reveal must take the gated secret path")
                 gatedReads.append(snippet.id)
-                completion(.success("synthetic-stored-value"))
+                completion(.success(.secret("synthetic-stored-value")))
             }, onDismiss: {})
         _ = editor.view
         XCTAssertEqual(editor.valueField.stringValue, "", "opening one must still never prefill")
@@ -408,7 +408,7 @@ final class SecretManagementTests: XCTestCase {
 
         let fetched = SecretEditorController(
             existing: secret, store: try store(secrets: [secret]), resources: Values().access,
-            revealStoredValue: { _, completion in reads += 1; completion(.success("synthetic-stored-value")) },
+            revealStoredValue: { _, completion in reads += 1; completion(.success(.secret("synthetic-stored-value"))) },
             onDismiss: {})
         _ = fetched.view
         try revealButton(fetched).performClick(nil)
@@ -647,7 +647,7 @@ final class SecretManagementTests: XCTestCase {
 
     func testEditorShowsAuthenticatingProgressAndRestoresButtonOnCancelAndSuccess() throws {
         let secret = SecretModel(title: "Work login")
-        var pendingCompletion: ((Result<String, SecretMenuFlow.ResolveFailure>) -> Void)?
+        var pendingCompletion: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
         let editor = SecretEditorController(
             existing: secret,
             store: try store(secrets: [secret]),
@@ -672,7 +672,7 @@ final class SecretManagementTests: XCTestCase {
 
         try revealButton(editor).performClick(nil)
         XCTAssertFalse(spinner.isHidden)
-        pendingCompletion?(.success("synthetic-secret"))
+        pendingCompletion?(.success(.secret("synthetic-secret")))
         XCTAssertTrue(spinner.isHidden)
         XCTAssertTrue(authButton.isEnabled)
         XCTAssertEqual(authButton.title, LocalizationManager.shared.s("secrets.value.hide"))
@@ -684,7 +684,7 @@ final class SecretManagementTests: XCTestCase {
             existing: secret,
             store: try store(secrets: [secret]),
             resources: Values().access,
-            revealStoredValue: { _, completion in completion(.success("synthetic-stored")) },
+            revealStoredValue: { _, completion in completion(.success(.secret("synthetic-stored"))) },
             announce: { _, _ in },
             onDismiss: {}
         )
@@ -836,5 +836,26 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
         XCTAssertEqual(toasts.count, 2)
         XCTAssertEqual(toasts.last?.0, LocalizationManager.shared.s("secret.clipboard.cleared.toast"))
+
+        // Superseding an active secret via ClipboardCopyRouter clears the menu item immediately without an auto-clear toast.
+        let router = ClipboardCopyRouter(pasteboardBroker: PasteboardBroker(), secretClipboard: clipboard)
+        var fireSupersededByRouter: (() -> Void)?
+        XCTAssertTrue(router.copy(
+            .secret("synthetic-secret-4"),
+            pasteboard: board,
+            secretSchedule: { action, _ in fireSupersededByRouter = action }
+        ).didCopy)
+        XCTAssertTrue(submenu.items.contains { $0.title == clearTitle })
+
+        XCTAssertEqual(router.copy(.userText("regular snippet"), pasteboard: board), .copiedUserContent)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
+        XCTAssertEqual(board.string(forType: .string), "regular snippet")
+        XCTAssertNil(board.data(forType: PasteboardBroker.concealedType))
+        XCTAssertEqual(toasts.count, 2, "Superseding a secret with user text must not flash an auto-clear toast.")
+
+        fireSupersededByRouter?()
+        XCTAssertEqual(board.string(forType: .string), "regular snippet")
+        XCTAssertEqual(toasts.count, 2)
     }
 }

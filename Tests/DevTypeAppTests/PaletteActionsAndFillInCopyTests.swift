@@ -73,7 +73,7 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
             fillValues: [fields[0].id: "Ada", fields[1].id: "Platform"],
             renderContext: context
         )
-        XCTAssertEqual(resolved, .success("Hi Ada, welcome to Platform!"))
+        XCTAssertEqual(resolved, .success(.plainText("Hi Ada, welcome to Platform!")))
     }
 
     func testResolveForCopyStillReturnsEmptySnippetForGenuinelyEmptyBody() {
@@ -108,6 +108,6 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
             clipboardText: "",
             lookup: { _ in nil }
         )
-        XCTAssertEqual(result, .success(literal))
+        XCTAssertEqual(result, .success(.secret(literal)))
     }
 }
