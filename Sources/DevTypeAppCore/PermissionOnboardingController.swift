@@ -161,6 +161,7 @@ final class PermissionOnboardingController: NSViewController {
     private var transientHint: (text: String, color: NSColor)?
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
+    private let dragCompanion = PermissionDragCompanionController()
 
     init(
         store: SnippetStore = .shared,
@@ -490,6 +491,7 @@ final class PermissionOnboardingController: NSViewController {
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
+        dragCompanion.dismiss()
         SettingsDeepLinker.shared.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
@@ -570,6 +572,7 @@ final class PermissionOnboardingController: NSViewController {
         if let window = view.window {
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
         }
+        dragCompanion.refreshLocalization()
         transientHint = nil
         render()
     }
@@ -1511,6 +1514,7 @@ final class PermissionOnboardingController: NSViewController {
                     text += "\n" + self.loc.s("onboarding.hint.postNoList")
                 }
                 hint = text
+                self.dragCompanion.show(for: kind)
             }
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             // Via `setTransientHint`, not `statusLabel` directly: the `render()` that follows

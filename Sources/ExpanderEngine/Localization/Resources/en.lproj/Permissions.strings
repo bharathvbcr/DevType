@@ -321,3 +321,20 @@
 "recovery.health.last.failed" = " · Last inject: failed (the paste did not land)";
 "recovery.stillMissing" = "Still missing — click Open Settings if the prompt was dismissed, then Relaunch DevType.";
 "recovery.stillMissingPost" = "Still missing — click Request again; Post Events has no dedicated Settings list.";
+
+/* Floating drag companion panel during System Settings deep links. */
+"permission.dragCompanion.title.accessibility" = "Add DevType to Accessibility";
+"permission.dragCompanion.title.inputMonitoring" = "Add DevType to Input Monitoring";
+"permission.dragCompanion.instruction.accessibility" = "Drag this icon into the Accessibility list, then turn on DevType.";
+"permission.dragCompanion.instruction.inputMonitoring" = "Drag this icon into the Input Monitoring list, then turn on DevType.";
+"permission.dragCompanion.unpackaged.instruction" = "Dragging is unavailable for an unpackaged build. Move DevType.app to /Applications, or click Reveal in Finder to locate this binary.";
+"permission.dragCompanion.status.waiting.accessibility" = "Waiting for Accessibility…";
+"permission.dragCompanion.status.waiting.inputMonitoring" = "Waiting for Input Monitoring…";
+"permission.dragCompanion.status.granted.accessibility" = "Accessibility granted";
+"permission.dragCompanion.status.granted.inputMonitoring" = "Input Monitoring granted";
+"permission.dragCompanion.status.unpackaged" = "Install in /Applications";
+"permission.dragCompanion.granted.instruction" = "Permission enabled. Closing helper…";
+"permission.dragCompanion.revealInFinder" = "Reveal in Finder";
+"permission.dragCompanion.close" = "Close";
+"permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list";
+"permission.dragCompanion.ax.panel" = "DevType permission helper";
