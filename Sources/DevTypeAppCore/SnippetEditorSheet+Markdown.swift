@@ -86,6 +86,7 @@ extension SnippetEditorController {
         markdownPreviewView.isRichText = true
         markdownPreviewView.isEditable = false
         markdownPreviewView.isSelectable = true
+        markdownPreviewView.delegate = markdownPreviewDelegate
         markdownPreviewView.drawsBackground = false
         markdownPreviewView.backgroundColor = .clear
         markdownPreviewView.textColor = DevTypeTheme.textPrimary
@@ -194,6 +195,16 @@ extension SnippetEditorController {
             view.window?.makeFirstResponder(replacementView)
         }
         refreshPreview()
+    }
+}
+
+// MARK: - Preview link-navigation blocker
+
+/// Blocks all link clicks inside the snippet editor's Markdown preview so clicking
+/// previewed links never launches external apps or browsers via `NSWorkspace.shared.open(_:)`.
+final class MarkdownPreviewTextViewDelegate: NSObject, NSTextViewDelegate {
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        return true
     }
 }
 

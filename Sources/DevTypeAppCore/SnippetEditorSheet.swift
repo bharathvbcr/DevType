@@ -167,6 +167,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var markdownFormatButtons: [MarkdownIconButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewView = NSTextView()
+    let markdownPreviewDelegate = MarkdownPreviewTextViewDelegate()
     weak var markdownPreviewScroll: NSScrollView?
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)

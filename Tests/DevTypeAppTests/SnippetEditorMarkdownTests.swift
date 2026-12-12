@@ -118,4 +118,90 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertTrue(boldButton.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(previewView.isHiddenOrHasHiddenAncestor)
     }
+
+    func testMarkdownPreviewBlocksAllLinkClicks() throws {
+        let group = SnippetGroup(name: "General")
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            completion: { _, _ in .refused(.failed("test host")) }
+        )
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+            }
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: root)
+        let buttons = views.compactMap { $0 as? NSButton }
+        let textViews = views.compactMap { $0 as? NSTextView }
+
+        let cancelButton = try XCTUnwrap(
+            buttons.first(where: { $0.action == NSSelectorFromString("cancelTapped") })
+        )
+        defer {
+            if panel.isVisible {
+                cancelButton.performClick(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+
+        let plainChip = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.plainText") })
+        )
+        let previewButton = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.markdown.preview") })
+        )
+        let replacementView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
+        )
+        let previewView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        )
+
+        settle(panel)
+        plainChip.performClick(nil)
+        settle(panel)
+
+        replacementView.string = "[Safe](https://example.com) and [Blocked](file:///etc/passwd)"
+        previewButton.performClick(nil)
+        settle(panel)
+
+        let delegate = try XCTUnwrap(previewView.delegate)
+        let candidateLinks: [Any] = [
+            try XCTUnwrap(URL(string: "https://example.com")),
+            try XCTUnwrap(URL(string: "http://example.com")),
+            try XCTUnwrap(URL(string: "mailto:user@example.com")),
+            try XCTUnwrap(URL(string: "file:///etc/passwd")),
+            try XCTUnwrap(URL(string: "smb://fileserver/share")),
+            try XCTUnwrap(URL(string: "javascript:alert(1)")),
+            try XCTUnwrap(URL(string: "data:text/html,hello")),
+            try XCTUnwrap(URL(string: "custom-marker:inert-test")),
+            "https://example.com"
+        ]
+        for link in candidateLinks {
+            XCTAssertEqual(
+                delegate.textView?(previewView, clickedOnLink: link, at: 0),
+                true,
+                "Expected preview delegate to consume click for \(link)"
+            )
+        }
+
+        let storage = try XCTUnwrap(previewView.textStorage)
+        let previewNSString = storage.string as NSString
+        let safeRange = previewNSString.range(of: "Safe")
+        let blockedRange = previewNSString.range(of: "Blocked")
+        XCTAssertNotEqual(safeRange.location, NSNotFound)
+        XCTAssertNotEqual(blockedRange.location, NSNotFound)
+        XCTAssertEqual(
+            storage.attribute(.link, at: safeRange.location, effectiveRange: nil) as? URL,
+            URL(string: "https://example.com")
+        )
+        XCTAssertNil(storage.attribute(.link, at: blockedRange.location, effectiveRange: nil))
+    }
 }
