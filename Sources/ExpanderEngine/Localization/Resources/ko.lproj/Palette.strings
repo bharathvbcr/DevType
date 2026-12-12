@@ -32,6 +32,7 @@
 "search.hint.expand" = "실행";
 "search.hint.copy" = "복사";
 "search.hint.jump" = "바로가기";
+"search.hint.actions" = "작업";
 "search.hint.close" = "닫기";
 "search.count" = "%d / %d";
 "search.empty.title" = "일치 항목 없음";
@@ -220,6 +221,13 @@
 /* Command Palette & Shortcuts */
 "palette.command.openManager" = "스니펫 관리자 열기";
 "palette.command.createSnippet" = "스니펫 만들기";
+"palette.command.createSnippetFromClipboard" = "클립보드에서 스니펫 만들기";
+"palette.command.createSnippetFromClipboard.detail" = "현재 클립보드 텍스트를 새 스니펫으로 저장";
+"palette.action.run" = "스니펫 실행";
+"palette.action.copy" = "클립보드에 복사";
+"palette.action.edit" = "스니펫 편집";
+"palette.action.duplicate" = "스니펫 복제";
+"palette.action.delete" = "스니펫 삭제";
 "palette.command.openPrefs" = "환경설정 열기";
 "palette.command.openVoicePrefs" = "음성 설정 열기";
 "palette.command.openRecovery" = "권한 복구 열기";

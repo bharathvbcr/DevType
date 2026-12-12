@@ -27,6 +27,8 @@ enum SecretMenuFlow {
         preferenceEnabled: Bool? = nil,
         clipboardText: String? = nil,
         lookup: ((String) -> String?)? = nil,
+        fillValues: [Int: String] = [:],
+        renderContext: MacroRenderContext? = nil,
         pendingMigration: (() -> Set<UUID>)? = nil,
         loc: LocalizationManager = .shared,
         completion: @escaping (Result<String, ResolveFailure>) -> Void
@@ -35,7 +37,8 @@ enum SecretMenuFlow {
             DispatchQueue.main.async {
                 resolve(snippet, secretStore: secretStore, libraryStore: libraryStore, gate: gate,
                         preferenceEnabled: preferenceEnabled, clipboardText: clipboardText,
-                        lookup: lookup, pendingMigration: pendingMigration, loc: loc, completion: completion)
+                        lookup: lookup, fillValues: fillValues, renderContext: renderContext,
+                        pendingMigration: pendingMigration, loc: loc, completion: completion)
             }
             return
         }
@@ -66,7 +69,8 @@ enum SecretMenuFlow {
                 return
             }
             deliverIfCurrent(resolveForCopy(snippet, secretStore: secretStore,
-                                            clipboardText: clipboardText, lookup: lookup))
+                                            clipboardText: clipboardText, lookup: lookup,
+                                            fillValues: fillValues, renderContext: renderContext))
         }
         // §8.10: a secret still stored the old way cannot be read without a system password
         // dialog, and an ordinary copy is never allowed to surprise the user with one. Fail
@@ -117,7 +121,9 @@ enum SecretMenuFlow {
         _ snippet: SnippetModel,
         secretStore: SecretStore = .shared,
         clipboardText: String? = nil,
-        lookup: ((String) -> String?)? = nil
+        lookup: ((String) -> String?)? = nil,
+        fillValues: [Int: String] = [:],
+        renderContext: MacroRenderContext? = nil
     ) -> Result<String, ResolveFailure> {
         if snippet.isSecret {
             // Synchronous callers (coverage, edit rollback) still read here. The menu path uses
@@ -131,10 +137,13 @@ enum SecretMenuFlow {
         }
         let rendered = MacroRenderer.expand(
             content: snippet.replacementText,
+            fillValues: fillValues,
             lookup: lookup ?? { _ in nil },
-            clipboardText: clipboardText
+            clipboardText: clipboardText,
+            context: renderContext
         )
         if let failure = rendered.failure { return .failure(.macroFailed(failure.message)) }
+        if rendered.needsFillIn { return .failure(.needsFillIn(rendered.fillFields)) }
         guard !rendered.text.isEmpty else { return .failure(.emptySnippet) }
         return .success(rendered.text)
     }
@@ -164,6 +173,8 @@ enum SecretMenuFlow {
         case imageSnippet(String)
         /// A plain snippet that renders to nothing — copying "" would silently wipe the clipboard.
         case emptySnippet
+        /// The snippet contains fill-in fields that must be collected before copying.
+        case needsFillIn([FillField])
         case macroFailed(String)
         /// The user dismissed the Touch ID prompt. Their own decision, already visible to them:
         /// callers must stay silent rather than answer it with a dialog of our own.

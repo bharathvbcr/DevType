@@ -145,3 +145,5 @@
 "url.refuse.unknown" = "DevType does not recognize that link.";
 "url.refuse.ambiguous" = "More than one snippet uses that trigger, so nothing was copied.";
 "ai.palette.saveSelection" = "Save selection as snippet";
+"palette.snippet.duplicated.toast" = "Duplicated “%@”";
+"palette.snippet.deleted.toast" = "Deleted “%@”";

@@ -274,7 +274,7 @@ final class SecretEditorController: NSViewController {
             return reason.isEmpty ? loc.s("secret.auth.failed") : reason
         case .selectionChanged:
             return loc.s("manager.action.stale.message")
-        case .authenticationCancelled, .emptySnippet, .imageSnippet, .macroFailed:
+        case .authenticationCancelled, .emptySnippet, .imageSnippet, .macroFailed, .needsFillIn:
             // A secret resolves inside the resolver's `isSecret` branch and never reaches the
             // snippet failures; a cancellation is answered silently before this is reached.
             return loc.s("editor.transaction.secretReadFailed")

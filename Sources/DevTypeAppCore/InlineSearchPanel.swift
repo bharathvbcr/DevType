@@ -60,9 +60,32 @@ enum InlineSearchPanel {
         var copiesSelection: Bool { self != .insert }
     }
 
+    /// Secondary and primary actions available for a selected snippet row in the palette.
+    enum SnippetAction: Equatable {
+        case expand
+        case copy
+        case edit
+        case duplicate
+        case delete
+    }
+
+    /// Valid actions for `snippet` in `mode`.
+    ///
+    /// Secret snippets never expose edit, duplicate, or delete from the palette so
+    /// `SecretManagerViewController` safeguards and keychain delete confirmations stay intact.
+    static func availableActions(for snippet: SnippetModel, mode: Mode) -> [SnippetAction] {
+        if snippet.isSecret {
+            return mode.copiesSelection ? [.copy] : [.expand, .copy]
+        }
+        if mode.copiesSelection {
+            return [.copy, .edit, .duplicate, .delete]
+        }
+        return [.expand, .copy, .edit, .duplicate, .delete]
+    }
+
     /// Result of committing a palette row.
     enum Pick {
-        case snippet(SnippetModel)
+        case snippet(SnippetModel, action: SnippetAction = .expand)
         /// `insertText` is non-empty for date/clipboard inserts; empty for AI / navigate.
         case command(PaletteCommand, insertText: String)
     }
@@ -531,6 +554,14 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private let searchField = NSTextField()
     private let tableView = NSTableView()
     private let countLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5, .medium), color: DevTypeTheme.textTertiary)
+    private lazy var actionsButton = PaletteFooterActionsButton(
+        title: loc.s("search.hint.actions"),
+        target: self,
+        action: #selector(toggleActionPopover)
+    )
+    private lazy var actionPopover = PaletteActionPopoverView { [weak self] action in
+        self?.commitSnippetAction(action)
+    }
     private let emptyState = NSView()
     private var scrollView = NSScrollView()
 
@@ -641,8 +672,12 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         footerStack.alignment = .centerY
         footerStack.spacing = 6
         footerStack.translatesAutoresizingMaskIntoConstraints = false
+        actionsButton.isHidden = true
+        actionPopover.isHidden = true
         root.addSubview(footerStack)
+        root.addSubview(actionsButton)
         root.addSubview(countLabel)
+        root.addSubview(actionPopover)
 
         NSLayoutConstraint.activate([
             magnifier.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -674,8 +709,15 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
 
+            actionsButton.trailingAnchor.constraint(equalTo: countLabel.leadingAnchor, constant: -10),
+            actionsButton.centerYAnchor.constraint(equalTo: footerStack.centerYAnchor),
+
             countLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            countLabel.centerYAnchor.constraint(equalTo: footerStack.centerYAnchor)
+            countLabel.centerYAnchor.constraint(equalTo: footerStack.centerYAnchor),
+
+            actionPopover.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            actionPopover.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -8),
+            actionPopover.widthAnchor.constraint(equalToConstant: 240)
         ])
 
         view = glass
@@ -757,6 +799,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         routingTask?.cancel()
         routingTask = nil
         routedResult = nil
+        closeActionPopover(restoreFocus: false)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         // Remove here, not just in deinit: every re-appear registered a fresh group
         // listener while the old one stayed live until deallocation — a panel that
@@ -769,6 +812,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        closeActionPopover(restoreFocus: false)
         selection = 0
         refreshHits()
         scheduleSemanticBoost()
@@ -937,6 +981,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             emptySubtitleLabel?.stringValue = loc.s("search.empty.subtitle")
         }
         countLabel.stringValue = loc.s("search.count", selectableCount, totalSnippets)
+        updateFooterActionsVisibility()
     }
 
     /// Prefer range reloads over full `reloadData` once the catalogue is large (D3).
@@ -956,12 +1001,112 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         }
     }
 
+    private var selectedSnippet: SnippetModel? {
+        guard rows.indices.contains(selection),
+              case .snippet(let hit) = rows[selection] else { return nil }
+        return hit.snippet
+    }
+
+    private var isActionPopoverOpen: Bool { !actionPopover.isHidden }
+
+    private func updateFooterActionsVisibility() {
+        let hasSnippet = selectedSnippet != nil
+        actionsButton.isHidden = !hasSnippet
+        if !hasSnippet {
+            closeActionPopover(restoreFocus: false)
+        }
+    }
+
+    private func openActionPopover(for snippet: SnippetModel) {
+        let actions = InlineSearchPanel.availableActions(for: snippet, mode: mode)
+        guard !actions.isEmpty else { return }
+        actionPopover.configure(actions: actions, mode: mode, loc: loc)
+        actionPopover.isHidden = false
+        actionsButton.isPopoverOpen = true
+    }
+
+    private func closeActionPopover(restoreFocus: Bool) {
+        guard !actionPopover.isHidden else { return }
+        actionPopover.isHidden = true
+        actionsButton.isPopoverOpen = false
+        if restoreFocus {
+            focusSearch()
+        }
+    }
+
+    @objc private func toggleActionPopover() {
+        if isActionPopoverOpen {
+            closeActionPopover(restoreFocus: true)
+        } else if let snippet = selectedSnippet {
+            openActionPopover(for: snippet)
+        }
+    }
+
+    private func commitSnippetAction(_ action: InlineSearchPanel.SnippetAction) {
+        guard let snippet = selectedSnippet else { return }
+        guard InlineSearchPanel.availableActions(for: snippet, mode: mode).contains(action) else { return }
+        closeActionPopover(restoreFocus: false)
+        commit(.snippet(snippet, action: action))
+    }
+
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            switch Int(event.keyCode) {
+            let code = Int(event.keyCode)
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+            if flags == .command && code == kVK_ANSI_K {
+                if self.isActionPopoverOpen {
+                    self.closeActionPopover(restoreFocus: true)
+                    return nil
+                }
+                if let snippet = self.selectedSnippet {
+                    self.openActionPopover(for: snippet)
+                    return nil
+                }
+                return event
+            }
+
+            if self.isActionPopoverOpen {
+                switch code {
+                case kVK_UpArrow:
+                    self.actionPopover.moveSelection(delta: -1)
+                    return nil
+                case kVK_DownArrow:
+                    self.actionPopover.moveSelection(delta: 1)
+                    return nil
+                case kVK_Escape:
+                    self.closeActionPopover(restoreFocus: true)
+                    return nil
+                case kVK_Return, kVK_ANSI_KeypadEnter:
+                    if flags.isEmpty {
+                        if let action = self.actionPopover.selectedAction {
+                            self.commitSnippetAction(action)
+                        }
+                        return nil
+                    }
+                    if flags == .command {
+                        self.commitSnippetAction(.copy)
+                        return nil
+                    }
+                    return event
+                case kVK_ANSI_E where flags == .command:
+                    self.commitSnippetAction(.edit)
+                    return nil
+                case kVK_ANSI_D where flags == .command:
+                    self.commitSnippetAction(.duplicate)
+                    return nil
+                case kVK_Delete where flags == .command:
+                    self.commitSnippetAction(.delete)
+                    return nil
+                default:
+                    return event
+                }
+            }
+
+            switch code {
             case kVK_UpArrow, kVK_DownArrow:
-                let delta = Int(event.keyCode) == kVK_UpArrow ? -1 : 1
+                let delta = code == kVK_UpArrow ? -1 : 1
                 if let next = PaletteSelection.next(
                     from: self.selection,
                     delta: delta,
@@ -970,20 +1115,40 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
                 ) {
                     self.selection = next
                     PaletteSelection.apply(next, to: self.tableView, count: self.rows.count, scroll: true)
+                    self.updateFooterActionsVisibility()
                 }
                 return nil
             case kVK_Escape:
                 self.cancel()
                 return nil
             case kVK_Return, kVK_ANSI_KeypadEnter:
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                if flags.isEmpty {
                     self.expandSelected()
+                    return nil
+                }
+                if flags == .command, let snippet = self.selectedSnippet,
+                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.copy) {
+                    self.commitSnippetAction(.copy)
+                    return nil
+                }
+                return event
+            case kVK_ANSI_E where flags == .command:
+                if let snippet = self.selectedSnippet,
+                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.edit) {
+                    self.commitSnippetAction(.edit)
+                    return nil
+                }
+                return event
+            case kVK_ANSI_D where flags == .command:
+                if let snippet = self.selectedSnippet,
+                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.duplicate) {
+                    self.commitSnippetAction(.duplicate)
                     return nil
                 }
                 return event
             default:
                 if event.modifierFlags.contains(.command),
-                   let digit = Self.digitKeyCodes[Int(event.keyCode)] {
+                   let digit = Self.digitKeyCodes[code] {
                     if let pick = self.pickAtJumpIndex(digit - 1) {
                         self.commit(pick)
                         return nil
@@ -1019,7 +1184,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         case .command(let hit):
             return .command(hit.command, insertText: hit.insertText)
         case .snippet(let hit):
-            return .snippet(hit.snippet)
+            return .snippet(hit.snippet, action: mode.copiesSelection ? .copy : .expand)
         case .header:
             return nil
         }
@@ -1031,6 +1196,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     }
 
     @objc private func commitClickedRow() {
+        closeActionPopover(restoreFocus: false)
         // A click in blank space or a header must never commit the keyboard selection.
         guard let pick = pick(at: tableView.clickedRow) else { return }
         commit(pick)
@@ -1140,7 +1306,381 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = tableView.selectedRow
         if row >= 0, rows.indices.contains(row), rows[row].isSelectable {
+            if selection != row {
+                closeActionPopover(restoreFocus: false)
+            }
             selection = row
+        }
+        updateFooterActionsVisibility()
+    }
+}
+
+// MARK: - Footer actions trigger
+
+private final class PaletteFooterActionsButton: NSButton {
+    private let titleLabel: NSTextField
+    private let shortcutLabel: NSTextField
+    var isPopoverOpen = false {
+        didSet { applyColors() }
+    }
+
+    init(title: String, target: AnyObject?, action: Selector) {
+        titleLabel = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(10.5, .semibold), color: DevTypeTheme.accentBright)
+        shortcutLabel = DevTypeTheme.makeLabel("⌘K", font: DevTypeTheme.mono(10, .semibold), color: DevTypeTheme.accentBright.withAlphaComponent(0.90))
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        isBordered = false
+        self.title = ""
+        bezelStyle = .regularSquare
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 7
+        layer?.borderWidth = 1
+
+        let stack = NSStackView(views: [titleLabel, shortcutLabel])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
+        ])
+
+        titleLabel.setAccessibilityElement(false)
+        shortcutLabel.setAccessibilityElement(false)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("\(title) ⌘K")
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let fillAlpha: CGFloat = isPopoverOpen ? 0.26 : 0.14
+        let borderAlpha: CGFloat = isPopoverOpen ? 0.48 : 0.28
+        layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(fillAlpha).cgColor
+        layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(borderAlpha).cgColor
+    }
+}
+
+// MARK: - Anchored action popover
+
+private final class PaletteActionPopoverView: NSView {
+    private let onSelect: (InlineSearchPanel.SnippetAction) -> Void
+    private let stackView = NSStackView()
+    private let backdropView = NSView()
+    private var rowViews: [PaletteActionRowView] = []
+    private var actions: [InlineSearchPanel.SnippetAction] = []
+    private var selectedIndex = 0
+
+    var selectedAction: InlineSearchPanel.SnippetAction? {
+        guard actions.indices.contains(selectedIndex) else { return nil }
+        return actions[selectedIndex]
+    }
+
+    init(onSelect: @escaping (InlineSearchPanel.SnippetAction) -> Void) {
+        self.onSelect = onSelect
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.35
+        layer?.shadowRadius = 14
+        layer?.shadowOffset = NSSize(width: 0, height: -4)
+
+        let clipView = NSView()
+        clipView.translatesAutoresizingMaskIntoConstraints = false
+        clipView.wantsLayer = true
+        clipView.layer?.cornerRadius = 12
+        clipView.layer?.masksToBounds = true
+        addSubview(clipView)
+
+        if !DevTypeAccessibility.reduceTransparency {
+            let effect = NSVisualEffectView()
+            effect.material = .popover
+            effect.blendingMode = .withinWindow
+            effect.state = .active
+            effect.translatesAutoresizingMaskIntoConstraints = false
+            clipView.addSubview(effect)
+            NSLayoutConstraint.activate([
+                effect.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+                effect.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+                effect.topAnchor.constraint(equalTo: clipView.topAnchor),
+                effect.bottomAnchor.constraint(equalTo: clipView.bottomAnchor)
+            ])
+        }
+
+        backdropView.translatesAutoresizingMaskIntoConstraints = false
+        backdropView.wantsLayer = true
+        clipView.addSubview(backdropView)
+
+        stackView.orientation = .vertical
+        stackView.alignment = .leading
+        stackView.spacing = 2
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        clipView.addSubview(stackView)
+
+        NSLayoutConstraint.activate([
+            clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            clipView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            clipView.topAnchor.constraint(equalTo: topAnchor),
+            clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            backdropView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            backdropView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            backdropView.topAnchor.constraint(equalTo: clipView.topAnchor),
+            backdropView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+
+            stackView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor, constant: 6),
+            stackView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor, constant: -6),
+            stackView.topAnchor.constraint(equalTo: clipView.topAnchor, constant: 6),
+            stackView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor, constant: -6)
+        ])
+
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let backdropAlpha: CGFloat = DevTypeAccessibility.reduceTransparency ? 1.0 : 0.90
+        backdropView.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.withAlphaComponent(backdropAlpha).cgColor
+        layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
+    }
+
+    func configure(
+        actions: [InlineSearchPanel.SnippetAction],
+        mode: InlineSearchPanel.Mode,
+        loc: LocalizationManager
+    ) {
+        self.actions = actions
+        self.selectedIndex = 0
+
+        for subview in stackView.arrangedSubviews {
+            stackView.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        rowViews.removeAll()
+
+        for (index, action) in actions.enumerated() {
+            if action == .delete && index > 0 {
+                let divider = DevTypeTheme.makeHairline()
+                stackView.addArrangedSubview(divider)
+                NSLayoutConstraint.activate([
+                    divider.widthAnchor.constraint(equalTo: stackView.widthAnchor)
+                ])
+            }
+            let row = PaletteActionRowView(
+                action: action,
+                title: Self.title(for: action, loc: loc),
+                symbol: Self.symbol(for: action),
+                shortcut: Self.shortcut(for: action, mode: mode),
+                isDestructive: action == .delete,
+                onClick: { [weak self] in self?.onSelect(action) },
+                onHover: { [weak self] in self?.setSelectedIndex(index) }
+            )
+            stackView.addArrangedSubview(row)
+            NSLayoutConstraint.activate([
+                row.widthAnchor.constraint(equalTo: stackView.widthAnchor)
+            ])
+            rowViews.append(row)
+        }
+        updateRowSelection()
+    }
+
+    func moveSelection(delta: Int) {
+        guard !actions.isEmpty else { return }
+        let next = max(0, min(actions.count - 1, selectedIndex + delta))
+        setSelectedIndex(next)
+    }
+
+    private func setSelectedIndex(_ index: Int) {
+        guard actions.indices.contains(index), selectedIndex != index else { return }
+        selectedIndex = index
+        updateRowSelection()
+    }
+
+    private func updateRowSelection() {
+        for (index, row) in rowViews.enumerated() {
+            row.isRowSelected = (index == selectedIndex)
+        }
+    }
+
+    private static func title(for action: InlineSearchPanel.SnippetAction, loc: LocalizationManager) -> String {
+        switch action {
+        case .expand: return loc.s("palette.action.run")
+        case .copy: return loc.s("palette.action.copy")
+        case .edit: return loc.s("palette.action.edit")
+        case .duplicate: return loc.s("palette.action.duplicate")
+        case .delete: return loc.s("palette.action.delete")
+        }
+    }
+
+    private static func symbol(for action: InlineSearchPanel.SnippetAction) -> String {
+        switch action {
+        case .expand: return "play.fill"
+        case .copy: return "doc.on.doc"
+        case .edit: return "pencil"
+        case .duplicate: return "plus.square.on.square"
+        case .delete: return "trash"
+        }
+    }
+
+    private static func shortcut(for action: InlineSearchPanel.SnippetAction, mode: InlineSearchPanel.Mode) -> String {
+        switch action {
+        case .expand: return "↩"
+        case .copy: return mode.copiesSelection ? "↩" : "⌘↩"
+        case .edit: return "⌘E"
+        case .duplicate: return "⌘D"
+        case .delete: return "⌘⌫"
+        }
+    }
+}
+
+private final class PaletteActionRowView: NSButton {
+    private let iconView = NSImageView()
+    private let label: NSTextField
+    private let keyCap: KeyCapView
+    private let symbolName: String
+    private let isDestructive: Bool
+    private let onClick: () -> Void
+    private let onHover: () -> Void
+    private var hoverArea: NSTrackingArea?
+
+    var isRowSelected = false {
+        didSet { applyColors() }
+    }
+
+    init(
+        action: InlineSearchPanel.SnippetAction,
+        title: String,
+        symbol: String,
+        shortcut: String,
+        isDestructive: Bool,
+        onClick: @escaping () -> Void,
+        onHover: @escaping () -> Void
+    ) {
+        _ = action
+        self.symbolName = symbol
+        self.isDestructive = isDestructive
+        self.onClick = onClick
+        self.onHover = onHover
+        self.label = DevTypeTheme.makeLabel(title, font: DevTypeTheme.font(12.5, .medium), color: DevTypeTheme.textPrimary)
+        self.keyCap = KeyCapView(shortcut)
+        super.init(frame: .zero)
+
+        isBordered = false
+        self.title = ""
+        bezelStyle = .regularSquare
+        target = self
+        self.action = #selector(rowClicked)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 7
+        layer?.borderWidth = 1
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        label.setAccessibilityElement(false)
+
+        addSubview(iconView)
+        addSubview(label)
+        addSubview(keyCap)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 30),
+
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 15),
+            iconView.heightAnchor.constraint(equalToConstant: 15),
+
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: keyCap.leadingAnchor, constant: -8),
+
+            keyCap.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            keyCap.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel("\(title) \(shortcut)")
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func rowClicked() {
+        onClick()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHover()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let iconColor: NSColor
+        let textColor: NSColor
+        if isDestructive {
+            iconColor = DevTypeTheme.accentBright
+            textColor = DevTypeTheme.accentBright
+        } else if isRowSelected {
+            iconColor = DevTypeTheme.accent
+            textColor = DevTypeTheme.textPrimary
+        } else {
+            iconColor = DevTypeTheme.textSecondary
+            textColor = DevTypeTheme.textPrimary
+        }
+        iconView.image = DevTypeTheme.tintedSymbol(symbolName, size: 12.5, weight: .medium, color: iconColor)
+        label.textColor = textColor
+
+        if isRowSelected {
+            layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.18).cgColor
+            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderColor = NSColor.clear.cgColor
         }
     }
 }

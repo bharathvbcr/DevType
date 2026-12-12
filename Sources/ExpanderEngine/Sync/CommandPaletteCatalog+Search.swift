@@ -588,6 +588,17 @@ extension CommandPaletteCatalog {
                 preview: loc.s(command.subtitleKey),
                 disabledReason: aiDisabledReason
             )
+        case .navigate(.createSnippetFromClipboard):
+            let text = clipboardPreview ?? ""
+            let preview = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? loc.s("palette.tool.clipboard.empty")
+                : clippedClipboardPreview(text)
+            return PaletteCommandHit(
+                command: command,
+                score: score,
+                insertText: "",
+                preview: preview
+            )
         case .textOp, .navigate, .voiceDictation, .speakSelection, .stopSpeaking:
             return PaletteCommandHit(
                 command: command,
