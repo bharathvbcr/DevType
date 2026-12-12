@@ -6,6 +6,14 @@ import XCTest
 
 @MainActor
 final class AIPanelInteractionContractTests: XCTestCase {
+    private final class MarkedTextStubView: NSTextView {
+        var simulatedHasMarkedText = false
+
+        override func hasMarkedText() -> Bool {
+            simulatedHasMarkedText
+        }
+    }
+
     private var previousLanguage: AppLanguage = .system
 
     override func setUp() {
@@ -50,6 +58,28 @@ final class AIPanelInteractionContractTests: XCTestCase {
         return try XCTUnwrap(
             views.compactMap { $0 as? NSButton }
                 .first { $0.action == NSSelectorFromString(selector) }
+        )
+    }
+
+    private func keyEvent(
+        keyCode: UInt16,
+        characters: String,
+        modifiers: NSEvent.ModifierFlags = [],
+        windowNumber: Int = 0
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
         )
     }
 
@@ -196,7 +226,8 @@ final class AIPanelInteractionContractTests: XCTestCase {
             UInt16(kVK_UpArrow),
             UInt16(kVK_DownArrow),
             UInt16(kVK_Return),
-            UInt16(kVK_ANSI_KeypadEnter)
+            UInt16(kVK_ANSI_KeypadEnter),
+            UInt16(kVK_Escape)
         ] {
             XCTAssertEqual(
                 FloatingPanelKeyRouter.actionPanelAction(
@@ -222,6 +253,45 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 isSaveSelectionButtonFocused: false
             ),
             .passThrough
+        )
+        XCTAssertEqual(
+            FloatingPanelKeyRouter.actionPanelAction(
+                keyCode: UInt16(kVK_ANSI_1),
+                charactersIgnoringModifiers: "1",
+                modifierFlags: .command,
+                filteredActionCount: 5,
+                isEditingInstructionField: false,
+                isEditingSearchField: true,
+                hasMarkedText: true,
+                isSaveSelectionButtonFocused: false
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            FloatingPanelKeyRouter.actionPanelAction(
+                keyCode: UInt16(kVK_ANSI_1),
+                charactersIgnoringModifiers: "1",
+                modifierFlags: [],
+                filteredActionCount: 5,
+                isEditingInstructionField: false,
+                isEditingSearchField: true,
+                hasMarkedText: false,
+                isSaveSelectionButtonFocused: false
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            FloatingPanelKeyRouter.actionPanelAction(
+                keyCode: UInt16(kVK_ANSI_1),
+                charactersIgnoringModifiers: "1",
+                modifierFlags: .command,
+                filteredActionCount: 5,
+                isEditingInstructionField: false,
+                isEditingSearchField: true,
+                hasMarkedText: false,
+                isSaveSelectionButtonFocused: false
+            ),
+            .quickPick(0)
         )
         XCTAssertEqual(
             FloatingPanelKeyRouter.actionPanelAction(
@@ -420,5 +490,117 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 "Row descendants must be hidden from AX so VoiceOver reads one grouped row"
             )
         }
+    }
+
+    func testActionPanelUsesFormKeyablePanelAllowsDigitsInSearchFieldAndDefersIMEMarkedText() throws {
+        let loc = LocalizationManager.shared
+        var picked: [AIActionSelection] = []
+        var cancelCount = 0
+
+        AIActionPanel.present(
+            input: "Some selected text",
+            source: .live,
+            loc: loc,
+            modelUnavailable: .appleIntelligenceNotEnabled,
+            onPick: { selection, _ in picked.append(selection) },
+            onCancel: { cancelCount += 1 }
+        )
+
+        spin(0.05)
+        let panel = try XCTUnwrap(try openKeyablePanel() as? AIActionKeyablePanel)
+        XCTAssertEqual(panel.keyboardPolicy, .palette)
+
+        let content = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: content)
+        let labels = views.compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(labels.contains("⌘1-9"), "Footer hint must advertise ⌘1-9 quick-pick")
+
+        let searchField = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+        XCTAssertTrue(panel.makeFirstResponder(searchField))
+        XCTAssertNotNil(searchField.currentEditor())
+
+        // Bare digits must pass through to the focused search field rather than triggering quick-pick.
+        XCTAssertFalse(
+            panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_ANSI_1), characters: "1"))
+        )
+        XCTAssertTrue(picked.isEmpty)
+        XCTAssertTrue(AIActionPanel.isOpen)
+
+        // Active IME marked text must defer Escape, Return, Keypad Enter, and digits to the field editor.
+        let stub = MarkedTextStubView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        stub.isEditable = true
+        stub.simulatedHasMarkedText = true
+        content.addSubview(stub)
+        defer { stub.removeFromSuperview() }
+        XCTAssertTrue(panel.makeFirstResponder(stub))
+
+        for event in [
+            try keyEvent(keyCode: UInt16(kVK_Escape), characters: "\u{1b}"),
+            try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r"),
+            try keyEvent(keyCode: UInt16(kVK_ANSI_KeypadEnter), characters: "\r"),
+            try keyEvent(keyCode: UInt16(kVK_ANSI_1), characters: "1"),
+            try keyEvent(keyCode: UInt16(kVK_ANSI_1), characters: "1", modifiers: .command)
+        ] {
+            XCTAssertFalse(panel.performKeyEquivalent(with: event))
+        }
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertTrue(picked.isEmpty)
+        XCTAssertTrue(AIActionPanel.isOpen)
+
+        // With no marked text, ⌘1 triggers quick-pick even while searchField is focused.
+        XCTAssertTrue(panel.makeFirstResponder(searchField))
+        XCTAssertTrue(
+            panel.performKeyEquivalent(
+                with: try keyEvent(keyCode: UInt16(kVK_ANSI_1), characters: "1", modifiers: .command)
+            )
+        )
+        XCTAssertEqual(picked.count, 1)
+        XCTAssertFalse(AIActionPanel.isOpen)
+    }
+
+    func testActionPanelRoutesReturnForFocusedSaveSelectionButtonAndTableView() throws {
+        let loc = LocalizationManager.shared
+        var picked: [AIActionSelection] = []
+        var cancelCount = 0
+
+        AIActionPanel.present(
+            input: "Selected text to save",
+            source: .live,
+            loc: loc,
+            modelUnavailable: .appleIntelligenceNotEnabled,
+            onPick: { selection, _ in picked.append(selection) },
+            onCancel: { cancelCount += 1 }
+        )
+
+        spin(0.05)
+        let firstPanel = try XCTUnwrap(try openKeyablePanel() as? AIActionKeyablePanel)
+        let saveButton = try button(action: "saveSelectionAsSnippet", in: firstPanel)
+        XCTAssertTrue(firstPanel.makeFirstResponder(saveButton))
+        XCTAssertTrue(
+            firstPanel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r"))
+        )
+        XCTAssertTrue(picked.isEmpty, "Return on focused saveSelectionButton must activate the button, not pick an AI action")
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(AIActionPanel.isOpen)
+
+        AIActionPanel.present(
+            input: "Selected text to transform",
+            source: .live,
+            loc: loc,
+            modelUnavailable: .appleIntelligenceNotEnabled,
+            onPick: { selection, _ in picked.append(selection) },
+            onCancel: { cancelCount += 1 }
+        )
+
+        spin(0.05)
+        let secondPanel = try XCTUnwrap(try openKeyablePanel() as? AIActionKeyablePanel)
+        let views = descendants(of: try XCTUnwrap(secondPanel.contentView))
+        let tableView = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+        XCTAssertTrue(secondPanel.makeFirstResponder(tableView))
+        XCTAssertTrue(
+            secondPanel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r"))
+        )
+        XCTAssertEqual(picked.count, 1)
+        XCTAssertFalse(AIActionPanel.isOpen)
     }
 }

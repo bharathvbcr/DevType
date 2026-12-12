@@ -95,14 +95,17 @@ enum FloatingPanelKeyRouter {
         modifierFlags: NSEvent.ModifierFlags,
         filteredActionCount: Int,
         isEditingInstructionField: Bool,
+        isEditingSearchField: Bool = false,
         hasMarkedText: Bool,
         isSaveSelectionButtonFocused: Bool
     ) -> ActionPanelKeyAction {
         let flags = normalizedModifiers(modifierFlags)
         let chars = charactersIgnoringModifiers ?? ""
+        let isEditingTextField = isEditingInstructionField || isEditingSearchField
 
         if let num = Int(chars), num >= 1, num <= 9,
-           flags == .command || (!isEditingInstructionField && !hasMarkedText && flags.isEmpty) {
+           !hasMarkedText,
+           flags == .command || (!isEditingTextField && flags.isEmpty) {
             let idx = num - 1
             if idx < filteredActionCount {
                 return .quickPick(idx)
@@ -115,7 +118,7 @@ enum FloatingPanelKeyRouter {
         case kVK_DownArrow:
             return hasMarkedText ? .passThrough : .moveSelection(1)
         case kVK_Escape:
-            return .cancel
+            return hasMarkedText ? .passThrough : .cancel
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if hasMarkedText {
                 return .passThrough
