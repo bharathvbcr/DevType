@@ -161,9 +161,33 @@ public final class VoiceRecoveryService: Sendable {
     public func recoverableUndelivered(baseDirectory: URL? = nil) -> [RecoverableVoiceSession] {
         scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
             guard !session.isDelivered else { return false }
-            let text = session.finalTranscript?.text ?? session.rawTranscript?.text ?? ""
-            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return !Self.recoveredText(session).isEmpty
         }
+    }
+
+    /// Bounded recent dictation history in newest-first order, including both delivered and
+    /// undelivered sessions that produced non-empty transcript text.
+    public func recentHistorySessions(
+        limit: Int = 15,
+        baseDirectory: URL? = nil
+    ) -> [RecoverableVoiceSession] {
+        guard limit > 0 else { return [] }
+        let nonEmpty = scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
+            !Self.recoveredText(session).isEmpty
+        }
+        return Array(nonEmpty.prefix(limit))
+    }
+
+    /// Deletes all retained delivered session directories via `discard(_:)`, leaving undelivered
+    /// recovery sessions intact. Returns the number of directories removed.
+    @discardableResult
+    public func discardDeliveredSessions(baseDirectory: URL? = nil) -> Int {
+        let delivered = scanRecoverableSessions(baseDirectory: baseDirectory).filter(\.isDelivered)
+        var removed = 0
+        for session in delivered where discard(session) {
+            removed += 1
+        }
+        return removed
     }
 
     /// The best text a recovered session can offer.

@@ -16,6 +16,16 @@
 "menu.recent" = "Recent Expansions";
 "menu.recent.empty" = "No Recent Expansions";
 "menu.recent.unavailable" = "That recent snippet is no longer available.";
+"menu.recentDictations" = "Recent Dictations";
+"menu.recentDictations.empty" = "No Recent Dictations";
+"menu.recentDictations.clear" = "Clear Recent Dictations";
+"menu.recentDictations.cleared" = "Recent delivered dictations cleared";
+"menu.recentDictations.copied" = "Dictation copied";
+"menu.recentDictations.unavailable" = "That dictation is no longer available.";
+"menu.recentDictations.review" = "Review";
+"menu.recentDictations.state.delivered" = "Delivered";
+"menu.recentDictations.state.undelivered" = "Undelivered";
+"menu.recentDictations.itemTooltip" = "Click to copy transcript. Hold Option to review, re-insert, or delete.";
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
 "menu.troubleshooting" = "Troubleshooting";
@@ -267,6 +277,10 @@
 "activity.recovery.activityDetails" = "%d characters · recorded %@";
 "activity.recovery.title" = "Recovered Dictation";
 "activity.recovery.subtitle" = "Review an undelivered voice session";
+"activity.recovery.subtitle.delivered" = "Review a recent voice dictation";
+"activity.recovery.insertPreviousApp" = "Insert into Previous App";
+"activity.recovery.inserted" = "Dictation inserted into previous app";
+"activity.recovery.noPreviousApp" = "No previous app is available to insert into. Copy the transcript instead.";
 "activity.recovery.guidance" = "This dictation has %d characters and was recorded %@. Its text remains in the retained voice session until you delete it.";
 "activity.recovery.transcript" = "Recovered dictation transcript";
 "activity.recovery.copied" = "Recovered dictation copied";

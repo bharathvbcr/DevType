@@ -16,6 +16,16 @@
 "menu.recent" = "最近の展開";
 "menu.recent.empty" = "最近の展開なし";
 "menu.recent.unavailable" = "その最近のスニペットは利用できなくなりました。";
+"menu.recentDictations" = "最近の音声入力";
+"menu.recentDictations.empty" = "最近の音声入力なし";
+"menu.recentDictations.clear" = "最近の音声入力を消去";
+"menu.recentDictations.cleared" = "配信済みの音声入力を消去しました";
+"menu.recentDictations.copied" = "音声入力をコピーしました";
+"menu.recentDictations.unavailable" = "その音声入力は利用できなくなりました。";
+"menu.recentDictations.review" = "確認";
+"menu.recentDictations.state.delivered" = "配信済み";
+"menu.recentDictations.state.undelivered" = "未配信";
+"menu.recentDictations.itemTooltip" = "クリックして文字起こしをコピー。Optionキーを押しながらクリックで確認・再挿入・削除できます。";
 "menu.openAtLogin" = "ログイン時に開く";
 "menu.language" = "言語";
 "menu.troubleshooting" = "トラブルシューティング";
@@ -258,6 +268,10 @@
 "activity.recovery.activityDetails" = "%d 文字 · %@ に録音";
 "activity.recovery.title" = "復元された音声入力";
 "activity.recovery.subtitle" = "未配信の音声セッションを確認";
+"activity.recovery.subtitle.delivered" = "最近の音声入力を確認";
+"activity.recovery.insertPreviousApp" = "前のアプリに挿入";
+"activity.recovery.inserted" = "前のアプリに音声入力を挿入しました";
+"activity.recovery.noPreviousApp" = "挿入先の前のアプリが見つかりません。代わりに文字起こしをコピーしてください。";
 "activity.recovery.guidance" = "この音声入力は %d 文字で、%@ に録音されました。削除するまで、テキストは保持された音声セッションに残ります。";
 "activity.recovery.transcript" = "復元された音声入力の文字起こし";
 "activity.recovery.copied" = "復元された音声入力をコピーしました";
