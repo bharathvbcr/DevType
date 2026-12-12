@@ -57,8 +57,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var paletteAIGeneration: UInt64 = 0
     /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
     var speechSelectionGeneration: UInt64 = 0
-    /// Speech playback controller shared across global hotkey and Command Palette triggers.
-    var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
+    /// Speech playback controller shared across global hotkey, menu bar, and Command Palette triggers.
+    var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
+    var speechObserverToken: UUID?
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
@@ -90,7 +91,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     let loc = LocalizationManager.shared
     /// Strong owner of the weakly registered `ThemeEngine` subscription.
     private var themeBinding: AnyObject?
-    /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
+    /// Cancels active voice dictation and stops speech playback on system sleep, display sleep, user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
@@ -142,6 +143,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bindSnippetStore()
         bindSecretClipboard()
+        bindSpeechController()
         wireExpansionUsage()
         wireRepetitionSuggestions()
         registerHotkeys()
@@ -198,8 +200,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             ThemeEngine.shared.register(binding, applyImmediately: false)
         }
 
-        voiceLifecycleObserver = VoiceSystemLifecycleObserver {
+        voiceLifecycleObserver = VoiceSystemLifecycleObserver { [weak self] in
             VoiceDictationController.shared.cancelDictation()
+            self?.speechController.stop()
         }
 
         PermissionCoordinator.shared.start(
@@ -260,6 +263,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // A server DevType spawned must not outlive it.
         WhisperServerController.shared.stopIfManaged()
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
         speechController.stop()
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
@@ -287,6 +294,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DevTypeLog.app.info("[App] terminate — usage stats flushed")
         UncleanExitSentinel.noteCleanTermination()
+    }
+
+    func bindSpeechController() {
+        if let existing = speechObserverToken {
+            speechController.removeStateObserver(existing)
+            speechObserverToken = nil
+        }
+        speechObserverToken = speechController.addStateObserver { [weak self] speaking in
+            self?.setSpeakingStatus(
+                speaking,
+                onStop: speaking ? { [weak self] in self?.speechController.stop() } : nil
+            )
+        }
     }
 
 }
