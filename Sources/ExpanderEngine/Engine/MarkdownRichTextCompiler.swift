@@ -9,6 +9,11 @@ import Foundation
 /// and ordered lists, headings, blockquotes, paragraphs) and AppKit RTF export.
 public enum MarkdownRichTextCompiler {
 
+    public struct PreviewOutput {
+        public let plainText: String
+        public let attributedString: NSAttributedString
+    }
+
     public struct CompiledOutput {
         public let html: Data
         public let rtf: Data
@@ -128,6 +133,85 @@ public enum MarkdownRichTextCompiler {
 
     // MARK: - Compilation
 
+    /// Compiles `markdown` to clean plain text only, skipping `NSAttributedString`, font
+    /// conversion, HTML, and RTF serialization.
+    public static func compilePlainText(
+        _ markdown: String,
+        literalRanges: [NSRange] = []
+    ) -> String {
+        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
+        var plainParts: [String] = []
+
+        for (index, block) in blocks.enumerated() {
+            if index > 0 {
+                plainParts.append("\n")
+            }
+
+            switch block {
+            case .paragraph(let lines):
+                for (lineIdx, line) in lines.enumerated() {
+                    if lineIdx > 0 {
+                        plainParts.append("\n")
+                    }
+                    plainParts.append(renderInlinePlain(line))
+                }
+
+            case .heading(_, let content):
+                plainParts.append(renderInlinePlain(content))
+
+            case .unorderedList(let items):
+                for (itemIdx, item) in items.enumerated() {
+                    if itemIdx > 0 {
+                        plainParts.append("\n")
+                    }
+                    plainParts.append("• " + renderInlinePlain(item))
+                }
+
+            case .orderedList(let items):
+                for (itemIdx, item) in items.enumerated() {
+                    if itemIdx > 0 {
+                        plainParts.append("\n")
+                    }
+                    plainParts.append("\(item.number). " + renderInlinePlain(item.text))
+                }
+
+            case .blockquote(let lines):
+                for (lineIdx, line) in lines.enumerated() {
+                    if lineIdx > 0 {
+                        plainParts.append("\n")
+                    }
+                    plainParts.append(renderInlinePlain(line))
+                }
+
+            case .blankLine:
+                break
+            }
+        }
+
+        return plainParts.joined()
+    }
+
+    /// Compiles `markdown` into clean plain text and styled `NSAttributedString` for live editor
+    /// preview, skipping HTML and RTF serialization.
+    public static func compilePreview(
+        _ markdown: String,
+        literalRanges: [NSRange] = [],
+        baseFont: NSFont? = nil,
+        textColor: NSColor? = nil
+    ) -> PreviewOutput {
+        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
+        let rendered = renderStyledBlocks(
+            blocks,
+            baseFont: baseFont,
+            textColor: textColor,
+            includeHTML: false
+        )
+        return PreviewOutput(
+            plainText: rendered.plainText,
+            attributedString: rendered.attributed
+        )
+    }
+
     /// Compiles `markdown` into `.html`, `.rtf`, `.string`, and styled `NSAttributedString`.
     ///
     /// - Parameters:
@@ -142,15 +226,52 @@ public enum MarkdownRichTextCompiler {
         baseFont: NSFont? = nil,
         textColor: NSColor? = nil
     ) -> CompiledOutput {
-        let prepared = escapeMarkdownLiterals(in: markdown, literalRanges: literalRanges)
-        let bodyFont = baseFont ?? NSFont.systemFont(ofSize: 13)
-        let codeFont = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
+        let rendered = renderStyledBlocks(
+            blocks,
+            baseFont: baseFont,
+            textColor: textColor,
+            includeHTML: true
+        )
+        let htmlData = Data(rendered.html.utf8)
 
+        let fullRange = NSRange(location: 0, length: rendered.attributed.length)
+        let rtfData = (try? rendered.attributed.data(
+            from: fullRange,
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )) ?? Data()
+
+        return CompiledOutput(
+            html: htmlData,
+            rtf: rtfData,
+            plainText: rendered.plainText,
+            attributedString: rendered.attributed
+        )
+    }
+
+    private struct RenderedBlocks {
+        let attributed: NSAttributedString
+        let plainText: String
+        let html: String
+    }
+
+    private static func preparedBlocks(for markdown: String, literalRanges: [NSRange]) -> [Block] {
+        let prepared = escapeMarkdownLiterals(in: markdown, literalRanges: literalRanges)
         let normalized = prepared
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+        return parseBlocks(normalized)
+    }
 
-        let blocks = parseBlocks(normalized)
+    private static func renderStyledBlocks(
+        _ blocks: [Block],
+        baseFont: NSFont?,
+        textColor: NSColor?,
+        includeHTML: Bool
+    ) -> RenderedBlocks {
+        let bodyFont = baseFont ?? NSFont.systemFont(ofSize: 13)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+
         let attributed = NSMutableAttributedString()
         var htmlParts: [String] = []
         var plainParts: [String] = []
@@ -173,13 +294,18 @@ public enum MarkdownRichTextCompiler {
                         line,
                         baseFont: bodyFont,
                         codeFont: codeFont,
-                        textColor: textColor
+                        textColor: textColor,
+                        includeHTML: includeHTML
                     )
                     attributed.append(inline.attributed)
                     plainParts.append(inline.plain)
-                    paraHTML.append(inline.html)
+                    if includeHTML {
+                        paraHTML.append(inline.html)
+                    }
                 }
-                htmlParts.append("<p>\(paraHTML.joined(separator: "<br>"))</p>")
+                if includeHTML {
+                    htmlParts.append("<p>\(paraHTML.joined(separator: "<br>"))</p>")
+                }
 
             case .heading(let level, let content):
                 let scale: CGFloat = level == 1 ? 1.35 : (level == 2 ? 1.2 : 1.1)
@@ -188,11 +314,14 @@ public enum MarkdownRichTextCompiler {
                     content,
                     baseFont: headingFont,
                     codeFont: codeFont,
-                    textColor: textColor
+                    textColor: textColor,
+                    includeHTML: includeHTML
                 )
                 attributed.append(inline.attributed)
                 plainParts.append(inline.plain)
-                htmlParts.append("<h\(level)>\(inline.html)</h\(level)>")
+                if includeHTML {
+                    htmlParts.append("<h\(level)>\(inline.html)</h\(level)>")
+                }
 
             case .unorderedList(let items):
                 var itemHTMLs: [String] = []
@@ -207,13 +336,18 @@ public enum MarkdownRichTextCompiler {
                         item,
                         baseFont: bodyFont,
                         codeFont: codeFont,
-                        textColor: textColor
+                        textColor: textColor,
+                        includeHTML: includeHTML
                     )
                     attributed.append(inline.attributed)
                     plainParts.append("• " + inline.plain)
-                    itemHTMLs.append("<li>\(inline.html)</li>")
+                    if includeHTML {
+                        itemHTMLs.append("<li>\(inline.html)</li>")
+                    }
                 }
-                htmlParts.append("<ul>\(itemHTMLs.joined())</ul>")
+                if includeHTML {
+                    htmlParts.append("<ul>\(itemHTMLs.joined())</ul>")
+                }
 
             case .orderedList(let items):
                 var itemHTMLs: [String] = []
@@ -229,13 +363,18 @@ public enum MarkdownRichTextCompiler {
                         item.text,
                         baseFont: bodyFont,
                         codeFont: codeFont,
-                        textColor: textColor
+                        textColor: textColor,
+                        includeHTML: includeHTML
                     )
                     attributed.append(inline.attributed)
                     plainParts.append(prefix + inline.plain)
-                    itemHTMLs.append("<li>\(inline.html)</li>")
+                    if includeHTML {
+                        itemHTMLs.append("<li>\(inline.html)</li>")
+                    }
                 }
-                htmlParts.append("<ol>\(itemHTMLs.joined())</ol>")
+                if includeHTML {
+                    htmlParts.append("<ol>\(itemHTMLs.joined())</ol>")
+                }
 
             case .blockquote(let lines):
                 var quoteHTML: [String] = []
@@ -249,34 +388,28 @@ public enum MarkdownRichTextCompiler {
                         line,
                         baseFont: quoteFont,
                         codeFont: codeFont,
-                        textColor: textColor
+                        textColor: textColor,
+                        includeHTML: includeHTML
                     )
                     attributed.append(inline.attributed)
                     plainParts.append(inline.plain)
-                    quoteHTML.append(inline.html)
+                    if includeHTML {
+                        quoteHTML.append(inline.html)
+                    }
                 }
-                htmlParts.append("<blockquote><p>\(quoteHTML.joined(separator: "<br>"))</p></blockquote>")
+                if includeHTML {
+                    htmlParts.append("<blockquote><p>\(quoteHTML.joined(separator: "<br>"))</p></blockquote>")
+                }
 
             case .blankLine:
                 break
             }
         }
 
-        let finalPlain = plainParts.joined()
-        let htmlString = htmlParts.joined()
-        let htmlData = Data(htmlString.utf8)
-
-        let fullRange = NSRange(location: 0, length: attributed.length)
-        let rtfData = (try? attributed.data(
-            from: fullRange,
-            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
-        )) ?? Data()
-
-        return CompiledOutput(
-            html: htmlData,
-            rtf: rtfData,
-            plainText: finalPlain,
-            attributedString: attributed
+        return RenderedBlocks(
+            attributed: attributed,
+            plainText: plainParts.joined(),
+            html: includeHTML ? htmlParts.joined() : ""
         )
     }
 
@@ -426,29 +559,39 @@ public enum MarkdownRichTextCompiler {
 
     // MARK: - Inline parser (Foundation AttributedString)
 
+    private static let inlineMarkdownOptions = AttributedString.MarkdownParsingOptions(
+        allowsExtendedAttributes: false,
+        interpretedSyntax: .inlineOnlyPreservingWhitespace,
+        failurePolicy: .returnPartiallyParsedIfPossible
+    )
+
     private struct RenderedInline {
         let attributed: NSAttributedString
         let html: String
         let plain: String
     }
 
+    private static func parseInlineMarkdown(_ line: String) -> AttributedString? {
+        try? AttributedString(markdown: line, options: inlineMarkdownOptions)
+    }
+
+    private static func renderInlinePlain(_ line: String) -> String {
+        guard let parsed = parseInlineMarkdown(line) else { return line }
+        return String(parsed.characters)
+    }
+
     private static func renderInline(
         _ line: String,
         baseFont: NSFont,
         codeFont: NSFont,
-        textColor: NSColor?
+        textColor: NSColor?,
+        includeHTML: Bool
     ) -> RenderedInline {
-        let options = AttributedString.MarkdownParsingOptions(
-            allowsExtendedAttributes: false,
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible
-        )
-
-        guard let parsed = try? AttributedString(markdown: line, options: options) else {
+        guard let parsed = parseInlineMarkdown(line) else {
             let fallbackAttrs = defaultAttributes(font: baseFont, textColor: textColor)
             return RenderedInline(
                 attributed: NSAttributedString(string: line, attributes: fallbackAttrs),
-                html: escapeHTML(line),
+                html: includeHTML ? escapeHTML(line) : "",
                 plain: line
             )
         }
@@ -465,53 +608,82 @@ public enum MarkdownRichTextCompiler {
             let intent = run.inlinePresentationIntent ?? []
             let link = run.link
 
-            let isCode = intent.contains(.code)
-            let isStrong = intent.contains(.stronglyEmphasized)
-            let isEmph = intent.contains(.emphasized)
-            let isStrike = intent.contains(.strikethrough)
+            appendStyledRun(
+                slice: slice,
+                intent: intent,
+                link: link,
+                baseFont: baseFont,
+                codeFont: codeFont,
+                textColor: textColor,
+                to: attributed
+            )
 
-            var runFont = isCode ? codeFont : baseFont
-            var traits: NSFontTraitMask = []
-            if isStrong { traits.insert(.boldFontMask) }
-            if isEmph { traits.insert(.italicFontMask) }
-            if !traits.isEmpty {
-                runFont = applyTraits(traits, to: runFont)
+            if includeHTML {
+                html += renderHTMLRun(slice: slice, intent: intent, link: link)
             }
-
-            var attrs = defaultAttributes(font: runFont, textColor: textColor)
-            if isStrike {
-                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            }
-            if let link {
-                attrs[.link] = link
-            }
-            if isCode {
-                attrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
-            }
-            attributed.append(NSAttributedString(string: slice, attributes: attrs))
-
-            // Build clean HTML for this run.
-            var pieceHTML = escapeHTML(slice)
-            if isCode {
-                pieceHTML = "<code>\(pieceHTML)</code>"
-            }
-            if isStrike {
-                pieceHTML = "<del>\(pieceHTML)</del>"
-            }
-            if isEmph {
-                pieceHTML = "<em>\(pieceHTML)</em>"
-            }
-            if isStrong {
-                pieceHTML = "<strong>\(pieceHTML)</strong>"
-            }
-            if let link {
-                let href = escapeHTMLAttribute(link.absoluteString)
-                pieceHTML = "<a href=\"\(href)\">\(pieceHTML)</a>"
-            }
-            html += pieceHTML
         }
 
         return RenderedInline(attributed: attributed, html: html, plain: plain)
+    }
+
+    private static func appendStyledRun(
+        slice: String,
+        intent: InlinePresentationIntent,
+        link: URL?,
+        baseFont: NSFont,
+        codeFont: NSFont,
+        textColor: NSColor?,
+        to attributed: NSMutableAttributedString
+    ) {
+        let isCode = intent.contains(.code)
+        let isStrong = intent.contains(.stronglyEmphasized)
+        let isEmph = intent.contains(.emphasized)
+        let isStrike = intent.contains(.strikethrough)
+
+        var runFont = isCode ? codeFont : baseFont
+        var traits: NSFontTraitMask = []
+        if isStrong { traits.insert(.boldFontMask) }
+        if isEmph { traits.insert(.italicFontMask) }
+        if !traits.isEmpty {
+            runFont = applyTraits(traits, to: runFont)
+        }
+
+        var attrs = defaultAttributes(font: runFont, textColor: textColor)
+        if isStrike {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if let link {
+            attrs[.link] = link
+        }
+        if isCode {
+            attrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
+        }
+        attributed.append(NSAttributedString(string: slice, attributes: attrs))
+    }
+
+    private static func renderHTMLRun(
+        slice: String,
+        intent: InlinePresentationIntent,
+        link: URL?
+    ) -> String {
+        var pieceHTML = escapeHTML(slice)
+        if intent.contains(.code) {
+            pieceHTML = "<code>\(pieceHTML)</code>"
+        }
+        if intent.contains(.strikethrough) {
+            pieceHTML = "<del>\(pieceHTML)</del>"
+        }
+        if intent.contains(.emphasized) {
+            pieceHTML = "<em>\(pieceHTML)</em>"
+        }
+        if intent.contains(.stronglyEmphasized) {
+            pieceHTML = "<strong>\(pieceHTML)</strong>"
+        }
+        if let link {
+            let href = escapeHTMLAttribute(link.absoluteString)
+            pieceHTML = "<a href=\"\(href)\">\(pieceHTML)</a>"
+        }
+        return pieceHTML
     }
 
     private static func defaultAttributes(font: NSFont, textColor: NSColor?) -> [NSAttributedString.Key: Any] {

@@ -246,6 +246,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// In-flight suggestion. Cancelled on every keystroke and when the sheet closes, so a
     /// result for a body the user has since rewritten can never land.
     var suggestionTask: Task<Void, Never>?
+    /// Pending debounced preview refresh scheduled while typing in `replacementView`.
+    /// Cancelled whenever a newer edit arrives, an immediate refresh runs, or the sheet closes.
+    var previewRefreshWorkItem: DispatchWorkItem?
+    static let previewDebounceInterval: TimeInterval = 0.06
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
     var suggestionChips: [ToggleChip] = []
@@ -316,6 +320,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
+        previewRefreshWorkItem?.cancel()
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()
@@ -909,7 +914,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
                 }
             }
         }
-        refreshPreview()
+        syncEditorMetadata()
+        schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
     }

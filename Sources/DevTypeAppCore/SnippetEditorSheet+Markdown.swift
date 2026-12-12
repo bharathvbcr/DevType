@@ -129,35 +129,49 @@ extension SnippetEditorController {
         markdownPreviewScroll?.isHidden = !showPreview
         replacementScroll?.isHidden = showPreview
         if showPreview {
-            refreshMarkdownPreviewContent()
+            refreshPreview()
         }
         rebuildKeyViewLoop()
     }
 
-    func refreshMarkdownPreviewContent() {
-        guard isMarkdownPreviewActive, !(plainChip?.isOn ?? true) else { return }
-        let source = replacementView.string
-        let lookup: (String) -> String? = { abbreviation in
-            SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
-        }
+    func resolveMarkdownPreviewInput(
+        for source: String,
+        preResolvedStage: String? = nil,
+        lookup: (String) -> String?
+    ) -> (markdown: String, literalRanges: [NSRange]) {
         let expanded = MacroRenderer.expand(
             content: source,
             fillValues: [:],
             lookup: lookup
         )
-        let resolvedMarkdown: String
-        let literalRanges: [NSRange]
         if expanded.needsFillIn || expanded.failure != nil {
-            let nested = MacroParser.resolveNested(source, lookup: lookup)
-            resolvedMarkdown = MacroPreview.render(nested)
-            literalRanges = []
-        } else {
-            resolvedMarkdown = expanded.text
-            literalRanges = expanded.literalRanges
+            let resolvedStage: String
+            if let preResolvedStage {
+                resolvedStage = preResolvedStage
+            } else {
+                let nested = MacroParser.resolveNested(source, lookup: lookup)
+                resolvedStage = MacroPreview.render(nested)
+            }
+            return (resolvedStage, [])
         }
-        let compiled = MarkdownRichTextCompiler.compile(
-            resolvedMarkdown,
-            literalRanges: literalRanges,
+        return (expanded.text, expanded.literalRanges)
+    }
+
+    func refreshMarkdownPreviewContent() {
+        guard isMarkdownPreviewActive, !(plainChip?.isOn ?? true) else { return }
+        let source = replacementView.string
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            markdownPreviewView.textStorage?.setAttributedString(NSAttributedString())
+            return
+        }
+        let lookup: (String) -> String? = { abbreviation in
+            SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
+        }
+        let previewInput = resolveMarkdownPreviewInput(for: source, lookup: lookup)
+        let compiled = MarkdownRichTextCompiler.compilePreview(
+            previewInput.markdown,
+            literalRanges: previewInput.literalRanges,
             baseFont: DevTypeTheme.font(.callout),
             textColor: DevTypeTheme.textPrimary
         )
@@ -193,7 +207,6 @@ extension SnippetEditorController {
         if !isMarkdownPreviewActive {
             view.window?.makeFirstResponder(replacementView)
         }
-        refreshPreview()
     }
 }
 

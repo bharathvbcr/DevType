@@ -108,7 +108,6 @@ extension SnippetEditorController {
         let updatedLength = (replacementView.string as NSString).length
         let end = min(clampedLocation + (token as NSString).length, updatedLength)
         replacementView.setSelectedRange(NSRange(location: max(0, end), length: 0))
-        refreshPreview()
     }
 
     private static func fillInKind(for descriptor: MacroDescriptor) -> FillInSpec.Kind? {
@@ -162,7 +161,6 @@ extension SnippetEditorController {
             let end = min(origin + (descriptor.token as NSString).length, length)
             replacementView.setSelectedRange(NSRange(location: max(0, end), length: 0))
         }
-        refreshPreview()
     }
 
     @discardableResult
