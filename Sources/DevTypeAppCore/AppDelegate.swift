@@ -59,6 +59,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
     var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
+    /// Test seam for `expandFromSearch` secret routing. Production leaves this `nil`.
+    var secretSearchHandlerForTesting: ((SnippetModel, NSRunningApplication?) -> Void)?
+    /// Test seam for `expandFromSearch` AI routing. Production leaves this `nil` and calls `runPaletteAI`.
+    var paletteAIHandlerForTesting: (
+        (AITransformKind, String?, NSRunningApplication?, SelectionReader.Outcome, (() -> Void)?) -> Void
+    )?
+    /// Test seam for `expandFromSearch` blank custom AI refusal. Production leaves this `nil`.
+    var blankCustomAIHandlerForTesting: ((String, NSRunningApplication?) -> Void)?
+    /// Test seam for `expandFromSearch` text delivery. Production leaves this `nil` and calls `injectSearchExpansion`.
+    var searchExpansionInjectorForTesting: (
+        (SnippetModel, MacroExpansionResult, NSRunningApplication?, Bool) -> Void
+    )?
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).

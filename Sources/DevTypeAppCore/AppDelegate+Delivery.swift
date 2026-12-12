@@ -92,15 +92,20 @@ extension AppDelegate {
         }
     }
 
-    func expandFromSearch(_ snippet: SnippetModel, sourceApp: NSRunningApplication?) {
+    func expandFromSearch(
+        _ snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome = .failure(.noFocusedElement)
+    ) {
         let sourceApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        // Inline search: erase 0, no quiescence (palette typing would always abort).
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        let lookup = nestedSnippetLookup()
         // A secret is fetched at the moment of use and injected verbatim. Never through
         // `MacroRenderer`: a password containing `{{` or `%` is not a template, and expanding
         // one would corrupt it silently — or resolve a nested `{{snippet:…}}` inside it.
         if snippet.isSecret {
+            if let handler = secretSearchHandlerForTesting {
+                handler(snippet, sourceApp)
+                return
+            }
             // Same gate as the copy path, and the same reason for it being in the resolver
             // rather than here: a second surface reading secrets is a second place to forget.
             SecretMenuFlow.resolve(snippet, loc: loc) { [weak self] result in
@@ -120,11 +125,11 @@ extension AppDelegate {
                     )
                 case .failure(.migrationRequired(let pendingCount)):
                     self.offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
-                        self?.expandFromSearch(snippet, sourceApp: sourceApp)
+                        self?.expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
                     }
                 case .failure(.keychainLocked):
                     self.offerKeychainUnlock { [weak self] in
-                        self?.expandFromSearch(snippet, sourceApp: sourceApp)
+                        self?.expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
                     }
                 case .failure(.authenticationCancelled):
                     break
@@ -149,6 +154,48 @@ extension AppDelegate {
             return
         }
 
+        // Saved AI snippets store prompt instructions (for `.custom`) or metadata in
+        // `replacementText`; routing them into `MacroRenderer` would paste the raw prompt
+        // straight into the active document instead of running `AITransformFlow`.
+        if let kind = AITransformKind.named(snippet.aiTransform) {
+            let customInstructions: String? = kind == .custom
+                ? AIActionSelection.normalized(snippet.replacementText)
+                : nil
+            if kind == .custom, customInstructions == nil {
+                let message = loc.s("ai.error.missingInstructions")
+                if let handler = blankCustomAIHandlerForTesting {
+                    handler(message, sourceApp)
+                } else {
+                    ToastPanel.show(
+                        message,
+                        symbol: "exclamationmark.triangle.fill",
+                        preempt: true
+                    )
+                    sourceApp?.activate()
+                }
+                return
+            }
+            let onStart: () -> Void = { [weak self] in
+                SnippetStore.shared.incrementUsage(for: snippet.id)
+                self?.recordRecent(snippet)
+            }
+            if let handler = paletteAIHandlerForTesting {
+                handler(kind, customInstructions, sourceApp, selection, onStart)
+            } else {
+                runPaletteAI(
+                    kind: kind,
+                    customInstructions: customInstructions,
+                    sourceApp: sourceApp,
+                    selection: selection,
+                    onStart: onStart
+                )
+            }
+            return
+        }
+
+        // Inline search: erase 0, no quiescence (palette typing would always abort).
+        let clipboard = NSPasteboard.general.string(forType: .string)
+        let lookup = nestedSnippetLookup()
         let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
         let resolved = MacroRenderer.expand(
             content: snippet.replacementText,
@@ -179,7 +226,7 @@ extension AppDelegate {
                     clipboardText: clipboard,
                     context: renderContext
                 )
-                self.injectSearchExpansion(
+                self.deliverSearchExpansion(
                     snippet: snippet,
                     resolved: filled,
                     sourceApp: sourceApp,
@@ -188,7 +235,25 @@ extension AppDelegate {
             }
             return
         }
-        injectSearchExpansion(snippet: snippet, resolved: resolved, sourceApp: sourceApp)
+        deliverSearchExpansion(snippet: snippet, resolved: resolved, sourceApp: sourceApp)
+    }
+
+    private func deliverSearchExpansion(
+        snippet: SnippetModel,
+        resolved: MacroExpansionResult,
+        sourceApp: NSRunningApplication?,
+        allowInitialThirdApp: Bool = false
+    ) {
+        if let injector = searchExpansionInjectorForTesting {
+            injector(snippet, resolved, sourceApp, allowInitialThirdApp)
+            return
+        }
+        injectSearchExpansion(
+            snippet: snippet,
+            resolved: resolved,
+            sourceApp: sourceApp,
+            allowInitialThirdApp: allowInitialThirdApp
+        )
     }
 
     private func injectSearchExpansion(
