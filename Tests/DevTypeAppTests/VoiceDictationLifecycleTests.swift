@@ -238,22 +238,56 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: delegate)
         XCTAssertTrue(launchBody.contains("VoiceSystemLifecycleObserver"))
         XCTAssertTrue(launchBody.contains("VoiceDictationController.shared.cancelDictation()"))
+        XCTAssertTrue(launchBody.contains("VoiceSpeechController.shared.stop()"))
+        XCTAssertTrue(launchBody.contains("DispatchQueue.main.async"))
+        XCTAssertTrue(launchBody.contains("speechSelectionGeneration &+= 1"))
+        XCTAssertTrue(launchBody.contains("speechController.stop()"))
+        XCTAssertTrue(launchBody.contains("stopSpeaking(nil)"))
+        XCTAssertTrue(launchBody.contains("PreferencesWindowController.shared.stopSpeechPreview()"))
 
         let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: delegate)
         let invalidateRange = try XCTUnwrap(terminateBody.range(of: "voiceLifecycleObserver?.invalidate()"))
         let cancelRange = try XCTUnwrap(
             terminateBody.range(of: "VoiceDictationController.shared.cancelForTermination()")
         )
+        let stopSpeechRange = try XCTUnwrap(
+            terminateBody.range(of: "VoiceSpeechController.shared.stopForTermination()")
+        )
+        let stopPreviewRange = try XCTUnwrap(
+            terminateBody.range(of: "PreferencesWindowController.shared.stopSpeechPreview()")
+        )
+        let stopPlaybackRange = try XCTUnwrap(
+            terminateBody.range(of: "speechController.stop()")
+        )
         XCTAssertLessThan(
             invalidateRange.lowerBound,
             cancelRange.lowerBound,
             "The lifecycle observer must be invalidated before termination teardown runs."
         )
+        XCTAssertLessThan(
+            invalidateRange.lowerBound,
+            stopSpeechRange.lowerBound,
+            "The lifecycle observer must be invalidated before speech termination teardown runs."
+        )
+        XCTAssertLessThan(
+            invalidateRange.lowerBound,
+            stopPreviewRange.lowerBound,
+            "The lifecycle observer must be invalidated before preview stop runs."
+        )
+        XCTAssertLessThan(
+            invalidateRange.lowerBound,
+            stopPlaybackRange.lowerBound,
+            "The lifecycle observer must be invalidated before playback stop runs."
+        )
 
         let resignBody = try SourceTree.functionBody("func applicationDidResignActive(", in: delegate)
         XCTAssertFalse(
-            resignBody.contains("cancelDictation") || resignBody.contains("cancelForTermination"),
-            "Resigning active under .accessory policy must not cancel normal dictation into other apps."
+            resignBody.contains("cancelDictation")
+                || resignBody.contains("cancelForTermination")
+                || resignBody.contains("VoiceSpeechController")
+                || resignBody.contains("speechController.stop()")
+                || resignBody.contains("stopSpeechPreview()"),
+            "Resigning active under .accessory policy must not cancel normal dictation or background speech playback."
         )
     }
 

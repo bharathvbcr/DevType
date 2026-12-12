@@ -149,10 +149,12 @@ final class PreferencesWindowController: NSWindowController {
     private var renderedLanguage: AppLanguage?
     private var localizationRefreshDeferred = false
     private var sheetEndObserver: NSObjectProtocol?
+    private let speechSynthesizerFactory: () -> SpeechSynthesizing
 
     /// Internal rather than private so tests can open a window of their own instead of sharing the
     /// singleton's state; production code goes through `shared`.
-    init() {
+    init(speechSynthesizerFactory: @escaping () -> SpeechSynthesizing = { AVSpeechOutputService() }) {
+        self.speechSynthesizerFactory = speechSynthesizerFactory
         super.init(window: nil)
         sheetEndObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didEndSheetNotification,
@@ -231,6 +233,11 @@ final class PreferencesWindowController: NSWindowController {
         preferences?.refreshMaintenanceState()
     }
 
+    /// Stops any active speech preview without loading the Preferences window when unopened.
+    func stopSpeechPreview() {
+        preferences?.stopSpeechPreview()
+    }
+
     /// Rebuilds the long-lived Preferences controller after the string table changes. AppKit
     /// labels are values, not bindings, so reloading settings alone cannot translate an already
     /// visible window. The rebuild is deferred out of the language popup's action and carries all
@@ -278,7 +285,8 @@ final class PreferencesWindowController: NSWindowController {
             restorationState: restorationState,
             onLocalizationBlockingOperationDidEnd: { [weak self] in
                 self?.retryDeferredLocalizationRefresh()
-            }
+            },
+            speechSynthesizer: speechSynthesizerFactory()
         )
     }
 

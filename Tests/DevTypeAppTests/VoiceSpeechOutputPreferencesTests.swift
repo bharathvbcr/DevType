@@ -226,6 +226,44 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertFalse(mock.isSpeaking)
     }
 
+    func testPreferencesWindowControllerStopSpeechPreviewDoesNotLoadUnopenedWindow() {
+        let mock = MockSpeechSynthesizer()
+        let windowController = PreferencesWindowController(speechSynthesizerFactory: { mock })
+
+        windowController.stopSpeechPreview()
+
+        XCTAssertFalse(
+            windowController.isWindowLoaded,
+            "Stopping speech preview must not load an unopened Preferences window."
+        )
+        XCTAssertNil(windowController.visibleWindow)
+        XCTAssertEqual(mock.stopCallCount, 0)
+    }
+
+    func testPreferencesWindowControllerStopSpeechPreviewStopsActivePreviewAndResetsButton() throws {
+        let mock = MockSpeechSynthesizer()
+        let windowController = PreferencesWindowController(speechSynthesizerFactory: { mock })
+        defer { windowController.window?.close() }
+
+        windowController.show(tab: .voice, hotkeyManager: nil)
+
+        let host = try XCTUnwrap(windowController.window?.contentViewController as? PreferencesViewController)
+        let voice = try XCTUnwrap(host.children.compactMap { $0 as? VoicePreferencesViewController }.first)
+        let previewButton = try XCTUnwrap(voice.voiceSpeechPreviewButton)
+        let loc = LocalizationManager.shared
+
+        voice.voiceSpeechPreviewButtonTapped()
+        XCTAssertTrue(mock.isSpeaking)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.stopPreview"))
+
+        let stopCountBefore = mock.stopCallCount
+        windowController.stopSpeechPreview()
+
+        XCTAssertFalse(mock.isSpeaking)
+        XCTAssertGreaterThan(mock.stopCallCount, stopCountBefore)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+    }
+
     func testSpeechOutputControlsHaveExplicitAccessibilityLabels() throws {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
