@@ -379,14 +379,27 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         chip.isOn = false
         XCTAssertEqual(chip.accessibilityValue() as? Int, 0)
 
+        // An inert chip must not read as a live unchecked box: VoiceOver says "not applicable"
+        // (main's contract before #129), whatever the stored on/off value is.
+        chip.isOn = true
         chip.inertReason = "Not applicable for punctuation triggers"
         XCTAssertFalse(chip.isEnabled)
         XCTAssertEqual(chip.accessibilityHelp(), "Not applicable for punctuation triggers")
-        XCTAssertEqual(chip.accessibilityValue() as? Int, 0)
+        XCTAssertEqual(
+            chip.accessibilityValue() as? String,
+            LocalizationManager.shared.s("ax.notApplicable")
+        )
+        chip.isOn = false
+        XCTAssertEqual(
+            chip.accessibilityValue() as? String,
+            LocalizationManager.shared.s("ax.notApplicable"),
+            "toggling the stored value of an inert chip must not make it read as live"
+        )
 
         chip.inertReason = nil
         XCTAssertTrue(chip.isEnabled)
         XCTAssertEqual(chip.accessibilityHelp(), "Toggle snippet")
+        XCTAssertEqual(chip.accessibilityValue() as? Int, 0)
     }
 
     func testActionChipExposesButtonRoleWithNoCheckboxValueAndAtomicUpdate() {

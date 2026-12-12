@@ -72,9 +72,14 @@ final class ToggleChip: NSButton {
     /// Property observers do not fire during `init`, so this is also called once
     /// explicitly above.
     private func refreshAccessibilityValue() {
+        // VoiceOver must not read an inert toggle as a live checked/unchecked box — that is the
+        // same lie the dimmed appearance exists to stop telling sighted users. `inertReason`
+        // also rides in `accessibilityHelp`.
+        if inertReason != nil {
+            setAccessibilityValue(LocalizationManager.shared.s("ax.notApplicable"))
+            return
+        }
         // VoiceOver expects numeric checkbox values (1 = checked, 0 = unchecked) for `.checkBox`.
-        // Inert state is communicated through `isEnabled = (inertReason == nil)` and
-        // `accessibilityHelp` carrying `inertReason`.
         setAccessibilityValue(isOn ? 1 : 0)
     }
 
