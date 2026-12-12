@@ -82,7 +82,16 @@ private final class SecretRowView: NSView {
     }
 }
 
-final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+private final class SecretManagerRootView: ThemedSurfaceView {
+    var onKeyEquivalent: ((NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if onKeyEquivalent?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
     private let store: SnippetStore
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
@@ -108,10 +117,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
-        view = ThemedSurfaceView(
+        let rootView = SecretManagerRootView(
             frame: NSRect(x: 0, y: 0, width: 620, height: 470),
             background: { DevTypeTheme.windowBackground }
         )
+        rootView.onKeyEquivalent = { [weak self] event in
+            self?.handleKeyEquivalent(event) ?? false
+        }
+        view = rootView
 
         let badge = IconBadgeView(symbol: "key.fill", tint: DevTypeTheme.accent, size: 34, pointSize: 15)
         let title = DevTypeTheme.makeLabel(loc.s("secrets.title"),
@@ -130,6 +143,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         search.placeholderString = loc.s("menu.searchSecrets.placeholder")
         search.target = self
         search.action = #selector(reload)
+        search.delegate = self
         search.sendsSearchStringImmediately = true
         search.setAccessibilityLabel(loc.s("menu.searchSecrets.placeholder"))
 
@@ -171,6 +185,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let buttons = NSStackView()
         buttons.orientation = .horizontal
         buttons.spacing = 8
+        var actionButtons: [NSButton] = []
         // Symbols match the snippet manager's action bar: the two windows are siblings and should
         // not read as two different apps.
         for (key, symbol, action, style) in [
@@ -181,6 +196,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         ] {
             let button = CapsuleButton(title: loc.s(key), symbol: symbol, style: style, target: self, action: action)
             buttons.addArrangedSubview(button)
+            actionButtons.append(button)
             if key != "secrets.add" { selectionButtons.append(button) }
             if key == "menu.copySecret" { copyButton = button }
             // Modifier-based only. An unmodified key equivalent fires from the search field too.
@@ -230,6 +246,57 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             emptyState.leadingAnchor.constraint(greaterThanOrEqualTo: card.contentView.leadingAnchor, constant: 24),
             emptyState.trailingAnchor.constraint(lessThanOrEqualTo: card.contentView.trailingAnchor, constant: -24)
         ])
+
+        var keyViews: [NSView] = [search, table]
+        keyViews.append(contentsOf: actionButtons)
+        keyViews.append(repair)
+        for index in keyViews.indices {
+            keyViews[index].nextKeyView = keyViews[(index + 1) % keyViews.count]
+        }
+    }
+
+    func focusSearchField() {
+        guard let window = view.window else { return }
+        window.makeFirstResponder(search)
+        search.currentEditor()?.selectAll(nil)
+    }
+
+    func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers == .command else { return false }
+        if event.charactersIgnoringModifiers?.lowercased() == "f" {
+            focusSearchField()
+            return true
+        }
+        return false
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === search else { return false }
+        guard commandSelector == #selector(NSResponder.moveDown(_:))
+            || commandSelector == #selector(NSResponder.insertNewline(_:)) else {
+            return false
+        }
+        guard !secrets.isEmpty else { return false }
+        if table.selectedRow < 0 {
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            table.scrollRowToVisible(0)
+        }
+        view.window?.makeFirstResponder(table)
+        return true
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard view.window == nil || view.window?.firstResponder === table else { return }
+        copySecret()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(NSText.copy(_:)) {
+            return view.window?.firstResponder === table && selection?.enabled == true
+        }
+        return true
     }
 
     override func viewDidLoad() {

@@ -192,4 +192,32 @@ final class AppStringKeyCoverageTests: XCTestCase {
             }
         }
     }
+
+    func testKeyboardAndVoiceOverAnnouncementKeysResolve() {
+        for key in [
+            "ax.manager.bulkExited",
+            "ax.search.resultsCount.other",
+            "ax.palette.actionsOpened",
+            "ax.palette.actionsClosed"
+        ] {
+            assertResolves(key, origin: "SnippetManagerViewController / InlineSearchPanel")
+        }
+
+        let enTable = LocalizationManager.stringTable(for: .en)
+        XCTAssertNotNil(enTable["ax.search.resultsCount.one"])
+        XCTAssertEqual(enTable["ax.search.resultsCount.one"]?.contains("%d"), true)
+
+        for (language, table) in tables {
+            XCTAssertEqual(
+                table["ax.search.resultsCount.other"]?.contains("%d"),
+                true,
+                "ax.search.resultsCount.other in \(language.rawValue) must include a %d placeholder"
+            )
+            XCTAssertEqual(
+                table["ax.palette.actionsOpened"]?.contains("%@"),
+                true,
+                "ax.palette.actionsOpened in \(language.rawValue) must include a %@ placeholder"
+            )
+        }
+    }
 }

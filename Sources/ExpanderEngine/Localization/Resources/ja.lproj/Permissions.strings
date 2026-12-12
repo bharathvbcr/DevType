@@ -99,6 +99,10 @@
 "ax.groupRow.help" = "Return でこのグループを編集、Delete で削除します。";
 "ax.noTrigger" = "トリガーなし";
 "ax.preferences.tabs" = "環境設定のセクション";
+"ax.manager.bulkExited" = "一括選択を終了しました";
+"ax.search.resultsCount.other" = "検索結果 %d 件";
+"ax.palette.actionsOpened" = "アクションメニューを開きました。%@";
+"ax.palette.actionsClosed" = "アクションメニューを閉じました";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";

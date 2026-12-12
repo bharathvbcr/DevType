@@ -551,6 +551,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private let lappi = LappiPaletteRouting(environment: .live())
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
+    private var lastResultsAnnouncement: String?
+    private var lastPopoverAnnouncement: String?
 
     private let searchField = NSTextField()
     private let tableView = NSTableView()
@@ -768,6 +770,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        lastResultsAnnouncement = nil
+        lastPopoverAnnouncement = nil
         adoptLibrary()
         refreshClipboardCache(force: true)
         aiDisabledReason = AILocaleSupport.disabledReason(loc: loc)
@@ -800,6 +804,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         routingTask?.cancel()
         routingTask = nil
         routedResult = nil
+        lastResultsAnnouncement = nil
+        lastPopoverAnnouncement = nil
         closeActionPopover(restoreFocus: false)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         // Remove here, not just in deinit: every re-appear registered a fresh group
@@ -982,6 +988,18 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             emptySubtitleLabel?.stringValue = loc.s("search.empty.subtitle")
         }
         countLabel.stringValue = loc.s("search.count", selectableCount, totalSnippets)
+        let resultsAnnouncement: String
+        if selectableCount == 0 {
+            let emptyTitle = emptyTitleLabel?.stringValue ?? ""
+            let emptySubtitle = emptySubtitleLabel?.stringValue ?? ""
+            resultsAnnouncement = [emptyTitle, emptySubtitle].filter { !$0.isEmpty }.joined(separator: ". ")
+        } else {
+            resultsAnnouncement = loc.p("ax.search.resultsCount", count: selectableCount, selectableCount)
+        }
+        if !resultsAnnouncement.isEmpty, resultsAnnouncement != lastResultsAnnouncement {
+            lastResultsAnnouncement = resultsAnnouncement
+            DevTypeAccessibility.announce(resultsAnnouncement)
+        }
         updateFooterActionsVisibility()
     }
 
@@ -1024,15 +1042,28 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         actionPopover.configure(actions: actions, mode: mode, loc: loc)
         actionPopover.isHidden = false
         actionsButton.isPopoverOpen = true
+        let initialTitle = actionPopover.selectedActionTitle ?? ""
+        let message = loc.s("ax.palette.actionsOpened", initialTitle)
+        lastPopoverAnnouncement = initialTitle.isEmpty ? message : initialTitle
+        DevTypeAccessibility.announce(message)
     }
 
     private func closeActionPopover(restoreFocus: Bool) {
         guard !actionPopover.isHidden else { return }
         actionPopover.isHidden = true
         actionsButton.isPopoverOpen = false
+        lastPopoverAnnouncement = nil
         if restoreFocus {
             focusSearch()
+            DevTypeAccessibility.announce(loc.s("ax.palette.actionsClosed"))
         }
+    }
+
+    private func announcePopoverSelection() {
+        guard let title = actionPopover.selectedActionTitle,
+              title != lastPopoverAnnouncement else { return }
+        lastPopoverAnnouncement = title
+        DevTypeAccessibility.announce(title)
     }
 
     @objc private func toggleActionPopover() {
@@ -1071,10 +1102,14 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             if self.isActionPopoverOpen {
                 switch code {
                 case kVK_UpArrow:
-                    self.actionPopover.moveSelection(delta: -1)
+                    if self.actionPopover.moveSelection(delta: -1) {
+                        self.announcePopoverSelection()
+                    }
                     return nil
                 case kVK_DownArrow:
-                    self.actionPopover.moveSelection(delta: 1)
+                    if self.actionPopover.moveSelection(delta: 1) {
+                        self.announcePopoverSelection()
+                    }
                     return nil
                 case kVK_Escape:
                     self.closeActionPopover(restoreFocus: true)
@@ -1383,11 +1418,17 @@ private final class PaletteActionPopoverView: NSView {
     private let backdropView = NSView()
     private var rowViews: [PaletteActionRowView] = []
     private var actions: [InlineSearchPanel.SnippetAction] = []
+    private var actionTitles: [String] = []
     private var selectedIndex = 0
 
     var selectedAction: InlineSearchPanel.SnippetAction? {
         guard actions.indices.contains(selectedIndex) else { return nil }
         return actions[selectedIndex]
+    }
+
+    var selectedActionTitle: String? {
+        guard actionTitles.indices.contains(selectedIndex) else { return nil }
+        return actionTitles[selectedIndex]
     }
 
     init(onSelect: @escaping (InlineSearchPanel.SnippetAction) -> Void) {
@@ -1474,6 +1515,7 @@ private final class PaletteActionPopoverView: NSView {
         loc: LocalizationManager
     ) {
         self.actions = actions
+        self.actionTitles = actions.map { Self.title(for: $0, loc: loc) }
         self.selectedIndex = 0
 
         for subview in stackView.arrangedSubviews {
@@ -1508,16 +1550,19 @@ private final class PaletteActionPopoverView: NSView {
         updateRowSelection()
     }
 
-    func moveSelection(delta: Int) {
-        guard !actions.isEmpty else { return }
+    @discardableResult
+    func moveSelection(delta: Int) -> Bool {
+        guard !actions.isEmpty else { return false }
         let next = max(0, min(actions.count - 1, selectedIndex + delta))
-        setSelectedIndex(next)
+        return setSelectedIndex(next)
     }
 
-    private func setSelectedIndex(_ index: Int) {
-        guard actions.indices.contains(index), selectedIndex != index else { return }
+    @discardableResult
+    private func setSelectedIndex(_ index: Int) -> Bool {
+        guard actions.indices.contains(index), selectedIndex != index else { return false }
         selectedIndex = index
         updateRowSelection()
+        return true
     }
 
     private func updateRowSelection() {

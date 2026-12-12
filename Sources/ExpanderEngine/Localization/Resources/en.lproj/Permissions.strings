@@ -103,6 +103,11 @@
 "ax.groupRow.help" = "Return to edit this group. Delete to remove it.";
 "ax.noTrigger" = "no trigger";
 "ax.preferences.tabs" = "Preferences sections";
+"ax.manager.bulkExited" = "Bulk selection closed";
+"ax.search.resultsCount.one" = "%d result";
+"ax.search.resultsCount.other" = "%d results";
+"ax.palette.actionsOpened" = "Actions menu open. %@";
+"ax.palette.actionsClosed" = "Actions menu closed";
 
 /* §6.1: onboarding. */
 "onboarding.title" = "DevType Setup";

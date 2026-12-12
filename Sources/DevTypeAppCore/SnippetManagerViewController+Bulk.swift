@@ -15,7 +15,11 @@ extension SnippetManagerViewController {
         let selectedRows = tableView.selectedRowIndexes
         guard !selectedRows.isEmpty else { return }
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
-        mutate(loc.s("manager.bulk.enable")) { groups in
+        let fallbackRow = selectedRows.first
+        mutate(
+            loc.s("manager.bulk.enable"),
+            onCommit: { [weak self] in self?.pendingSelectionFallbackRow = fallbackRow }
+        ) { groups in
             for gi in groups.indices {
                 for si in groups[gi].snippets.indices {
                     if selectedIDs.contains(groups[gi].snippets[si].id) {
@@ -31,7 +35,11 @@ extension SnippetManagerViewController {
         let selectedRows = tableView.selectedRowIndexes
         guard !selectedRows.isEmpty else { return }
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
-        mutate(loc.s("manager.bulk.disable")) { groups in
+        let fallbackRow = selectedRows.first
+        mutate(
+            loc.s("manager.bulk.disable"),
+            onCommit: { [weak self] in self?.pendingSelectionFallbackRow = fallbackRow }
+        ) { groups in
             for gi in groups.indices {
                 for si in groups[gi].snippets.indices {
                     if selectedIDs.contains(groups[gi].snippets[si].id) {
@@ -68,8 +76,12 @@ extension SnippetManagerViewController {
         guard let destID = sender.representedObject as? UUID else { return }
         let selectedRows = tableView.selectedRowIndexes
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let fallbackRow = selectedRows.first
 
-        mutate(loc.s("manager.bulk.moveToGroup")) { groups in
+        mutate(
+            loc.s("manager.bulk.moveToGroup"),
+            onCommit: { [weak self] in self?.pendingSelectionFallbackRow = fallbackRow }
+        ) { groups in
             guard let destGI = groups.firstIndex(where: { $0.id == destID }) else { return }
             var movedSnippets: [SnippetModel] = []
             for gi in groups.indices {
@@ -116,7 +128,11 @@ extension SnippetManagerViewController {
         if let window = view.window {
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self, response == .alertFirstButtonReturn else { return }
-                self.mutateValidated(self.loc.s("manager.bulk.delete")) { groups in
+                let fallbackRow = selectedRows.first
+                self.mutateValidated(
+                    self.loc.s("manager.bulk.delete"),
+                    onCommit: { [weak self] in self?.pendingSelectionFallbackRow = fallbackRow }
+                ) { groups in
                     let liveByID = Dictionary(grouping: groups.flatMap(\.snippets), by: \.id)
                     guard selectedSnippets.allSatisfy({ expected in
                         liveByID[expected.id] == [expected]

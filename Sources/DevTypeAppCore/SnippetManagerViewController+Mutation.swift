@@ -335,7 +335,10 @@ extension SnippetManagerViewController {
         ) { [weak self] in
             guard let self else { return }
             // §4.6: delete used to be a modal confirm and then gone forever.
-            self.mutateValidated(self.loc.s("manager.undo.delete")) { groups in
+            self.mutateValidated(
+                self.loc.s("manager.undo.delete"),
+                onCommit: { [weak self] in self?.pendingSelectionFallbackRow = selectedRow }
+            ) { groups in
                 for gi in groups.indices {
                     if let si = groups[gi].snippets.firstIndex(where: { $0.id == snippet.id }) {
                         guard groups[gi].snippets[si] == snippet else { return false }
@@ -504,7 +507,10 @@ extension SnippetManagerViewController {
         let row = tableView.selectedRow
         guard row >= 0, row < snippets.count else { return }
         let snippetID = snippets[row].id
-        mutate(loc.s("manager.undo.move")) { groups in
+        mutate(
+            loc.s("manager.undo.move"),
+            onCommit: { [weak self] in self?.pendingSelectionFallbackRow = row }
+        ) { groups in
             guard let sourceGroup = groups.firstIndex(where: {
                 $0.snippets.contains(where: { $0.id == snippetID })
             }),

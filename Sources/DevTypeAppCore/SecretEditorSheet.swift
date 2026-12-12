@@ -213,6 +213,14 @@ final class SecretEditorController: NSViewController {
             errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
         ])
+
+        nameField.nextKeyView = valueField
+        valueField.nextKeyView = revealButton
+        revealButton.nextKeyView = tagsField
+        tagsField.nextKeyView = enabledButton
+        enabledButton.nextKeyView = cancel
+        cancel.nextKeyView = save
+        save.nextKeyView = nameField
     }
 
     /// Editing an existing secret never prefills its value, so Show had nothing to swap in: it
@@ -294,6 +302,9 @@ final class SecretEditorController: NSViewController {
         valueRow.removeArrangedSubview(outgoing)
         outgoing.removeFromSuperview()
         valueRow.insertArrangedSubview(incoming, at: 0)
+        outgoing.nextKeyView = nil
+        nameField.nextKeyView = incoming
+        incoming.nextKeyView = revealButton
         applyRevealState()
         view.window?.makeFirstResponder(incoming)
         if let editor = incoming.currentEditor() {

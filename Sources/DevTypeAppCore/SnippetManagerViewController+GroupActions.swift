@@ -366,7 +366,10 @@ extension SnippetManagerViewController {
         let row = tableView.selectedRow
         guard row >= 0, row < snippets.count else { return }
         let id = snippets[row].id
-        mutate(loc.s("manager.undo.toggle")) { groups in
+        mutate(
+            loc.s("manager.undo.toggle"),
+            onCommit: { [weak self] in self?.pendingSelectionFallbackRow = row }
+        ) { groups in
             for gi in groups.indices {
                 if let si = groups[gi].snippets.firstIndex(where: { $0.id == id }) {
                     groups[gi].snippets[si].enabled.toggle()

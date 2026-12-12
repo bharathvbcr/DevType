@@ -44,9 +44,18 @@ final class KeyCommandOutlineView: NSOutlineView {
     }
 }
 
+private final class SnippetManagerRootView: ThemedSurfaceView {
+    var onKeyEquivalent: ((NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if onKeyEquivalent?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 // MARK: - Snippet Manager (Crimson Glass)
 
-final class SnippetManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+final class SnippetManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSSearchFieldDelegate {
     /// Tests point the manager at a temporary library. Production leaves this nil.
     static var libraryOverride: SnippetStore?
     var library: SnippetStore { Self.libraryOverride ?? .shared }
@@ -112,6 +121,10 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     }()
     let restorationState: SnippetManagerLocalizationState?
     var pendingRestoredSnippetIDs: Set<UUID> = []
+    var pendingSelectionFallbackRow: Int?
+    var lastEmptyStateAnnouncement: String?
+    var lastBulkModeAnnouncement: String?
+    var lastBulkBarVisible = false
     var hasResolvedInitialGroupSelection: Bool
 
     /// §4.6: there was no `UndoManager` / `registerUndo` anywhere in `Sources/`.
@@ -177,7 +190,10 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     }()
 
     override func loadView() {
-        let mainView = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        let mainView = SnippetManagerRootView(background: { DevTypeTheme.windowBackground })
+        mainView.onKeyEquivalent = { [weak self] event in
+            self?.handleKeyEquivalent(event) ?? false
+        }
 
         // MARK: Header (below the 34pt traffic-light strip)
         let logo = ThemedImageView(
@@ -204,6 +220,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         filterField.toolTip = loc.s("search.syntax.hint")
         filterField.target = self
         filterField.action = #selector(filterChanged)
+        filterField.delegate = self
         filterField.controlSize = .regular
         filterField.setAccessibilityLabel(loc.s("manager.filter"))
 
@@ -387,6 +404,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             filterChipButtons[chip] = btn
             filterChipsStack.addArrangedSubview(btn)
         }
+        updateFilterChipStates()
         filterOverflow.identifier = NSUserInterfaceItemIdentifier("manager.filterOverflow")
         filterOverflow.translatesAutoresizingMaskIntoConstraints = false
         filterOverflow.hasHorizontalScroller = true
@@ -631,7 +649,55 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             bulkBar.heightAnchor.constraint(equalToConstant: 44)
         ])
 
+        var keyViews: [NSView] = [
+            densityControl,
+            sortPopup,
+            filterField,
+            secretsButton,
+            settingsButton,
+            addGroupCaptionButton,
+            groupOutline,
+            newGroupButton
+        ]
+        keyViews.append(contentsOf: SnippetFilterChip.allCases.compactMap { filterChipButtons[$0] })
+        keyViews.append(contentsOf: [
+            tableView,
+            addButton,
+            editButton,
+            deleteButton,
+            statsButton,
+            utilityOverflow,
+            bulkOverflow,
+            bulkSelectAllBtn,
+            bulkDeleteBtn
+        ])
+        for index in keyViews.indices {
+            keyViews[index].nextKeyView = keyViews[(index + 1) % keyViews.count]
+        }
+
         self.view = mainView
+    }
+
+    func focusFilterField() {
+        guard let window = view.window else { return }
+        window.makeFirstResponder(filterField)
+        filterField.currentEditor()?.selectAll(nil)
+    }
+
+    func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers == .command else { return false }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "f":
+            focusFilterField()
+            return true
+        case "n":
+            addSnippet()
+            return true
+        default:
+            return false
+        }
     }
 
     /// A compact pull-down preserves every secondary action without forcing translated
