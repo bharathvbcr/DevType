@@ -13,8 +13,10 @@ public final class OnboardingChecklistStore {
     public static let liveExpansionInSetupDefaultsKey = "devtype.onboarding.checklist.liveExpansionInSetup"
     public static let customSnippetDoneDefaultsKey = "devtype.onboarding.checklist.customSnippetDone"
     public static let searchPaletteDoneDefaultsKey = "devtype.onboarding.checklist.searchPaletteDone"
+    public static let aiTransformDoneDefaultsKey = "devtype.onboarding.checklist.aiTransformDone"
+    public static let secretVaultConfiguredDefaultsKey = "devtype.onboarding.checklist.secretVaultConfigured"
 
-    public static let totalMilestoneCount = 3
+    public static let totalMilestoneCount = 5
 
     private let defaults: UserDefaults
     private let notificationCenter: NotificationCenter
@@ -58,6 +60,18 @@ public final class OnboardingChecklistStore {
         return defaults.bool(forKey: Self.searchPaletteDoneDefaultsKey)
     }
 
+    public var isAITransformCompleted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.bool(forKey: Self.aiTransformDoneDefaultsKey)
+    }
+
+    public var isSecretVaultConfigured: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.bool(forKey: Self.secretVaultConfiguredDefaultsKey)
+    }
+
     public var completedCount: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -65,6 +79,8 @@ public final class OnboardingChecklistStore {
         if defaults.bool(forKey: Self.liveExpansionDoneDefaultsKey) { count += 1 }
         if defaults.bool(forKey: Self.customSnippetDoneDefaultsKey) { count += 1 }
         if defaults.bool(forKey: Self.searchPaletteDoneDefaultsKey) { count += 1 }
+        if defaults.bool(forKey: Self.aiTransformDoneDefaultsKey) { count += 1 }
+        if defaults.bool(forKey: Self.secretVaultConfiguredDefaultsKey) { count += 1 }
         return count
     }
 
@@ -97,6 +113,14 @@ public final class OnboardingChecklistStore {
         setFlagIfNeeded(Self.searchPaletteDoneDefaultsKey)
     }
 
+    public func markAITransformCompleted() {
+        setFlagIfNeeded(Self.aiTransformDoneDefaultsKey)
+    }
+
+    public func markSecretVaultConfigured() {
+        setFlagIfNeeded(Self.secretVaultConfiguredDefaultsKey)
+    }
+
     public func dismiss() {
         setFlagIfNeeded(Self.dismissedDefaultsKey)
     }
@@ -108,6 +132,8 @@ public final class OnboardingChecklistStore {
         defaults.removeObject(forKey: Self.liveExpansionInSetupDefaultsKey)
         defaults.removeObject(forKey: Self.customSnippetDoneDefaultsKey)
         defaults.removeObject(forKey: Self.searchPaletteDoneDefaultsKey)
+        defaults.removeObject(forKey: Self.aiTransformDoneDefaultsKey)
+        defaults.removeObject(forKey: Self.secretVaultConfiguredDefaultsKey)
         lock.unlock()
         postDidChange()
     }

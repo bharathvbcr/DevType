@@ -14,6 +14,7 @@ enum AITransformFlow {
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
     ) {
         guard AIPreferences.isEnabled else {
@@ -111,6 +112,7 @@ enum AITransformFlow {
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
                     loc: loc,
+                    checklistStore: checklistStore,
                     onInject: onInject
                 )
             }
@@ -130,6 +132,7 @@ enum AITransformFlow {
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
         loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
     ) {
         // `replacing: nil` on purpose: typing the trigger already replaced the selection, and the
@@ -144,8 +147,68 @@ enum AITransformFlow {
             restoreOnCancel: restoreOnCancel,
             replacing: nil,
             loc: loc,
+            checklistStore: checklistStore,
             onInject: onInject
         )
+    }
+
+    /// Home scratchpad sandbox path: opens `AIActionPanel` directly on `input` without the
+    /// `SourceAppDelivery.entryUnavailability == .ownProcess` guard or external selection read,
+    /// always previews the transform, and writes the confirmed result back via `onComplete`.
+    static func presentFromSandbox(
+        input: String,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        onComplete: @escaping (String) -> Void
+    ) {
+        guard AIPreferences.isEnabled else {
+            softAlert(
+                title: loc.s("ai.alert.disabled.title"),
+                message: loc.s("ai.alert.disabled.message"),
+                loc: loc
+            )
+            return
+        }
+
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let modelUnavailable: AIModelAvailability.Reason?
+        switch AITextTransformSupport.availability {
+        case .available:
+            modelUnavailable = nil
+        case .unavailable(let reason):
+            guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
+                softAlert(
+                    title: loc.s("ai.alert.unavailable.title"),
+                    message: localizedAvailability(reason, loc: loc),
+                    loc: loc
+                )
+                return
+            }
+            modelUnavailable = reason
+        }
+
+        AIActionPanel.present(
+            input: input,
+            source: .live,
+            loc: loc,
+            modelUnavailable: modelUnavailable
+        ) { picked, _ in
+            run(
+                input: input,
+                kind: picked.kind,
+                sourceApp: nil,
+                customInstructions: picked.customInstructions,
+                forcePreview: true,
+                replacing: nil,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: { text, _, _ in
+                    onComplete(text)
+                }
+            )
+        }
     }
 
     /// Shared transform entry: resolves output mode, then direct-inject or preview panel.
@@ -162,6 +225,7 @@ enum AITransformFlow {
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
         loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
     ) {
         let mode: AIOutputMode = forcePreview
@@ -177,7 +241,10 @@ enum AITransformFlow {
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel,
                 loc: loc,
-                onReplace: { text, app in onInject(text, app, replacing) }
+                onReplace: { text, app in
+                    checklistStore.markAITransformCompleted()
+                    onInject(text, app, replacing)
+                }
             )
         case .direct:
             runDirect(
@@ -186,7 +253,10 @@ enum AITransformFlow {
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
                 loc: loc,
-                onInject: { text, app in onInject(text, app, replacing) }
+                onInject: { text, app in
+                    checklistStore.markAITransformCompleted()
+                    onInject(text, app, replacing)
+                }
             )
         }
     }

@@ -236,4 +236,40 @@ final class AppStringKeyCoverageTests: XCTestCase {
             assertResolves(key, origin: "VoiceOverAnnouncementCoordinator")
         }
     }
+
+    func testHomeGettingStartedAIAndVaultKeysResolve() {
+        for key in [
+            "home.quickActions.openVault",
+            "home.hotkeys.ai.tooltip",
+            "home.try.aiAction",
+            "home.try.aiSample",
+            "home.checklist.action.setUp",
+            "home.checklist.step.aiTransform",
+            "home.checklist.step.secretVault",
+            "home.checklist.ai.status.ready",
+            "home.checklist.ai.status.requiresMacOS26",
+            "home.checklist.ai.status.localOnly",
+            "home.checklist.vault.status.biometryEnabled",
+            "home.checklist.vault.status.biometryDisabled",
+            "home.checklist.vault.status.passwordEnabled",
+            "home.checklist.vault.status.passwordDisabled",
+            "home.checklist.vault.status.unavailable",
+        ] {
+            assertResolves(key, origin: "HomeViewController")
+        }
+
+        for formatKey in [
+            "home.checklist.ai.status.localOnly",
+            "home.checklist.vault.status.biometryEnabled",
+            "home.checklist.vault.status.biometryDisabled",
+        ] {
+            for (language, table) in tables {
+                guard let format = table[formatKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%@"),
+                    "\(formatKey) in \(language.rawValue) must include a %@ placeholder"
+                )
+            }
+        }
+    }
 }

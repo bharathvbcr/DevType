@@ -93,6 +93,7 @@ private final class SecretRowView: NSView {
 
 final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
     private let store: SnippetStore
+    private let checklistStore: OnboardingChecklistStore
     private let biometricGate: BiometricGate
     private let secretClipboard: SecretClipboard
     private let clock: () -> Date
@@ -123,12 +124,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
 
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
+         checklistStore: OnboardingChecklistStore = .shared,
          biometricGate: BiometricGate = .shared, secretClipboard: SecretClipboard = .shared,
          clock: @escaping () -> Date = Date.init,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
          onClearClipboard: (() -> Void)? = nil) {
         self.store = store
         self.loc = loc
+        self.checklistStore = checklistStore
         self.biometricGate = biometricGate
         self.secretClipboard = secretClipboard
         self.clock = clock
@@ -429,6 +432,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let selectedID = selection?.id
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = store.loadSecrets()
+        if !all.isEmpty {
+            checklistStore.markSecretVaultConfigured()
+        }
         secrets = all.filter {
             query.isEmpty || ([$0.title, $0.label] + $0.tags).contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
