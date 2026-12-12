@@ -372,6 +372,26 @@ public enum TEImporter {
                     ))
                 }
 
+                let parsedTokens = MacroParser.parse(replacementText)
+                if Self.hasUnsupportedKeyMacro(in: parsedTokens) {
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .downgraded,
+                        reason: .unsupportedKeyMacro
+                    ))
+                }
+                if snippetType == .richText, Self.hasInlineKeyMacro(in: parsedTokens) {
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .downgraded,
+                        reason: .richTextInlineKeysDowngraded
+                    ))
+                }
+
                 snippets.append(SnippetModel(
                     title: title,
                     label: label,
@@ -441,5 +461,29 @@ public enum TEImporter {
         if let enabled = boolValue(in: plist, keys: groupEnabledKeys) { return enabled }
         if let disabled = boolValue(in: plist, keys: groupDisabledKeys) { return !disabled }
         return true
+    }
+
+    private static func hasUnsupportedKeyMacro(in tokens: [MacroToken]) -> Bool {
+        tokens.contains { token in
+            guard case .key(let name) = token else { return false }
+            return HIDKeyPoster.keyChord(forName: name) == nil
+        }
+    }
+
+    private static func hasInlineKeyMacro(in tokens: [MacroToken]) -> Bool {
+        var seenKey = false
+        for token in tokens {
+            switch token {
+            case .key:
+                seenKey = true
+            case .text(let value):
+                if seenKey, !value.isEmpty { return true }
+            case .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .date, .uuid, .random, .counter:
+                if seenKey { return true }
+            case .fillPartStart, .fillPartEnd, .cursor, .caseStart, .caseEnd:
+                break
+            }
+        }
+        return false
     }
 }

@@ -470,6 +470,8 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "Downgraded: Script as literal text";
 "import.diagnostic.reason.markdownImportedLiterally" = "Downgraded: Markdown as plain text";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "Downgraded: Default case shape";
+"import.diagnostic.reason.unsupportedKeyMacro" = "Downgraded: Unsupported key macro";
+"import.diagnostic.reason.richTextInlineKeysDowngraded" = "Downgraded: Rich text with inline keys to plain text";
 "import.diagnostic.reason.formTranslated" = "Translated: Form fill-in";
 "import.diagnostic.reason.variableTranslated" = "Translated: Built-in variable";
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";

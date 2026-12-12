@@ -590,7 +590,8 @@ extension EventTapEngine {
             snapshot: snapshot,
             isTerminal: shellLike,
             needsCursorHID: needsCursor,
-            isMultiLine: resolved.text.contains(where: \.isNewline)
+            isMultiLine: resolved.text.contains(where: \.isNewline),
+            hasInlineKeys: resolved.hasInlineKeys
         )
         if case .refuse(let reason) = plan {
             refuseAfterSwallow(
@@ -638,6 +639,7 @@ extension EventTapEngine {
             preResolvedCursorOffset: resolved.cursorOffset,
             preResolvedLiteralRanges: resolved.literalRanges,
             trailingKeys: resolved.trailingKeys,
+            inlineKeys: resolved.inlineKeys,
             snippetLookup: lookup,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter

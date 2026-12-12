@@ -23,7 +23,8 @@ public struct InjectionPlanner: Sendable {
         snapshot: PermissionSnapshot,
         isTerminal: Bool,
         needsCursorHID: Bool = false,
-        isMultiLine: Bool = false
+        isMultiLine: Bool = false,
+        hasInlineKeys: Bool = false
     ) -> InjectionPlan {
         if !snapshot.canUseAX {
             return .refuse(reason: "Accessibility unavailable — refusing expand (fail-closed)")
@@ -38,6 +39,10 @@ public struct InjectionPlanner: Sendable {
         // AX without Post: no HID, so no ⌘V — and a terminal has no other usable write path.
         if isTerminal {
             return .refuse(reason: "Post Events missing — terminal / shell-like paste unsupported")
+        }
+
+        if hasInlineKeys {
+            return .refuse(reason: "Post Events missing — inline key macros require HID event posting")
         }
 
         // Non-shell: multi-line via AX selected-text replace; caret via AX selected-text range.

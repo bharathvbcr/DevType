@@ -218,7 +218,8 @@ extension AppDelegate {
                 snapshot: snapshot,
                 isTerminal: isTerminal,
                 needsCursorHID: needsCursor,
-                isMultiLine: resolved.text.contains(where: \.isNewline)
+                isMultiLine: resolved.text.contains(where: \.isNewline),
+                hasInlineKeys: resolved.hasInlineKeys
             )
             if case .refuse(let reason) = plan {
                 reportDeliveryPlanRefusal(reason: reason, path: "searchExpansionPlanRefused")
@@ -236,6 +237,7 @@ extension AppDelegate {
                 preResolvedCursorOffset: resolved.cursorOffset,
                 preResolvedLiteralRanges: resolved.literalRanges,
                 trailingKeys: resolved.trailingKeys,
+                inlineKeys: resolved.inlineKeys,
                 secureClipboardPaste: true,
                 shouldContinue: shouldContinue,
                 completion: { [weak self] outcome in

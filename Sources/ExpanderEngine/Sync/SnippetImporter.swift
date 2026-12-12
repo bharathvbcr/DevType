@@ -128,6 +128,8 @@ public enum SnippetImporter {
         case scriptImportedLiterally
         case markdownImportedLiterally
         case uppercaseStyleNotAdapted
+        case unsupportedKeyMacro
+        case richTextInlineKeysDowngraded
         // Translated
         case formTranslated
         case variableTranslated
@@ -152,6 +154,8 @@ public enum SnippetImporter {
             case .scriptImportedLiterally: return "import.diagnostic.reason.scriptImportedLiterally"
             case .markdownImportedLiterally: return "import.diagnostic.reason.markdownImportedLiterally"
             case .uppercaseStyleNotAdapted: return "import.diagnostic.reason.uppercaseStyleNotAdapted"
+            case .unsupportedKeyMacro: return "import.diagnostic.reason.unsupportedKeyMacro"
+            case .richTextInlineKeysDowngraded: return "import.diagnostic.reason.richTextInlineKeysDowngraded"
             case .formTranslated: return "import.diagnostic.reason.formTranslated"
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"

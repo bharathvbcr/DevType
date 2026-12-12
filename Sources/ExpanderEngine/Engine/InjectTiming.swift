@@ -90,6 +90,9 @@ public enum InjectTiming {
     public static let backspaceTrailingDelay: TimeInterval = 0.01
     public static let arrowPerKeyDelay: TimeInterval = 0.0015
     public static let arrowTrailingDelay: TimeInterval = 0.005
+    /// Brief settle pause after focus-moving inline keys (Tab, Shift-Tab, Return, Escape) so
+    /// the target app or browser can advance focus before the next text chunk is typed.
+    public static let inlineKeyFocusSettleDelay: TimeInterval = 0.03
 
     /// Most left-arrow presses one expansion may post to place the caret.
     ///

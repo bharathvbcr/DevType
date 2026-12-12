@@ -25,6 +25,8 @@ public struct MacroExpansionResult: Equatable {
     /// UTF-16 offset from start (DevType caret style).
     public let cursorOffset: Int?
     public let trailingKeys: [String]
+    /// Ordered UTF-16 key anchors when at least one `%key:` precedes text.
+    public let inlineKeys: [InlineKeyAnchor]
     public let fillFields: [FillField]
     public let needsFillIn: Bool
     public let failure: MacroRenderFailure?
@@ -33,10 +35,13 @@ public struct MacroExpansionResult: Equatable {
     /// only inside substituted values so they never break surrounding template formatting.
     public let literalRanges: [NSRange]
 
+    public var hasInlineKeys: Bool { !inlineKeys.isEmpty }
+
     public init(
         text: String,
         cursorOffset: Int?,
         trailingKeys: [String],
+        inlineKeys: [InlineKeyAnchor] = [],
         fillFields: [FillField],
         needsFillIn: Bool,
         failure: MacroRenderFailure? = nil,
@@ -45,6 +50,7 @@ public struct MacroExpansionResult: Equatable {
         self.text = text
         self.cursorOffset = cursorOffset
         self.trailingKeys = trailingKeys
+        self.inlineKeys = inlineKeys
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
         self.failure = failure
@@ -185,11 +191,13 @@ public enum MacroRenderer {
                                               environment: environment)
             .propagatingCase(caseShape, locale: environment.locale)
         let mustacheResult = templateEngine.result(document)
+        let hasInline = document.failure == nil && document.hasInlineKeys
 
         return MacroExpansionResult(
             text: mustacheResult.text,
             cursorOffset: mustacheResult.cursorOffset,
-            trailingKeys: document.failure == nil ? teResult.trailingKeys : [],
+            trailingKeys: (document.failure == nil && !hasInline) ? document.keys.map(\.name) : [],
+            inlineKeys: hasInline ? document.keys : [],
             fillFields: fields,
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure,
