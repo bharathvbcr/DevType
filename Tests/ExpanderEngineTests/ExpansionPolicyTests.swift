@@ -49,7 +49,9 @@ final class ExpansionPolicyTests: XCTestCase {
 
         let folded = SnippetStore.expandableSnippets(in: [group])
         XCTAssertEqual(folded[0].resolvedDelimiterMode, .immediate)
-        XCTAssertEqual(folded[1].resolvedDelimiterMode, .keepDelimiter)
+        // Before group policies, a word-boundary match swallowed its terminator (the matcher's
+        // erase covers it and nothing re-inserts it), which is `.abandonDelimiter`.
+        XCTAssertEqual(folded[1].resolvedDelimiterMode, .abandonDelimiter)
         XCTAssertEqual(folded[2].resolvedDelimiterMode, .immediate)
         XCTAssertEqual(folded[0].resolvedDelimiterSet, .allNonWord)
     }
@@ -146,6 +148,44 @@ final class ExpansionPolicyTests: XCTestCase {
         let folded = SnippetStore.expandableSnippets(in: [group])
         let index = TriggerPrefixIndex(snippets: folded)
         XCTAssertFalse(index.isAmbiguous(trigger: ":api", caseSensitive: false))
+    }
+
+    func testEditorConflictCheckInheritsTheTargetGroupsPolicy() {
+        let long = SnippetModel(title: "API v2", triggerKeyword: ":apiv2", replacementText: "https://api.example.com/v2")
+        let waiting = SnippetGroup(
+            name: "Code",
+            expansionPolicy: ExpansionPolicy(delimiterMode: .keepDelimiter, delimiterSet: .whitespaceOnly),
+            snippets: [long]
+        )
+        let legacy = SnippetGroup(name: "General", snippets: [])
+        let groups = [legacy, waiting]
+        let candidate = SnippetModel(title: "API", triggerKeyword: ":api", replacementText: "https://api.example.com")
+
+        // Saved into the waiting group, ":api" waits for a delimiter and cannot shadow ":apiv2".
+        XCTAssertNil(SnippetStore.triggerConflict(for: candidate, in: groups, groupID: waiting.id))
+        // Saved into a group without a policy, the punctuation-started trigger fires immediately.
+        XCTAssertEqual(
+            SnippetStore.triggerConflict(for: candidate, in: groups, groupID: legacy.id)?.kind,
+            .prefixShadow
+        )
+
+        // The single-candidate check agrees with the whole-library scan in both placements.
+        for target in [legacy.id, waiting.id] {
+            var library = groups
+            let index = library.firstIndex { $0.id == target }!
+            library[index].snippets.append(candidate)
+            let scanned = SnippetStore.triggerConflicts(in: library)
+                .first { $0.snippetIDs.contains(candidate.id) }
+            XCTAssertEqual(
+                SnippetStore.triggerConflict(for: candidate, in: groups, groupID: target)?.kind,
+                scanned?.kind
+            )
+        }
+
+        // A disabled target group keeps the candidate out of the matcher altogether.
+        var disabled = legacy
+        disabled.enabled = false
+        XCTAssertNil(SnippetStore.triggerConflict(for: candidate, in: [disabled, waiting], groupID: disabled.id))
     }
 
     // MARK: - Kept-delimiter re-insertion & undo policy
