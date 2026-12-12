@@ -16,6 +16,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceEngines = TranscriptionEngine.allCases
     let voiceTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceLanguagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceLiveDeliveryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceTracingSwitch = NSSwitch()
     let voiceTraceStatusLabel = DevTypeTheme.makeLabel(
@@ -29,6 +30,19 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     weak var appleSpeechAssetRow: NSView?
     let whisperServerButton = NSButton()
     let whisperModelButton = NSButton()
+    let whisperModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let whisperModelStatusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    let whisperLanguageWarningLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro, weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
     lazy var whisperProgressRow = AsyncProgressRowView(
         operationCenter: operationCenter,
         kind: .whisperModelDownload,
@@ -306,6 +320,16 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let currentTone = VoicePreferences.tone
         if let index = DictationTone.allCases.firstIndex(of: currentTone) {
             voiceTonePopup.selectItem(at: index)
+        }
+
+        let currentLanguage = VoicePreferences.dictationLanguage
+        if let index = VoicePreferences.DictationLanguage.allCases.firstIndex(of: currentLanguage) {
+            voiceLanguagePopup.selectItem(at: index)
+        }
+
+        let currentWhisperModel = VoicePreferences.whisperModel
+        if let index = WhisperServerSetup.curatedModels.firstIndex(where: { $0.id == currentWhisperModel }) {
+            whisperModelPopup.selectItem(at: index)
         }
 
         if let index = VoicePreferences.LiveDeliveryMode.allCases

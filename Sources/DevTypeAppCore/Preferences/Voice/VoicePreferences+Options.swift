@@ -24,6 +24,22 @@ extension VoicePreferencesViewController {
             control: voiceTonePopup,
             font: DevTypeTheme.font(.footnote, .semibold)
         )
+
+        voiceLanguagePopup.translatesAutoresizingMaskIntoConstraints = false
+        voiceLanguagePopup.removeAllItems()
+        for language in VoicePreferences.DictationLanguage.allCases {
+            voiceLanguagePopup.addItem(withTitle: loc.s(language.localizationKey))
+            voiceLanguagePopup.lastItem?.representedObject = language.rawValue
+        }
+        voiceLanguagePopup.target = self
+        voiceLanguagePopup.action = #selector(voiceLanguagePopupChanged(_:))
+        voiceLanguagePopup.setAccessibilityLabel(loc.s("prefs.voice.language"))
+
+        let languageRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.language"),
+            control: voiceLanguagePopup,
+            font: DevTypeTheme.font(.footnote, .semibold)
+        )
         let verbatimRow = makeToggleRow(
             title: loc.s("prefs.voice.verbatim"),
             toggle: voiceVerbatimSwitch,
@@ -76,8 +92,9 @@ extension VoicePreferencesViewController {
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
-            toneRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow, autoPunctuateRow,
-            proofreadRow, soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
+            languageRow, toneRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow,
+            autoPunctuateRow, proofreadRow, soundFeedbackRow, whisperRow,
+            diagnostics.tracingRow, diagnostics.revealRow
         ])
         return optionsCard
     }
@@ -94,6 +111,14 @@ extension VoicePreferencesViewController {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let mode = VoicePreferences.LiveDeliveryMode(rawValue: raw) else { return }
         VoicePreferences.liveDeliveryMode = mode
+    }
+
+    @objc private func voiceLanguagePopupChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let language = VoicePreferences.DictationLanguage(rawValue: raw) else { return }
+        VoicePreferences.dictationLanguage = language
+        refreshAppleSpeechReadiness()
+        applyWhisperReadinessPresentation()
     }
 
     @objc private func voiceTonePopupChanged(_ sender: NSPopUpButton) {

@@ -202,3 +202,63 @@ struct WhisperReadinessPresentation: Equatable {
         }
     }
 }
+
+/// Pure presentation projection for the selected Whisper model's local verification status.
+struct WhisperModelStatusPresentation: Equatable {
+    enum TintRole: Equatable { case checking, verified, missing, attention }
+
+    let statusKey: String
+    let tintRole: TintRole
+    let approximateMegabytes: Int?
+
+    static func resolve(
+        modelID: String,
+        modelStatus: WhisperModelStatus?
+    ) -> WhisperModelStatusPresentation {
+        let descriptor = WhisperServerSetup.modelDescriptor(for: modelID)
+        let megabytes = descriptor?.approximateMegabytes
+        guard let modelStatus else {
+            return WhisperModelStatusPresentation(
+                statusKey: "status.checking",
+                tintRole: .checking,
+                approximateMegabytes: nil
+            )
+        }
+        switch modelStatus {
+        case .verified:
+            return WhisperModelStatusPresentation(
+                statusKey: "prefs.voice.whisper.modelStatus.downloaded",
+                tintRole: .verified,
+                approximateMegabytes: megabytes
+            )
+        case .missing:
+            return WhisperModelStatusPresentation(
+                statusKey: "prefs.voice.whisper.modelStatus.notDownloaded",
+                tintRole: .missing,
+                approximateMegabytes: megabytes
+            )
+        case .unsupportedModel, .unreadable, .wrongSize, .digestMismatch, .changedDuringVerification:
+            return WhisperModelStatusPresentation(
+                statusKey: "prefs.voice.whisper.modelStatus.needsRedownload",
+                tintRole: .attention,
+                approximateMegabytes: nil
+            )
+        }
+    }
+}
+
+/// Determines whether Voice Preferences should warn that an English-only Whisper model is paired
+/// with a non-English or auto-detect dictation language.
+enum WhisperLanguageWarningPresentation {
+    static func shouldWarn(
+        modelID: String,
+        language: VoicePreferences.DictationLanguage,
+        systemLocale: Locale = .current
+    ) -> Bool {
+        guard let descriptor = WhisperServerSetup.modelDescriptor(for: modelID),
+              descriptor.isEnglishOnly else {
+            return false
+        }
+        return !language.isEnglish(systemLocale: systemLocale)
+    }
+}

@@ -406,4 +406,97 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
             }
         }
     }
+
+    func testWhisperModelStatusPresentationProjectsVerificationStates() throws {
+        let checking = WhisperModelStatusPresentation.resolve(modelID: "small", modelStatus: nil)
+        XCTAssertEqual(checking.statusKey, "status.checking")
+        XCTAssertEqual(checking.tintRole, .checking)
+        XCTAssertNil(checking.approximateMegabytes)
+
+        let missing = WhisperModelStatusPresentation.resolve(modelID: "small", modelStatus: .missing)
+        XCTAssertEqual(missing.statusKey, "prefs.voice.whisper.modelStatus.notDownloaded")
+        XCTAssertEqual(missing.tintRole, .missing)
+        XCTAssertEqual(
+            missing.approximateMegabytes,
+            try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "small")).approximateMegabytes
+        )
+
+        let corrupt = WhisperModelStatusPresentation.resolve(modelID: "small", modelStatus: .digestMismatch)
+        XCTAssertEqual(corrupt.statusKey, "prefs.voice.whisper.modelStatus.needsRedownload")
+        XCTAssertEqual(corrupt.tintRole, .attention)
+        XCTAssertNil(corrupt.approximateMegabytes)
+    }
+
+    func testWhisperLanguageWarningOnlyFiresForEnglishOnlyModelWithNonEnglishOrAutoLanguage() {
+        XCTAssertTrue(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "base.en",
+                language: .auto,
+                systemLocale: Locale(identifier: "en-US")
+            )
+        )
+        XCTAssertTrue(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "base.en",
+                language: .jaJP,
+                systemLocale: Locale(identifier: "en-US")
+            )
+        )
+        XCTAssertTrue(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "base.en",
+                language: .system,
+                systemLocale: Locale(identifier: "ko-KR")
+            )
+        )
+        XCTAssertFalse(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "base.en",
+                language: .enUS,
+                systemLocale: Locale(identifier: "ja-JP")
+            )
+        )
+        XCTAssertFalse(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "base.en",
+                language: .system,
+                systemLocale: Locale(identifier: "en-US")
+            )
+        )
+        XCTAssertFalse(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "small",
+                language: .auto,
+                systemLocale: Locale(identifier: "en-US")
+            )
+        )
+        XCTAssertFalse(
+            WhisperLanguageWarningPresentation.shouldWarn(
+                modelID: "base",
+                language: .jaJP,
+                systemLocale: Locale(identifier: "en-US")
+            )
+        )
+    }
+
+    func testWhisperCatalogAndDictationLanguageKeysResolveInEveryLanguage() {
+        var keys = [
+            "prefs.voice.whisper.model",
+            "prefs.voice.whisper.getModelSize",
+            "prefs.voice.whisper.modelStatus.downloaded",
+            "prefs.voice.whisper.modelStatus.notDownloaded",
+            "prefs.voice.whisper.modelStatus.needsRedownload",
+            "prefs.voice.whisper.englishOnlyWarning",
+            "prefs.voice.language"
+        ]
+        keys.append(contentsOf: WhisperServerSetup.curatedModels.map(\.localizationKey))
+        keys.append(contentsOf: VoicePreferences.DictationLanguage.allCases.map(\.localizationKey))
+
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "\(language.rawValue) missing \(key)")
+            }
+        }
+    }
 }

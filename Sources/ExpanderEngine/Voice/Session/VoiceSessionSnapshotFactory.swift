@@ -36,16 +36,19 @@ public enum VoiceSessionSnapshotFactory {
         processIdentifier: Int32,
         generation: SessionGeneration,
         engine: TranscriptionEngine = VoicePreferences.effectiveEngine,
-        locale: Locale = Locale.current
+        dictationLanguage: VoicePreferences.DictationLanguage = VoicePreferences.dictationLanguage,
+        locale: Locale? = nil
     ) -> VoiceSessionSnapshot {
         let route = privacyRoute(for: engine)
         let tone = VoicePreferences.effectiveToneCategory(forBundleID: bundleIdentifier)
         let correctionPlan = correctionProviderPlan(for: engine, route: route)
         let customDictionary = VoicePreferences.customDictionary
+        let resolvedLocale = locale ?? dictationLanguage.resolvedLocale()
 
         return VoiceSessionSnapshot(
             generation: generation,
-            localeIdentifier: locale.identifier,
+            localeIdentifier: resolvedLocale.identifier,
+            dictationLanguage: dictationLanguage,
             speechProvider: speechProvider(for: engine, route: route),
             correctionProvider: correctionPlan.preferred,
             correctionFallbackProviderIDs: correctionPlan.fallbackIDs,

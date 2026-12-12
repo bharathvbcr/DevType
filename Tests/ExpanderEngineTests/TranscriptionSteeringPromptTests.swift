@@ -68,4 +68,38 @@ final class TranscriptionSteeringPromptTests: XCTestCase {
         XCTAssertFalse(neutralPrompt.contains("Tone:"))
         XCTAssertFalse(neutralPrompt.contains("Technical dictation"))
     }
+
+    func testLanguageIdentifierRuleIsOmittedForAutoDetectAndAddedWhenExplicit() {
+        let autoStandard = TranscriptionSteeringPrompt.build(
+            vocabulary: [:],
+            tone: .neutral,
+            verbatim: false,
+            languageIdentifier: nil
+        )
+        XCTAssertFalse(autoStandard.contains("Primary spoken language:"))
+
+        let explicitStandard = TranscriptionSteeringPrompt.build(
+            vocabulary: [:],
+            tone: .neutral,
+            verbatim: false,
+            languageIdentifier: "ja-JP"
+        )
+        XCTAssertTrue(explicitStandard.contains("Primary spoken language: ja-JP."))
+
+        let autoVerbatim = TranscriptionSteeringPrompt.build(
+            vocabulary: [:],
+            tone: .neutral,
+            verbatim: true,
+            languageIdentifier: nil
+        )
+        XCTAssertFalse(autoVerbatim.contains("Primary spoken language:"))
+
+        let explicitVerbatim = TranscriptionSteeringPrompt.build(
+            vocabulary: [:],
+            tone: .neutral,
+            verbatim: true,
+            languageIdentifier: "ko-KR"
+        )
+        XCTAssertTrue(explicitVerbatim.contains("Primary spoken language: ko-KR."))
+    }
 }

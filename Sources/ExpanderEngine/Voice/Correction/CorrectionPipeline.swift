@@ -10,6 +10,7 @@ public enum CorrectionPipeline {
         privacyRoute: PrivacyRoute,
         sessionID: VoiceSessionID,
         generation: SessionGeneration,
+        autoDetectLanguage: Bool = false,
         validator: ((CorrectionCandidate, RawTranscript, CorrectionPolicy, [ProtectedSpan]) -> ValidationOutcome)? = nil
     ) async -> FinalTranscript {
         // A transcript past the span ceiling is not scanned and not sent to a model.
@@ -30,6 +31,7 @@ public enum CorrectionPipeline {
             generation: generation,
             rawTranscript: rawTranscript.text,
             locale: Locale(identifier: rawTranscript.localeIdentifier),
+            autoDetectLanguage: autoDetectLanguage,
             policy: policy,
             protectedSpans: spans,
             vocabulary: vocabulary,

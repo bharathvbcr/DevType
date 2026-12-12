@@ -473,6 +473,8 @@ public struct SpeechRequest: Sendable {
     public let generation: SessionGeneration
     public let audio: AudioArtifact
     public let locale: Locale
+    public let autoDetectLanguage: Bool
+    public let explicitLanguageIdentifier: String?
     public let vocabulary: VocabularySnapshot
     public let tone: ToneCategory
     public let verbatim: Bool
@@ -484,6 +486,8 @@ public struct SpeechRequest: Sendable {
         generation: SessionGeneration,
         audio: AudioArtifact,
         locale: Locale = Locale.current,
+        autoDetectLanguage: Bool = false,
+        explicitLanguageIdentifier: String? = nil,
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
         tone: ToneCategory = .neutral,
         verbatim: Bool = false,
@@ -494,6 +498,8 @@ public struct SpeechRequest: Sendable {
         self.generation = generation
         self.audio = audio
         self.locale = locale
+        self.autoDetectLanguage = autoDetectLanguage
+        self.explicitLanguageIdentifier = explicitLanguageIdentifier
         self.vocabulary = vocabulary
         self.tone = tone
         self.verbatim = verbatim
@@ -770,6 +776,7 @@ public struct CorrectionRequest: Sendable {
     public let generation: SessionGeneration
     public let rawTranscript: String
     public let locale: Locale
+    public let autoDetectLanguage: Bool
     public let policy: CorrectionPolicy
     public let protectedSpans: [ProtectedSpan]
     public let vocabulary: VocabularySnapshot
@@ -781,6 +788,7 @@ public struct CorrectionRequest: Sendable {
         generation: SessionGeneration,
         rawTranscript: String,
         locale: Locale = Locale.current,
+        autoDetectLanguage: Bool = false,
         policy: CorrectionPolicy = CorrectionPolicy(),
         protectedSpans: [ProtectedSpan] = [],
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
@@ -791,6 +799,7 @@ public struct CorrectionRequest: Sendable {
         self.generation = generation
         self.rawTranscript = rawTranscript
         self.locale = locale
+        self.autoDetectLanguage = autoDetectLanguage
         self.policy = policy
         self.protectedSpans = protectedSpans
         self.vocabulary = vocabulary

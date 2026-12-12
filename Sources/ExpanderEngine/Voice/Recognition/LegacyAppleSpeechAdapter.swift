@@ -3,13 +3,15 @@ import Speech
 
 public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
     public let descriptor: SpeechProviderDescriptor
-    private let locale: Locale
+    private let localeProvider: @Sendable () -> Locale
     private let authorizationStatus: () -> SpeechAuthorization.Status
     private let runtimeFactory: (Locale) -> AppleOnDeviceSpeechRuntime?
 
-    public convenience init(locale: Locale = Locale.current) {
+    public convenience init(locale: Locale? = nil) {
         self.init(
-            locale: locale,
+            localeProvider: {
+                locale ?? VoicePreferences.dictationLanguage.resolvedLocale()
+            },
             authorizationStatus: SpeechAuthorization.status,
             runtimeFactory: {
                 AppleOnDeviceSpeechRuntime.system(locale: $0, includeEnglishFallback: false)
@@ -17,12 +19,24 @@ public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendab
         )
     }
 
-    init(
+    convenience init(
         locale: Locale,
         authorizationStatus: @escaping () -> SpeechAuthorization.Status,
         runtimeFactory: @escaping (Locale) -> AppleOnDeviceSpeechRuntime?
     ) {
-        self.locale = locale
+        self.init(
+            localeProvider: { locale },
+            authorizationStatus: authorizationStatus,
+            runtimeFactory: runtimeFactory
+        )
+    }
+
+    init(
+        localeProvider: @escaping @Sendable () -> Locale,
+        authorizationStatus: @escaping () -> SpeechAuthorization.Status,
+        runtimeFactory: @escaping (Locale) -> AppleOnDeviceSpeechRuntime?
+    ) {
+        self.localeProvider = localeProvider
         self.authorizationStatus = authorizationStatus
         self.runtimeFactory = runtimeFactory
         self.descriptor = SpeechProviderDescriptor(
@@ -38,7 +52,7 @@ public final class LegacyAppleSpeechAdapter: SpeechRecognizer, @unchecked Sendab
     /// Observational only — never prompts. See `SpeechAuthorization` for why a readiness
     /// check must not have the side effect of asking the user for permission.
     public func probe() async -> ProviderReadiness {
-        guard let runtime = runtimeFactory(locale), runtime.supportsOnDeviceRecognition else {
+        guard let runtime = runtimeFactory(localeProvider()), runtime.supportsOnDeviceRecognition else {
             return .incompatible(reason: .modelNotFound)
         }
 

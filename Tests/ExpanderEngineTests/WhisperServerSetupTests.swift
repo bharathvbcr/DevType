@@ -380,4 +380,45 @@ final class WhisperServerSetupTests: XCTestCase {
             XCTAssertEqual(failure?.artifactState, .durable)
         }
     }
+
+    // MARK: - Curated model catalog
+
+    func testCuratedModelCatalogPinsEveryArtifactWithAuditedDigestAndSize() throws {
+        let expectedIDs = ["tiny", "base.en", "base", "small", "large-v3-turbo-q5_0"]
+        XCTAssertEqual(WhisperServerSetup.curatedModels.map(\.id), expectedIDs)
+
+        for descriptor in WhisperServerSetup.curatedModels {
+            let artifact = try XCTUnwrap(
+                WhisperModelDownloadPolicy.artifact(for: descriptor.id),
+                "Missing download policy artifact for \(descriptor.id)"
+            )
+            XCTAssertEqual(artifact.byteCount, descriptor.byteCount)
+            XCTAssertEqual(artifact.sha256, descriptor.sha256)
+            XCTAssertEqual(artifact.sha256.count, 64)
+            XCTAssertEqual(artifact.isEnglishOnly, descriptor.isEnglishOnly)
+            XCTAssertTrue(artifact.sourceURL.path.contains(WhisperServerSetup.verifiedModelRevision))
+            XCTAssertTrue(artifact.sourceURL.path.hasSuffix("ggml-\(descriptor.id).bin"))
+            XCTAssertEqual(WhisperServerSetup.modelDescriptor(for: descriptor.id), descriptor)
+        }
+
+        XCTAssertTrue(try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "base.en")).isEnglishOnly)
+        XCTAssertFalse(try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "base")).isEnglishOnly)
+        XCTAssertFalse(try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "small")).isEnglishOnly)
+        XCTAssertFalse(try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "tiny")).isEnglishOnly)
+        XCTAssertFalse(try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "large-v3-turbo-q5_0")).isEnglishOnly)
+        XCTAssertNil(WhisperServerSetup.modelDescriptor(for: "unverified-model"))
+    }
+
+    func testStepsThreadSelectedMultilingualModelIntoDownloadAndRunCommands() throws {
+        let steps = WhisperServerSetup.steps(
+            for: .installedNotRunning(binaryPath: "/opt/homebrew/bin/whisper-server"),
+            model: "small",
+            modelStatus: .missing
+        )
+        let small = try XCTUnwrap(WhisperServerSetup.modelDescriptor(for: "small"))
+        XCTAssertTrue(steps[1].command.contains("ggml-small.bin"))
+        XCTAssertTrue(steps[1].command.contains("--max-filesize \(small.byteCount)"))
+        XCTAssertTrue(steps[1].command.contains(small.sha256))
+        XCTAssertTrue(steps[2].command.contains("ggml-small.bin"))
+    }
 }

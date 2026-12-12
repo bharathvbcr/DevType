@@ -11,6 +11,34 @@ import Foundation
 /// Nothing here installs or launches anything. Running a build, downloading a multi-hundred
 /// megabyte model, and starting a long-lived server are all decisions the user makes; the
 /// app's job is to make them obvious and correct, not to make them silently.
+/// Metadata for a curated, integrity-verified GGML Whisper model.
+public struct WhisperModelDescriptor: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let byteCount: Int
+    public let sha256: String
+    public let isEnglishOnly: Bool
+
+    public init(
+        id: String,
+        byteCount: Int,
+        sha256: String,
+        isEnglishOnly: Bool
+    ) {
+        self.id = id
+        self.byteCount = byteCount
+        self.sha256 = sha256
+        self.isEnglishOnly = isEnglishOnly
+    }
+
+    public var approximateMegabytes: Int {
+        Int((Double(byteCount) / 1_000_000.0).rounded())
+    }
+
+    public var localizationKey: String {
+        "prefs.voice.whisper.model.\(id)"
+    }
+}
+
 public enum WhisperServerSetup {
 
     /// How far the setup has got.
@@ -44,10 +72,49 @@ public enum WhisperServerSetup {
     /// on Apple Silicon, and noticeably better than Apple Speech on technical vocabulary.
     public static let defaultModel = "base.en"
 
-    /// Immutable repository revision whose default model bytes match the digest enforced by
+    /// Immutable repository revision whose curated model bytes match the digests enforced by
     /// `WhisperModelDownloadPolicy`. A moving `main` URL would make a legitimate upstream update
     /// indistinguishable from a corrupted or substituted download.
-    static let verifiedModelRevision = "80da2d8bfee42b0e836fc3a9890373e5defc00a6"
+    static let verifiedModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
+
+    /// Curated GGML Whisper models with audited byte counts and SHA-256 digests from
+    /// `ggerganov/whisper.cpp` at `verifiedModelRevision`.
+    public static let curatedModels: [WhisperModelDescriptor] = [
+        WhisperModelDescriptor(
+            id: "tiny",
+            byteCount: 77_691_713,
+            sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+            isEnglishOnly: false
+        ),
+        WhisperModelDescriptor(
+            id: "base.en",
+            byteCount: 147_964_211,
+            sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+            isEnglishOnly: true
+        ),
+        WhisperModelDescriptor(
+            id: "base",
+            byteCount: 147_951_465,
+            sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            isEnglishOnly: false
+        ),
+        WhisperModelDescriptor(
+            id: "small",
+            byteCount: 487_601_967,
+            sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+            isEnglishOnly: false
+        ),
+        WhisperModelDescriptor(
+            id: "large-v3-turbo-q5_0",
+            byteCount: 574_041_195,
+            sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+            isEnglishOnly: false
+        )
+    ]
+
+    public static func modelDescriptor(for id: String) -> WhisperModelDescriptor? {
+        curatedModels.first { $0.id == id }
+    }
 
     /// Where the model is suggested to live. Kept out of the app container so it survives
     /// reinstalling DevType and can be shared with other whisper.cpp tools.
@@ -244,9 +311,13 @@ public enum WhisperServerSetup {
             serverExecutable = "whisper-server"
         }
 
-        let downloadDetail = artifact == nil
-            ? "This model has no verified download manifest. Choose base.en."
-            : "\(model) is ~148 MB and runs comfortably in real time on Apple Silicon."
+        let downloadDetail: String
+        if let artifact {
+            let approximateMB = Int((Double(artifact.byteCount) / 1_000_000.0).rounded())
+            downloadDetail = "\(model) is ~\(approximateMB) MB and runs comfortably in real time on Apple Silicon."
+        } else {
+            downloadDetail = "This model has no verified download manifest. Choose a curated model such as base.en."
+        }
         let runCommand: String
         if artifact == nil {
             runCommand = unsupportedModelCommand

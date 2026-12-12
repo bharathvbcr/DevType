@@ -356,10 +356,14 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
                 uniquingKeysWith: { first, _ in first }
             )
         }
+        let targetLanguage: String? = request.autoDetectLanguage
+            ? nil
+            : request.explicitLanguageIdentifier
         return TranscriptionSteeringPrompt.build(
             vocabulary: vocabulary,
             tone: request.tone,
-            verbatim: request.verbatim
+            verbatim: request.verbatim,
+            languageIdentifier: targetLanguage
         )
     }
 
