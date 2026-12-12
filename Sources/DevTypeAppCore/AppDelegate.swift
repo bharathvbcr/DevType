@@ -18,6 +18,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
     var statusToggleMenuItem: NSMenuItem?
+    /// Shown only while speech playback is active. See `refreshStatusItemUI`.
+    var stopSpeakingMenuItem: NSMenuItem?
+    /// True while DevType is actively speaking playback audio. Main-thread only.
+    var isSpeaking = false
+    /// Invoked once when the user stops active speech from the menu bar button or menu item.
+    var stopSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
@@ -253,6 +259,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate {
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
+    var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     func rebuildMenuForTesting() { rebuildMenu() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
 }

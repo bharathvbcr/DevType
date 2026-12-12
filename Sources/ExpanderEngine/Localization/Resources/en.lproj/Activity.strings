@@ -5,6 +5,7 @@
 "menu.inlineSearch" = "Command Palette";
 "menu.copySnippet" = "Copy Snippet…";
 "menu.copySecret" = "Copy Secret";
+"menu.stopSpeaking" = "Stop Speaking";
 "menu.requireTouchID" = "Require %@";
 "menu.requireTouchID.generic" = "Require authentication";
 "menu.searchSecrets" = "Search Secrets…";
@@ -40,6 +41,8 @@
 "status.paused" = "Paused";
 "status.secure" = "Secure Input";
 "status.secure.copyHelp" = "Secure Input is active. Click %@ to open Search Secrets, choose a secret, then press ⌘V in the password field. Right-click or Control-click for the DevType menu. Typed expansion stays paused.";
+"status.speaking" = "Speaking";
+"status.speaking.stopHelp" = "DevType is speaking. Click %@ to stop playback immediately. Right-click or Control-click for the DevType menu.";
 "status.needsPermissions" = "Needs Permissions";
 "status.tapFailed" = "Tap Failed";
 "status.injectIssue" = "Inject Issue";

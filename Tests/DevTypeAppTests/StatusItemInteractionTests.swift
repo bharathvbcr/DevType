@@ -81,4 +81,103 @@ final class StatusItemInteractionTests: XCTestCase {
         XCTAssertEqual(searches, 1_000)
         XCTAssertEqual(menus, 1_000)
     }
+
+    func testSpeakingLeftClickInvokesStopOnceAndRestoresMenuDispatch() {
+        _ = NSApplication.shared
+        let button = NSButton()
+        var speaking = true
+        var stops = 0
+        var menus = 0
+        let interaction = StatusItemInteraction(
+            button: button,
+            offersCopySecret: { false },
+            offersStopSpeaking: { speaking },
+            openSearchSecrets: { XCTFail("Secret search should not open when Secure Input is inactive") },
+            stopSpeaking: {
+                stops += 1
+                speaking = false
+            },
+            openMenu: { sender in
+                XCTAssertTrue(sender === button)
+                menus += 1
+            }
+        )
+        XCTAssertTrue(button.target === interaction)
+        button.performClick(nil)
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(menus, 0)
+        button.performClick(nil)
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(menus, 1)
+    }
+
+    func testSecondaryAndControlClickAlwaysOpenFullMenuWhileSpeaking() throws {
+        _ = NSApplication.shared
+        let button = NSButton()
+        var secure = false
+        var speaking = false
+        var searches = 0
+        var stops = 0
+        var menus = 0
+        let interaction = StatusItemInteraction(
+            button: button,
+            offersCopySecret: { secure },
+            offersStopSpeaking: { speaking },
+            openSearchSecrets: { searches += 1 },
+            stopSpeaking: { stops += 1 },
+            openMenu: { _ in menus += 1 }
+        )
+        for secureState in [true, false] {
+            secure = secureState
+            for speakingState in [true, false] {
+                speaking = speakingState
+                for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .rightMouseUp] {
+                    for flags in [NSEvent.ModifierFlags(), .control, [.control, .shift], .shift, .option, .command] {
+                        let event = try XCTUnwrap(NSEvent.mouseEvent(
+                            with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                        ))
+                        let before = (searches, stops, menus)
+                        interaction.activate(button, event: event)
+                        let primaryClick = type == .leftMouseDown && !flags.contains(.control)
+                        let expectsSearch = primaryClick && secureState
+                        let expectsStop = primaryClick && !secureState && speakingState
+                        let expectsMenu = !expectsSearch && !expectsStop
+                        XCTAssertEqual(searches - before.0, expectsSearch ? 1 : 0)
+                        XCTAssertEqual(stops - before.1, expectsStop ? 1 : 0)
+                        XCTAssertEqual(menus - before.2, expectsMenu ? 1 : 0)
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(searches + stops + menus, 72)
+    }
+
+    func testRapidSpeakingStartStopCyclesAndSecureInputPrecedenceDispatchAccurately() {
+        _ = NSApplication.shared
+        let button = NSButton()
+        var context = StatusItemContext()
+        var searches = 0
+        var stops = 0
+        var menus = 0
+        let interaction = StatusItemInteraction(
+            button: button,
+            offersCopySecret: { context.offersCopySecret },
+            offersStopSpeaking: { context.offersStopSpeaking },
+            openSearchSecrets: { searches += 1 },
+            stopSpeaking: { stops += 1 },
+            openMenu: { _ in menus += 1 }
+        )
+        for _ in 0..<1_000 {
+            context.refresh(secureInputActive: false, isSpeaking: true)
+            interaction.activate(button, event: nil)
+            context.refresh(secureInputActive: true, isSpeaking: true)
+            interaction.activate(button, event: nil)
+            context.refresh(secureInputActive: false, isSpeaking: false)
+            interaction.activate(button, event: nil)
+        }
+        XCTAssertEqual(stops, 1_000)
+        XCTAssertEqual(searches, 1_000)
+        XCTAssertEqual(menus, 1_000)
+    }
 }
