@@ -124,6 +124,15 @@
 "onboarding.testExpansion" = "Test Expansion";
 "onboarding.troubleshooting.title" = "Troubleshooting details";
 "onboarding.anomaly.notice" = "Installation check noticed an issue that may affect macOS permissions. Expand Troubleshooting details below for guidance.";
+"onboarding.permissions.title" = "Enable macOS Permissions";
+"onboarding.permissions.body" = "Grant Text Replacement to start expanding snippets. Keyboard Listening enables automatic triggers, and Terminal & Cursor Support is optional.";
+"onboarding.permissions.badge.required" = "Required";
+"onboarding.permissions.badge.recommended" = "Recommended";
+"onboarding.permissions.badge.optional" = "Optional";
+"onboarding.permissions.status.allReady" = "All permissions are enabled. You are ready to continue.";
+"onboarding.permissions.status.axReady" = "Text Replacement is enabled. You can continue now or finish Keyboard Listening above.";
+"onboarding.permissions.status.axMissing" = "Enable Text Replacement above to continue. Click Request, then turn on DevType in System Settings.";
+"onboarding.permissions.cannotContinue" = "Text Replacement is required to continue. Turn on DevType under Accessibility, then try again.";
 "onboarding.welcome.title" = "Welcome";
 "onboarding.welcome.body" = "DevType uses three macOS permissions so your shortcuts expand reliably: Keyboard Listening (Input Monitoring), Text Replacement (Accessibility), and optional Terminal & Cursor Support (Post Events).\n\nClick Request to trigger the macOS permission prompt. Open Settings takes you directly to the right page in System Settings.";
 "onboarding.welcome.ok" = "DevType is ready to set up — click Continue to begin.";

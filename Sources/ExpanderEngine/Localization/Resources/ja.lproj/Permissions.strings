@@ -118,6 +118,15 @@
 "onboarding.testExpansion" = "展開をテスト";
 "onboarding.troubleshooting.title" = "トラブルシューティングの詳細";
 "onboarding.anomaly.notice" = "macOS の権限に影響する可能性があるインストール状態を検出しました。下の「トラブルシューティングの詳細」を開いて手順を確認してください。";
+"onboarding.permissions.title" = "macOS の権限を有効にする";
+"onboarding.permissions.body" = "スニペットの展開を始めるにはテキスト置換を許可してください。キーボード監視は自動トリガーに推奨され、ターミナル・カーソル対応は任意です。";
+"onboarding.permissions.badge.required" = "必須";
+"onboarding.permissions.badge.recommended" = "推奨";
+"onboarding.permissions.badge.optional" = "任意";
+"onboarding.permissions.status.allReady" = "すべての権限が有効です。このまま続けられます。";
+"onboarding.permissions.status.axReady" = "テキスト置換が有効です。今すぐ続けるか、上のキーボード監視を完了してください。";
+"onboarding.permissions.status.axMissing" = "続けるには上のテキスト置換を有効にしてください。「リクエスト」を押してシステム設定で DevType をオンにします。";
+"onboarding.permissions.cannotContinue" = "続けるにはテキスト置換が必要です。アクセシビリティで DevType をオンにしてからもう一度お試しください。";
 "onboarding.welcome.title" = "ようこそ";
 "onboarding.welcome.body" = "DevType がスニペットを確実に展開するには 3 つの macOS 権限を使用します。キーボード監視（入力監視）、テキスト置換（アクセシビリティ）、および任意のターミナル・カーソル対応（イベント送信）です。\n\n「リクエスト」を押すと macOS の許可ダイアログが表示されます。「設定を開く」はシステム設定の該当ページを開きます。";
 "onboarding.welcome.ok" = "DevType のセットアップ準備が整いました。「続ける」を押して始めてください。";

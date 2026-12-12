@@ -380,7 +380,7 @@ final class ProcessIdentityOnboardingTests: XCTestCase {
 
     // MARK: - canFinishOnboarding
 
-    func testCanFinishOnboardingRequiresAXAndCDHashLoaded() {
+    func testCanFinishOnboardingRequiresAXAndDoesNotBlockOnCDHashLoad() {
         XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: true, tapRunning: true,
@@ -394,13 +394,31 @@ final class ProcessIdentityOnboardingTests: XCTestCase {
             ),
             "AX required"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: true, tapRunning: true,
                 canUseAX: true, cdHash: nil, cdHashLoadFinished: false
             ),
-            "CDHash load must be finished"
+            "CDHash load must not block Finish when AX is granted"
         )
+    }
+
+    func testReconcileOnboardingIdentityBackfillsCDHashAfterEarlyFinish() {
+        let defaults = makeIsolatedDefaults()
+        let path = "/Applications/DevType.app"
+        let req = "identifier \"com.devtype.app\" and certificate root = H\"abc\""
+        ProcessIdentity.markOnboardingCompleted(cdHash: nil, path: path, defaults: defaults)
+        XCTAssertNil(defaults.string(forKey: ProcessIdentity.onboardingCDHashDefaultsKey))
+
+        let reconciled = ProcessIdentity.reconcileOnboardingIdentityIfStable(
+            currentCDHash: "lateHash",
+            currentRequirement: req,
+            currentPath: path,
+            defaults: defaults
+        )
+        XCTAssertTrue(reconciled)
+        XCTAssertEqual(defaults.string(forKey: ProcessIdentity.onboardingCDHashDefaultsKey), "lateHash")
+        XCTAssertEqual(defaults.string(forKey: ProcessIdentity.onboardingDesignatedRequirementDefaultsKey), req)
     }
 
     /// Listen + tap are NOT required to finish onboarding.

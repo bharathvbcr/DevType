@@ -35,7 +35,7 @@ final class OnboardingIdentityTests: XCTestCase {
             ),
             "AX required for Finish"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(
                 canListenTap: true,
                 tapRunning: true,
@@ -43,7 +43,7 @@ final class OnboardingIdentityTests: XCTestCase {
                 cdHash: nil,
                 cdHashLoadFinished: false
             ),
-            "Block Finish while CDHash still loading"
+            "Allow Finish while CDHash is still loading when AX is granted"
         )
         XCTAssertTrue(
             ProcessIdentity.canFinishOnboarding(

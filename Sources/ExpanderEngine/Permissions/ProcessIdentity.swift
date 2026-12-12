@@ -472,9 +472,11 @@ public final class ProcessIdentity {
     }
 
     /// True when Finish / markOnboardingCompleted is allowed.
-    /// Requires Accessibility + finished CDHash load. Listen + running tap are not required to
-    /// Finish (menu/Recovery stay honest about Active vs incomplete Listen/tap).
-    /// `canListenTap` / `tapRunning` remain in the signature for call-site compatibility.
+    /// Requires only Accessibility. Listen + running tap are optional, and a slow `codesign`
+    /// CDHash load must not block Finish — `refreshCDHashAsync` backfills the hash in the
+    /// background via `reconcileOnboardingIdentityIfStable` once it resolves.
+    /// `canListenTap`, `tapRunning`, `cdHash`, and `cdHashLoadFinished` remain in the signature
+    /// for call-site compatibility.
     public static func canFinishOnboarding(
         canListenTap: Bool,
         tapRunning: Bool,
@@ -484,10 +486,9 @@ public final class ProcessIdentity {
     ) -> Bool {
         _ = canListenTap
         _ = tapRunning
-        guard canUseAX, cdHashLoadFinished else { return false }
-        // `cdHash` is recorded by the caller when non-nil; nil after load means codesign unavailable.
         _ = cdHash
-        return true
+        _ = cdHashLoadFinished
+        return canUseAX
     }
 
     /// Input Monitoring → Accessibility advance rule.

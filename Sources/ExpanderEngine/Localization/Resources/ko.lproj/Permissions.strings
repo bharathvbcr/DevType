@@ -118,6 +118,15 @@
 "onboarding.testExpansion" = "확장 테스트";
 "onboarding.troubleshooting.title" = "문제 해결 세부 정보";
 "onboarding.anomaly.notice" = "macOS 권한에 영향을 줄 수 있는 설치 상태가 감지되었습니다. 아래의 문제 해결 세부 정보를 펼쳐 안내를 확인하세요.";
+"onboarding.permissions.title" = "macOS 권한 활성화";
+"onboarding.permissions.body" = "스니펫 확장을 시작하려면 텍스트 대체를 허용하세요. 키보드 감지는 자동 트리거에 권장되며, 터미널 및 커서 지원은 선택 사항입니다.";
+"onboarding.permissions.badge.required" = "필수";
+"onboarding.permissions.badge.recommended" = "권장";
+"onboarding.permissions.badge.optional" = "선택 사항";
+"onboarding.permissions.status.allReady" = "모든 권한이 활성화되었습니다. 계속 진행할 수 있습니다.";
+"onboarding.permissions.status.axReady" = "텍스트 대체가 활성화되었습니다. 지금 계속하거나 위에서 키보드 감지를 완료할 수 있습니다.";
+"onboarding.permissions.status.axMissing" = "계속하려면 위의 텍스트 대체를 활성화하세요. 요청을 누른 뒤 시스템 설정에서 DevType를 켜세요.";
+"onboarding.permissions.cannotContinue" = "계속하려면 텍스트 대체 권한이 필요합니다. 손쉬운 사용에서 DevType를 켠 뒤 다시 시도하세요.";
 "onboarding.welcome.title" = "환영합니다";
 "onboarding.welcome.body" = "DevType가 스니펫을 안정적으로 확장하려면 세 가지 macOS 권한을 사용합니다. 키보드 감지(입력 모니터링), 텍스트 대체(손쉬운 사용), 그리고 선택 사항인 터미널 및 커서 지원(이벤트 전송)입니다.\n\n요청을 누르면 macOS 권한 프롬프트가 표시됩니다. 설정 열기는 시스템 설정의 해당 페이지로 바로 이동합니다.";
 "onboarding.welcome.ok" = "DevType 설정 준비가 완료되었습니다. 계속을 눌러 시작하세요.";
