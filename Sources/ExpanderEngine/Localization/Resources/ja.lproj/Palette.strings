@@ -22,7 +22,7 @@
 "fillin.builder.options" = "選択肢（1行に1つ）";
 "fillin.builder.includeByDefault" = "デフォルトでセクションを含める";
 "fillin.builder.partContent" = "セクションの内容";
-"fillin.builder.partWarning" = "セクションの内容に予約マーカー（%fillpartend%、%fillpart:、%case:、%caseend%）は含められません。";
+"fillin.builder.partWarning" = "セクションの内容に予約マーカー（%@）は含められません。";
 "fillin.builder.preview" = "生成されたマクロ";
 "fillin.builder.update" = "更新";
 "editor.fillin" = "入力欄";

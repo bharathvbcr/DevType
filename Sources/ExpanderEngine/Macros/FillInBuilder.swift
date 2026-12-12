@@ -86,7 +86,11 @@ public enum FillInBuilder {
     /// unknown ones stay literal, so doubling `%` cannot neutralize them. A lone
     /// `%` (and even a literal `%%`) is therefore perfectly safe and preserved;
     /// only the structural markers above are refused.
-    private static let reservedContentSequences: Set<String> = [
+    private static let reservedContentSequences: Set<String> = Set(reservedContentMarkers)
+
+    /// The refused markers in display order, for UI copy that names them. Localized strings
+    /// take them as a `%@` argument: a literal `%` in a table value reads as a format specifier.
+    public static let reservedContentMarkers: [String] = [
         "%fillpartend%", "%fillpart:", "%case:", "%caseend%",
     ]
 

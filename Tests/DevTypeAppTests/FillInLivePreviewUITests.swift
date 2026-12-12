@@ -119,6 +119,10 @@ final class FillInLivePreviewUITests: XCTestCase {
         controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.partContentView))
         XCTAssertFalse(controller.saveButton.isEnabled)
         XCTAssertFalse(controller.warningLabel.isHidden)
+        for marker in FillInBuilder.reservedContentMarkers {
+            XCTAssertTrue(controller.warningLabel.stringValue.contains(marker), marker)
+        }
+        XCTAssertFalse(controller.warningLabel.stringValue.contains("%@"))
 
         // Fixing content clears warning and re-enables Save
         controller.partContentView.string = "50% off today"

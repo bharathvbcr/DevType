@@ -22,7 +22,7 @@
 "fillin.builder.options" = "옵션 (한 줄에 하나씩)";
 "fillin.builder.includeByDefault" = "기본적으로 섹션 포함";
 "fillin.builder.partContent" = "섹션 내용";
-"fillin.builder.partWarning" = "섹션 내용에는 예약 마커(%fillpartend%, %fillpart:, %case:, %caseend%)를 포함할 수 없습니다.";
+"fillin.builder.partWarning" = "섹션 내용에는 예약 마커(%@)를 포함할 수 없습니다.";
 "fillin.builder.preview" = "생성된 매크로";
 "fillin.builder.update" = "업데이트";
 "editor.fillin" = "입력 필드";

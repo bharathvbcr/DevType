@@ -22,7 +22,7 @@
 "fillin.builder.options" = "Options (one per line)";
 "fillin.builder.includeByDefault" = "Include section by default";
 "fillin.builder.partContent" = "Section Content";
-"fillin.builder.partWarning" = "Section content cannot contain reserved markers (%fillpartend%, %fillpart:, %case:, %caseend%).";
+"fillin.builder.partWarning" = "Section content cannot contain reserved markers (%@).";
 "fillin.builder.preview" = "Generated macro";
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";

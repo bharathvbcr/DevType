@@ -584,10 +584,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     func refreshState() {
         let spec = currentSpec
         if spec.kind == .part, !FillInBuilder.contentIsRepresentable(spec.content) {
-            warningLabel.stringValue = loc.s("fillin.builder.partWarning")
+            let warning = loc.s(
+                "fillin.builder.partWarning",
+                FillInBuilder.reservedContentMarkers.joined(separator: ", ")
+            )
+            warningLabel.stringValue = warning
             warningLabel.isHidden = false
             saveButton.isEnabled = false
-            tokenPreviewLabel.stringValue = loc.s("fillin.builder.partWarning")
+            tokenPreviewLabel.stringValue = warning
             tokenPreviewLabel.textColor = DevTypeTheme.accentBright
             return
         }
