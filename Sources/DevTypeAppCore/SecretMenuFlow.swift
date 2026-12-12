@@ -143,7 +143,10 @@ enum SecretMenuFlow {
             context: renderContext
         )
         if let failure = rendered.failure { return .failure(.macroFailed(failure.message)) }
-        if rendered.needsFillIn { return .failure(.needsFillIn(rendered.fillFields)) }
+        // `needsFillIn` describes the template, not this render: it stays true when the
+        // fill-in panel's values are supplied. Only an unfilled render must ask for them;
+        // otherwise copying after the panel loops back to the panel and never copies.
+        if rendered.needsFillIn && fillValues.isEmpty { return .failure(.needsFillIn(rendered.fillFields)) }
         guard !rendered.text.isEmpty else { return .failure(.emptySnippet) }
         return .success(rendered.text)
     }
