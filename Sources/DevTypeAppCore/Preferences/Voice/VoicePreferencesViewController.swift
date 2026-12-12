@@ -128,12 +128,39 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     var localModelScanTask: Task<Void, Never>?
 
+    // Speech Output controls
+    let speechSynthesizer: SpeechSynthesizing
+    let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
+    let voiceSpeechRateSlider = NSSlider()
+    let voiceSpeechPitchSlider = NSSlider()
+    let voiceSpeechVolumeSlider = NSSlider()
+    let voiceSpeechRateValueLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.mono(11),
+        color: DevTypeTheme.textSecondary
+    )
+    let voiceSpeechPitchValueLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.mono(11),
+        color: DevTypeTheme.textSecondary
+    )
+    let voiceSpeechVolumeValueLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.mono(11),
+        color: DevTypeTheme.textSecondary
+    )
+    var voiceSpeechPreviewButton: CapsuleButton?
+    var voiceSpeechResetButton: CapsuleButton?
+
     init(
         operationCenter: AsyncOperationCenter = .shared,
-        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil
+        onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
+        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
+        self.speechSynthesizer = speechSynthesizer
         super.init()
         wasWhisperDownloadActive = operationCenter.isRunning(.whisperModelDownload)
         wasAppleSpeechInstallActive = operationCenter.isRunning(.appleSpeechInstall)
@@ -149,6 +176,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         if let operationCenterObserverToken {
             operationCenter.removeObserver(operationCenterObserverToken)
         }
+        speechSynthesizer.onSpeakingStateChanged = nil
+        speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()
         whisperReadinessTask?.cancel()
         whisperServerStartTask?.cancel()
@@ -160,6 +189,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     /// downloads (Whisper model download and Apple Speech install) deliberately survive
     /// closing Preferences and remain observable from the menu bar and reopened Preferences.
     func retireLiveOperations() {
+        stopSpeechPreview()
         appleSpeechReadinessTask?.cancel()
         appleSpeechReadinessTask = nil
         appleSpeechReadinessRefresh.invalidate()
@@ -209,11 +239,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let hotkeyCard = makeVoiceHotkeyCard()
         let dictCard = makeVoiceDictionaryCard()
         let triggersCard = makeVoiceTriggersCard()
+        let speechOutputCard = makeVoiceSpeechOutputCard()
 
-        for card in [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard] {
+        let cards = [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard, speechOutputCard]
+        for card in cards {
             stack.addArrangedSubview(card)
         }
-        pinWidth(of: [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard], to: stack)
+        pinWidth(of: cards, to: stack)
     }
 
     override func reload() {
@@ -334,6 +366,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         voiceTriggersEmptyLabel.stringValue = voiceTriggerEntries.isEmpty ? loc.s("prefs.voice.triggers.empty") : ""
         voiceTriggersEmptyLabel.isHidden = !voiceTriggerEntries.isEmpty
         refreshRemovalButton(for: voiceTriggersTable)
+
+        reloadSpeechOutputControls()
     }
 
     func controlTextDidChange(_ notification: Notification) {

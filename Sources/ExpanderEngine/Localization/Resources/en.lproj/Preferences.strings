@@ -28,7 +28,7 @@
 "prefs.tab.snippets.subtitle" = "Manage private data, library sync, backups, and conflicts.";
 "prefs.tab.stats.subtitle" = "Track expansion counts, keystrokes saved, and snippet usage.";
 "prefs.tab.hotkeys.subtitle" = "Customize global shortcuts and automation.";
-"prefs.tab.voice.subtitle" = "Configure on-device dictation, models, and vocabulary.";
+"prefs.tab.voice.subtitle" = "Configure on-device dictation, speech output, models, and vocabulary.";
 "prefs.tab.ai.subtitle" = "Control on-device transforms, output modes, and app access.";
 "prefs.tab.advanced.subtitle" = "Inspect engine health and manage maintenance tools.";
 "prefs.general.startup" = "Startup";
@@ -338,6 +338,17 @@
 "prefs.voice.triggers.column.phrase" = "Trigger phrase";
 "prefs.voice.triggers.column.action" = "AI action";
 "prefs.voice.triggers.empty" = "No custom voice triggers configured.";
+"prefs.voice.speech.card" = "Speech Output";
+"prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
+"prefs.voice.speech.voice" = "Voice";
+"prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.rate" = "Speaking Rate";
+"prefs.voice.speech.pitch" = "Pitch";
+"prefs.voice.speech.volume" = "Volume";
+"prefs.voice.speech.preview" = "Preview Voice";
+"prefs.voice.speech.stopPreview" = "Stop Preview";
+"prefs.voice.speech.reset" = "Reset to Defaults";
+"prefs.voice.speech.samplePhrase" = "DevType speaks locally using your selected voice and cadence.";
 "prefs.ai.disclaimer.macos27" = "Disclaimer: On-device AI tools and Foundation Models require macOS 27 to function properly (tested on macOS 26: AI features not operational).";
 "prefs.voice.status.notDownloaded" = "Not Downloaded";
 "prefs.voice.status.downloading" = "Downloading (%@)…";

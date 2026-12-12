@@ -1,6 +1,7 @@
+import AVFoundation
 import Foundation
 
-/// Persistence for Voice Dictation preferences (`devtype.voice.*`).
+/// Persistence for Voice Dictation and Speech Output preferences (`devtype.voice.*`).
 public enum VoicePreferences {
     public static let toneKey = "devtype.voice.tone"
     public static let autoPunctuateKey = "devtype.voice.autoPunctuate"
@@ -25,6 +26,10 @@ public enum VoicePreferences {
     public static let ttsRateKey = "devtype.voice.tts.rate"
     public static let ttsPitchKey = "devtype.voice.tts.pitch"
     public static let ttsVolumeKey = "devtype.voice.tts.volume"
+    public static let speechVoiceIdentifierKey = "devtype.voice.speechVoiceIdentifier"
+    public static let speechRateKey = "devtype.voice.speechRate"
+    public static let speechPitchKey = "devtype.voice.speechPitch"
+    public static let speechVolumeKey = "devtype.voice.speechVolume"
 
     // MARK: - Activation Mode
 
@@ -594,6 +599,105 @@ public enum VoicePreferences {
         return Swift.min(Swift.max(value, lower), upper)
     }
 
+    // MARK: - Speech Output
+
+    public static let speechRateRange: ClosedRange<Float> =
+        AVSpeechUtteranceMinimumSpeechRate...AVSpeechUtteranceMaximumSpeechRate
+    public static let defaultSpeechRate: Float = AVSpeechUtteranceDefaultSpeechRate
+
+    public static let speechPitchRange: ClosedRange<Float> = 0.5...2.0
+    public static let defaultSpeechPitch: Float = 1.0
+
+    public static let speechVolumeRange: ClosedRange<Float> = 0.0...1.0
+    public static let defaultSpeechVolume: Float = 1.0
+
+    public static func clampSpeechRate(_ value: Float) -> Float {
+        clampSpeechValue(value, range: speechRateRange, defaultValue: defaultSpeechRate)
+    }
+
+    public static func clampSpeechPitch(_ value: Float) -> Float {
+        clampSpeechValue(value, range: speechPitchRange, defaultValue: defaultSpeechPitch)
+    }
+
+    public static func clampSpeechVolume(_ value: Float) -> Float {
+        clampSpeechValue(value, range: speechVolumeRange, defaultValue: defaultSpeechVolume)
+    }
+
+    private static func clampSpeechValue(
+        _ value: Float,
+        range: ClosedRange<Float>,
+        defaultValue: Float
+    ) -> Float {
+        guard value.isFinite else { return defaultValue }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    /// Preferred macOS speech synthesis voice identifier, or `nil` for System Default.
+    public static var speechVoiceIdentifier: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: speechVoiceIdentifierKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: speechVoiceIdentifierKey)
+            }
+        }
+    }
+
+    /// Speaking rate clamped to `AVSpeechUtterance` bounds (`speechRateRange`).
+    public static var speechRate: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: speechRateKey) != nil else {
+                return defaultSpeechRate
+            }
+            return clampSpeechRate(UserDefaults.standard.float(forKey: speechRateKey))
+        }
+        set {
+            UserDefaults.standard.set(clampSpeechRate(newValue), forKey: speechRateKey)
+        }
+    }
+
+    /// Pitch multiplier clamped to `AVSpeechUtterance` bounds (`0.5...2.0`).
+    public static var speechPitch: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: speechPitchKey) != nil else {
+                return defaultSpeechPitch
+            }
+            return clampSpeechPitch(UserDefaults.standard.float(forKey: speechPitchKey))
+        }
+        set {
+            UserDefaults.standard.set(clampSpeechPitch(newValue), forKey: speechPitchKey)
+        }
+    }
+
+    /// Output volume clamped to `AVSpeechUtterance` bounds (`0.0...1.0`).
+    public static var speechVolume: Float {
+        get {
+            guard UserDefaults.standard.object(forKey: speechVolumeKey) != nil else {
+                return defaultSpeechVolume
+            }
+            return clampSpeechVolume(UserDefaults.standard.float(forKey: speechVolumeKey))
+        }
+        set {
+            UserDefaults.standard.set(clampSpeechVolume(newValue), forKey: speechVolumeKey)
+        }
+    }
+
+    /// Restores speech output voice and cadence preferences to their defaults.
+    public static func resetSpeechOutputDefaults() {
+        UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: speechRateKey)
+        UserDefaults.standard.removeObject(forKey: speechPitchKey)
+        UserDefaults.standard.removeObject(forKey: speechVolumeKey)
+    }
+
     public static func resetAllForTesting() {
         UserDefaults.standard.removeObject(forKey: toneKey)
         UserDefaults.standard.removeObject(forKey: autoPunctuateKey)
@@ -620,5 +724,6 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: ttsRateKey)
         UserDefaults.standard.removeObject(forKey: ttsPitchKey)
         UserDefaults.standard.removeObject(forKey: ttsVolumeKey)
+        resetSpeechOutputDefaults()
     }
 }

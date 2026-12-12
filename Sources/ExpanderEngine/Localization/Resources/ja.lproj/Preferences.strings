@@ -26,7 +26,7 @@
 "prefs.tab.snippets.subtitle" = "非公開データ、ライブラリ同期、バックアップ、競合を管理します。";
 "prefs.tab.stats.subtitle" = "展開回数、節約したキー入力、スニペットの使用状況を確認します。";
 "prefs.tab.hotkeys.subtitle" = "グローバルショートカットと自動化をカスタマイズします。";
-"prefs.tab.voice.subtitle" = "オンデバイス音声入力、モデル、語彙を設定します。";
+"prefs.tab.voice.subtitle" = "オンデバイス音声入力、音声出力、モデル、語彙を設定します。";
 "prefs.tab.ai.subtitle" = "オンデバイス変換、出力方式、アプリへのアクセスを管理します。";
 "prefs.tab.advanced.subtitle" = "エンジンの状態を確認し、メンテナンスツールを管理します。";
 "prefs.general.startup" = "起動";
@@ -334,6 +334,17 @@
 "prefs.voice.triggers.column.phrase" = "トリガーフレーズ";
 "prefs.voice.triggers.column.action" = "AIアクション";
 "prefs.voice.triggers.empty" = "登録されたカスタム音声トリガーはありません。";
+"prefs.voice.speech.card" = "音声出力";
+"prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
+"prefs.voice.speech.voice" = "音声";
+"prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.rate" = "読み上げ速度";
+"prefs.voice.speech.pitch" = "高さ";
+"prefs.voice.speech.volume" = "音量";
+"prefs.voice.speech.preview" = "音声をプレビュー";
+"prefs.voice.speech.stopPreview" = "プレビューを停止";
+"prefs.voice.speech.reset" = "デフォルトに戻す";
+"prefs.voice.speech.samplePhrase" = "DevType は選択した音声と設定を使ってローカルで読み上げます。";
 "prefs.ai.disclaimer.macos27" = "免責事項: オンデバイスAIツールおよびApple Foundation ModelsはmacOS 27以降でのみ正常に機能します (macOS 26でのテストでは動作不可)。";
 "prefs.voice.status.notDownloaded" = "未ダウンロード";
 "prefs.voice.status.downloading" = "ダウンロード中 (%@)…";
