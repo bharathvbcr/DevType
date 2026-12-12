@@ -8,13 +8,26 @@ import Darwin
 /// test can make the mode change fail and prove the writer refuses to retain content at a
 /// path whose owner-only mode it could not verify.
 public enum FilePermissions {
+    /// Changes the mode of the item at `url` itself, never a symlink's target.
+    ///
+    /// A path-based change cannot open the item first: opening needs read or search
+    /// permission, so a mode-0 file (an unreadable library the user must be able to
+    /// recover) could never have its mode restored. `fchmodat` with
+    /// `AT_SYMLINK_NOFOLLOW` changes the mode without opening and never follows the last
+    /// component, so a symlink swapped in after the `lstat` check gets its own mode
+    /// changed rather than its target's. A symlink seen by the check is refused with
+    /// `ELOOP`, matching what an `O_NOFOLLOW` open reports.
     public static func setPOSIX(_ url: URL, _ mode: Int) throws {
-        let fd = open(url.path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { close(fd) }
-        try setPOSIX(fd: fd, mode)
+        guard (info.st_mode & S_IFMT) != S_IFLNK else {
+            throw POSIXError(.ELOOP)
+        }
+        guard fchmodat(AT_FDCWD, url.path, mode_t(mode), AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     public static func setPOSIX(fd: Int32, _ mode: Int) throws {
