@@ -567,6 +567,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             return task
         }
         pendingStart?.cancel()
+        EventTapEngine.shared.setVoiceSessionActive(false)
 
         _ = VoiceInsertionService.shared.rollback()
         VoiceHUDPanel.shared.hide()
@@ -600,16 +601,26 @@ public final class VoiceDictationController: @unchecked Sendable {
             case discardAndHide
         }
 
-        let action: CancelAction = lock.withLock {
+        let (action, becameIdle): (CancelAction, Bool) = lock.withLock {
             guard lifecycle.phase != .idle || aiTransformLifecycle.activeOperation != nil else {
-                return .idle
+                return (.idle, false)
             }
+            carbonChordPressedAt = nil
+            let action: CancelAction
             switch lifecycle.requestCancel() {
             case .stop(let attempt):
-                return .stop(attempt: attempt)
+                action = .stop(attempt: attempt)
             case .cancelPreparation, .none, .alreadyFinishing:
-                return .discardAndHide
+                action = .discardAndHide
             }
+            return (action, lifecycle.phase == .idle)
+        }
+        // A preparing session cancelled here goes straight to idle without passing through
+        // `finishAttempt`, so clear the tap's push-to-talk session flag the same way
+        // `cancelDictation()` does; otherwise the modifier trigger keeps treating the next
+        // tap as "stop the session that is already gone".
+        if becameIdle {
+            EventTapEngine.shared.setVoiceSessionActive(false)
         }
 
         switch action {

@@ -373,4 +373,33 @@ final class VoiceDictationLifecycleTests: XCTestCase {
             "Once the active AI transform is discarded, Escape must pass through again."
         )
     }
+
+    func testEscapeCancelOfPreparingSessionClearsTapVoiceSessionFlag() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 1))
+        }
+        EventTapEngine.shared.setVoiceSessionActive(true)
+        defer { EventTapEngine.shared.setVoiceSessionActive(false) }
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(
+            EventTapEngine.shared.isVoiceSessionActive,
+            "Escape-cancelling a preparing session must clear the tap's push-to-talk session flag."
+        )
+    }
+
+    @MainActor
+    func testTerminationTeardownClearsTapVoiceSessionFlag() {
+        EventTapEngine.shared.setVoiceSessionActive(true)
+        defer { EventTapEngine.shared.setVoiceSessionActive(false) }
+
+        XCTAssertTrue(VoiceDictationController.shared.cancelForTermination(timeout: 1.0) { true })
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+    }
 }
