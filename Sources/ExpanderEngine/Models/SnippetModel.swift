@@ -197,7 +197,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// and excluded from `Equatable`/`Hashable` so stored-model equality is unaffected by folding.
     public var foldedExpansionPolicy: ExpansionPolicy?
     public var isPlainText: Bool
-    /// Optional content format; defaults to `.markdown` when `isPlainText` is `false`.
+    /// Optional content format. Only an explicit `.markdown` compiles Markdown at expansion:
+    /// `isPlainText == false` existed before Markdown support and expanded as plain text, so a
+    /// library written then (no `contentFormat`) must keep expanding as plain text.
     public var contentFormat: ContentFormat?
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
@@ -230,7 +232,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     /// Effective format used during expansion and editor presentation.
     public var effectiveContentFormat: ContentFormat {
-        isPlainText ? .plainText : (contentFormat ?? .markdown)
+        isPlainText ? .plainText : (contentFormat ?? .plainText)
     }
 
     /// True when this snippet's `replacementText` should be compiled from Markdown at expansion.

@@ -6,12 +6,24 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
     // MARK: - SnippetModel storage & Codable
 
-    func testSnippetModelDefaultsContentFormatToMarkdownWhenNotPlainText() throws {
+    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() throws {
+        // isPlainText == false predates Markdown support and expanded as plain text; without an
+        // explicit contentFormat it must keep doing so.
+        let legacy = SnippetModel(
+            title: "Legacy",
+            triggerKeyword: ";old",
+            replacementText: "**Bold** and `code`",
+            isPlainText: false
+        )
+        XCTAssertEqual(legacy.effectiveContentFormat, .plainText)
+        XCTAssertFalse(legacy.isMarkdownFormatted)
+
         let snippet = SnippetModel(
             title: "Formatted",
             triggerKeyword: ";fmt",
             replacementText: "**Bold** and `code`",
-            isPlainText: false
+            isPlainText: false,
+            contentFormat: .markdown
         )
         XCTAssertEqual(snippet.effectiveContentFormat, .markdown)
         XCTAssertTrue(snippet.isMarkdownFormatted)
@@ -62,8 +74,9 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         let decoded = try JSONDecoder().decode(SnippetModel.self, from: Data(legacyJSON.utf8))
         XCTAssertFalse(decoded.isPlainText)
         XCTAssertNil(decoded.contentFormat)
-        XCTAssertEqual(decoded.effectiveContentFormat, .markdown)
-        XCTAssertTrue(decoded.isMarkdownFormatted)
+        // A library written before Markdown support keeps expanding exactly as it did.
+        XCTAssertEqual(decoded.effectiveContentFormat, .plainText)
+        XCTAssertFalse(decoded.isMarkdownFormatted)
     }
 
     // MARK: - MarkdownRichTextCompiler

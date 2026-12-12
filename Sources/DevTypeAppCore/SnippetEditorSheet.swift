@@ -467,7 +467,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         propagateCaseChip.isHidden = caseChip.isOn
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
-            isOn: seed?.isPlainText ?? true,
+            // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
+            // saved with isPlainText == false (and no contentFormat) opens as plain text instead
+            // of in Markdown mode, where saving would silently convert it to Markdown.
+            isOn: seed.map { $0.effectiveContentFormat == .plainText } ?? true,
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
