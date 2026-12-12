@@ -552,6 +552,15 @@ extension EventTapEngine {
             )
             return
         }
+        if resolved.hasInlineKey {
+            refuseAfterSwallow(
+                reason: TextInjectionPipeline.inlineKeyRefusalMessage,
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            return
+        }
         if case .abort = inputClock.decide(quiescence) {
             refuseAfterSwallow(
                 reason: "User input after arm — expand aborted",

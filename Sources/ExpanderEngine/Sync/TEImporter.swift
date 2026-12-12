@@ -372,6 +372,30 @@ public enum TEImporter {
                     ))
                 }
 
+                let tokens = MacroParser.parse(replacementText)
+                if MacroParser.hasInlineKey(in: tokens) {
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .downgraded,
+                        reason: .inlineKeyMacro
+                    ))
+                }
+                let hasUnsupportedKey = tokens.contains { token in
+                    guard case .key(let keyName) = token else { return false }
+                    return HIDKeyPoster.keyCode(forTrailingKeyName: keyName) == nil
+                }
+                if hasUnsupportedKey {
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: abbreviation,
+                        title: title,
+                        groupName: name,
+                        severity: .downgraded,
+                        reason: .unsupportedKeyMacro
+                    ))
+                }
+
                 snippets.append(SnippetModel(
                     title: title,
                     label: label,

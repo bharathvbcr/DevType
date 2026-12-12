@@ -205,7 +205,7 @@
 "macro.calc.detail" = "간단한 산술식을 계산합니다.";
 "macro.keyEscape" = "키: Escape";
 "macro.keySpace" = "키: Space";
-"macro.key.detail" = "스니펫 삽입 후 이 키를 누릅니다. 이벤트 전송 권한이 필요합니다.";
+"macro.key.detail" = "끝 위치 전용 — 스니펫 끝에 배치하면 텍스트 확장 후 이 키를 누릅니다. 이벤트 전송 권한이 필요합니다.";
 "macro.nested.detail" = "트리거로 다른 스니펫을 삽입합니다. 최대 10단계까지 가능합니다.";
 "shortcut.record" = "클릭하여 기록";
 "shortcut.recording" = "키를 누르세요… (esc로 취소)";

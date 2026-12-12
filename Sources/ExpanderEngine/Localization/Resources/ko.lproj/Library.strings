@@ -451,6 +451,8 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "축소 변환: 스크립트를 일반 텍스트로";
 "import.diagnostic.reason.markdownImportedLiterally" = "축소 변환: Markdown을 일반 텍스트로";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "축소 변환: 기본 대소문자 형식";
+"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(끝 위치만 지원)";
+"import.diagnostic.reason.unsupportedKeyMacro" = "축소 변환: 지원되지 않는 키 매크로";
 "import.diagnostic.reason.formTranslated" = "자동 변환: 폼 입력 필드";
 "import.diagnostic.reason.variableTranslated" = "자동 변환: 내장 변수";
 "import.diagnostic.reason.matchReferenceTranslated" = "자동 변환: 중첩 스니펫";
