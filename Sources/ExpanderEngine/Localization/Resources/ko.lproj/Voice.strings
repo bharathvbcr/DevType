@@ -90,3 +90,12 @@
 "voice.hud.lock" = "고정";
 "voice.hud.lock.tooltip" = "키를 놓아도 계속 녹음되도록 핸즈프리 모드로 전환";
 "voice.hud.escHint" = "Esc";
+"voice.hud.stopSpeaking" = "읽기 중지";
+"voice.hud.status.speaking" = "읽는 중";
+"voice.hud.status.paused" = "일시정지됨";
+"voice.error.synthesisDisabled" = "음성 환경설정에서 소리 내어 읽기가 꺼져 있습니다";
+"voice.error.synthesisSecretRefused" = "비밀 항목은 소리 내어 읽을 수 없습니다";
+"voice.error.synthesisSecureInput" = "보안 입력이 활성화되어 소리 내어 읽기가 차단되었습니다";
+"voice.error.synthesisInputTooLarge" = "텍스트가 너무 길어 소리 내어 읽을 수 없습니다";
+"voice.error.synthesisVoiceNotPermitted" = "허용된 온디바이스 Apple 음성을 찾을 수 없습니다";
+"voice.error.synthesisFailed" = "소리 내어 읽기를 시작할 수 없습니다";

@@ -90,3 +90,12 @@
 "voice.hud.lock" = "ロック";
 "voice.hud.lock.tooltip" = "キーを離しても録音を続けられるハンズフリーモードに切り替えます";
 "voice.hud.escHint" = "Esc";
+"voice.hud.stopSpeaking" = "読み上げを停止";
+"voice.hud.status.speaking" = "読み上げ中";
+"voice.hud.status.paused" = "一時停止中";
+"voice.error.synthesisDisabled" = "音声設定で読み上げが無効になっています";
+"voice.error.synthesisSecretRefused" = "シークレットは読み上げできません";
+"voice.error.synthesisSecureInput" = "セキュア入力が有効なため、読み上げは抑止されました";
+"voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
+"voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
+"voice.error.synthesisFailed" = "読み上げを開始できませんでした";

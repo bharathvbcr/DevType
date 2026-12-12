@@ -90,3 +90,12 @@
 "voice.hud.lock" = "Lock";
 "voice.hud.lock.tooltip" = "Lock into hands-free mode so you can release the key";
 "voice.hud.escHint" = "Esc";
+"voice.hud.stopSpeaking" = "Stop Speaking";
+"voice.hud.status.speaking" = "Speaking";
+"voice.hud.status.paused" = "Paused";
+"voice.error.synthesisDisabled" = "Read Aloud is disabled in Voice preferences";
+"voice.error.synthesisSecretRefused" = "Secrets cannot be spoken aloud";
+"voice.error.synthesisSecureInput" = "Secure input is active — Read Aloud is suppressed";
+"voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
+"voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
+"voice.error.synthesisFailed" = "Could not start Read Aloud";

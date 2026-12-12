@@ -98,6 +98,7 @@ public enum ProviderAvailability {
 
 public typealias SpeechProviderProbe = [(descriptor: SpeechProviderDescriptor, readiness: ProviderReadiness)]
 public typealias CorrectionProviderProbe = [(descriptor: CorrectionProviderDescriptor, readiness: ProviderReadiness)]
+public typealias SynthesisProviderProbe = [(descriptor: SynthesisProviderDescriptor, readiness: ProviderReadiness)]
 
 public struct SpeechProviderDescriptor: Hashable, Codable, Sendable {
     public let id: String
@@ -149,6 +150,30 @@ public struct CorrectionProviderDescriptor: Hashable, Codable, Sendable {
 }
 
 extension CorrectionProviderDescriptor: PrivacyIdentified {}
+
+public struct SynthesisProviderDescriptor: Hashable, Codable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let modelVersion: String
+    public let privacyRoute: PrivacyRoute
+    public let supportsProgressCallbacks: Bool
+
+    public init(
+        id: String,
+        displayName: String,
+        modelVersion: String,
+        privacyRoute: PrivacyRoute,
+        supportsProgressCallbacks: Bool = true
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.modelVersion = modelVersion
+        self.privacyRoute = privacyRoute
+        self.supportsProgressCallbacks = supportsProgressCallbacks
+    }
+}
+
+extension SynthesisProviderDescriptor: PrivacyIdentified {}
 
 public struct ProviderEvidence: Hashable, Codable, Sendable {
     public let providerID: String
@@ -212,6 +237,7 @@ public enum FailureStage: String, Codable, Sendable {
     case correctionValidation
     case persistence
     case delivery
+    case synthesis
     case protocolViolation
 }
 
@@ -256,6 +282,11 @@ public enum FailureCode: String, Codable, Sendable, CaseIterable {
     case microphoneStalled
     /// The capture path broke its own contract (inactive capture finalized, empty artifact).
     case captureProtocolViolation
+    case synthesisDisabled
+    case synthesisSecretRefused
+    case synthesisInputTooLarge
+    case synthesisVoiceNotPermitted
+    case synthesisFailed
 }
 
 public enum RetryClass: String, Codable, Sendable {

@@ -45,6 +45,7 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
         case ollama
         case openAICompatible
         case textDelivery
+        case appleSpeechSynthesis
         case sessionStore
         case sessionCoordinator
         case unknown
@@ -176,6 +177,24 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
         )
     }
 
+    /// Content-free terminal result for speech synthesis failures or refusals.
+    /// Never carries spoken text, voice names, or user-controlled strings.
+    public static func synthesisFailure(
+        code: FailureCode,
+        recoverability: Recoverability = .notRecoverable,
+        recordedAt: Date = Date()
+    ) -> VoiceTerminalDiagnostic {
+        VoiceTerminalDiagnostic(
+            recordedAt: recordedAt,
+            outcome: .failed,
+            code: .failure(code),
+            stage: .synthesis,
+            provider: .appleSpeechSynthesis,
+            locality: .onDevice,
+            recoverability: recoverability
+        )
+    }
+
     public static func preflightFailure(
         code: FailureCode,
         stage: FailureStage,
@@ -238,6 +257,8 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
             return (.sessionStore, .onDevice)
         case .delivery:
             return (.textDelivery, .onDevice)
+        case .synthesis:
+            return (.appleSpeechSynthesis, .onDevice)
         case .protocolViolation:
             return (.sessionCoordinator, .onDevice)
         }
