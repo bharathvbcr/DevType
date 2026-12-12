@@ -113,7 +113,8 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         let newRecorder = ShortcutRecorderView(
             shortcut: nil,
-            accessibilityLabel: loc.s("prefs.hotkeys.macros.shortcut")
+            accessibilityLabel: loc.s("prefs.hotkeys.macros.shortcut"),
+            allowsClearing: true
         )
         macroRecorder = newRecorder
 

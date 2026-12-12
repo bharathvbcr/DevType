@@ -319,16 +319,15 @@ enum HotkeyPreferences {
 
 /// Persists one built-in shortcut and re-registers it when a manager exists.
 ///
-/// `onFailure` is how Preferences tells the user Carbon refused the chord. Voice does not
-/// pass one, so a voice rebind stays silent the way it always has. A Bool would mean
-/// "do the other thing"; the closure is the caller's own failure policy.
+/// `failureLoc` and `failureWindow` let Preferences panes surface Carbon registration
+/// refusals inline via `DevTypeAlert.warn`.
 enum HotkeyBindingApply {
     /// Stands in for `manager.apply` (the `registerAll` path) on the non-nil branch.
     /// Nil in production. A test sets it to count that branch without Carbon registration;
     /// the defaults-only branch never calls it.
     static var commitApplyHook: ((DevTypeShortcut, BuiltInHotkey) -> OSStatus)?
 
-    /// `failureLoc` is the caller's choice to surface a Carbon refusal. Voice omits it.
+    /// `failureLoc` is the caller's choice to surface a Carbon refusal inline.
     static func commit(
         _ shortcut: DevTypeShortcut?,
         kind: BuiltInHotkey,
@@ -386,6 +385,10 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     /// `Left ⌥`, `Right ⌘`, `Control`) is accepted in addition to Carbon chords.
     let allowsModifierOnly: Bool
 
+    /// When `true` (draft macro recorder only), pressing Delete or ForwardDelete while armed
+    /// clears the binding to `nil`. Built-in shortcuts stay bound and beep instead.
+    let allowsClearing: Bool
+
     private let recorderAccessibilityLabel: String
     /// The pill itself; the validation caption, when shown, sits below it.
     private var pillHeight: CGFloat { lastSnapshot.controlHeight }
@@ -434,11 +437,13 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     init(
         shortcut: DevTypeShortcut?,
         accessibilityLabel: String,
-        allowsModifierOnly: Bool = false
+        allowsModifierOnly: Bool = false,
+        allowsClearing: Bool = false
     ) {
         self.shortcut = shortcut
         self.recorderAccessibilityLabel = accessibilityLabel
         self.allowsModifierOnly = allowsModifierOnly
+        self.allowsClearing = allowsClearing
         self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         wantsLayer = true
@@ -591,8 +596,12 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
            event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
             isRecording = false
             validationMessage = nil
-            shortcut = nil
-            onChange?(nil)
+            if allowsClearing {
+                shortcut = nil
+                onChange?(nil)
+            } else {
+                NSSound.beep()
+            }
             return true
         }
         let carbon = DevTypeShortcut.carbonModifiers(from: event.modifierFlags)
