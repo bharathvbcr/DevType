@@ -27,8 +27,10 @@ echo "==> 0. Stale module-cache preflight"
 
 echo "==> 0b. DevCouncil specification gate"
 # Local only: hosted runners do not carry the devcouncil binary, so this is not in
-# ci-hygiene.sh (which GitHub Actions also runs). A missing binary fails loudly.
-devcouncil spec validate --all --strict
+# ci-hygiene.sh (which GitHub Actions also runs). verify-specs.sh auto-detects
+# devcouncil on PATH, announces a SKIPPED notice when absent, and fails loudly
+# when DEVTYPE_REQUIRE_DEVCOUNCIL=1 is set.
+"${ROOT}/Scripts/verify-specs.sh"
 
 echo "==> 1. Linting & Repo Hygiene"
 "${ROOT}/Scripts/ci-hygiene.sh"

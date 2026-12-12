@@ -11,7 +11,17 @@
 
 ## Validation
 
-The gate runs `devcouncil spec validate --all --strict` from the repository root and is step 0b of `Scripts/ci-local.sh`. It needs the `devcouncil` binary on `PATH` and fails loudly without it. It is deliberately not in `Scripts/ci-hygiene.sh`, which GitHub Actions also runs, because hosted runners do not carry the binary. If your `devcouncil` predates `--all`, validate each spec instead:
+Step 0b of `Scripts/ci-local.sh` delegates to `Scripts/verify-specs.sh`, which runs `devcouncil spec validate --all --strict` from the repository root automatically whenever `devcouncil` is on `PATH` and propagates any non-zero exit code.
+
+When `devcouncil` is absent from `PATH`:
+- By default, `Scripts/verify-specs.sh` prints an explicit `SKIPPED:` notice and continues so contributors without `devcouncil` can still run `./Scripts/ci-local.sh` and `./ci:local`.
+- With `DEVTYPE_REQUIRE_DEVCOUNCIL=1` (for strict maintainer and release checks), `Scripts/verify-specs.sh` fails loudly with a non-zero exit code:
+
+```bash
+DEVTYPE_REQUIRE_DEVCOUNCIL=1 ./Scripts/ci-local.sh
+```
+
+Specification validation is deliberately not in `Scripts/ci-hygiene.sh`, which GitHub Actions also runs, because hosted runners do not carry the `devcouncil` binary (hosted CI still verifies the gate contract via `Scripts/test-verify-specs.sh` inside `Scripts/ci-release-fixtures.sh`). If your `devcouncil` predates `--all`, validate each spec instead:
 
 ```bash
 devcouncil spec validate 001-snippet-expansion-and-secrets --strict
