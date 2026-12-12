@@ -1,19 +1,52 @@
 #!/usr/bin/env bash
 # Repo hygiene shared by GitHub Actions and Scripts/ci-local.sh.
-# Syntax, plists, publication fixtures, and the localization fast-fail.
+# Shell, Python, and workflow static analysis, plists, publication fixtures,
+# and the localization fast-fail.
 # The Swift suite is a separate job; this script does not compile it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
-echo "==> Shell script syntax"
-for f in Scripts/*.sh; do
-  bash -n "$f" || { echo "error: syntax check failed for $f" >&2; exit 1; }
-done
-if [[ -f "./ci:local" ]]; then
-  bash -n "./ci:local" || { echo "error: syntax check failed for ./ci:local" >&2; exit 1; }
+HYGIENE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/devtype-ci-hygiene.XXXXXX")"
+trap 'rm -rf "${HYGIENE_TMP}"' EXIT
+
+require_tool() {
+  local tool="$1"
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    echo "error: ${tool} is not installed (install with: brew install shellcheck actionlint ruff)" >&2
+    exit 1
+  fi
+}
+
+SHELL_SCRIPTS=(Scripts/*.sh)
+if [[ -f "Scripts/devtype" ]]; then
+  SHELL_SCRIPTS+=("Scripts/devtype")
 fi
+if [[ -f "./ci:local" ]]; then
+  SHELL_SCRIPTS+=("./ci:local")
+fi
+
+echo "==> Shell script syntax"
+for f in "${SHELL_SCRIPTS[@]}"; do
+  bash -n "${f}" || { echo "error: syntax check failed for ${f}" >&2; exit 1; }
+done
+
+echo "==> Shell static analysis (shellcheck)"
+require_tool shellcheck
+shellcheck -x -P SCRIPTDIR -P . "${SHELL_SCRIPTS[@]}"
+
+PYTHON_SCRIPTS=(Scripts/*.py)
+echo "==> Python syntax (py_compile)"
+PYTHONPYCACHEPREFIX="${HYGIENE_TMP}/pycache" python3 -m py_compile "${PYTHON_SCRIPTS[@]}"
+
+echo "==> Python static analysis (ruff)"
+require_tool ruff
+ruff check --no-cache "${PYTHON_SCRIPTS[@]}"
+
+echo "==> GitHub workflow linting (actionlint)"
+require_tool actionlint
+actionlint
 
 echo "==> Property lists"
 plutil -lint Resources/Info.plist

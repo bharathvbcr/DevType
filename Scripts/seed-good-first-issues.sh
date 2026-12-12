@@ -73,7 +73,8 @@ fi
 # Idempotent: skips a title that already has an open or closed issue, so re-running after a
 # partial failure does not create duplicates on a public tracker.
 seed_issue() {
-  local title="$1" labels="$2" body="$3"
+  local title="$1" labels="$2" body
+  body="$(cat)"
 
   if [[ "${APPLY}" == "1" ]]; then
     local existing
@@ -93,8 +94,8 @@ seed_issue() {
 echo "==> Issues"
 
 seed_issue "Import Alfred snippet collections (.alfredsnippets)" \
-"good first issue,help wanted,importer" \
-'## Background
+  "good first issue,help wanted,importer" <<'EOF'
+## Background
 
 DevType imports from TextExpander and Espanso today. The importers live in
 `Sources/ExpanderEngine/Sync/`, and every source is registered through
@@ -113,7 +114,7 @@ JSON file per snippet plus an optional `info.plist`. Each snippet JSON looks rou
 { "alfredsnippet": { "snippet": "expanded text", "uid": "...", "name": "Title", "keyword": "trigger" } }
 ```
 
-Map `keyword` → trigger and `snippet` → replacement. Alfred `{cursor}` should map to DevType''s
+Map `keyword` → trigger and `snippet` → replacement. Alfred `{cursor}` should map to DevType's
 `{{cursor}}`; note anything else you cannot map in `ImportResult.notes` rather than dropping it
 silently.
 
@@ -128,11 +129,12 @@ silently.
 
 ## Getting started
 
-`./Scripts/test.sh` runs the suite. See [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md).'
+`./Scripts/test.sh` runs the suite. See [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md).
+EOF
 
 seed_issue "Import Raycast snippet exports (JSON)" \
-"good first issue,help wanted,importer" \
-'## Background
+  "good first issue,help wanted,importer" <<'EOF'
+## Background
 
 See `Sources/ExpanderEngine/Sync/SnippetImporter.swift` — sources are registered as cases on
 `SnippetImporter.SourceKind`, so this is an additive change alongside the existing TextExpander
@@ -157,11 +159,12 @@ Map `keyword` → trigger, `text` → replacement, `name` → title. Raycast pla
 - [ ] Placeholder translation is table-driven, not a chain of string replacements
 - [ ] Tests for: a normal export, an empty array, a missing `keyword` field, and an unmapped
       placeholder appearing in the notes
-- [ ] Snippets exceeding `Limits` are reported, not silently truncated'
+- [ ] Snippets exceeding `Limits` are reported, not silently truncated
+EOF
 
 seed_issue "Export the snippet library as a TextExpander CSV / JSON bundle" \
-"good first issue,help wanted,importer" \
-'## Background
+  "good first issue,help wanted,importer" <<'EOF'
+## Background
 
 DevType exports to DevType JSON, Espanso YAML, and CSV — see `SnippetExporter.Format` in
 `Sources/ExpanderEngine/Sync/SnippetExporter.swift` and the UI side in
@@ -181,11 +184,12 @@ arrived. Adding a case to `SnippetExporter.Format` is the whole integration poin
 - [ ] **Secret snippets are excluded** — this is a hard invariant: secret values never appear in
       exports. See [SECRETS.md](../blob/main/SECRETS.md) and the existing exporter tests
 - [ ] A round-trip test: export a library, re-import it through `TEImporter`, assert triggers and
-      replacements survive'
+      replacements survive
+EOF
 
 seed_issue "Add regex find/replace transformation to the macro engine" \
-"help wanted,macros" \
-'## Background
+  "help wanted,macros" <<'EOF'
+## Background
 
 `Sources/ExpanderEngine/Macros/MacroTransforms.swift` implements case transforms, random values,
 UUIDs, and persistent counters. There is no regex transform, which is the most common request
@@ -206,7 +210,7 @@ the existing transform grammar rather than inventing a second one.
 
 User-supplied regexes are an untrusted, unbounded input on the expansion hot path. A
 catastrophically backtracking pattern would hang the event tap, which is exactly the thing
-`CLAUDE.md` and the engine''s design forbid blocking.
+`CLAUDE.md` and the engine's design forbid blocking.
 
 ## Acceptance criteria
 
@@ -215,11 +219,12 @@ catastrophically backtracking pattern would hang the event tap, which is exactly
 - [ ] An invalid pattern produces a clear preview error — see `MacroPreview.swift`
 - [ ] Tests including a catastrophic-backtracking pattern asserting the bound actually fires,
       plus empty input, no-match, and unicode/grapheme-cluster cases
-- [ ] `docs/MACRO_REFERENCE.md` updated'
+- [ ] `docs/MACRO_REFERENCE.md` updated
+EOF
 
 seed_issue "Extend the date format library with named presets" \
-"good first issue,macros" \
-'## Background
+  "good first issue,macros" <<'EOF'
+## Background
 
 `Sources/ExpanderEngine/Macros/DateFormatLibrary.swift` backs `{{date:...}}`, with tests in
 `Tests/ExpanderEngineTests/DateFormatLibraryTests.swift`. It is a self-contained, pure-function
@@ -237,12 +242,13 @@ Add named presets so users do not have to remember format strings: `{{date:rfc28
 - [ ] Tests pinning each preset against a **fixed** date — no `Date()` in assertions, or the test
       fails at midnight
 - [ ] Locale-independent where the format demands it (RFC 2822 and HTTP dates are English/GMT by
-      specification, not by the user''s locale)
-- [ ] `docs/MACRO_REFERENCE.md` updated'
+      specification, not by the user's locale)
+- [ ] `docs/MACRO_REFERENCE.md` updated
+EOF
 
 seed_issue "Add a new UI language to the string tables" \
-"good first issue,help wanted,localization" \
-'## Background
+  "good first issue,help wanted,localization" <<'EOF'
+## Background
 
 DevType ships English, Korean, and Japanese UI strings as `.strings` resource tables under
 `Sources/ExpanderEngine/Localization/Resources/<lang>.lproj/`, loaded at runtime by
@@ -250,7 +256,7 @@ DevType ships English, Korean, and Japanese UI strings as `.strings` resource ta
 
 `Tests/ExpanderEngineTests/LocalizationParityTests.swift` enforces that every language covers
 every English key **and** that format specifiers match, because handing an `Int` to a `%@` is a
-crash in the user''s language that no English-speaking developer will ever see.
+crash in the user's language that no English-speaking developer will ever see.
 
 ## The task
 
@@ -268,18 +274,19 @@ welcome. Pick one and say so in the issue so two people do not duplicate work.
 
 It verifies that specifier *types* match, not their *order*. If an English string reads
 `"%@ ahead of %@"` as (current, latest), your translation must pass those two arguments in the
-same order even when the target language''s natural word order differs — otherwise the values
+same order even when the target language's natural word order differs — otherwise the values
 appear swapped. Restructure the sentence rather than reordering the placeholders.
 
 ## Acceptance criteria
 
 - [ ] `LocalizationParityTests` passes
 - [ ] Argument order matches English for every multi-argument string
-- [ ] Native or fluent review — machine translation alone is not enough for UI copy'
+- [ ] Native or fluent review — machine translation alone is not enough for UI copy
+EOF
 
 seed_issue "Preferences: show which snippets a trigger conflict actually involves" \
-"help wanted,ui-polish" \
-'## Background
+  "help wanted,ui-polish" <<'EOF'
+## Background
 
 DevType detects trigger conflicts (`SnippetStore.isConflictDetectionEnabled`, surfaced through
 `Sources/DevTypeAppCore/LibraryHealth.swift` and `SnippetConflictResolverSheet.swift`). The
@@ -302,7 +309,8 @@ groups, and let the user jump straight to either one instead of searching the li
 ## Before you start
 
 Post a screenshot or sketch on the issue — this is a design change, and agreeing the shape first
-avoids a rewrite in review.'
+avoids a rewrite in review.
+EOF
 
 echo
 if [[ "${APPLY}" == "1" ]]; then

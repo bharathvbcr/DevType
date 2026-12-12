@@ -126,5 +126,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install hygiene tools
+        run: |
+          missing=()
+          for tool in shellcheck actionlint ruff; do
+            if ! command -v "${tool}" >/dev/null 2>&1; then
+              missing+=("${tool}")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            brew install "${missing[@]}"
+          fi
+
       - name: Hygiene
         run: ./Scripts/ci-hygiene.sh

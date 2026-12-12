@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Exercise the real stress runner with controlled test-process outcomes."""
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 
 class StressRunnerTests(unittest.TestCase):
