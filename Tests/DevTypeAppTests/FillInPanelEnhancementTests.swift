@@ -89,7 +89,9 @@ final class FillInPanelEnhancementTests: XCTestCase {
 
         let firstViews = descendants(of: try XCTUnwrap(firstPanel.contentView))
         let nameField = try XCTUnwrap(firstViews.compactMap { $0 as? GlassTextField }.first)
-        let notesView = try XCTUnwrap(firstViews.compactMap { $0 as? NSTextView }.first)
+        // The panel focuses its first field, so the window's shared field editor (an NSTextView
+        // editing the Name field) is in the hierarchy too; the Notes area is the one that is not it.
+        let notesView = try XCTUnwrap(firstViews.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
         let popup = try XCTUnwrap(firstViews.compactMap { $0 as? NSPopUpButton }.first)
         let toggle = try XCTUnwrap(firstViews.compactMap { $0 as? NSSwitch }.first)
 
@@ -127,7 +129,7 @@ final class FillInPanelEnhancementTests: XCTestCase {
 
         let secondViews = descendants(of: try XCTUnwrap(secondPanel.contentView))
         let restoredName = try XCTUnwrap(secondViews.compactMap { $0 as? GlassTextField }.first)
-        let restoredNotes = try XCTUnwrap(secondViews.compactMap { $0 as? NSTextView }.first)
+        let restoredNotes = try XCTUnwrap(secondViews.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
         let restoredPopup = try XCTUnwrap(secondViews.compactMap { $0 as? NSPopUpButton }.first)
         let restoredToggle = try XCTUnwrap(secondViews.compactMap { $0 as? NSSwitch }.first)
         let clearButton = try XCTUnwrap(
