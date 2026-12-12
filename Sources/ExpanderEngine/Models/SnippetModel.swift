@@ -12,8 +12,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// `SIG`). Only honoured while `isCaseSensitive` is false — see `TriggerCaseShape`. Applies to
     /// the template text alone, never to fill-in values, clipboard contents or generated values.
     public var propagateCase: Bool
+    /// Storage format for `replacementText` when `isPlainText` is `false`.
+    /// `replacementText` always stays a plain UTF-8 string with zero binary/base64 payloads.
+    public enum ContentFormat: String, Codable, Hashable, Sendable {
+        case plainText
+        case markdown
+    }
+
     public var requireWordBoundary: Bool
     public var isPlainText: Bool
+    /// Optional content format; defaults to `.markdown` when `isPlainText` is `false`.
+    public var contentFormat: ContentFormat?
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
     public var imagePath: String
@@ -43,6 +52,16 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// True when this snippet pastes an image instead of text.
     public var isImageSnippet: Bool { !isSecret && !imagePath.isEmpty }
 
+    /// Effective format used during expansion and editor presentation.
+    public var effectiveContentFormat: ContentFormat {
+        isPlainText ? .plainText : (contentFormat ?? .markdown)
+    }
+
+    /// True when this snippet's `replacementText` should be compiled from Markdown at expansion.
+    public var isMarkdownFormatted: Bool {
+        !isPlainText && !isSecret && !isImageSnippet && effectiveContentFormat == .markdown
+    }
+
     /// May this snippet expand from a *typed* trigger?
     ///
     /// Never, for a secret. Two independent reasons, either sufficient:
@@ -67,6 +86,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         propagateCase: Bool = false,
         requireWordBoundary: Bool = true,
         isPlainText: Bool = true,
+        contentFormat: ContentFormat? = nil,
         enabled: Bool = true,
         imagePath: String = "",
         createdAt: Date = Date(),
@@ -87,6 +107,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.propagateCase = propagateCase
         self.requireWordBoundary = requireWordBoundary
         self.isPlainText = isPlainText
+        self.contentFormat = contentFormat
         self.enabled = enabled
         self.imagePath = imagePath
         self.createdAt = createdAt
@@ -103,6 +124,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if isSecret {
             self.replacementText = ""
             self.imagePath = ""
+            self.contentFormat = nil
             // No AI transform either. Nothing routes a secret to the model today, but the field
             // existing on a secret is an invitation for some future path to read it and send a
             // password off to be rewritten. Unrepresentable beats guarded-everywhere.
@@ -119,7 +141,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, label, triggerKeyword, replacementText
-        case isCaseSensitive, requireWordBoundary, isPlainText, enabled
+        case isCaseSensitive, requireWordBoundary, isPlainText, contentFormat, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
         case imagePath, createdAt, updatedAt, usageCount
@@ -148,6 +170,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(propagateCase, forKey: .propagateCase)
         try c.encode(requireWordBoundary, forKey: .requireWordBoundary)
         try c.encode(isPlainText, forKey: .isPlainText)
+        try c.encodeIfPresent(isSecret ? nil : contentFormat, forKey: .contentFormat)
         try c.encode(enabled, forKey: .enabled)
         // Same reasoning as `replacementText`: a snippet that is both a secret and an image is
         // an ambiguous state every consumer would resolve differently — the copy path reads the
@@ -174,6 +197,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         propagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
         requireWordBoundary = try c.decodeIfPresent(Bool.self, forKey: .requireWordBoundary) ?? true
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
+        contentFormat = try c.decodeIfPresent(ContentFormat.self, forKey: .contentFormat)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -190,6 +214,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if isSecret {
             replacementText = ""
             imagePath = ""
+            contentFormat = nil
             aiTransform = ""
         }
     }

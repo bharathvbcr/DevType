@@ -74,14 +74,25 @@ extension SnippetEditorController {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             stage.updatePreview("", fillInsText: nil)
+            if !(plainChip?.isOn ?? true) {
+                refreshMarkdownPreviewContent()
+            }
             return
         }
         let resolved = MacroParser.resolveNested(source) { abbreviation in
             SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
         }
         let fillCount = MacroParser.fillFields(in: MacroParser.parse(resolved)).count
+        let stageRendered = MacroPreview.render(resolved)
+        let stageText: String
+        if !(plainChip?.isOn ?? true) {
+            stageText = MarkdownRichTextCompiler.compile(stageRendered).plainText
+            refreshMarkdownPreviewContent()
+        } else {
+            stageText = stageRendered
+        }
         stage.updatePreview(
-            MacroPreview.render(resolved),
+            stageText,
             fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
         )
     }

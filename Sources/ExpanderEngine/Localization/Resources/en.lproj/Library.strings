@@ -251,7 +251,15 @@
 "editor.caseSensitive.help" = "When on, the trigger must be typed with exactly this capitalisation.";
 "editor.propagateCase.help" = "When on, typing the trigger Capitalized or in ALL CAPS shapes the expansion the same way. Fill-in values and clipboard text keep their own case.";
 "editor.wordBoundary.help" = "When on, a bare-word trigger only fires after a space, punctuation, Return or Tab. Turn it off to expand the moment the last character is typed. Punctuation-leading triggers always fire instantly.";
-"editor.plainText.help" = "Strips styling so the snippet is inserted as plain text.";
+"editor.plainText.help" = "When on, expands as literal plain text. Turn off to author formatted rich text with Markdown.";
+"editor.markdown.bold" = "Bold";
+"editor.markdown.italic" = "Italic";
+"editor.markdown.link" = "Link";
+"editor.markdown.code" = "Inline Code";
+"editor.markdown.list" = "List";
+"editor.markdown.preview" = "Preview";
+"editor.markdown.preview.help" = "Preview the formatted Markdown output before saving.";
+"ax.editor.markdownPreview" = "Formatted Markdown preview";
 "editor.hint.save" = "⌘↩ to save";
 "editor.hint.macros" = "⌘⇧/ for macros";
 

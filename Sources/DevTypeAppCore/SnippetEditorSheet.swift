@@ -152,8 +152,16 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// matches one spelling, so how it was typed carries no request for the output.
     var propagateCaseChip: ToggleChip!
     var plainChip: ToggleChip!
-    /// The replacement text view's scroller, hidden while the secure field has the slot.
+    /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
+    /// Slim Markdown helper bar + hairline shown inside `editorContainer` while `plainChip` is off.
+    var markdownBar: NSView?
+    var markdownBarRule: NSView?
+    var markdownBarHeightConstraint: NSLayoutConstraint?
+    weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
+    let markdownPreviewView = NSTextView()
+    weak var markdownPreviewScroll: NSScrollView?
+    var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
     var editorContainer: NSView!
@@ -732,6 +740,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         stage.updateTrigger(triggerField.stringValue)
         applyGuideVisibility()
         updateImageUI()
+        updateMarkdownBarVisibility()
         view = glass
     }
 
@@ -789,6 +798,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     @objc private func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()
         if sender === caseChip { propagateCaseChip.isHidden = caseChip.isOn }
+        if sender === plainChip {
+            updateMarkdownBarVisibility()
+            refreshPreview()
+        }
         // Case sensitivity changes what counts as a conflict, and Word Boundary
         // changes the firing rule the guide explains — both re-run live.
         if sender === caseChip || sender === boundaryChip || sender === enabledChip {

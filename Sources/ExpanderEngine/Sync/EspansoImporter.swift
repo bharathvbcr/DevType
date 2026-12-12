@@ -354,12 +354,6 @@ public enum EspansoImporter {
             counters.skippedForm += 1
             return
         }
-        if match["html"] != nil {
-            // HTML is a rendered payload, not source text the user typed — importing the raw
-            // markup would inject angle brackets into plain-text fields.
-            counters.skippedHtml += 1
-            return
-        }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
             try appendImageSnippets(
                 from: match,
@@ -376,16 +370,25 @@ public enum EspansoImporter {
             return
         }
 
-        // §3.8: `markdown:` is source text the user typed, so import it verbatim as plain text
-        // (the same downgrade the TextExpander importer applies to rich text) instead of
-        // dropping the match entirely.
-        var importedMarkdown = false
+        // `markdown:` imports losslessly as formatted Markdown (`isPlainText: false`).
+        // Simple `html:` matches are converted to Markdown best-effort; complex HTML stays skipped.
+        var isMarkdownFormatted = false
         let payload: String
         if let replace = match["replace"] as? String {
             payload = replace
         } else if let markdown = match["markdown"] as? String {
             payload = markdown
-            importedMarkdown = true
+            isMarkdownFormatted = true
+        } else if let html = match["html"] as? String {
+            guard let converted = MarkdownImportConverter.htmlToMarkdown(html) else {
+                counters.skippedHtml += 1
+                return
+            }
+            payload = converted
+            isMarkdownFormatted = true
+        } else if match["html"] != nil {
+            counters.skippedHtml += 1
+            return
         } else {
             // No static payload (and not already counted above).
             if match["form"] == nil && match["html"] == nil
@@ -433,7 +436,6 @@ public enum EspansoImporter {
         let tags = stringList(match["search_terms"])
         let replacement = payload.replacingOccurrences(of: "$|$", with: "{{cursor}}")
 
-        var addedAny = false
         for trigger in triggers {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
@@ -455,17 +457,14 @@ public enum EspansoImporter {
                 isCaseSensitive: false,
                 propagateCase: propagateCase,
                 requireWordBoundary: requireWordBoundary,
-                isPlainText: true,
+                isPlainText: !isMarkdownFormatted,
+                contentFormat: isMarkdownFormatted ? .markdown : nil,
                 enabled: true,
                 tags: tags,
                 includeApps: includeApps,
                 excludeApps: excludeApps
             ))
             counters.snippetCount += 1
-            addedAny = true
-        }
-        if addedAny && importedMarkdown {
-            counters.markdownAsPlainCount += 1
         }
     }
 
