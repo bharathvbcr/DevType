@@ -147,3 +147,4 @@
 "ai.palette.saveSelection" = "Save selection as snippet";
 "palette.snippet.duplicated.toast" = "Duplicated “%@”";
 "palette.snippet.deleted.toast" = "Deleted “%@”";
+"menu.dictationHistory" = "Dictation History…";

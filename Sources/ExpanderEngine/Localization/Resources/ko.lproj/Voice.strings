@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "텍스트가 너무 길어 소리 내어 읽을 수 없습니다";
 "voice.error.synthesisVoiceNotPermitted" = "허용된 온디바이스 Apple 음성을 찾을 수 없습니다";
 "voice.error.synthesisFailed" = "소리 내어 읽기를 시작할 수 없습니다";
+
+/* Dictation History Browser */
+"voice.history.title" = "받아쓰기 기록";
+"voice.history.searchPlaceholder" = "받아쓰기 내용, 앱 또는 엔진 검색…";
+"voice.history.list.ax" = "받아쓰기 세션";
+"voice.history.empty" = "아직 받아쓰기 세션이 없습니다";
+"voice.history.noMatches" = "일치하는 세션이 없습니다";
+"voice.history.selectPrompt" = "받아쓰기 세션을 선택하여 확인하거나 오디오를 재생하거나 다시 받아쓰기하세요.";
+"voice.history.status.delivered" = "삽입됨";
+"voice.history.status.undelivered" = "미삽입";
+"voice.history.play" = "재생";
+"voice.history.pause" = "일시정지";
+"voice.history.scrubber" = "오디오 재생 위치";
+"voice.history.noAudio" = "오디오가 만료되었거나 삭제됨";
+"voice.history.audioOnlyPreview" = "(오디오 녹음만 있음)";
+"voice.history.noTranscript" = "이 세션에 저장된 받아쓰기 내용이 없습니다.";
+"voice.history.engine" = "음성 인식 엔진";
+"voice.history.retranscribe" = "다시 받아쓰기";
+"voice.history.retranscribe.running" = "다시 받아쓰는 중…";
+"voice.history.retranscribe.done" = "%@로 업데이트됨";
+"voice.history.retranscribe.failed" = "다시 받아쓰기에 실패했습니다. 엔진 상태를 확인하고 다시 시도하세요.";
+"voice.history.retranscribe.consentRequired" = "이 엔진으로 다시 받아쓰려면 클라우드 오디오 전송 동의가 필요합니다.";
+"voice.history.deleteAudio" = "오디오 삭제";
+"voice.history.deleteAudio.title" = "오디오 녹음을 삭제할까요?";
+"voice.history.deleteAudio.message" = "저장된 오디오 녹음은 영구적으로 삭제되지만 받아쓰기 내용은 유지됩니다.";
+"voice.history.deleteAudioFailed.title" = "오디오를 삭제할 수 없음";
+"voice.history.deleteAudioFailed.message" = "디스크에서 오디오 녹음을 제거할 수 없습니다.";
+"voice.history.deleteSession" = "세션 삭제";

@@ -193,6 +193,12 @@ extension AppDelegate {
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
 
+        menu.addItem(item(
+            loc.s("menu.dictationHistory"),
+            "waveform.badge.magnifyingglass",
+            #selector(openDictationHistory(_:))
+        ))
+
         let speakItem = item(
             loc.s("menu.speakSelection"),
             "speaker.wave.2",
