@@ -290,11 +290,21 @@ enum DevTypeTheme {
 
     // MARK: Typography
 
+    /// Internal test override for the system preferred body point size; `nil` in production.
+    static var preferredBodyPointSizeOverride: CGFloat?
+
+    /// Conservative text-scale floor derived from the system preferred body font (13pt baseline),
+    /// clamped between `1.0` and `1.25` so text fits inside existing fixed-geometry panels.
+    static var textScaleFactor: CGFloat {
+        let bodySize = preferredBodyPointSizeOverride ?? NSFont.preferredFont(forTextStyle: .body).pointSize
+        return min(max(bodySize / 13.0, 1.0), 1.25)
+    }
+
     static func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        .systemFont(ofSize: size, weight: weight)
+        .systemFont(ofSize: size * textScaleFactor, weight: weight)
     }
     static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        .monospacedSystemFont(ofSize: size, weight: weight)
+        .monospacedSystemFont(ofSize: size * textScaleFactor, weight: weight)
     }
 
     // MARK: SF Symbols
@@ -1315,6 +1325,11 @@ final class CapsuleButton: NSButton {
     private var hovering = false { didSet { needsDisplay = true } }
     private var symbolImage: NSImage?
     private var trailingSymbolImage: NSImage?
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    var currentBorderWidth: CGFloat {
+        DevTypeAccessibility.increaseContrast ? 1.5 : 1
+    }
 
     override var title: String {
         didSet {
@@ -1377,10 +1392,20 @@ final class CapsuleButton: NSButton {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.needsDisplay = true
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
 
     func setSymbol(_ name: String?) {
         symbolImage = name.flatMap {
@@ -1403,7 +1428,7 @@ final class CapsuleButton: NSButton {
         var width = textSize.width + 30
         if symbolImage != nil { width += 18 }
         if trailingSymbolImage != nil { width += 16 }
-        return NSSize(width: max(44, ceil(width)), height: 26)
+        return NSSize(width: max(44, ceil(width)), height: max(26, ceil(textSize.height) + 10))
     }
 
     override func updateTrackingAreas() {
@@ -1420,6 +1445,9 @@ final class CapsuleButton: NSButton {
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         let highlighted = cell?.isHighlighted == true && isEnabled
 
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let borderWidth = currentBorderWidth
+
         NSGraphicsContext.saveGraphicsState()
         switch buttonStyle {
         case .primary:
@@ -1433,25 +1461,39 @@ final class CapsuleButton: NSButton {
                 gradient?.draw(in: path, angle: 90)
                 NSGraphicsContext.restoreGraphicsState()
                 NSGraphicsContext.saveGraphicsState()
-                DevTypeTheme.accentBright.withAlphaComponent(0.55).setStroke()
-                path.lineWidth = 1
+                let primaryStroke = highContrast
+                    ? DevTypeTheme.contrastOverlay(0.85)
+                    : DevTypeTheme.accentBright.withAlphaComponent(0.55)
+                primaryStroke.setStroke()
+                path.lineWidth = borderWidth
                 path.stroke()
             } else {
                 DevTypeTheme.accent.withAlphaComponent(0.30).setFill()
                 path.fill()
+                if highContrast {
+                    DevTypeTheme.accent.withAlphaComponent(0.55).setStroke()
+                    path.lineWidth = borderWidth
+                    path.stroke()
+                }
             }
         case .secondary:
             // §5.3: white overlays were invisible under a light appearance.
             DevTypeTheme.contrastOverlay(hovering ? 0.11 : 0.065).setFill()
             path.fill()
-            DevTypeTheme.contrastOverlay(hovering ? 0.28 : 0.20).setStroke()
-            path.lineWidth = 1
+            let strokeAlpha: CGFloat = highContrast
+                ? (hovering ? 0.52 : 0.42)
+                : (hovering ? 0.28 : 0.20)
+            DevTypeTheme.contrastOverlay(strokeAlpha).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         case .destructive:
             DevTypeTheme.accent.withAlphaComponent(hovering ? 0.16 : 0.09).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.55 : 0.38).setStroke()
-            path.lineWidth = 1
+            let strokeAlpha: CGFloat = highContrast
+                ? (hovering ? 0.85 : 0.72)
+                : (hovering ? 0.55 : 0.38)
+            DevTypeTheme.accent.withAlphaComponent(strokeAlpha).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -1544,6 +1586,11 @@ final class GlassIconButton: NSButton {
     private var isActive = false { didSet { needsDisplay = true } }
     private var symbolImage: NSImage?
     private let diameter: CGFloat
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    var currentBorderWidth: CGFloat {
+        DevTypeAccessibility.increaseContrast ? 1.5 : 1
+    }
 
     override var isEnabled: Bool {
         didSet { needsDisplay = true }
@@ -1579,10 +1626,20 @@ final class GlassIconButton: NSButton {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.needsDisplay = true
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
 
     func update(
         symbol: String,
@@ -1620,19 +1677,28 @@ final class GlassIconButton: NSButton {
         let radius = rect.height / 2
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let borderWidth = currentBorderWidth
+
         if isActive {
             DevTypeTheme.accent.withAlphaComponent(hovering ? 0.24 : 0.16).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.65 : 0.45).setStroke()
-            path.lineWidth = 1
+            let strokeAlpha: CGFloat = highContrast
+                ? (hovering ? 0.85 : 0.72)
+                : (hovering ? 0.65 : 0.45)
+            DevTypeTheme.accent.withAlphaComponent(strokeAlpha).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         } else {
             // §5.3: contrast overlays rather than white ones, so the frosted fill
             // survives a light appearance.
             DevTypeTheme.contrastOverlay(hovering ? 0.11 : 0.065).setFill()
             path.fill()
-            DevTypeTheme.contrastOverlay(hovering ? 0.28 : 0.20).setStroke()
-            path.lineWidth = 1
+            let strokeAlpha: CGFloat = highContrast
+                ? (hovering ? 0.52 : 0.42)
+                : (hovering ? 0.28 : 0.20)
+            DevTypeTheme.contrastOverlay(strokeAlpha).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         }
 
@@ -1694,8 +1760,13 @@ final class SplitCapsuleButton: NSView {
         }
     }
     private var pressZone: Zone = .none { didSet { needsDisplay = true } }
+    private var displayOptionsObserver: NSObjectProtocol?
 
     private let disclosureWidth: CGFloat = 22
+
+    var currentBorderWidth: CGFloat {
+        DevTypeAccessibility.increaseContrast ? 1.5 : 1
+    }
 
     init(
         title: String,
@@ -1728,10 +1799,20 @@ final class SplitCapsuleButton: NSView {
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
         setAccessibilityHelp(disclosureTooltip)
+
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.needsDisplay = true
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
 
     override var intrinsicContentSize: NSSize {
         let textSize = (primaryTitle as NSString).size(withAttributes: [
@@ -1739,7 +1820,7 @@ final class SplitCapsuleButton: NSView {
         ])
         var width = textSize.width + 30 + disclosureWidth
         if symbolImage != nil { width += 18 }
-        return NSSize(width: max(66, ceil(width)), height: 26)
+        return NSSize(width: max(66, ceil(width)), height: max(26, ceil(textSize.height) + 10))
     }
 
     override func updateTrackingAreas() {
@@ -1823,9 +1904,15 @@ final class SplitCapsuleButton: NSView {
         gradient?.draw(in: path, angle: 90)
         NSGraphicsContext.restoreGraphicsState()
 
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let borderWidth = currentBorderWidth
+
         NSGraphicsContext.saveGraphicsState()
-        DevTypeTheme.accentBright.withAlphaComponent(0.55).setStroke()
-        path.lineWidth = 1
+        let primaryStroke = highContrast
+            ? DevTypeTheme.contrastOverlay(0.85)
+            : DevTypeTheme.accentBright.withAlphaComponent(0.55)
+        primaryStroke.setStroke()
+        path.lineWidth = borderWidth
         path.stroke()
         NSGraphicsContext.restoreGraphicsState()
 
@@ -1849,11 +1936,11 @@ final class SplitCapsuleButton: NSView {
             overlay.fill()
         }
 
-        DevTypeTheme.accentDeep.withAlphaComponent(0.35).setStroke()
+        DevTypeTheme.accentDeep.withAlphaComponent(highContrast ? 0.65 : 0.35).setStroke()
         let divider = NSBezierPath()
         divider.move(to: NSPoint(x: splitX, y: rect.minY + 5))
         divider.line(to: NSPoint(x: splitX, y: rect.maxY - 5))
-        divider.lineWidth = 1
+        divider.lineWidth = borderWidth
         divider.stroke()
 
         let attributes: [NSAttributedString.Key: Any] = [
@@ -1908,8 +1995,11 @@ final class SplitCapsuleButton: NSView {
 final class PillBadgeView: NSView {
     private let label: NSTextField
     private let dot = NSView()
+    private let statusGlyphView = NSImageView()
+    private let contentStack = NSStackView()
     private var tint: NSColor
     private let showsDot: Bool
+    private var displayOptionsObserver: NSObjectProtocol?
 
     /// Upper bound on the pill's width. A long trigger keyword truncates inside
     /// the badge instead of shoving the row's title and preview off-screen.
@@ -1928,6 +2018,31 @@ final class PillBadgeView: NSView {
 
     private var maxWidthConstraint: NSLayoutConstraint?
 
+    /// Maps semantic status tints to distinct non-color SF Symbols when
+    /// `DevTypeAccessibility.differentiateWithoutColor` is active.
+    static func statusSymbolName(for tint: NSColor) -> String {
+        if tint == DevTypeTheme.statusGreen {
+            return "checkmark"
+        }
+        if tint == DevTypeTheme.statusOrange {
+            return "exclamationmark.triangle.fill"
+        }
+        if tint == DevTypeTheme.statusBlue {
+            return "lock.fill"
+        }
+        if tint == DevTypeTheme.statusGray {
+            return "minus.circle"
+        }
+        if tint == DevTypeTheme.accent || tint == DevTypeTheme.accentBright {
+            return "exclamationmark.circle.fill"
+        }
+        return "circle.inset.filled"
+    }
+
+    var isStatusGlyphVisibleForTesting: Bool {
+        !statusGlyphView.isHidden && statusGlyphView.image != nil
+    }
+
     init(text: String, tint: NSColor, showsDot: Bool = false, font: NSFont? = nil, truncates: Bool = false) {
         self.tint = tint
         self.showsDot = showsDot
@@ -1941,6 +2056,12 @@ final class PillBadgeView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
     private func setup() {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -1950,8 +2071,23 @@ final class PillBadgeView: NSView {
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.layer?.cornerRadius = 3
         dot.isHidden = !showsDot
-        addSubview(dot)
-        addSubview(label)
+
+        statusGlyphView.translatesAutoresizingMaskIntoConstraints = false
+        statusGlyphView.imageScaling = .scaleProportionallyUpOrDown
+        statusGlyphView.isHidden = true
+        statusGlyphView.setAccessibilityElement(false)
+        statusGlyphView.setContentHuggingPriority(.required, for: .horizontal)
+        statusGlyphView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.spacing = 4
+        contentStack.detachesHiddenViews = true
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(dot)
+        contentStack.addArrangedSubview(statusGlyphView)
+        contentStack.addArrangedSubview(label)
+        addSubview(contentStack)
 
         // A pill sits next to flexible text in most of its callers. Without these
         // priorities Auto Layout is free to satisfy a `<=` gap by squeezing the
@@ -1960,28 +2096,28 @@ final class PillBadgeView: NSView {
         // truncate instead, which is the intended behaviour everywhere.
         label.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
         label.setContentHuggingPriority(.defaultHigh + 1, for: .horizontal)
+        contentStack.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
+        contentStack.setContentHuggingPriority(.defaultHigh + 1, for: .horizontal)
         setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
         setContentHuggingPriority(.defaultHigh + 1, for: .horizontal)
 
-        if showsDot {
-            NSLayoutConstraint.activate([
-                dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-                dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-                dot.widthAnchor.constraint(equalToConstant: 6),
-                dot.heightAnchor.constraint(equalToConstant: 6),
-                label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 5)
-            ])
-        } else {
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
-            ])
-        }
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
+            statusGlyphView.widthAnchor.constraint(equalToConstant: 10),
+            statusGlyphView.heightAnchor.constraint(equalToConstant: 10),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5)
         ])
         applyTint()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.applyTint()
+            self?.invalidateIntrinsicContentSize()
+            self?.needsLayout = true
+            self?.needsDisplay = true
+        }
     }
 
     /// `NSView` has no intrinsic content size, so the old
@@ -1997,22 +2133,31 @@ final class PillBadgeView: NSView {
 
     private func applyTint() {
         updateCornerRadius()
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let showStatusGlyph = showsDot && DevTypeAccessibility.differentiateWithoutColor
+        statusGlyphView.isHidden = !showStatusGlyph
         dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
+            layer?.backgroundColor = tint.withAlphaComponent(highContrast ? 0.22 : 0.15).cgColor
+            layer?.borderWidth = highContrast ? 1.5 : 1
+            layer?.borderColor = tint.withAlphaComponent(highContrast ? 0.75 : 0.40).cgColor
             dot.layer?.backgroundColor = tint.cgColor
+            if showStatusGlyph {
+                statusGlyphView.image = DevTypeTheme.tintedSymbol(
+                    Self.statusSymbolName(for: tint),
+                    size: 9.5,
+                    weight: .bold,
+                    color: tint
+                )
+            } else {
+                statusGlyphView.image = nil
+            }
         }
         label.textColor = tint
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-            layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
-            dot.layer?.backgroundColor = tint.cgColor
-        }
+        applyTint()
     }
 
     func update(text: String, tint newTint: NSColor) {
@@ -2228,6 +2373,7 @@ final class MarqueeLabel: NSView {
 /// Tiny keyboard-key chip used for shortcut hints (↩, esc, ⌘1…).
 final class KeyCapView: NSView {
     private let label: NSTextField
+    private var displayOptionsObserver: NSObjectProtocol?
 
     init(_ text: String) {
         label = NSTextField(labelWithString: text)
@@ -2250,6 +2396,15 @@ final class KeyCapView: NSView {
         // §5.1: key caps are decorative hints — the enclosing row speaks for them.
         dtApplyAccessibility(isElement: false)
         label.setAccessibilityElement(false)
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.applyThemeColors()
+        }
+    }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -2258,10 +2413,12 @@ final class KeyCapView: NSView {
     }
 
     private func applyThemeColors() {
+        let highContrast = DevTypeAccessibility.increaseContrast
         dtPerformWithEffectiveAppearance {
             // §5.3: dynamic overlays — the white fills disappeared in Light Mode.
-            layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
-            layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
+            layer?.backgroundColor = DevTypeTheme.contrastOverlay(highContrast ? 0.12 : 0.07).cgColor
+            layer?.borderWidth = highContrast ? 1.5 : 1
+            layer?.borderColor = DevTypeTheme.contrastOverlay(highContrast ? 0.45 : 0.20).cgColor
         }
     }
 
@@ -2349,6 +2506,31 @@ final class RoundedSelectionRowView: NSTableRowView {
 
     var selectionRadius: CGFloat = RoundedSelectionRowView.defaultSelectionRadius
     var selectionInset = RoundedSelectionRowView.defaultSelectionInset
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    var currentBorderWidth: CGFloat {
+        DevTypeAccessibility.increaseContrast ? 1.5 : 1
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.needsDisplay = true
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.needsDisplay = true
+        }
+    }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
 
     /// Identifier every table dequeues this row view under.
     ///
@@ -2386,16 +2568,26 @@ final class RoundedSelectionRowView: NSTableRowView {
             height: bounds.height - selectionInset.top - selectionInset.bottom
         )
         let path = NSBezierPath(roundedRect: rect, xRadius: selectionRadius, yRadius: selectionRadius)
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let borderWidth = currentBorderWidth
         if isEmphasized {
-            DevTypeTheme.accent.withAlphaComponent(0.32).setFill()
+            DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.40 : 0.32).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = 1
+            let strokeColor = highContrast
+                ? DevTypeTheme.contrastOverlay(0.85)
+                : DevTypeTheme.accent.withAlphaComponent(0.45)
+            strokeColor.setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         } else {
             // §5.3: dynamic so unemphasized selection stays visible in Light Mode.
-            DevTypeTheme.contrastOverlay(0.12).setFill()
+            DevTypeTheme.contrastOverlay(highContrast ? 0.18 : 0.12).setFill()
             path.fill()
+            if highContrast {
+                DevTypeTheme.contrastOverlay(0.42).setStroke()
+                path.lineWidth = borderWidth
+                path.stroke()
+            }
         }
     }
 

@@ -979,6 +979,8 @@ public final class VoiceHUDPanel: NSPanel {
 
 /// Compact amber pill button rendered inside the Voice HUD header for Recover / Details triggers.
 private final class HUDActionPillButton: NSButton {
+    private var displayOptionsObserver: NSObjectProtocol?
+
     init(title: String, target: AnyObject?, action: Selector) {
         super.init(frame: .zero)
         self.title = title
@@ -994,10 +996,19 @@ private final class HUDActionPillButton: NSButton {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         refreshAppearance()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.refreshAppearance()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
 
     override var title: String {
         didSet {
@@ -1059,6 +1070,8 @@ final class LiquidGlassBlobHUDView: NSView {
     private var glassSurface: NSView?
     private var visualEffectView: NSVisualEffectView?
     private var solidBackground: NSView?
+    private var isOpaqueFallback = false
+    private var displayOptionsObserver: NSObjectProtocol?
     private let rimLayer = CAShapeLayer()
     private var displayLink: CADisplayLink?
     private var phase: Double = 0.0
@@ -1072,6 +1085,9 @@ final class LiquidGlassBlobHUDView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         setupSurface()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.handleDisplayOptionsChange()
+        }
     }
 
     @available(*, unavailable)
@@ -1079,10 +1095,49 @@ final class LiquidGlassBlobHUDView: NSView {
 
     deinit {
         displayLink?.invalidate()
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
+
+    private func handleDisplayOptionsChange() {
+        let shouldBeOpaque = DevTypeAccessibility.reduceTransparency
+        if shouldBeOpaque != isOpaqueFallback {
+            rebuildSurface()
+        } else {
+            refreshAppearance()
+        }
+        if animationEnabled {
+            if DevTypeAccessibility.reduceMotion {
+                stopDisplayLink()
+                updateBlobPath()
+            } else {
+                startDisplayLinkIfNeeded()
+            }
+        }
+    }
+
+    private func rebuildSurface() {
+        contentHost.removeFromSuperview()
+        glassSurface?.removeFromSuperview()
+        glassSurface = nil
+        visualEffectView?.removeFromSuperview()
+        visualEffectView = nil
+        solidBackground?.removeFromSuperview()
+        solidBackground = nil
+        rimLayer.removeFromSuperlayer()
+        isUsingLiquidGlass = false
+        lastGlassCornerRadius = -1
+
+        setupSurface()
+        setActive(glowActive)
+        needsLayout = true
+        updateBlobPath()
     }
 
     private func setupSurface() {
         if DevTypeAccessibility.reduceTransparency {
+            isOpaqueFallback = true
             let solid = NSView()
             solid.wantsLayer = true
             dtPerformWithEffectiveAppearance {
@@ -1098,6 +1153,7 @@ final class LiquidGlassBlobHUDView: NSView {
             return
         }
 
+        isOpaqueFallback = false
         if installLiquidGlass() {
             isUsingLiquidGlass = true
             return
@@ -1149,15 +1205,36 @@ final class LiquidGlassBlobHUDView: NSView {
 
     private func installRim(on view: NSView) {
         rimLayer.fillColor = nil
+        applyRimAppearance()
+        view.wantsLayer = true
+        if rimLayer.superlayer !== view.layer {
+            view.layer?.addSublayer(rimLayer)
+        }
+    }
+
+    private func applyRimAppearance() {
         rimLayer.lineWidth = DevTypeAccessibility.increaseContrast ? 1.2 : 0.7
         dtPerformWithEffectiveAppearance {
             rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
                 DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
             ).cgColor
         }
-        view.wantsLayer = true
-        view.layer?.addSublayer(rimLayer)
     }
+
+    private func refreshAppearance() {
+        applyRimAppearance()
+        dtPerformWithEffectiveAppearance {
+            solidBackground?.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
+        }
+        updateBlobPath()
+    }
+
+    // MARK: - Internal test hooks
+
+    var isOpaqueFallbackForTesting: Bool { isOpaqueFallback }
+    var rimLineWidthForTesting: CGFloat { rimLayer.lineWidth }
+    var rimStrokeColorForTesting: CGColor? { rimLayer.strokeColor }
+    var solidBackgroundColorForTesting: CGColor? { solidBackground?.layer?.backgroundColor }
 
     private func pin(_ child: NSView, to parent: NSView) -> [NSLayoutConstraint] {
         [
@@ -1240,13 +1317,7 @@ final class LiquidGlassBlobHUDView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        dtPerformWithEffectiveAppearance {
-            rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
-                DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
-            ).cgColor
-            solidBackground?.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-        }
-        updateBlobPath()
+        refreshAppearance()
     }
 
     private func updateGlassCornerRadius() {

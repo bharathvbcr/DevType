@@ -412,13 +412,20 @@ final class ShortcutRecorderView: NSView {
         layer?.cornerRadius = DevTypeTheme.Radius.control
         NSLayoutConstraint.activate([
             widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
-            heightAnchor.constraint(equalToConstant: 26)
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
         ])
         refreshAccessibility()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let sampleHeight = ("⌘⇧S" as NSString).size(withAttributes: [
+            .font: DevTypeTheme.font(12, .medium)
+        ]).height
+        return NSSize(width: 150, height: max(26, ceil(sampleHeight) + 10))
+    }
 
     func setShortcut(_ newValue: DevTypeShortcut?) {
         shortcut = newValue

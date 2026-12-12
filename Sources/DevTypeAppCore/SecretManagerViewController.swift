@@ -137,7 +137,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil
-        table.rowHeight = 44
+        table.rowHeight = ceil(44 * DevTypeTheme.textScaleFactor)
         table.style = .inset
         table.backgroundColor = .clear
         table.dataSource = self
@@ -358,4 +358,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             }
         }
     }
+
+    // MARK: - Internal test hooks
+
+    var tableRowHeightForTesting: CGFloat { table.rowHeight }
 }

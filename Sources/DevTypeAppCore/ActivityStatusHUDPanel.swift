@@ -81,7 +81,7 @@ final class ActivityStatusHUDPanel: NSPanel {
     private var displayOptionsObserver: NSObjectProtocol?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
 
-    private let surfaceView = NSView()
+    private let surfaceView: ThemedSurfaceView
     private var visualEffectView: NSVisualEffectView?
     private let headerTitleLabel: NSTextField
     private let headerCountLabel: NSTextField
@@ -98,6 +98,21 @@ final class ActivityStatusHUDPanel: NSPanel {
     ) {
         self.operationCenter = operationCenter
         self.loc = loc
+        self.surfaceView = ThemedSurfaceView(
+            background: {
+                DevTypeAccessibility.reduceTransparency
+                    ? DevTypeTheme.cardBackgroundSolid
+                    : .clear
+            },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.card,
+            masksToBounds: true,
+            observesDisplayOptions: true
+        )
+        self.surfaceView.borderWidthProvider = {
+            DevTypeAccessibility.increaseContrast ? 1.5 : 1
+        }
         self.headerTitleLabel = DevTypeTheme.makeLabel(
             loc.s("activity.ops.header"),
             font: DevTypeTheme.font(12.5, .semibold),
@@ -142,7 +157,7 @@ final class ActivityStatusHUDPanel: NSPanel {
             operationCenter.removeObserver(observerToken)
         }
         if let displayOptionsObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
         }
     }
 
@@ -152,10 +167,6 @@ final class ActivityStatusHUDPanel: NSPanel {
     }
 
     private func setupLayout() {
-        surfaceView.wantsLayer = true
-        surfaceView.layer?.cornerRadius = DevTypeTheme.Radius.card
-        surfaceView.layer?.masksToBounds = true
-        surfaceView.layer?.borderWidth = 1
         surfaceView.translatesAutoresizingMaskIntoConstraints = false
 
         let effect = NSVisualEffectView()
@@ -214,12 +225,8 @@ final class ActivityStatusHUDPanel: NSPanel {
     }
 
     private func refreshSurfaceAppearance() {
-        let reduceTransparency = DevTypeAccessibility.reduceTransparency
-        visualEffectView?.isHidden = reduceTransparency
-        surfaceView.layer?.backgroundColor = reduceTransparency
-            ? DevTypeTheme.cardBackgroundSolid.cgColor
-            : NSColor.clear.cgColor
-        surfaceView.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        visualEffectView?.isHidden = DevTypeAccessibility.reduceTransparency
+        surfaceView.applyThemeColors()
     }
 
     private func apply(operations: [AsyncOperation]) {

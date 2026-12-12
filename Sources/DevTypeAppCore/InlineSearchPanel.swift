@@ -1377,10 +1377,13 @@ private final class PaletteFooterActionsButton: NSButton {
 
 // MARK: - Anchored action popover
 
-private final class PaletteActionPopoverView: NSView {
+final class PaletteActionPopoverView: NSView {
     private let onSelect: (InlineSearchPanel.SnippetAction) -> Void
+    private let clipView = NSView()
     private let stackView = NSStackView()
     private let backdropView = NSView()
+    private var visualEffectView: NSVisualEffectView?
+    private var displayOptionsObserver: NSObjectProtocol?
     private var rowViews: [PaletteActionRowView] = []
     private var actions: [InlineSearchPanel.SnippetAction] = []
     private var selectedIndex = 0
@@ -1402,27 +1405,11 @@ private final class PaletteActionPopoverView: NSView {
         layer?.shadowRadius = 14
         layer?.shadowOffset = NSSize(width: 0, height: -4)
 
-        let clipView = NSView()
         clipView.translatesAutoresizingMaskIntoConstraints = false
         clipView.wantsLayer = true
         clipView.layer?.cornerRadius = 12
         clipView.layer?.masksToBounds = true
         addSubview(clipView)
-
-        if !DevTypeAccessibility.reduceTransparency {
-            let effect = NSVisualEffectView()
-            effect.material = .popover
-            effect.blendingMode = .withinWindow
-            effect.state = .active
-            effect.translatesAutoresizingMaskIntoConstraints = false
-            clipView.addSubview(effect)
-            NSLayoutConstraint.activate([
-                effect.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-                effect.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-                effect.topAnchor.constraint(equalTo: clipView.topAnchor),
-                effect.bottomAnchor.constraint(equalTo: clipView.bottomAnchor)
-            ])
-        }
 
         backdropView.translatesAutoresizingMaskIntoConstraints = false
         backdropView.wantsLayer = true
@@ -1451,22 +1438,71 @@ private final class PaletteActionPopoverView: NSView {
             stackView.bottomAnchor.constraint(equalTo: clipView.bottomAnchor, constant: -6)
         ])
 
+        syncBackdropSurface()
         applyColors()
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            self?.handleDisplayOptionsChange()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let observer = displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
+        }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
     }
 
-    private func applyColors() {
-        let backdropAlpha: CGFloat = DevTypeAccessibility.reduceTransparency ? 1.0 : 0.90
-        backdropView.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.withAlphaComponent(backdropAlpha).cgColor
-        layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
+    private func handleDisplayOptionsChange() {
+        syncBackdropSurface()
+        applyColors()
     }
+
+    private func syncBackdropSurface() {
+        if DevTypeAccessibility.reduceTransparency {
+            visualEffectView?.removeFromSuperview()
+            visualEffectView = nil
+            return
+        }
+
+        if visualEffectView == nil {
+            let effect = NSVisualEffectView()
+            effect.material = .popover
+            effect.blendingMode = .withinWindow
+            effect.state = .active
+            effect.translatesAutoresizingMaskIntoConstraints = false
+            clipView.addSubview(effect, positioned: .below, relativeTo: backdropView)
+            NSLayoutConstraint.activate([
+                effect.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+                effect.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+                effect.topAnchor.constraint(equalTo: clipView.topAnchor),
+                effect.bottomAnchor.constraint(equalTo: clipView.bottomAnchor)
+            ])
+            visualEffectView = effect
+        }
+    }
+
+    private func applyColors() {
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let backdropAlpha: CGFloat = DevTypeAccessibility.reduceTransparency ? 1.0 : 0.90
+        dtPerformWithEffectiveAppearance {
+            backdropView.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid
+                .withAlphaComponent(backdropAlpha).cgColor
+            layer?.borderWidth = highContrast ? 1.5 : 1
+            layer?.borderColor = DevTypeTheme.contrastOverlay(highContrast ? 0.45 : 0.20).cgColor
+        }
+    }
+
+    // MARK: - Internal test hooks
+
+    var hasVisualEffectViewForTesting: Bool { visualEffectView != nil }
+    var backdropColorForTesting: CGColor? { backdropView.layer?.backgroundColor }
 
     func configure(
         actions: [InlineSearchPanel.SnippetAction],
