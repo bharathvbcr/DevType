@@ -230,6 +230,16 @@ private final class MarkdownIconButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
@@ -240,6 +250,7 @@ private final class MarkdownIconButton: NSButton {
             path.lineWidth = 1
             path.stroke()
         }
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 5)
         let color = hovering ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10.5, weight: .semibold, color: color) {
             icon.draw(
@@ -304,6 +315,16 @@ final class MarkdownPreviewToggleButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
@@ -324,6 +345,8 @@ final class MarkdownPreviewToggleButton: NSButton {
             path.lineWidth = 1
             path.stroke()
         }
+
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 6)
 
         let fg = isOn ? DevTypeTheme.accentBright : (hovering ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary)
         var x: CGFloat = 8

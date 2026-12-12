@@ -386,11 +386,14 @@ final class ShortcutRecorderView: NSView {
     /// `Left ⌥`, `Right ⌘`, `Control`) is accepted in addition to Carbon chords.
     let allowsModifierOnly: Bool
 
+    private let recorderAccessibilityLabel: String
+    private let pillHeight: CGFloat = 26
+
     private(set) var shortcut: DevTypeShortcut? {
         didSet { needsDisplay = true; refreshAccessibility() }
     }
 
-    private var isRecording = false {
+    private(set) var isRecording = false {
         didSet {
             if !isRecording { pendingModifierKey = nil }
             needsDisplay = true
@@ -398,21 +401,59 @@ final class ShortcutRecorderView: NSView {
         }
     }
 
+    private(set) var validationMessage: String? {
+        didSet { updateValidationCaption() }
+    }
+
+    let errorCaptionLabel: NSTextField = {
+        let label = DevTypeTheme.makeLabel(
+            "",
+            font: DevTypeTheme.font(10.5, .medium),
+            color: DevTypeTheme.statusOrange,
+            wrapping: true
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.isHidden = true
+        label.setAccessibilityElement(true)
+        label.setAccessibilityRole(.staticText)
+        return label
+    }()
+
+    private var collapsedHeightConstraint: NSLayoutConstraint?
+    private var errorBottomConstraint: NSLayoutConstraint?
+
     private var pendingModifierKey: VoiceModifierKey?
 
     private let loc = LocalizationManager.shared
 
-    init(shortcut: DevTypeShortcut?, allowsModifierOnly: Bool = false) {
+    init(
+        shortcut: DevTypeShortcut?,
+        accessibilityLabel: String,
+        allowsModifierOnly: Bool = false
+    ) {
         self.shortcut = shortcut
+        self.recorderAccessibilityLabel = accessibilityLabel
         self.allowsModifierOnly = allowsModifierOnly
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        focusRingType = .default
+        focusRingType = .none
         layer?.cornerRadius = DevTypeTheme.Radius.control
+
+        addSubview(errorCaptionLabel)
+        let collapsed = heightAnchor.constraint(equalToConstant: pillHeight)
+        collapsed.isActive = true
+        collapsedHeightConstraint = collapsed
+
+        let errorBottom = errorCaptionLabel.bottomAnchor.constraint(equalTo: bottomAnchor)
+        errorBottom.isActive = false
+        errorBottomConstraint = errorBottom
+
         NSLayoutConstraint.activate([
             widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
-            heightAnchor.constraint(equalToConstant: 26)
+            errorCaptionLabel.topAnchor.constraint(equalTo: topAnchor, constant: pillHeight + 4),
+            errorCaptionLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            errorCaptionLabel.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
         refreshAccessibility()
     }
@@ -421,6 +462,7 @@ final class ShortcutRecorderView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setShortcut(_ newValue: DevTypeShortcut?) {
+        validationMessage = nil
         shortcut = newValue
     }
 
@@ -436,6 +478,8 @@ final class ShortcutRecorderView: NSView {
 
     override func resignFirstResponder() -> Bool {
         isRecording = false
+        validationMessage = nil
+        needsDisplay = true
         return super.resignFirstResponder()
     }
 
@@ -496,6 +540,7 @@ final class ShortcutRecorderView: NSView {
             pendingModifierKey = nil
             let recorded = DevTypeShortcut.modifierOnly(modifierKey)
             isRecording = false
+            validationMessage = nil
             shortcut = recorded
             onChange?(recorded)
         }
@@ -515,11 +560,13 @@ final class ShortcutRecorderView: NSView {
         let code = Int(event.keyCode)
         if code == kVK_Escape {
             isRecording = false
+            validationMessage = nil
             return true
         }
         if code == kVK_Delete || code == kVK_ForwardDelete,
            event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
             isRecording = false
+            validationMessage = nil
             shortcut = nil
             onChange?(nil)
             return true
@@ -528,25 +575,62 @@ final class ShortcutRecorderView: NSView {
         guard carbon != 0 else {
             // Reject a bare key and stay armed so the user can add a modifier.
             NSSound.beep()
+            let message = loc.s("shortcut.needsModifier")
+            validationMessage = message
+            DevTypeAccessibility.announce(message)
             return true
         }
         let recorded = DevTypeShortcut(keyCode: UInt32(event.keyCode), carbonModifiers: carbon)
         isRecording = false
+        validationMessage = nil
         shortcut = recorded
         onChange?(recorded)
         return true
     }
 
+    private func updateValidationCaption() {
+        if let validationMessage, !validationMessage.isEmpty {
+            errorCaptionLabel.stringValue = validationMessage
+            errorCaptionLabel.isHidden = false
+            collapsedHeightConstraint?.isActive = false
+            errorBottomConstraint?.isActive = true
+        } else {
+            errorCaptionLabel.stringValue = ""
+            errorCaptionLabel.isHidden = true
+            errorBottomConstraint?.isActive = false
+            collapsedHeightConstraint?.isActive = true
+        }
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+        refreshAccessibility()
+    }
+
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let pillBounds = NSRect(
+            x: 0,
+            y: max(0, bounds.height - pillHeight),
+            width: bounds.width,
+            height: min(pillHeight, bounds.height)
+        )
+        let rect = pillBounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
         DevTypeTheme.contrastOverlay(0.07).setFill()
         path.fill()
-        (isRecording ? DevTypeTheme.accent : DevTypeTheme.contrastOverlay(0.22)).setStroke()
-        path.lineWidth = isRecording ? 2 : 1
+        let borderColor: NSColor
+        if validationMessage != nil {
+            borderColor = DevTypeTheme.statusOrange
+        } else if isRecording {
+            borderColor = DevTypeTheme.accent
+        } else {
+            borderColor = DevTypeTheme.contrastOverlay(0.22)
+        }
+        borderColor.setStroke()
+        path.lineWidth = (isRecording || validationMessage != nil) ? 2 : 1
         path.stroke()
+
+        DevTypeTheme.drawFocusRing(for: self, in: pillBounds, cornerRadius: 6)
 
         let text: String
         let color: NSColor
@@ -566,22 +650,35 @@ final class ShortcutRecorderView: NSView {
         ]
         let size = (text as NSString).size(withAttributes: attributes)
         (text as NSString).draw(
-            at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
+            at: NSPoint(
+                x: pillBounds.minX + (pillBounds.width - size.width) / 2,
+                y: pillBounds.minY + (pillBounds.height - size.height) / 2
+            ),
             withAttributes: attributes
         )
     }
 
     // MARK: §5.1 accessibility
 
+    override func accessibilityPerformPress() -> Bool {
+        window?.makeFirstResponder(self)
+        isRecording = true
+        return true
+    }
+
     private func refreshAccessibility() {
         setAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.button)
-        setAccessibilityLabel(loc.s("prefs.hotkeys.macros.shortcut"))
+        setAccessibilityLabel(recorderAccessibilityLabel)
         if isRecording {
             setAccessibilityValue(loc.s("shortcut.recording"))
         } else {
             setAccessibilityValue(shortcut?.displayString ?? loc.s("shortcut.none"))
         }
-        setAccessibilityHelp(loc.s("shortcut.help"))
+        if let validationMessage, !validationMessage.isEmpty {
+            setAccessibilityHelp("\(validationMessage) \(loc.s("shortcut.help"))")
+        } else {
+            setAccessibilityHelp(loc.s("shortcut.help"))
+        }
     }
 }

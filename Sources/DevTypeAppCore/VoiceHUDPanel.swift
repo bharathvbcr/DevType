@@ -1017,6 +1017,16 @@ private final class HUDActionPillButton: NSButton {
         refreshAppearance()
     }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let radius = bounds.height / 2
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
@@ -1027,6 +1037,7 @@ private final class HUDActionPillButton: NSButton {
         DevTypeTheme.statusOrange.withAlphaComponent(strokeAlpha).setStroke()
         path.lineWidth = DevTypeAccessibility.increaseContrast ? 1.2 : 0.8
         path.stroke()
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
 
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font ?? DevTypeTheme.font(10.5, .semibold),

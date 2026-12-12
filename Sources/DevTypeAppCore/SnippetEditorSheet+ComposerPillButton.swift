@@ -71,6 +71,16 @@ final class ComposerPillButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = isEnabled }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let activeHover = isEnabled && hovering
         let alpha: CGFloat = isEnabled ? 1.0 : 0.45
@@ -81,6 +91,8 @@ final class ComposerPillButton: NSButton {
         DevTypeTheme.accent.withAlphaComponent((activeHover ? 0.58 : 0.32) * alpha).setStroke()
         path.lineWidth = 1
         path.stroke()
+
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 7)
 
         var x: CGFloat = 12
         let foreground = DevTypeTheme.accentBright.withAlphaComponent(alpha)

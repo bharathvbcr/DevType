@@ -32,6 +32,13 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(labels.contains(loc.s("home.checklist.completedInSetup")))
         XCTAssertTrue(labels.contains(loc.s("home.checklist.progress", 1, 3)))
 
+        let checklistRows = views.compactMap { $0 as? HomeChecklistRowButton }
+        XCTAssertEqual(checklistRows.count, OnboardingChecklistStore.totalMilestoneCount)
+        for row in checklistRows {
+            let nestedButtons = descendants(of: row).compactMap { $0 as? NSButton }.filter { $0 !== row }
+            XCTAssertTrue(nestedButtons.isEmpty, "Checklist row must expose a single unified button control")
+        }
+
         let dismissButton = try XCTUnwrap(
             views.compactMap { $0 as? NSButton }.first {
                 $0.action == NSSelectorFromString("dismissChecklistTapped")

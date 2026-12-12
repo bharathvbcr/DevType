@@ -1301,6 +1301,41 @@ final class GlassCardView: NSView {
     }
 }
 
+// MARK: - Shared focus ring primitive
+
+extension DevTypeTheme {
+    /// Draws a consistent, `increaseContrast`-aware focus ring inside `bounds` when `view`
+    /// is the window's first responder.
+    static func drawFocusRing(
+        for view: NSView,
+        in bounds: NSRect? = nil,
+        cornerRadius: CGFloat,
+        inset: CGFloat = 2
+    ) {
+        guard view.window?.firstResponder === view else { return }
+        drawFocusRingPath(
+            in: bounds ?? view.bounds,
+            cornerRadius: cornerRadius,
+            inset: inset
+        )
+    }
+
+    static func drawFocusRingPath(
+        in bounds: NSRect,
+        cornerRadius: CGFloat,
+        inset: CGFloat = 2
+    ) {
+        let highContrast = DevTypeAccessibility.increaseContrast
+        let ringRect = bounds.insetBy(dx: inset, dy: inset)
+        guard ringRect.width > 0, ringRect.height > 0 else { return }
+        let radius = max(0, cornerRadius - max(0, inset - 1))
+        let ring = NSBezierPath(roundedRect: ringRect, xRadius: radius, yRadius: radius)
+        ring.lineWidth = highContrast ? 2.5 : 2
+        DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.95 : 0.72).setStroke()
+        ring.stroke()
+    }
+}
+
 // MARK: - Capsule button
 
 /// Fully rounded push button drawn in the Crimson Glass language.
@@ -1414,6 +1449,16 @@ final class CapsuleButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let radius = rect.height / 2
@@ -1462,12 +1507,7 @@ final class CapsuleButton: NSButton {
         }
 
         // Keyboard focus ring.
-        if window?.firstResponder === self {
-            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: radius - 1, yRadius: radius - 1)
-            ring.lineWidth = 2
-            ring.stroke()
-        }
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
 
         // Title + optional symbol, centered as a group.
         let alpha: CGFloat = isEnabled ? 1.0 : 0.45
@@ -1615,6 +1655,16 @@ final class GlassIconButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let radius = rect.height / 2
@@ -1641,12 +1691,7 @@ final class GlassIconButton: NSButton {
             path.fill()
         }
 
-        if window?.firstResponder === self {
-            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: radius - 1, yRadius: radius - 1)
-            ring.lineWidth = 2
-            ring.stroke()
-        }
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
 
         guard let symbolImage else { return }
         let imageSize = symbolImage.size
@@ -1671,31 +1716,16 @@ final class GlassIconButton: NSButton {
 
 // MARK: - Split capsule (primary + disclosure)
 
-/// Primary capsule with a trailing chevron segment. Main click runs `primaryAction`;
-/// hovering/clicking the chevron is separate — used for “Add from Template”.
+/// Primary capsule with a trailing chevron segment composed from two native
+/// `NSButton` controls inside one visual pill group. Main click runs `primaryAction`;
+/// the trailing chevron segment runs `disclosureAction` (e.g. "Add from Template").
 final class SplitCapsuleButton: NSView {
-    private enum Zone {
-        case none
-        case primary
-        case disclosure
-    }
-
     private let primaryTitle: String
-    private let disclosureTooltip: String
     private let symbolImage: NSImage?
-    private weak var target: AnyObject?
-    private let primaryAction: Selector
-    private let disclosureAction: Selector
-
-    private var hoverZone: Zone = .none {
-        didSet {
-            needsDisplay = true
-            toolTip = hoverZone == .disclosure ? disclosureTooltip : nil
-        }
-    }
-    private var pressZone: Zone = .none { didSet { needsDisplay = true } }
-
     private let disclosureWidth: CGFloat = 22
+
+    let primaryButton: NSButton
+    let disclosureButton: NSButton
 
     init(
         title: String,
@@ -1706,15 +1736,27 @@ final class SplitCapsuleButton: NSView {
         disclosureAction: Selector
     ) {
         self.primaryTitle = title
-        self.disclosureTooltip = disclosureTooltip
-        self.target = target
-        self.primaryAction = primaryAction
-        self.disclosureAction = disclosureAction
-        if let symbol {
-            symbolImage = DevTypeTheme.tintedSymbol(symbol, size: 12, weight: .semibold, color: .white)
-        } else {
-            symbolImage = nil
+        let symbolImage = symbol.flatMap {
+            DevTypeTheme.tintedSymbol($0, size: 12, weight: .semibold, color: .white)
         }
+        self.symbolImage = symbolImage
+        let primarySegment = SplitCapsuleSegmentButton(
+            segment: .primary(title: title, symbol: symbolImage),
+            accessibilityLabel: title,
+            tooltip: nil,
+            target: target,
+            action: primaryAction
+        )
+        let disclosureSegment = SplitCapsuleSegmentButton(
+            segment: .disclosure,
+            accessibilityLabel: disclosureTooltip,
+            tooltip: disclosureTooltip,
+            target: target,
+            action: disclosureAction
+        )
+        self.primaryButton = primarySegment
+        self.disclosureButton = disclosureSegment
+
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -1725,9 +1767,23 @@ final class SplitCapsuleButton: NSView {
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
         setAccessibilityElement(true)
-        setAccessibilityRole(.button)
+        setAccessibilityRole(.group)
         setAccessibilityLabel(title)
-        setAccessibilityHelp(disclosureTooltip)
+
+        addSubview(primarySegment)
+        addSubview(disclosureSegment)
+
+        NSLayoutConstraint.activate([
+            primarySegment.leadingAnchor.constraint(equalTo: leadingAnchor),
+            primarySegment.topAnchor.constraint(equalTo: topAnchor),
+            primarySegment.bottomAnchor.constraint(equalTo: bottomAnchor),
+            primarySegment.trailingAnchor.constraint(equalTo: disclosureSegment.leadingAnchor),
+
+            disclosureSegment.trailingAnchor.constraint(equalTo: trailingAnchor),
+            disclosureSegment.topAnchor.constraint(equalTo: topAnchor),
+            disclosureSegment.bottomAnchor.constraint(equalTo: bottomAnchor),
+            disclosureSegment.widthAnchor.constraint(equalToConstant: disclosureWidth)
+        ])
     }
 
     @available(*, unavailable)
@@ -1740,72 +1796,6 @@ final class SplitCapsuleButton: NSView {
         var width = textSize.width + 30 + disclosureWidth
         if symbolImage != nil { width += 18 }
         return NSSize(width: max(66, ceil(width)), height: 26)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        // `.mouseMoved` because the disclosure half highlights independently of the
-        // primary half, so this control needs the pointer's position, not just entry
-        // and exit.
-        replaceTrackingAreaOverBounds(
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect]
-        )
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        hoverZone = zone(at: convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hoverZone = zone(at: convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hoverZone = .none
-        pressZone = .none
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        pressZone = zone(at: convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let zone = zone(at: convert(event.locationInWindow, from: nil))
-        let pressed = pressZone
-        pressZone = .none
-        guard zone == pressed else { return }
-        fire(zone)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        fire(.primary)
-        return true
-    }
-
-    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-        [
-            NSAccessibilityCustomAction(name: disclosureTooltip) { [weak self] in
-                self?.fire(.disclosure)
-                return true
-            }
-        ]
-    }
-
-    private func fire(_ zone: Zone) {
-        switch zone {
-        case .primary:
-            _ = target?.perform(primaryAction)
-        case .disclosure:
-            _ = target?.perform(disclosureAction)
-        case .none:
-            break
-        }
-    }
-
-    private func zone(at point: NSPoint) -> Zone {
-        guard bounds.contains(point) else { return .none }
-        if point.x >= bounds.maxX - disclosureWidth { return .disclosure }
-        return .primary
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1830,74 +1820,141 @@ final class SplitCapsuleButton: NSView {
         NSGraphicsContext.restoreGraphicsState()
 
         let splitX = bounds.maxX - disclosureWidth
-        if hoverZone == .primary || pressZone == .primary {
-            let overlay = NSBezierPath(
-                roundedRect: NSRect(x: rect.minX, y: rect.minY, width: max(0, splitX - rect.minX), height: rect.height),
-                xRadius: radius,
-                yRadius: radius
-            )
-            NSColor.black.withAlphaComponent(pressZone == .primary ? 0.18 : 0.08).setFill()
-            overlay.fill()
-        }
-        if hoverZone == .disclosure || pressZone == .disclosure {
-            let overlay = NSBezierPath(
-                roundedRect: NSRect(x: splitX, y: rect.minY, width: rect.maxX - splitX, height: rect.height),
-                xRadius: radius,
-                yRadius: radius
-            )
-            NSColor.black.withAlphaComponent(pressZone == .disclosure ? 0.18 : 0.08).setFill()
-            overlay.fill()
-        }
-
         DevTypeTheme.accentDeep.withAlphaComponent(0.35).setStroke()
         let divider = NSBezierPath()
         divider.move(to: NSPoint(x: splitX, y: rect.minY + 5))
         divider.line(to: NSPoint(x: splitX, y: rect.maxY - 5))
         divider.lineWidth = 1
         divider.stroke()
+    }
+}
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(13, .semibold),
-            .foregroundColor: NSColor.white
-        ]
-        let textSize = (primaryTitle as NSString).size(withAttributes: attributes)
-        let imageSize = symbolImage?.size ?? .zero
-        let spacing: CGFloat = symbolImage == nil ? 0 : 6
-        let combined = textSize.width + (symbolImage == nil ? 0 : imageSize.width + spacing)
-        let primaryWidth = bounds.width - disclosureWidth
-        var x = (primaryWidth - combined) / 2
-        let y = (bounds.height - textSize.height) / 2
+private final class SplitCapsuleSegmentButton: NSButton {
+    enum Segment {
+        case primary(title: String, symbol: NSImage?)
+        case disclosure
+    }
 
-        if let symbolImage {
-            let imageRect = NSRect(
-                x: x,
-                y: (bounds.height - imageSize.height) / 2,
-                width: imageSize.width,
-                height: imageSize.height
-            )
-            symbolImage.draw(
-                in: imageRect,
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1,
-                respectFlipped: true,
-                hints: nil
-            )
-            x += imageSize.width + spacing
+    private let segment: Segment
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    init(
+        segment: Segment,
+        accessibilityLabel: String,
+        tooltip: String?,
+        target: AnyObject?,
+        action: Selector
+    ) {
+        self.segment = segment
+        super.init(frame: .zero)
+        switch segment {
+        case .primary(let title, _):
+            self.title = title
+        case .disclosure:
+            self.title = ""
         }
-        (primaryTitle as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+        self.target = target
+        self.action = action
+        self.toolTip = tooltip
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(accessibilityLabel)
+        if let tooltip {
+            setAccessibilityHelp(tooltip)
+        }
+    }
 
-        if let chevron = DevTypeTheme.tintedSymbol("chevron.down", size: 9, weight: .bold, color: .white) {
-            let cx = bounds.maxX - disclosureWidth / 2 - chevron.size.width / 2
-            let cy = (bounds.height - chevron.size.height) / 2
-            chevron.draw(
-                in: NSRect(x: cx, y: cy, width: chevron.size.width, height: chevron.size.height),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1,
-                respectFlipped: true,
-                hints: nil
-            )
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = max(0, (bounds.height - 1) / 2)
+        let highlighted = cell?.isHighlighted == true && isEnabled
+
+        if hovering || highlighted {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: bounds).addClip()
+            let extendedRect: NSRect
+            switch segment {
+            case .primary:
+                extendedRect = NSRect(x: 0.5, y: 0.5, width: bounds.width + radius, height: bounds.height - 1)
+            case .disclosure:
+                extendedRect = NSRect(x: -radius, y: 0.5, width: bounds.width + radius - 0.5, height: bounds.height - 1)
+            }
+            let overlay = NSBezierPath(roundedRect: extendedRect, xRadius: radius, yRadius: radius)
+            NSColor.black.withAlphaComponent(highlighted ? 0.18 : 0.08).setFill()
+            overlay.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
+
+        switch segment {
+        case .primary(let primaryTitle, let symbolImage):
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: DevTypeTheme.font(13, .semibold),
+                .foregroundColor: NSColor.white
+            ]
+            let textSize = (primaryTitle as NSString).size(withAttributes: attributes)
+            let imageSize = symbolImage?.size ?? .zero
+            let spacing: CGFloat = symbolImage == nil ? 0 : 6
+            let combined = textSize.width + (symbolImage == nil ? 0 : imageSize.width + spacing)
+            var x = (bounds.width - combined) / 2
+            let y = (bounds.height - textSize.height) / 2
+
+            if let symbolImage {
+                let imageRect = NSRect(
+                    x: x,
+                    y: (bounds.height - imageSize.height) / 2,
+                    width: imageSize.width,
+                    height: imageSize.height
+                )
+                symbolImage.draw(
+                    in: imageRect,
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1,
+                    respectFlipped: true,
+                    hints: nil
+                )
+                x += imageSize.width + spacing
+            }
+            (primaryTitle as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+
+        case .disclosure:
+            if let chevron = DevTypeTheme.tintedSymbol("chevron.down", size: 9, weight: .bold, color: .white) {
+                let cx = (bounds.width - chevron.size.width) / 2
+                let cy = (bounds.height - chevron.size.height) / 2
+                chevron.draw(
+                    in: NSRect(x: cx, y: cy, width: chevron.size.width, height: chevron.size.height),
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1,
+                    respectFlipped: true,
+                    hints: nil
+                )
+            }
         }
     }
 }

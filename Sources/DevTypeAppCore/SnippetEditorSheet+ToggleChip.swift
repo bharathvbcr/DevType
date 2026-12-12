@@ -97,6 +97,16 @@ final class ToggleChip: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let radius = rect.height / 2
@@ -113,6 +123,8 @@ final class ToggleChip: NSButton {
         }
         path.lineWidth = 1
         path.stroke()
+
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
 
         let tint: NSColor = isOn ? DevTypeTheme.accentBright : DevTypeTheme.textTertiary
         let textColor: NSColor = isOn ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary

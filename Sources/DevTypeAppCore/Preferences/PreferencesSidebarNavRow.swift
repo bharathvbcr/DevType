@@ -41,6 +41,16 @@ final class SidebarNavRow: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 1, dy: 1.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
@@ -54,6 +64,8 @@ final class SidebarNavRow: NSButton {
             DevTypeTheme.contrastOverlay(0.07).setFill()
             path.fill()
         }
+
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 7)
 
         let tint: NSColor = isSelectedRow ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         let icon = DevTypeTheme.tintedSymbol(symbolName, size: 12, weight: .semibold, color: tint)

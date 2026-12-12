@@ -167,7 +167,10 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             wrapping: true
         )
         hotkeyHint.translatesAutoresizingMaskIntoConstraints = false
-        let recorder = ShortcutRecorderView(shortcut: HotkeyPreferences.aiPaletteShortcut)
+        let recorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.aiPaletteShortcut,
+            accessibilityLabel: loc.s("prefs.ai.hotkey")
+        )
         recorder.onChange = { [weak self] shortcut in
             self?.applyAIPaletteShortcut(shortcut)
         }
