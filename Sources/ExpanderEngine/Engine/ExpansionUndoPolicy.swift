@@ -13,10 +13,11 @@ public enum ExpansionUndoPolicy {
     /// are not undoable. Pure for tests.
     static func undoPointAllowed(
         trailingKeys: [String],
+        inlineKeys: [InlineKeyAnchor] = [],
         cursorOffset: Int?,
         totalUTF16: Int
     ) -> Bool {
-        guard trailingKeys.isEmpty else { return false }
+        guard trailingKeys.isEmpty, inlineKeys.isEmpty else { return false }
         if let cursorOffset, cursorOffset < totalUTF16 { return false }
         return true
     }

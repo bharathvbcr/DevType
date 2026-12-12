@@ -204,7 +204,7 @@ final class SwallowedPasteDeliveryTests: XCTestCase {
                     let value = $0.value
                     return (value < 0x20 || value == 0x7F) && !allowedControls.contains(value)
                 })
-            case .key(let code):
+            case .key(let code, _, _, _):
                 XCTFail("newline and tab must be characters, not key \(code)")
             }
         }

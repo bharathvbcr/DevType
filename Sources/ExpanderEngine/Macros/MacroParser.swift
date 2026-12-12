@@ -71,8 +71,10 @@ public struct RenderResult: Equatable {
     public var text: String
     /// Number of characters (graphemes) after the cursor marker; 0 = cursor at end.
     public var cursorOffsetFromEnd: Int
-    /// Key names (e.g. "enter") to press after inserting the text.
+    /// Key names (e.g. "enter") to press after inserting the text when no inline keys exist.
     public var trailingKeys: [String]
+    /// Ordered UTF-16 key anchors when at least one `%key:` precedes text.
+    public var inlineKeys: [InlineKeyAnchor] = []
     public var failure: MacroRenderFailure? = nil
 }
 
@@ -500,13 +502,19 @@ public enum MacroParser {
         let document = DynamicTemplateEngine.shared.render(prepared.document, currentDate: now, clipboardText: "",
                                                            environment: environment, resolveMustache: false)
         if let failure = document.failure {
-            return RenderResult(text: "", cursorOffsetFromEnd: 0, trailingKeys: [], failure: failure)
+            return RenderResult(text: "", cursorOffsetFromEnd: 0, trailingKeys: [], inlineKeys: [], failure: failure)
         }
         let offset = document.cursors.min().map {
             document.text.count - (document.text as NSString).substring(to: $0).count
         } ?? 0
-        return RenderResult(text: document.failure == nil ? document.text : "", cursorOffsetFromEnd: offset,
-                            trailingKeys: prepared.trailingKeys, failure: document.failure)
+        let hasInline = document.hasInlineKeys
+        return RenderResult(
+            text: document.text,
+            cursorOffsetFromEnd: offset,
+            trailingKeys: hasInline ? [] : document.keys.map(\.name),
+            inlineKeys: hasInline ? document.keys : [],
+            failure: nil
+        )
     }
 
     static func renderDocument(
@@ -518,7 +526,6 @@ public enum MacroParser {
             out.failure = .workLimit
             return (out, [])
         }
-        var trailingKeys: [String] = []
         var fieldID = 0
         var skipDepth = 0
         var activePartStack: [(fieldID: Int, start: Int)] = []
@@ -573,7 +580,7 @@ public enum MacroParser {
             case .clipboard:
                 out.append(clipboard, literal: true)
             case .key(let k):
-                trailingKeys.append(k)
+                out.key(k)
             case .cursor:
                 out.cursor()
             case .date(let format):
@@ -606,6 +613,7 @@ public enum MacroParser {
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
+        let trailingKeys = out.hasInlineKeys ? [] : out.keys.map(\.name)
         return (out, trailingKeys)
     }
 }

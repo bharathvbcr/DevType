@@ -451,6 +451,8 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "ダウングレード: スクリプトを文字列として取り込み";
 "import.diagnostic.reason.markdownImportedLiterally" = "ダウングレード: Markdown をプレーンテキストへ";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "ダウングレード: デフォルトの大文字・小文字形式";
+"import.diagnostic.reason.unsupportedKeyMacro" = "ダウングレード: 未対応のキーマクロ";
+"import.diagnostic.reason.richTextInlineKeysDowngraded" = "ダウングレード: インラインキー付きリッチテキストをプレーンテキストへ";
 "import.diagnostic.reason.formTranslated" = "変換済み: フォーム入力";
 "import.diagnostic.reason.variableTranslated" = "変換済み: 組み込み変数";
 "import.diagnostic.reason.matchReferenceTranslated" = "変換済み: ネストされたスニペット";

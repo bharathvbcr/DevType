@@ -268,6 +268,7 @@ public final class TextInjectionPipeline {
         preResolvedCursorOffset: Int? = nil,
         preResolvedLiteralRanges: [NSRange] = [],
         trailingKeys: [String] = [],
+        inlineKeys: [InlineKeyAnchor] = [],
         snippetLookup: ((String) -> String?)? = nil,
         secureClipboardPaste: Bool = false,
         eraseCaretVouched: Bool = true,
@@ -291,6 +292,7 @@ public final class TextInjectionPipeline {
             erasePlan: erasePlan, preResolvedText: preResolvedText,
             preResolvedCursorOffset: preResolvedCursorOffset,
             preResolvedLiteralRanges: preResolvedLiteralRanges, trailingKeys: trailingKeys,
+            inlineKeys: inlineKeys,
             snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
             replacingSelection: replacingSelection,
@@ -313,6 +315,7 @@ public final class TextInjectionPipeline {
         preResolvedCursorOffset: Int? = nil,
         preResolvedLiteralRanges: [NSRange] = [],
         trailingKeys: [String] = [],
+        inlineKeys: [InlineKeyAnchor] = [],
         snippetLookup: ((String) -> String?)? = nil,
         secureClipboardPaste: Bool = false,
         eraseCaretVouched: Bool = true,
@@ -369,6 +372,7 @@ public final class TextInjectionPipeline {
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 preResolvedLiteralRanges: preResolvedLiteralRanges,
                 trailingKeys: trailingKeys,
+                inlineKeys: inlineKeys,
                 snippetLookup: snippetLookup,
                 secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched,
@@ -1048,6 +1052,7 @@ public final class TextInjectionPipeline {
         let preResolvedCursorOffset: Int?
         let preResolvedLiteralRanges: [NSRange]
         let trailingKeys: [String]
+        let inlineKeys: [InlineKeyAnchor]
         let snippetLookup: ((String) -> String?)?
         let secureClipboardPaste: Bool
         /// False when the caller cannot promise the caret still sits immediately after
@@ -1092,6 +1097,7 @@ public final class TextInjectionPipeline {
                 plan: plan, swallowed: swallowed, preResolvedText: preResolvedText,
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 preResolvedLiteralRanges: preResolvedLiteralRanges, trailingKeys: trailingKeys,
+                inlineKeys: inlineKeys,
                 snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
                 inputRevision: inputRevision, target: newTarget, purpose: purpose,
@@ -1164,6 +1170,7 @@ public final class TextInjectionPipeline {
         var preResolvedCursorOffset: Int? { request.preResolvedCursorOffset }
         var preResolvedLiteralRanges: [NSRange] { request.preResolvedLiteralRanges }
         var trailingKeys: [String] { request.trailingKeys }
+        var inlineKeys: [InlineKeyAnchor] { request.inlineKeys }
         var snippetLookup: ((String) -> String?)? { request.snippetLookup }
         var eraseCaretVouched: Bool { request.eraseCaretVouched }
         var operation: InjectCompletionGuard { request.operation }
@@ -1739,6 +1746,8 @@ public final class TextInjectionPipeline {
         let textToInject = resolved.text
         let cursorOffset = resolved.cursorOffset
         let keysToPress = resolved.trailingKeys
+        let inlineKeys = resolved.inlineKeys
+        let hasInlineKeys = resolved.hasInlineKeys
         let totalUTF16 = resolved.totalUTF16
         let needsCursor = InjectionPlanner.needsCursorHID(
             cursorOffset: cursorOffset,
@@ -1750,7 +1759,8 @@ public final class TextInjectionPipeline {
             snapshot: context.snapshot,
             isTerminal: shellLike,
             needsCursorHID: needsCursor,
-            isMultiLine: isMultiLine
+            isMultiLine: isMultiLine,
+            hasInlineKeys: hasInlineKeys
         )
 
         // Shell-like + multi-line without Post: refuse (planner should already catch this).
@@ -1762,6 +1772,36 @@ public final class TextInjectionPipeline {
                 completion: completion
             )
             return
+        }
+
+        // Inline-key snippets require HID event posting; refuse before any trigger erase.
+        if hasInlineKeys, !context.snapshot.canPostEvents {
+            refuseInject(
+                "Post Events missing — inline key macros require HID event posting",
+                path: "inlineKeysNoPostEvents",
+                swallowed: swallowed,
+                completion: completion
+            )
+            return
+        }
+
+        let inlineEvents: [HIDKeyPoster.UnicodeInsertEvent]?
+        if hasInlineKeys {
+            guard let compiledEvents = HIDKeyPoster.unicodeInsertEvents(
+                for: textToInject,
+                inlineKeys: inlineKeys
+            ) else {
+                refuseInject(
+                    "Inline-key snippet contains an unsupported control character or unrecognized key macro",
+                    path: "inlineKeyUnsupported",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
+            inlineEvents = compiledEvents
+        } else {
+            inlineEvents = nil
         }
 
         // #region agent log
@@ -1950,7 +1990,7 @@ public final class TextInjectionPipeline {
         // an erase issued on the unsettled read would delete the end of an expansion that had
         // already landed.
         var unconfirmedAXWrite: AXTextWriter.PendingRangeReplace?
-        if InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: preferHID) {
+        if !hasInlineKeys, InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: preferHID) {
             // The AX range replace is a write (a widened selection at the least).
             guard beginWrite() else {
                 refuseBeforeFirstWrite()
@@ -2094,6 +2134,45 @@ public final class TextInjectionPipeline {
             // before the backspaces.
             let focus = FocusedElementSource.resolved(context.focusedElement)
             let focusedRole = context.focusedRole
+            // Inline-key snippets bypass AX direct inject and clipboard paste and run as one
+            // interleaved HID Unicode + key-chord stream. Focus-moving keys (Tab, Shift-Tab,
+            // Return) intentionally move between controls inside the same app, so the stream
+            // continuation checks operation currency, trust, Secure Input, and frontmost PID
+            // without pinning a single AXUIElement.
+            if let inlineEvents {
+                let inlineStreamContinue: () -> Bool = {
+                    self.operationIsCurrent(
+                        context.operation,
+                        revision: context.inputRevision,
+                        target: context.target,
+                        checkElement: false,
+                        checkRange: false
+                    )
+                }
+                self.hid.postUnicodeInsertAsync(
+                    inlineEvents,
+                    shouldContinue: inlineStreamContinue
+                ) { posted in
+                    if posted == inlineEvents.count, posted > 0 {
+                        self.finishSucceeded(
+                            outcome: .postedUnverified,
+                            path: "inlineKeyStream",
+                            context: context,
+                            injectedText: textToInject,
+                            undoable: resolved.undoable,
+                            completion: completion
+                        )
+                    } else {
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            .failedSilent,
+                            refuseContext: nil,
+                            path: "inlineKeyStream"
+                        )
+                        completion(.failedSilent)
+                    }
+                }
+                return
+            }
             // What the AX and clipboard recovery insert. A partial unicode post replaces this
             // with the events that did not land, so the prefix is not inserted twice.
             var recoveryText = textToInject
@@ -2319,28 +2398,73 @@ public final class TextInjectionPipeline {
         let text: String
         let cursorOffset: Int?
         let trailingKeys: [String]
+        let inlineKeys: [InlineKeyAnchor]
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
 
         init(
             text: String,
             cursorOffset: Int?,
             trailingKeys: [String],
+            inlineKeys: [InlineKeyAnchor] = [],
             richRepresentations: [(NSPasteboard.PasteboardType, Data)] = []
         ) {
             self.text = text
             self.cursorOffset = cursorOffset
             self.trailingKeys = trailingKeys
+            self.inlineKeys = inlineKeys
             self.richRepresentations = richRepresentations
         }
 
         var totalUTF16: Int { text.utf16.count }
+        var hasInlineKeys: Bool { !inlineKeys.isEmpty }
 
         /// §3.1: whether the delivered end state supports an undo point at all.
         var undoable: Bool {
             ExpansionUndoPolicy.undoPointAllowed(
-                trailingKeys: trailingKeys, cursorOffset: cursorOffset, totalUTF16: totalUTF16
+                trailingKeys: trailingKeys,
+                inlineKeys: inlineKeys,
+                cursorOffset: cursorOffset,
+                totalUTF16: totalUTF16
             )
         }
+    }
+
+    private static func compileMarkdownSegmentsToPlainText(
+        _ text: String,
+        inlineKeys: [InlineKeyAnchor],
+        literalRanges: [NSRange]
+    ) -> (text: String, inlineKeys: [InlineKeyAnchor]) {
+        let ns = text as NSString
+        let totalLength = ns.length
+        var plainText = ""
+        var remappedKeys: [InlineKeyAnchor] = []
+        remappedKeys.reserveCapacity(inlineKeys.count)
+        var cursor = 0
+
+        func appendCompiledSegment(_ range: NSRange) {
+            guard range.length > 0 else { return }
+            let segment = ns.substring(with: range)
+            let segmentLiterals = literalRanges.compactMap { literal -> NSRange? in
+                let intersection = NSIntersectionRange(literal, range)
+                guard intersection.length > 0 else { return nil }
+                return NSRange(location: intersection.location - range.location, length: intersection.length)
+            }
+            let compiled = MarkdownRichTextCompiler.compile(segment, literalRanges: segmentLiterals)
+            plainText.append(compiled.plainText)
+        }
+
+        for anchor in inlineKeys {
+            let clampedOffset = min(max(anchor.offset, cursor), totalLength)
+            if clampedOffset > cursor {
+                appendCompiledSegment(NSRange(location: cursor, length: clampedOffset - cursor))
+                cursor = clampedOffset
+            }
+            remappedKeys.append(InlineKeyAnchor(offset: plainText.utf16.count, name: anchor.name))
+        }
+        if cursor < totalLength {
+            appendCompiledSegment(NSRange(location: cursor, length: totalLength - cursor))
+        }
+        return (plainText, remappedKeys)
     }
 
     /// Renders the snippet (unless the caller already did) and refuses an inject that cannot
@@ -2356,11 +2480,13 @@ public final class TextInjectionPipeline {
         let cursorOffset: Int?
         let textToInject: String
         let keysToPress: [String]
+        let inlineKeys: [InlineKeyAnchor]
         let literalRanges: [NSRange]
         if let preResolvedText = context.preResolvedText {
             textToInject = preResolvedText
             cursorOffset = context.preResolvedCursorOffset
             keysToPress = context.trailingKeys
+            inlineKeys = context.inlineKeys
             literalRanges = context.preResolvedLiteralRanges
         } else {
             let lookup = context.snippetLookup ?? { _ in nil }
@@ -2386,9 +2512,11 @@ public final class TextInjectionPipeline {
             textToInject = expanded.text
             cursorOffset = expanded.cursorOffset
             keysToPress = expanded.trailingKeys
+            inlineKeys = expanded.inlineKeys
             literalRanges = expanded.literalRanges
         }
-        if InjectionPlanner.emptyExpansionDecision(text: textToInject, cursorOffset: cursorOffset) == .refuse {
+        if inlineKeys.isEmpty,
+           InjectionPlanner.emptyExpansionDecision(text: textToInject, cursorOffset: cursorOffset) == .refuse {
             refuseInject(
                 "Expansion resolved to empty text — leaving the trigger in place",
                 path: "emptyExpansion",
@@ -2398,6 +2526,20 @@ public final class TextInjectionPipeline {
             return nil
         }
         if context.snippet.isMarkdownFormatted {
+            if !inlineKeys.isEmpty {
+                let downgraded = Self.compileMarkdownSegmentsToPlainText(
+                    textToInject,
+                    inlineKeys: inlineKeys,
+                    literalRanges: literalRanges
+                )
+                let clampedCursor = cursorOffset.map { min($0, downgraded.text.utf16.count) }
+                return ResolvedText(
+                    text: downgraded.text,
+                    cursorOffset: clampedCursor,
+                    trailingKeys: keysToPress,
+                    inlineKeys: downgraded.inlineKeys
+                )
+            }
             let compiled = MarkdownRichTextCompiler.compile(
                 textToInject,
                 literalRanges: literalRanges
@@ -2410,7 +2552,12 @@ public final class TextInjectionPipeline {
                 richRepresentations: compiled.richRepresentations
             )
         }
-        return ResolvedText(text: textToInject, cursorOffset: cursorOffset, trailingKeys: keysToPress)
+        return ResolvedText(
+            text: textToInject,
+            cursorOffset: cursorOffset,
+            trailingKeys: keysToPress,
+            inlineKeys: inlineKeys
+        )
     }
 
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then

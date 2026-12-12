@@ -85,10 +85,30 @@ public final class HIDKeyPoster: BackspacePosting {
         return true
     }
 
-    /// One unit of a typed insert. Newlines and tabs are characters, not the Return or Tab keys.
+    /// A virtual key paired with optional physical modifier keys and event flags.
+    public struct KeyChord: Equatable, Sendable {
+        public let keyCode: CGKeyCode
+        public let modifiers: [CGKeyCode]
+        public let flags: CGEventFlags
+
+        public init(keyCode: CGKeyCode, modifiers: [CGKeyCode] = [], flags: CGEventFlags = []) {
+            self.keyCode = keyCode
+            self.modifiers = modifiers
+            self.flags = flags
+        }
+    }
+
+    /// One unit of a typed insert. Newlines and tabs in text are characters, not the Return or
+    /// Tab keys; explicit `.key` events carry virtual key codes, optional modifier chords, and
+    /// an optional post-key focus-settle pause.
     public enum UnicodeInsertEvent: Equatable {
         case text(String)
-        case key(CGKeyCode)
+        case key(
+            CGKeyCode,
+            modifiers: [CGKeyCode] = [],
+            flags: CGEventFlags = [],
+            settleDelay: TimeInterval = 0
+        )
     }
 
     /// `postKeyPairs` refuses a count above this and posts nothing. Bursts must stay at or under it.
@@ -130,6 +150,137 @@ public final class HIDKeyPoster: BackspacePosting {
         return events
     }
 
+    /// Compiles plain text and ordered inline `%key:` anchors into a single interleaved HID
+    /// Unicode + key-chord stream. Returns `nil` when any text segment contains a disallowed
+    /// control scalar, any anchor offset is out of bounds / off a scalar boundary, or any key
+    /// name is unrecognized.
+    public static func unicodeInsertEvents(
+        for text: String,
+        inlineKeys: [InlineKeyAnchor]
+    ) -> [UnicodeInsertEvent]? {
+        guard !inlineKeys.isEmpty else {
+            return unicodeInsertEvents(for: text)
+        }
+        let utf16Count = text.utf16.count
+        var events: [UnicodeInsertEvent] = []
+        events.reserveCapacity(text.count + inlineKeys.count)
+        var cursorUTF16 = 0
+
+        for anchor in inlineKeys {
+            guard anchor.offset >= cursorUTF16, anchor.offset <= utf16Count else { return nil }
+            guard let chord = keyChord(forName: anchor.name) else { return nil }
+            if anchor.offset > cursorUTF16 {
+                let startUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: cursorUTF16)
+                let endUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: anchor.offset)
+                guard let startIndex = String.Index(startUTF16, within: text),
+                      let endIndex = String.Index(endUTF16, within: text) else {
+                    return nil
+                }
+                guard let segmentEvents = unicodeInsertEvents(for: String(text[startIndex..<endIndex])) else {
+                    return nil
+                }
+                events.append(contentsOf: segmentEvents)
+                cursorUTF16 = anchor.offset
+            }
+            events.append(.key(
+                chord.keyCode,
+                modifiers: chord.modifiers,
+                flags: chord.flags,
+                settleDelay: focusSettleDelay(for: chord)
+            ))
+        }
+
+        if cursorUTF16 < utf16Count {
+            let startUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: cursorUTF16)
+            guard let startIndex = String.Index(startUTF16, within: text) else { return nil }
+            guard let tailEvents = unicodeInsertEvents(for: String(text[startIndex...])) else {
+                return nil
+            }
+            events.append(contentsOf: tailEvents)
+        }
+
+        return events
+    }
+
+    /// Number of key-down/key-up pairs posted by one `UnicodeInsertEvent`.
+    static func keyPairCost(of event: UnicodeInsertEvent) -> Int {
+        switch event {
+        case .text:
+            return 1
+        case .key(_, let modifiers, _, _):
+            return 1 + modifiers.count
+        }
+    }
+
+    /// Posts `events` asynchronously across post-key settle pauses. Each burst stays inside
+    /// `maxKeyPairsPerBurst`; a false continuation or failed post stops immediately.
+    static func deliverUnicodeInsertAsync(
+        events: [UnicodeInsertEvent],
+        shouldContinue: @escaping () -> Bool,
+        post: @escaping (UnicodeInsertEvent) -> Bool,
+        schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void,
+        completion: @escaping (Int) -> Void
+    ) {
+        guard !events.isEmpty else {
+            completion(0)
+            return
+        }
+
+        func step(from startIndex: Int, postedSoFar: Int) {
+            var index = startIndex
+            var posted = postedSoFar
+            while index < events.count {
+                guard shouldContinue() else {
+                    completion(posted)
+                    return
+                }
+                var chunkEnd = index
+                var pairBudget = 0
+                var settleAfterChunk: TimeInterval = 0
+                while chunkEnd < events.count {
+                    let cost = keyPairCost(of: events[chunkEnd])
+                    if chunkEnd > index, pairBudget + cost > maxKeyPairsPerBurst {
+                        break
+                    }
+                    pairBudget += cost
+                    let eventDelay: TimeInterval
+                    if case .key(_, _, _, let delay) = events[chunkEnd], delay > 0 {
+                        eventDelay = delay
+                    } else {
+                        eventDelay = 0
+                    }
+                    chunkEnd += 1
+                    if eventDelay > 0 {
+                        settleAfterChunk = eventDelay
+                        break
+                    }
+                }
+                let chunkCount = chunkEnd - index
+                let chunkStart = index
+                let count = postKeyPairs(count: chunkCount, shouldContinue: shouldContinue) { offset in
+                    post(events[chunkStart + offset])
+                }
+                posted += count
+                index += count
+                if count < chunkCount {
+                    completion(posted)
+                    return
+                }
+                if index < events.count, settleAfterChunk > 0 {
+                    let nextIndex = index
+                    let totalPosted = posted
+                    schedule(settleAfterChunk) {
+                        step(from: nextIndex, postedSoFar: totalPosted)
+                    }
+                    return
+                }
+            }
+            completion(posted)
+        }
+
+        step(from: 0, postedSoFar: 0)
+    }
+
     /// Posts `events` without sending them to another process. Each burst stays inside
     /// `maxKeyPairsPerBurst`; a failed post or a false continuation stops the count where it is.
     static func deliverUnicodeInsert(
@@ -153,7 +304,7 @@ public final class HIDKeyPoster: BackspacePosting {
         return posted
     }
 
-    /// Types `events` into the focused field. Returns how many events were posted.
+    /// Types `events` into the focused field synchronously. Returns how many events were posted.
     @discardableResult
     public func postUnicodeInsert(
         _ events: [UnicodeInsertEvent],
@@ -162,70 +313,254 @@ public final class HIDKeyPoster: BackspacePosting {
         let io = commandEventIO
         guard !events.isEmpty, io.canPost() else { return 0 }
         let source = makeTaggedEventSource()
-        return Self.deliverUnicodeInsert(events: events, shouldContinue: {
-            commandEventIO.canPost() && shouldContinue()
-        }) { event in
-            Self.postInsertEvent(event, source: source, post: io.post)
+        let check: () -> Bool = {
+            io.canPost() && shouldContinue()
+        }
+        return Self.deliverUnicodeInsert(events: events, shouldContinue: check) { event in
+            Self.postInsertEvent(event, source: source, shouldContinue: check, post: io.post)
+        }
+    }
+
+    /// Executes `events` asynchronously on the main queue across focus-settle pauses, checking
+    /// `CGPreflightPostEventAccess` (`commandEventIO.canPost`) and `shouldContinue` before each
+    /// chunk and key pair. Releases any held modifier key if cancelled mid-chord.
+    public func postUnicodeInsertAsync(
+        _ events: [UnicodeInsertEvent],
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Int) -> Void
+    ) {
+        let io = commandEventIO
+        guard !events.isEmpty, io.canPost() else {
+            completion(0)
+            return
+        }
+        let source = makeTaggedEventSource()
+        let check: () -> Bool = {
+            io.canPost() && shouldContinue()
+        }
+        Self.deliverUnicodeInsertAsync(
+            events: events,
+            shouldContinue: check,
+            post: { event in
+                Self.postInsertEvent(event, source: source, shouldContinue: check, post: io.post)
+            },
+            schedule: { delay, action in
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+            },
+            completion: completion
+        )
+    }
+
+    private static func modifierFlag(for keyCode: CGKeyCode) -> CGEventFlags {
+        switch Int(keyCode) {
+        case kVK_Shift, kVK_RightShift: return .maskShift
+        case kVK_Command, kVK_RightCommand: return .maskCommand
+        case kVK_Option, kVK_RightOption: return .maskOption
+        case kVK_Control, kVK_RightControl: return .maskControl
+        default: return []
         }
     }
 
     private static func postInsertEvent(
-        _ event: UnicodeInsertEvent, source: CGEventSource?, post: (CGEvent) -> Void
+        _ event: UnicodeInsertEvent,
+        source: CGEventSource?,
+        shouldContinue: () -> Bool,
+        post: (CGEvent) -> Void
     ) -> Bool {
-        let keyCode: CGKeyCode
-        let unicode: String
         switch event {
         case .text(let text):
-            keyCode = 0
-            unicode = text
-        case .key(let code):
-            keyCode = code
-            unicode = ""
-        }
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-            return false
-        }
-        if !unicode.isEmpty {
-            let utf16 = Array(unicode.utf16)
-            utf16.withUnsafeBufferPointer { buffer in
-                if let base = buffer.baseAddress {
-                    down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
-                    up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+                return false
+            }
+            if !text.isEmpty {
+                let utf16 = Array(text.utf16)
+                utf16.withUnsafeBufferPointer { buffer in
+                    if let base = buffer.baseAddress {
+                        down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+                        up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+                    }
                 }
             }
+            post(down)
+            post(up)
+            return true
+
+        case .key(let keyCode, let modifiers, let flags, _):
+            return postKeyChord(
+                KeyChord(keyCode: keyCode, modifiers: modifiers, flags: flags),
+                source: source,
+                shouldContinue: shouldContinue,
+                post: post
+            )
+        }
+    }
+
+    private static func postKeyChord(
+        _ chord: KeyChord,
+        source: CGEventSource?,
+        shouldContinue: () -> Bool,
+        post: (CGEvent) -> Void
+    ) -> Bool {
+        if chord.modifiers.isEmpty {
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+                return false
+            }
+            if !chord.flags.isEmpty {
+                down.flags = chord.flags
+                up.flags = chord.flags
+            }
+            post(down)
+            post(up)
+            return true
+        }
+
+        // Pre-allocate every event (including modifier releases) before posting anything so a
+        // mid-chord cancellation or CGEvent allocation failure can never strand a held modifier.
+        var modDowns: [CGEvent] = []
+        var modUps: [CGEvent] = []
+        var runningFlags: CGEventFlags = []
+        for modCode in chord.modifiers {
+            runningFlags.insert(modifierFlag(for: modCode))
+            guard let modDown = CGEvent(keyboardEventSource: source, virtualKey: modCode, keyDown: true),
+                  let modUp = CGEvent(keyboardEventSource: source, virtualKey: modCode, keyDown: false) else {
+                return false
+            }
+            modDown.flags = runningFlags
+            modUp.flags = []
+            modDowns.append(modDown)
+            modUps.append(modUp)
+        }
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+            return false
+        }
+        let effectiveFlags = chord.flags.isEmpty ? runningFlags : chord.flags
+        down.flags = effectiveFlags
+        up.flags = effectiveFlags
+
+        var heldUps: [CGEvent] = []
+        for (index, modDown) in modDowns.enumerated() {
+            guard shouldContinue() else {
+                for modUp in heldUps.reversed() { post(modUp) }
+                return false
+            }
+            post(modDown)
+            heldUps.append(modUps[index])
+        }
+        guard shouldContinue() else {
+            for modUp in heldUps.reversed() { post(modUp) }
+            return false
         }
         post(down)
         post(up)
+        for modUp in heldUps.reversed() { post(modUp) }
         return true
     }
 
     // MARK: - Trailing keys
 
-    /// Posts `%key:` trailing keys after successful inject (enter/tab/…).
+    /// Posts `%key:` trailing keys after successful inject (enter/tab/arrows/chords…).
     public func postTrailingKeys(_ names: [String], shouldContinue: () -> Bool = { true }) {
-        guard !names.isEmpty, commandEventIO.canPost() else { return }
+        let io = commandEventIO
+        guard !names.isEmpty, io.canPost() else { return }
         let source = makeTaggedEventSource()
-        _ = Self.postKeyPairs(count: names.count, shouldContinue: {
-            commandEventIO.canPost() && shouldContinue()
-        }) { index in
-            guard let keyCode = Self.keyCode(forTrailingKeyName: names[index]) else { return false }
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) {
-                commandEventIO.post(down)
-                commandEventIO.post(up)
-                return true
-            }
-            return false
+        let check: () -> Bool = {
+            io.canPost() && shouldContinue()
+        }
+        _ = Self.postKeyPairs(count: names.count, shouldContinue: check) { index in
+            guard let chord = Self.keyChord(forName: names[index]) else { return false }
+            return Self.postKeyChord(chord, source: source, shouldContinue: check, post: io.post)
         }
     }
 
+    /// Maps an unmodified TextExpander `%key:` name to its virtual key code.
     public static func keyCode(forTrailingKeyName name: String) -> CGKeyCode? {
-        switch name.lowercased() {
+        guard let chord = keyChord(forName: name), chord.modifiers.isEmpty else { return nil }
+        return chord.keyCode
+    }
+
+    /// Maps a TextExpander `%key:` name (including arrows, delete/backspace, navigation keys,
+    /// and modifier chords like `shift-tab`) to a `KeyChord`.
+    public static func keyChord(forName name: String) -> KeyChord? {
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+
+        if let base = baseKeyCode(forNormalizedName: normalized) {
+            return KeyChord(keyCode: base)
+        }
+
+        let separator: Character
+        if normalized.contains("-") {
+            separator = "-"
+        } else if normalized.contains("+") {
+            separator = "+"
+        } else {
+            return nil
+        }
+
+        let parts = normalized.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2 else { return nil }
+
+        var modifiers: [CGKeyCode] = []
+        var flags: CGEventFlags = []
+        var baseStartIndex = 0
+
+        while baseStartIndex < parts.count - 1 {
+            let token = parts[baseStartIndex].trimmingCharacters(in: .whitespaces)
+            guard let mod = modifierSpec(forNormalizedName: token) else { break }
+            if !modifiers.contains(mod.keyCode) {
+                modifiers.append(mod.keyCode)
+            }
+            flags.insert(mod.flag)
+            baseStartIndex += 1
+        }
+
+        guard !modifiers.isEmpty else { return nil }
+        let baseName = parts[baseStartIndex...].joined(separator: String(separator))
+            .trimmingCharacters(in: .whitespaces)
+        guard let baseKey = baseKeyCode(forNormalizedName: baseName) else { return nil }
+        return KeyChord(keyCode: baseKey, modifiers: modifiers, flags: flags)
+    }
+
+    /// Focus-settle pause to wait after posting `chord` before typing the next chunk.
+    public static func focusSettleDelay(for chord: KeyChord) -> TimeInterval {
+        switch Int(chord.keyCode) {
+        case kVK_Tab, kVK_Return, kVK_Escape:
+            return InjectTiming.inlineKeyFocusSettleDelay
+        default:
+            return 0
+        }
+    }
+
+    private static func modifierSpec(forNormalizedName token: String) -> (keyCode: CGKeyCode, flag: CGEventFlags)? {
+        switch token {
+        case "shift": return (CGKeyCode(kVK_Shift), .maskShift)
+        case "cmd", "command", "meta": return (CGKeyCode(kVK_Command), .maskCommand)
+        case "opt", "option", "alt": return (CGKeyCode(kVK_Option), .maskOption)
+        case "ctrl", "control": return (CGKeyCode(kVK_Control), .maskControl)
+        default: return nil
+        }
+    }
+
+    private static func baseKeyCode(forNormalizedName name: String) -> CGKeyCode? {
+        switch name {
         case "enter", "return": return CGKeyCode(kVK_Return)
         case "tab": return CGKeyCode(kVK_Tab)
         case "escape", "esc": return CGKeyCode(kVK_Escape)
         case "space": return CGKeyCode(kVK_Space)
+        case "up", "uparrow", "up arrow": return CGKeyCode(kVK_UpArrow)
+        case "down", "downarrow", "down arrow": return CGKeyCode(kVK_DownArrow)
+        case "left", "leftarrow", "left arrow": return CGKeyCode(kVK_LeftArrow)
+        case "right", "rightarrow", "right arrow": return CGKeyCode(kVK_RightArrow)
+        case "backspace", "back": return CGKeyCode(kVK_Delete)
+        case "delete", "forwarddelete", "forward-delete", "forward_delete", "fwddelete", "del":
+            return CGKeyCode(kVK_ForwardDelete)
+        case "home": return CGKeyCode(kVK_Home)
+        case "end": return CGKeyCode(kVK_End)
+        case "pageup", "page up", "page-up", "pgup": return CGKeyCode(kVK_PageUp)
+        case "pagedown", "page down", "page-down", "pgdn": return CGKeyCode(kVK_PageDown)
         default: return nil
         }
     }

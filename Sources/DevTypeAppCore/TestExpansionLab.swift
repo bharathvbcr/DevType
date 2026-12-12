@@ -299,6 +299,7 @@ private final class LabSession: NSObject {
                     preResolvedText: self.prepared.text,
                     preResolvedCursorOffset: self.prepared.cursorOffset,
                     trailingKeys: self.prepared.trailingKeys,
+                    inlineKeys: self.prepared.inlineKeys,
                     completion: { [weak self] outcome in
                         DispatchQueue.main.async {
                             self?.evaluateResult(outcome: outcome)

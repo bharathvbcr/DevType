@@ -256,7 +256,7 @@ public final class DynamicTemplateEngine {
                 if let transform = TextCaseTransform(rawValue: name), spec != nil {
                     let offset = name.utf16.count + 1
                     let range = NSRange(location: bodyRange.location + offset, length: bodyRange.length - offset)
-                    replacement = document.slice(range).transformed(transform, locale: environment.locale)
+                    replacement = document.slice(range, includeBoundaryKeys: true).transformed(transform, locale: environment.locale)
                 } else {
                     switch name {
                     case "cursor" where spec == nil:

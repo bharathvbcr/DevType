@@ -13,7 +13,20 @@ public enum MacroRenderFailure: String, Error, Equatable {
     }
 }
 
-/// Text plus literal provenance, zero-width cursor anchors, and pending transformations.
+/// A zero-width `%key:` anchor pinned to a UTF-16 offset in a rendered macro document.
+public struct InlineKeyAnchor: Equatable, Sendable {
+    /// UTF-16 offset in the rendered text where this key fires.
+    public let offset: Int
+    /// Raw TextExpander key name (e.g. `"tab"`, `"enter"`, `"shift-tab"`).
+    public let name: String
+
+    public init(offset: Int, name: String) {
+        self.offset = offset
+        self.name = name
+    }
+}
+
+/// Text plus literal provenance, zero-width cursor and key anchors, and pending transformations.
 /// Generated values never become template source; offsets are resolved only after rendering.
 struct MacroDocument {
     static let maximumUTF16 = 1_048_576
@@ -32,6 +45,7 @@ struct MacroDocument {
     private(set) var literals: [NSRange] = []
     private(set) var fieldRanges: [(fieldID: Int, range: NSRange)] = []
     private(set) var cursors: [Int] = []
+    private(set) var keys: [InlineKeyAnchor] = []
     var operations: [Operation] = []
     var failure: MacroRenderFailure?
 
@@ -64,6 +78,15 @@ struct MacroDocument {
     }
 
     mutating func cursor() { cursors.append(length) }
+
+    mutating func key(_ name: String) {
+        keys.append(InlineKeyAnchor(offset: length, name: name))
+    }
+
+    /// True when at least one `%key:` anchor precedes text in the rendered document.
+    var hasInlineKeys: Bool {
+        keys.contains { $0.offset < length }
+    }
 
     mutating func addCase(_ transform: TextCaseTransform, from start: Int) {
         guard start >= 0, start <= length else { failure = .invalidStructure; return }
@@ -106,7 +129,7 @@ struct MacroDocument {
         !literals.contains { NSIntersectionRange($0, range).length > 0 }
     }
 
-    func slice(_ range: NSRange) -> MacroDocument {
+    func slice(_ range: NSRange, includeBoundaryKeys: Bool = false) -> MacroDocument {
         var result = MacroDocument((text as NSString).substring(with: range))
         let end = range.location + range.length
         result.literals = literals.compactMap {
@@ -122,6 +145,13 @@ struct MacroDocument {
             )
         }
         result.cursors = cursors.filter { $0 >= range.location && $0 <= end }.map { $0 - range.location }
+        result.keys = keys.compactMap { anchor in
+            let inside = includeBoundaryKeys
+                ? (anchor.offset >= range.location && anchor.offset <= end)
+                : (anchor.offset > range.location && anchor.offset < end)
+            guard inside else { return nil }
+            return InlineKeyAnchor(offset: anchor.offset - range.location, name: anchor.name)
+        }
         return result
     }
 
@@ -160,6 +190,8 @@ struct MacroDocument {
         var result = MacroDocument()
         var mapped = Array(repeating: 0, count: cursors.count)
         var pendingCursors = Set(cursors.indices)
+        var mappedKeys = Array(repeating: 0, count: keys.count)
+        var pendingKeys = Set(keys.indices)
         var fieldOffsets: [Int] = []
         fieldOffsets.reserveCapacity(fieldRanges.count * 2)
         for entry in fieldRanges {
@@ -180,6 +212,14 @@ struct MacroDocument {
                 mapped[index] = result.length + shapedPrefix.utf16.count
                 pendingCursors.remove(index)
             }
+            for index in pendingKeys where keys[index].offset >= segment.range.location && keys[index].offset < end {
+                let prefix = source.substring(
+                    with: NSRange(location: segment.range.location, length: keys[index].offset - segment.range.location)
+                )
+                let shapedPrefix = segment.literal ? prefix : shaping(prefix, segment.range.location)
+                mappedKeys[index] = result.length + shapedPrefix.utf16.count
+                pendingKeys.remove(index)
+            }
             for index in pendingFieldOffsets where fieldOffsets[index] >= segment.range.location && fieldOffsets[index] < end {
                 let prefix = source.substring(
                     with: NSRange(location: segment.range.location, length: fieldOffsets[index] - segment.range.location)
@@ -191,8 +231,12 @@ struct MacroDocument {
             result.append(segment.literal ? piece : shaping(piece, segment.range.location), literal: segment.literal)
         }
         for index in pendingCursors { mapped[index] = result.length }
+        for index in pendingKeys { mappedKeys[index] = result.length }
         for index in pendingFieldOffsets { mappedFieldOffsets[index] = result.length }
         result.cursors = mapped
+        result.keys = keys.enumerated().map { idx, anchor in
+            InlineKeyAnchor(offset: mappedKeys[idx], name: anchor.name)
+        }
         result.fieldRanges = fieldRanges.enumerated().compactMap { idx, entry in
             let start = mappedFieldOffsets[idx * 2]
             let end = mappedFieldOffsets[idx * 2 + 1]
@@ -206,6 +250,19 @@ struct MacroDocument {
     func transformed(_ transform: TextCaseTransform, locale: Locale) -> MacroDocument {
         var result = MacroDocument(transform.apply(to: text, locale: locale), literal: true)
         result.cursors = transform.transformedCursorOffsets(in: text, offsets: cursors, locale: locale)
+        if !keys.isEmpty {
+            let mappedKeyOffsets = transform.transformedCursorOffsets(
+                in: text,
+                offsets: keys.map(\.offset),
+                locale: locale
+            )
+            result.keys = keys.enumerated().map { idx, anchor in
+                InlineKeyAnchor(offset: mappedKeyOffsets[idx], name: anchor.name)
+            }
+            if result.keys.contains(where: { $0.offset < 0 || $0.offset > result.length }) {
+                result.failure = .invalidStructure
+            }
+        }
         if !fieldRanges.isEmpty {
             var boundaries: [Int] = []
             boundaries.reserveCapacity(fieldRanges.count * 2)
@@ -253,6 +310,22 @@ struct MacroDocument {
             if offset >= end { return offset + delta }
             return mapsInteriorCursors ? nil : range.location + replacement.length
         } + replacement.cursors.map { range.location + $0 }
+        var keysBefore: [InlineKeyAnchor] = []
+        var keysInterior: [InlineKeyAnchor] = []
+        var keysAfter: [InlineKeyAnchor] = []
+        for anchor in keys {
+            if anchor.offset <= range.location {
+                keysBefore.append(anchor)
+            } else if anchor.offset >= end {
+                keysAfter.append(InlineKeyAnchor(offset: anchor.offset + delta, name: anchor.name))
+            } else if !mapsInteriorCursors {
+                keysInterior.append(InlineKeyAnchor(offset: range.location + replacement.length, name: anchor.name))
+            }
+        }
+        let insertedKeys = replacement.keys.map {
+            InlineKeyAnchor(offset: range.location + $0.offset, name: $0.name)
+        }
+        keys = keysBefore + insertedKeys + keysInterior + keysAfter
         var retained: [NSRange] = []
         for literal in literals {
             let literalEnd = literal.location + literal.length
