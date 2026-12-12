@@ -49,6 +49,14 @@ public final class BiometricGate {
         case failed(String)
     }
 
+    /// Read-only snapshot of the gate's current lock state for UI surfaces.
+    public enum LockState: Equatable, Sendable {
+        case locked
+        case unlocked(expiresAt: Date)
+        case disabled
+        case unavailable
+    }
+
     private let authenticator: BiometricAuthenticating
     /// One clock for both halves of the reuse window.
     ///
@@ -57,19 +65,23 @@ public final class BiometricGate {
     /// never applied. A single injected clock is the only shape where "recorded at" and "compared
     /// against" cannot drift apart.
     private let clock: () -> Date
+    private let defaults: UserDefaults
     private let lock = UnfairLock()
     private var lastSuccess: Date?
     /// Invalidating the gate retires every earlier evaluation for reuse-window purposes. The
     /// caller may still receive its requested result, but a late success cannot silently reopen
     /// authorization after the app has moved to the background.
     private var authorizationGeneration: UInt64 = 0
+    private var stateObservers: [UUID: (LockState) -> Void] = [:]
 
     public init(
         authenticator: BiometricAuthenticating = LocalAuthenticationAuthenticator(),
-        clock: @escaping () -> Date = Date.init
+        clock: @escaping () -> Date = Date.init,
+        defaults: UserDefaults = .standard
     ) {
         self.authenticator = authenticator
         self.clock = clock
+        self.defaults = defaults
     }
 
     // MARK: - Pure policy
@@ -111,6 +123,51 @@ public final class BiometricGate {
         authenticator.availability()
     }
 
+    /// Read-only snapshot of the current lock state. Never carries or reads secret values.
+    public func lockState(
+        preferenceEnabled: Bool? = nil,
+        defaults: UserDefaults? = nil
+    ) -> LockState {
+        let currentAvailability = availability()
+        guard currentAvailability.canGate else { return .unavailable }
+        let enabled = preferenceEnabled
+            ?? SecretPreferences.requireBiometry(
+                defaults: defaults ?? self.defaults,
+                availability: currentAvailability
+            )
+        guard enabled else { return .disabled }
+        lock.lock()
+        let last = lastSuccess
+        lock.unlock()
+        let now = clock()
+        guard let last, !Self.needsAuthentication(lastSuccess: last, now: now) else {
+            return .locked
+        }
+        return .unlocked(expiresAt: last.addingTimeInterval(Self.reuseWindow))
+    }
+
+    /// Register a main-queue observer notified after authorization succeeds or `invalidate()` runs.
+    @discardableResult
+    public func addStateObserver(_ observer: @escaping (LockState) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        stateObservers[token] = observer
+        lock.unlock()
+        return token
+    }
+
+    /// Remove a previously registered state observer.
+    public func removeStateObserver(_ token: UUID) {
+        lock.lock()
+        stateObservers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
+    /// Notify registered observers of the current lock state on the main queue.
+    public func notifyStateChanged() {
+        notifyStateObservers()
+    }
+
     /// Ask, unless a recent success still stands. Completion is always on the main queue.
     ///
     /// - Parameter reason: shown in the system prompt. Names the snippet, never the value.
@@ -135,18 +192,23 @@ public final class BiometricGate {
             guard !didReply else { replyLock.unlock(); return }
             didReply = true
             replyLock.unlock()
+            var didRecordSuccess = false
             if case .authorized = outcome, let self {
                 // Stamped when the answer arrived, not when it was asked: a prompt the user left
                 // sitting for a minute should not spend that minute of the window before it opens.
                 self.lock.lock()
                 if self.authorizationGeneration == generation {
                     self.lastSuccess = self.clock()
+                    didRecordSuccess = true
                 }
                 self.lock.unlock()
             }
             // Privacy: the outcome, never the snippet's value; the reason string is already the
             // snippet's title, which the user just clicked.
             DevTypeLog.inject.info("[Secret] auth → \(outcome.logLabel, privacy: .public)")
+            if didRecordSuccess {
+                self?.notifyStateObservers()
+            }
             Self.dispatchToMain { completion(outcome) }
         }
     }
@@ -159,6 +221,20 @@ public final class BiometricGate {
         authorizationGeneration &+= 1
         lock.unlock()
         authenticator.invalidate()
+        notifyStateObservers()
+    }
+
+    private func notifyStateObservers() {
+        lock.lock()
+        let observers = Array(stateObservers.values)
+        lock.unlock()
+        guard !observers.isEmpty else { return }
+        let state = lockState()
+        Self.dispatchToMain {
+            for observer in observers {
+                observer(state)
+            }
+        }
     }
 
     private static func dispatchToMain(_ work: @escaping () -> Void) {

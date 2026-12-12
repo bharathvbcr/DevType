@@ -1,8 +1,7 @@
 import AppKit
 import ExpanderEngine
 
-private final class GroupEditorKeyablePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+final class GroupEditorKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
 }
 
@@ -25,8 +24,9 @@ enum GroupEditorSheet {
     /// Sized once here so the panel, its glass container and the size lock can never disagree.
     static let panelSize = NSSize(width: 400, height: 636)
 
-    private static var activePanel: NSPanel?
-    private static var activeController: GroupEditorController?
+    private static let presenter = ModalSheetPresenter(context: "GroupEditor")
+
+    static var isOpen: Bool { presenter.isOpen }
 
     static func present(
         from hostWindow: NSWindow?,
@@ -39,13 +39,14 @@ enum GroupEditorSheet {
         // presentation while one is up would overwrite the statics, and finishing
         // the first would then nil them out from under the second — leaving it
         // unclosable by any path but its own.
-        if activePanel != nil { return }
+        if presenter.isOpen { return }
         let panel = GroupEditorKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
 
         let controller = GroupEditorController(
@@ -53,31 +54,30 @@ enum GroupEditorSheet {
             loc: loc,
             validate: validate,
             onFinish: { result in
-                if let host = hostWindow, panel.isSheet {
-                    host.endSheet(panel)
+                presenter.dismiss {
+                    completion(result)
                 }
-                panel.close()
-                activePanel = nil
-                activeController = nil
-                completion(result)
             }
         )
         panel.contentView = controller.view
         // Fixed-size sheet: a validation message or a long group name must truncate inside it,
         // never resize it. See `dtLockContentSize`.
         panel.dtLockContentSize(panelSize)
-
-        activePanel = panel
-        activeController = controller
-
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "GroupEditor")
-            NSApp.activate(ignoringOtherApps: true)
+        panel.registerInlineReturnAction(for: controller.symbolField)
+        panel.submitHandler = { [weak controller] in
+            controller?.submitFromKeyboard()
         }
-        controller.focusNameField()
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+
+        presenter.present(window: panel, controller: controller, from: hostWindow) {
+            controller.focusNameField()
+        }
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 }
 
@@ -265,7 +265,7 @@ private final class GroupEditorController: NSViewController {
 
     private var selectedSymbol: String
     private var selectedColorHex: String
-    private let symbolField = NSTextField()
+    let symbolField = NSTextField()
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
     private weak var scopeButton: NSButton?
@@ -736,6 +736,10 @@ private final class GroupEditorController: NSViewController {
             }
         }
     }
+
+    func cancelFromKeyboard() { cancelTapped() }
+
+    func submitFromKeyboard() { saveTapped() }
 
     @objc private func cancelTapped() { onFinish(nil) }
 
