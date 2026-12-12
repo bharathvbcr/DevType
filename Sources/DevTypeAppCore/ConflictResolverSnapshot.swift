@@ -27,10 +27,12 @@ struct ConflictResolverSnapshot: Equatable {
         var affectedSnippetCount: Int { items.count }
     }
 
+    let groups: [SnippetGroup]
     let detectionEnabled: Bool
     let rows: [Row]
 
     init(groups: [SnippetGroup], detectionEnabled: Bool) {
+        self.groups = groups
         self.detectionEnabled = detectionEnabled
         guard detectionEnabled else {
             rows = []
@@ -129,20 +131,71 @@ struct ConflictResolverSnapshot: Equatable {
     }
 }
 
+/// Result of live-validating a candidate renamed trigger in `SnippetConflictResolverSheet`.
+enum ConflictInlineRenameValidation: Equatable {
+    case valid(String)
+    case empty
+    case tooLong(limit: Int)
+    case conflict(SnippetStore.TriggerConflict)
+
+    var isValid: Bool {
+        if case .valid = self { return true }
+        return false
+    }
+}
+
+/// Live trigger validator shared by the inline rename editor and unit tests.
+/// Delegates collision rules to `SnippetTriggerAuthoringValidator` and enforces the matcher's
+/// ring-buffer cap (`AbbreviationMatcher.matchableTriggerLimit`).
+enum ConflictInlineRenameValidator {
+    static func validate(
+        rawTrigger: String,
+        for snippet: SnippetModel,
+        in groups: [SnippetGroup],
+        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
+    ) -> ConflictInlineRenameValidation {
+        let trimmed = rawTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        if trimmed.count > AbbreviationMatcher.matchableTriggerLimit {
+            return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        }
+        if let conflict = SnippetTriggerAuthoringValidator.conflict(
+            trigger: trimmed,
+            caseSensitive: snippet.isCaseSensitive,
+            requireWordBoundary: snippet.requireWordBoundary,
+            enabled: snippet.enabled,
+            excludingID: snippet.id,
+            groups: groups,
+            detectionEnabled: detectionEnabled
+        ) {
+            return .conflict(conflict)
+        }
+        return .valid(trimmed)
+    }
+}
+
 /// Explicit row geometry shared by the table delegate and row contents. Every additional snippet
 /// adds one full summary height plus spacing; the enclosing table scroll view handles large rows.
 enum ConflictResolverLayout {
     static let emptyRowHeight: CGFloat = 96
     static let snippetRowHeight: CGFloat = 86
+    /// Extra vertical space added to a snippet item row while its inline trigger-rename editor
+    /// (text field, Save/Cancel controls, and live validation feedback) is expanded.
+    static let inlineRenameExtraHeight: CGFloat = 76
     static let snippetSpacing: CGFloat = 8
     static let headerRowHeight: CGFloat = 24
     /// Card exterior (8) + content top/bottom (18) + header-to-list gap (8) + header (24).
     private static let rowChromeHeight: CGFloat = 58
 
-    static func rowHeight(snippetCount: Int) -> CGFloat {
+    static func snippetItemHeight(isRenaming: Bool) -> CGFloat {
+        isRenaming ? snippetRowHeight + inlineRenameExtraHeight : snippetRowHeight
+    }
+
+    static func rowHeight(snippetCount: Int, hasExpandedInlineRename: Bool = false) -> CGFloat {
         guard snippetCount > 0 else { return emptyRowHeight }
-        return rowChromeHeight
+        let base = rowChromeHeight
             + CGFloat(snippetCount) * snippetRowHeight
             + CGFloat(max(0, snippetCount - 1)) * snippetSpacing
+        return hasExpandedInlineRename ? base + inlineRenameExtraHeight : base
     }
 }

@@ -365,6 +365,11 @@
 "conflict.resolver.stale.message" = "That snippet is no longer in the library. The conflict list has been refreshed.";
 "conflict.resolver.ax.table" = "Trigger conflicts";
 "conflict.resolver.ax.item" = "%@, trigger %@, group %@";
+"conflict.resolver.ax.rename" = "Rename trigger for %@";
+"conflict.resolver.ax.edit" = "Edit %@";
+"conflict.resolver.ax.renameField" = "New trigger for %@";
+"conflict.resolver.ax.saveRename" = "Save renamed trigger for %@";
+"conflict.resolver.ax.cancelRename" = "Cancel renaming trigger for %@";
 "conflict.resolver.ax.disable" = "Disable %@";
 "conflict.resolver.ax.delete" = "Delete %@";
 "conflict.issue.empty" = "Unusable: Empty Trigger";
@@ -372,6 +377,8 @@
 "conflict.winner.shorter" = "Wins: Fires first (Prefix)";
 "conflict.winner.case" = "Wins: Case Sensitive";
 "conflict.action.rename" = "Rename Trigger…";
+"conflict.action.edit" = "Edit Snippet…";
+"conflict.action.save" = "Save";
 "conflict.action.disable" = "Disable";
 "conflict.action.delete" = "Delete";
 

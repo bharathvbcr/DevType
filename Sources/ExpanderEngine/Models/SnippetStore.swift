@@ -254,6 +254,7 @@ public final class SnippetStore {
     public enum TriggerConflictResolutionAction: Equatable {
         case disable
         case delete
+        case renameTrigger(String)
     }
 
     /// Stable identity for one rendered occurrence in a malformed library that may contain

@@ -211,4 +211,127 @@ final class TriggerConflictResolutionTests: XCTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: fileURL), externalBytes)
     }
+
+    func testRenameTriggerPersistsAgainstLatestLibraryAndResolvesConflict() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = snippet(":same", title: "Target")
+        let peer = snippet(":same", title: "Peer")
+        let group = SnippetGroup(name: "G", snippets: [target, peer])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+
+        // Concurrent edit lands after the resolver snapshot was captured.
+        let late = snippet(":late", title: "Added Elsewhere")
+        var latest = store.loadGroups()
+        latest[0].snippets.append(late)
+        XCTAssertEqual(store.saveGroups(latest), .saved)
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger("  :unique  ")),
+            .persisted
+        )
+        let saved = store.loadGroups().flatMap(\.snippets)
+        XCTAssertEqual(saved.first(where: { $0.id == target.id })?.triggerKeyword, ":unique")
+        XCTAssertEqual(saved.first(where: { $0.id == target.id })?.enabled, true)
+        XCTAssertEqual(saved.first(where: { $0.id == peer.id }), peer)
+        XCTAssertEqual(saved.first(where: { $0.id == late.id }), late)
+        XCTAssertTrue(store.triggerConflicts().isEmpty, "Renaming one duplicate to a unique trigger must resolve the conflict.")
+    }
+
+    func testRenameTriggerRejectsStaleOrMovedTargetWithoutWriting() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("snippets.json")
+        let target = snippet(":same", title: "Target")
+        let peer = snippet(":same", title: "Peer")
+        let groupA = SnippetGroup(name: "A", snippets: [target, peer])
+        let groupB = SnippetGroup(name: "B", snippets: [])
+        XCTAssertEqual(store.saveGroups([groupA, groupB]), .saved)
+
+        let renderedTarget = SnippetStore.TriggerConflictTarget(
+            groupID: groupA.id,
+            snippet: target,
+            occurrence: 0
+        )
+
+        // Move target to another group after rendering.
+        var moved = store.loadGroups()
+        let movedSnippet = moved[0].snippets.remove(at: 0)
+        moved[1].snippets.append(movedSnippet)
+        XCTAssertEqual(store.saveGroups(moved), .saved)
+        let beforeMovedAttempt = try Data(contentsOf: fileURL)
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: renderedTarget, action: .renameTrigger(":moved")),
+            .targetUnavailable
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), beforeMovedAttempt)
+
+        // Edit target content in-place after rendering.
+        let movedTarget = SnippetStore.TriggerConflictTarget(
+            groupID: groupB.id,
+            snippet: movedSnippet,
+            occurrence: 0
+        )
+        var edited = store.loadGroups()
+        edited[1].snippets[0].replacementText = "edited elsewhere"
+        XCTAssertEqual(store.saveGroups(edited), .saved)
+        let beforeEditedAttempt = try Data(contentsOf: fileURL)
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: movedTarget, action: .renameTrigger(":edited")),
+            .targetUnavailable
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), beforeEditedAttempt)
+    }
+
+    func testRenameTriggerRefusesInvalidTriggersAndRemoteChangesWithoutWriting() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("snippets.json")
+        let target = snippet(":same", title: "Target")
+        let peer = snippet(":same", title: "Peer")
+        let group = SnippetGroup(name: "Local", snippets: [target, peer])
+        XCTAssertEqual(store.saveGroups([group]), .saved)
+        let conflictTarget = SnippetStore.TriggerConflictTarget(
+            groupID: group.id,
+            snippet: target,
+            occurrence: 0
+        )
+        let beforeInvalid = try Data(contentsOf: fileURL)
+
+        // Empty trigger is refused without writing.
+        if case .refused(.failed) = store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger("   ")) {
+            // expected
+        } else {
+            XCTFail("Expected empty renameTrigger to be refused")
+        }
+        XCTAssertEqual(try Data(contentsOf: fileURL), beforeInvalid)
+
+        // Over-length trigger is refused without writing.
+        let overLength = ":" + String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit)
+        if case .refused(.failed) = store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger(overLength)) {
+            // expected
+        } else {
+            XCTFail("Expected over-length renameTrigger to be refused")
+        }
+        XCTAssertEqual(try Data(contentsOf: fileURL), beforeInvalid)
+
+        // Remote file change is refused under rmwLock without overwriting external bytes.
+        let external = [SnippetGroup(name: "External", snippets: [snippet(":external")])]
+        let externalBytes = try SnippetStore.exportLibraryData(groups: external)
+        try externalBytes.write(to: fileURL, options: .atomic)
+
+        XCTAssertEqual(
+            store.resolveTriggerConflict(target: conflictTarget, action: .renameTrigger(":unique")),
+            .refused(.blockedByRemoteChange)
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), externalBytes)
+    }
 }

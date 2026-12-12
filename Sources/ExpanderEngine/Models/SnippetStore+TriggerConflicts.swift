@@ -129,6 +129,20 @@ extension SnippetStore {
             groups[location.group].snippets[location.snippet].enabled = false
         case .delete:
             groups[location.group].snippets.remove(at: location.snippet)
+        case .renameTrigger(let newTrigger):
+            let trimmed = newTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return .refused(.failed(LocalizationManager.shared.s("editor.error.emptyTrigger")))
+            }
+            guard trimmed.count <= AbbreviationMatcher.matchableTriggerLimit else {
+                return .refused(.failed(
+                    LocalizationManager.shared.s("editor.error.tooLong", AbbreviationMatcher.matchableTriggerLimit)
+                ))
+            }
+            if groups[location.group].snippets[location.snippet].triggerKeyword == trimmed {
+                return .persisted
+            }
+            groups[location.group].snippets[location.snippet].triggerKeyword = trimmed
         }
 
         let outcome = saveGroupsSerialized(groups)
