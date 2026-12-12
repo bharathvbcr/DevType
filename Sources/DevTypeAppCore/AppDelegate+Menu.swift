@@ -177,8 +177,8 @@ extension AppDelegate {
             loc.s("menu.inlineSearch"),
             "magnifyingglass",
             #selector(toggleInlineSearch(_:)),
-            key: hotkeyManager.inlineSearchShortcut.menuKeyEquivalent,
-            modifiers: hotkeyManager.inlineSearchShortcut.menuModifierFlags
+            key: hotkeyManager.inlineSearchShortcut?.menuKeyEquivalent ?? "",
+            modifiers: hotkeyManager.inlineSearchShortcut?.menuModifierFlags ?? []
         )
         menu.addItem(inlineItem)
         inlineSearchMenuItem = inlineItem
@@ -187,8 +187,8 @@ extension AppDelegate {
             loc.s("menu.smartDictation"),
             "waveform.and.mic",
             #selector(startSmartDictation(_:)),
-            key: hotkeyManager.voiceShortcut.menuKeyEquivalent,
-            modifiers: hotkeyManager.voiceShortcut.menuModifierFlags
+            key: hotkeyManager.voiceShortcut?.menuKeyEquivalent ?? "",
+            modifiers: hotkeyManager.voiceShortcut?.menuModifierFlags ?? []
         )
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
@@ -197,8 +197,8 @@ extension AppDelegate {
             loc.s("menu.speakSelection"),
             "speaker.wave.2",
             #selector(toggleSpeakSelection(_:)),
-            key: hotkeyManager.speakSelectionShortcut.menuKeyEquivalent,
-            modifiers: hotkeyManager.speakSelectionShortcut.menuModifierFlags
+            key: hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? "",
+            modifiers: hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
         )
         menu.addItem(speakItem)
         speakSelectionMenuItem = speakItem
@@ -360,14 +360,14 @@ extension AppDelegate {
             return
         }
         assertMainThread()
-        inlineSearchMenuItem?.keyEquivalent = hotkeyManager.inlineSearchShortcut.menuKeyEquivalent
-        inlineSearchMenuItem?.keyEquivalentModifierMask = hotkeyManager.inlineSearchShortcut.menuModifierFlags
+        inlineSearchMenuItem?.keyEquivalent = hotkeyManager.inlineSearchShortcut?.menuKeyEquivalent ?? ""
+        inlineSearchMenuItem?.keyEquivalentModifierMask = hotkeyManager.inlineSearchShortcut?.menuModifierFlags ?? []
 
-        smartDictationMenuItem?.keyEquivalent = hotkeyManager.voiceShortcut.menuKeyEquivalent
-        smartDictationMenuItem?.keyEquivalentModifierMask = hotkeyManager.voiceShortcut.menuModifierFlags
+        smartDictationMenuItem?.keyEquivalent = hotkeyManager.voiceShortcut?.menuKeyEquivalent ?? ""
+        smartDictationMenuItem?.keyEquivalentModifierMask = hotkeyManager.voiceShortcut?.menuModifierFlags ?? []
 
-        speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut.menuKeyEquivalent
-        speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut.menuModifierFlags
+        speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? ""
+        speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
 
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off

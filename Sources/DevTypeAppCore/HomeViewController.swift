@@ -51,16 +51,16 @@ final class HomeViewController: NSViewController {
         resolveAction: #selector(resolveConflictsTapped)
     )
     private let searchShortcutPill = PillBadgeView(
-        text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
+        text: HomeViewController.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut),
         tint: DevTypeTheme.accent
     )
     private let aiShortcutPill = PillBadgeView(
-        text: HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " "),
+        text: HomeViewController.shortcutBadgeText(HotkeyPreferences.aiPaletteShortcut),
         tint: DevTypeTheme.accent
     )
     private var aiShortcutButton: HomeShortcutPillButton?
     private let voiceShortcutPill = PillBadgeView(
-        text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
+        text: HomeViewController.shortcutBadgeText(HotkeyPreferences.voiceShortcut),
         tint: DevTypeTheme.accent
     )
 
@@ -974,7 +974,7 @@ final class HomeViewController: NSViewController {
         )
 
         let paletteDone = checklistStore.isSearchPaletteOpened
-        let shortcutText = HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " ")
+        let shortcutText = Self.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut, loc: loc)
 
         let paletteRow = makeChecklistRow(
             title: loc.s("home.checklist.step.searchPalette"),
@@ -1138,23 +1138,31 @@ final class HomeViewController: NSViewController {
         }
     }
 
+    private static func shortcutBadgeText(
+        _ shortcut: DevTypeShortcut?,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        shortcut?.keyCaps.joined(separator: " ") ?? loc.s("shortcut.none")
+    }
+
     private func refreshShortcutPresentation() {
-        let tint = HotkeyPreferences.shortcutsDisabled
-            ? DevTypeTheme.textTertiary
-            : DevTypeTheme.accent
+        let disabled = HotkeyPreferences.shortcutsDisabled
+        let inlineShortcut = HotkeyPreferences.inlineSearchShortcut
         searchShortcutPill.update(
-            text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
-            tint: tint
+            text: Self.shortcutBadgeText(inlineShortcut, loc: loc),
+            tint: (disabled || inlineShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
-        let aiShortcutText = HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " ")
+        let aiShortcut = HotkeyPreferences.aiPaletteShortcut
+        let aiShortcutText = Self.shortcutBadgeText(aiShortcut, loc: loc)
         aiShortcutPill.update(
             text: aiShortcutText,
-            tint: tint
+            tint: (disabled || aiShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
         aiShortcutButton?.setAccessibilityLabel("\(loc.s("home.hotkeys.ai")) (\(aiShortcutText))")
+        let voiceShortcut = HotkeyPreferences.voiceShortcut
         voiceShortcutPill.update(
-            text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
-            tint: tint
+            text: Self.shortcutBadgeText(voiceShortcut, loc: loc),
+            tint: (disabled || voiceShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
     }
 

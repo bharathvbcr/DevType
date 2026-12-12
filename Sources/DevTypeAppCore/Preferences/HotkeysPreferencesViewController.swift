@@ -168,10 +168,11 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let shortcut = HotkeyPreferences.inlineSearchShortcut
         inlineRecorder?.setShortcut(shortcut)
         speakSelectionRecorder?.setShortcut(HotkeyPreferences.speakSelectionShortcut)
-        hotkeyWarningLabel.stringValue = shortcut.isDefaultInlineSearch
+        let isDefaultInline = shortcut?.isDefaultInlineSearch == true
+        hotkeyWarningLabel.stringValue = isDefaultInline
             ? loc.s("prefs.hotkeys.conflictWarning")
             : ""
-        hotkeyWarningLabel.isHidden = !shortcut.isDefaultInlineSearch
+        hotkeyWarningLabel.isHidden = !isDefaultInline
         macros = hotkeyManager?.macros ?? HotkeyManager.loadMacros()
         macroTable.reloadData()
         macroEmptyLabel.stringValue = macros.isEmpty ? loc.s("prefs.hotkeys.macros.empty") : ""
