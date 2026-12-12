@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import ExpanderEngine
 
 // MARK: - §2: searchable macro palette
@@ -37,6 +36,7 @@ enum MacroPalettePanel {
     static func present(
         from hostWindow: NSWindow?,
         loc: LocalizationManager = .shared,
+        onCancel: (() -> Void)? = nil,
         onInsert: @escaping (MacroDescriptor) -> Void
     ) -> Bool {
         guard let hostWindow else { return false }
@@ -63,9 +63,13 @@ enum MacroPalettePanel {
                 dismiss()
                 onInsert(descriptor)
             },
-            onCancel: { dismiss() }
+            onCancel: {
+                dismiss()
+                onCancel?()
+            }
         )
         panel.contentView = controller.view
+        panel.contentViewController = controller
         // Fixed-size sheet; the catalogue text inside truncates rather than resizing it.
         panel.dtLockContentSize(panelSize)
 
@@ -86,7 +90,6 @@ enum MacroPalettePanel {
         activeController = nil
         activeHost = nil
 
-        controller?.teardown()
         host?.endSheet(panel)
         panel.close()
         // `dismiss()` is normally reached from a closure the controller owns.
@@ -245,7 +248,6 @@ private final class MacroPaletteController: NSViewController,
 
     private var rows: [MacroPaletteRow] = []
     private var selection = 0
-    private var keyMonitor: Any?
 
     private let searchField = NSTextField()
     private let tableView = NSTableView()
@@ -273,19 +275,6 @@ private final class MacroPaletteController: NSViewController,
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit { removeKeyMonitor() }
-
-    /// Called by the panel before dismissal so the local monitor can never
-    /// outlive the palette and swallow arrow keys in the editor behind it.
-    func teardown() { removeKeyMonitor() }
-
-    private func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
-    }
 
     override func loadView() {
         let glass = GlassContainerView(
@@ -419,6 +408,7 @@ private final class MacroPaletteController: NSViewController,
         ])
 
         view = glass
+        rebuild()
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -470,12 +460,6 @@ private final class MacroPaletteController: NSViewController,
     override func viewDidAppear() {
         super.viewDidAppear()
         rebuild()
-        installKeyMonitor()
-    }
-
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        removeKeyMonitor()
     }
 
     func focusSearch() {
@@ -525,37 +509,45 @@ private final class MacroPaletteController: NSViewController,
         return descriptor
     }
 
-    // MARK: Keyboard — identical grammar to InlineSearchPanel
+    // MARK: Keyboard — AppKit responder-chain routing (IME-safe)
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            switch Int(event.keyCode) {
-            case kVK_UpArrow, kVK_DownArrow:
-                let delta = Int(event.keyCode) == kVK_UpArrow ? -1 : 1
-                if let next = PaletteSelection.next(
-                    from: self.selection,
-                    delta: delta,
-                    count: self.rows.count,
-                    isSelectable: { self.rows[$0].isSelectable }
-                ) {
-                    self.selection = next
-                    PaletteSelection.apply(next, to: self.tableView, count: self.rows.count, scroll: true)
-                }
-                return nil
-            case kVK_Escape:
-                self.onCancel()
-                return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
-                    self.insertSelected()
-                    return nil
-                }
-                return event
-            default:
-                return event
-            }
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
+        switch commandSelector {
+        case #selector(NSResponder.moveUp(_:)):
+            moveSelection(delta: -1)
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            moveSelection(delta: 1)
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            insertSelected()
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            onCancel()
+            return true
+        default:
+            return false
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel()
+    }
+
+    private func moveSelection(delta: Int) {
+        if let next = PaletteSelection.next(
+            from: selection,
+            delta: delta,
+            count: rows.count,
+            isSelectable: { rows[$0].isSelectable }
+        ) {
+            selection = next
+            PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
         }
     }
 

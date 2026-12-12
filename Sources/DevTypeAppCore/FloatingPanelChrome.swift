@@ -14,39 +14,79 @@ final class KeyablePanel: NSPanel {
     override var canBecomeMain: Bool { takesMainWindowStatus }
 }
 
-/// A borderless keyable panel for forms that mix single-line controls with multi-line
-/// `NSTextView` editors.
+/// A borderless keyable panel for forms that mix single-line controls, inline-action fields,
+/// and multi-line `NSTextView` editors.
 ///
-/// Return/Enter routing is resolved at the panel so view order does not matter:
+/// Return/Enter and Escape routing is resolved at the panel so view order does not matter:
+/// - While the first responder has active IME marked text (`hasMarkedText()`), Return, Enter,
+///   and Escape are left to the input method instead of triggering key equivalents.
 /// - `⌘Return` / `⌘Enter` invokes `submitHandler` from any focused control.
+/// - Plain `Return` / `Enter` inside a registered inline-action `NSTextField` invokes that
+///   field's action instead of the sheet's default `"\r"` button.
 /// - Plain `Return` / `Enter` inside a focused multi-line `NSTextView` (not a field editor,
-///   editable, and with no active IME composition) inserts a newline before a default
-///   button's `"\r"` key equivalent can swallow it.
-/// - Single-line fields (field editors) keep their `Return` → submit path.
+///   editable) inserts a newline before a default button's `"\r"` key equivalent can swallow it.
+/// - Other single-line fields (field editors) keep their `Return` → submit path.
 class FormKeyablePanel: NSPanel {
     /// Set immediately after construction, before the panel is ordered front.
     var takesMainWindowStatus = true
 
-    /// Wired by the controller so `⌘Return` submits even while a multi-line editor holds focus.
+    /// Wired by the controller so `⌘Return` submits even while a multi-line editor or inline
+    /// entry field holds focus.
     var submitHandler: (() -> Void)?
+
+    /// Inline-action text fields whose plain Return runs their own `action` instead of
+    /// activating the panel's default `"\r"` button.
+    private let inlineActionFields = NSHashTable<NSTextField>.weakObjects()
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { takesMainWindowStatus }
 
+    func registerInlineActionField(_ field: NSTextField) {
+        inlineActionFields.add(field)
+    }
+
+    private var focusedTextField: NSTextField? {
+        if let field = firstResponder as? NSTextField {
+            return field
+        }
+        if let textView = firstResponder as? NSTextView,
+           textView.isFieldEditor,
+           let field = textView.delegate as? NSTextField {
+            return field
+        }
+        return nil
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76 {
-            let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if significant == .command, let submitHandler {
-                submitHandler()
-                return true
+        if event.type == .keyDown {
+            let isReturnOrEnter = event.keyCode == 36 || event.keyCode == 76
+            let isEscape = event.keyCode == 53
+            if (isReturnOrEnter || isEscape),
+               (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+                return false
             }
-            if significant.isEmpty,
-               let textView = firstResponder as? NSTextView,
-               !textView.isFieldEditor,
-               textView.isEditable,
-               !textView.hasMarkedText() {
-                textView.insertNewline(nil)
-                return true
+            if isReturnOrEnter {
+                let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if significant == .command, let submitHandler {
+                    submitHandler()
+                    return true
+                }
+                if significant.isEmpty {
+                    if let field = focusedTextField,
+                       field.isEnabled,
+                       inlineActionFields.contains(field),
+                       let action = field.action {
+                        field.validateEditing()
+                        _ = field.sendAction(action, to: field.target)
+                        return true
+                    }
+                    if let textView = firstResponder as? NSTextView,
+                       !textView.isFieldEditor,
+                       textView.isEditable {
+                        textView.insertNewline(nil)
+                        return true
+                    }
+                }
             }
         }
         return super.performKeyEquivalent(with: event)

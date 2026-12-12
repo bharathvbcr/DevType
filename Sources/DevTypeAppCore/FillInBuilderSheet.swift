@@ -1,19 +1,8 @@
 import AppKit
 import ExpanderEngine
 
-private final class FillInBuilderKeyablePanel: NSPanel {
-    var saveHandler: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
+private final class FillInBuilderKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.keyCode == 36, event.modifierFlags.contains(.command) {
-            saveHandler?()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
 }
 
 /// Visual Fill-In Builder sheet presented from `SnippetEditorSheet` to create or edit
@@ -32,6 +21,7 @@ enum FillInBuilderSheet {
         initial: FillInSpec = FillInSpec(),
         isEditing: Bool = false,
         loc: LocalizationManager = .shared,
+        onCancel: (() -> Void)? = nil,
         onSave: @escaping (String) -> Void
     ) {
         if activePanel != nil { return }
@@ -58,11 +48,12 @@ enum FillInBuilderSheet {
             },
             onCancel: {
                 dismiss()
+                onCancel?()
             }
         )
         panel.contentView = controller.view
         panel.dtLockContentSize(panelSize)
-        panel.saveHandler = { [weak controller] in
+        panel.submitHandler = { [weak controller] in
             controller?.saveFromKeyboard()
         }
 

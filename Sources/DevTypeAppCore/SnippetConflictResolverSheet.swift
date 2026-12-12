@@ -145,6 +145,14 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         tableView.reloadData()
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        if activeInlineRename != nil {
+            cancelInlineRename()
+            return
+        }
+        closeTapped()
+    }
+
     @objc private func closeTapped() {
         if let window = view.window, let sheetParent = window.sheetParent {
             sheetParent.endSheet(window)
@@ -226,25 +234,45 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private func toggleInlineRename(row: Int, target: SnippetStore.TriggerConflictTarget) {
         let selection = InlineRenameSelection(rowIndex: row, target: target)
         let previousRow = activeInlineRename?.rowIndex
-        activeInlineRename = (activeInlineRename == selection) ? nil : selection
+        let isCollapsing = activeInlineRename == selection
+        activeInlineRename = isCollapsing ? nil : selection
         var affected = IndexSet(integer: row)
         if let previousRow, snapshot.rows.indices.contains(previousRow) {
             affected.insert(previousRow)
         }
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        if isCollapsing {
+            restoreFocusAfterClosingInlineRename(row: row, target: target)
+        }
     }
 
     private func cancelInlineRename() {
-        guard let previousRow = activeInlineRename?.rowIndex else { return }
+        guard let previous = activeInlineRename else { return }
         activeInlineRename = nil
-        guard snapshot.rows.indices.contains(previousRow) else {
+        guard snapshot.rows.indices.contains(previous.rowIndex) else {
             tableView.reloadData()
+            _ = view.window?.makeFirstResponder(tableView)
             return
         }
-        let affected = IndexSet(integer: previousRow)
+        let affected = IndexSet(integer: previous.rowIndex)
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        restoreFocusAfterClosingInlineRename(row: previous.rowIndex, target: previous.target)
+    }
+
+    private func restoreFocusAfterClosingInlineRename(
+        row: Int,
+        target: SnippetStore.TriggerConflictTarget
+    ) {
+        guard let window = view.window else { return }
+        if snapshot.rows.indices.contains(row),
+           let rowView = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? ConflictRowView,
+           let renameButton = rowView.renameButton(for: target),
+           window.makeFirstResponder(renameButton) {
+            return
+        }
+        _ = window.makeFirstResponder(tableView)
     }
 
     private func editSnippet(_ item: ConflictResolverSnapshot.Item) {
@@ -374,6 +402,11 @@ private final class ConflictRowView: NSView {
     private let onDelete: (ConflictResolverSnapshot.Item) -> Void
     private let loc = LocalizationManager.shared
     private var actionTargets: [ConflictSnippetActionTarget] = []
+    private var renameButtons: [(target: SnippetStore.TriggerConflictTarget, button: NSButton)] = []
+
+    func renameButton(for target: SnippetStore.TriggerConflictTarget) -> NSButton? {
+        renameButtons.first(where: { $0.target == target })?.button
+    }
 
     init(
         row: ConflictResolverSnapshot.Row,
@@ -556,6 +589,7 @@ private final class ConflictRowView: NSView {
         )
         renameButton.controlSize = .small
         renameButton.setAccessibilityLabel(loc.s("conflict.resolver.ax.rename", title))
+        renameButtons.append((target: item.target, button: renameButton))
 
         let editTarget = ConflictSnippetActionTarget(target: item.target) { [onEdit, item] _ in
             onEdit(item)

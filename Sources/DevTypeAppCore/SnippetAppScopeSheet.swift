@@ -1,8 +1,7 @@
 import AppKit
 import ExpanderEngine
 
-private final class AppScopeKeyablePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+private final class AppScopeKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
 }
 
@@ -70,6 +69,10 @@ enum SnippetAppScopeSheet {
         // Fixed-size sheet: validation feedback quoting a bundle identifier must wrap inside it,
         // never resize it. See `dtLockContentSize`.
         panel.dtLockContentSize(panelSize)
+        panel.submitHandler = { [weak controller] in
+            controller?.submitFromKeyboard()
+        }
+        panel.registerInlineActionField(controller.bundleField)
 
         activePanel = panel
         activeController = controller
@@ -105,7 +108,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private var mode: Mode = .only
     private let modeControl = NSSegmentedControl()
     private let tableView = NSTableView()
-    private let bundleField = GlassTextField()
+    let bundleField = GlassTextField()
     private let summaryLabel = DevTypeTheme.makeLabel(
         "", font: DevTypeTheme.font(10.5), color: DevTypeTheme.textTertiary, wrapping: true
     )
@@ -317,6 +320,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc private func cancelTapped() { onFinish(nil) }
+
+    func submitFromKeyboard() {
+        doneTapped()
+    }
 
     @objc private func doneTapped() {
         onFinish(scope)

@@ -1,8 +1,7 @@
 import AppKit
 import ExpanderEngine
 
-private final class GroupEditorKeyablePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+private final class GroupEditorKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
 }
 
@@ -66,6 +65,10 @@ enum GroupEditorSheet {
         // Fixed-size sheet: a validation message or a long group name must truncate inside it,
         // never resize it. See `dtLockContentSize`.
         panel.dtLockContentSize(panelSize)
+        panel.submitHandler = { [weak controller] in
+            controller?.submitFromKeyboard()
+        }
+        panel.registerInlineActionField(controller.symbolField)
 
         activePanel = panel
         activeController = controller
@@ -265,7 +268,7 @@ private final class GroupEditorController: NSViewController {
 
     private var selectedSymbol: String
     private var selectedColorHex: String
-    private let symbolField = NSTextField()
+    let symbolField = NSTextField()
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
     private weak var scopeButton: NSButton?
@@ -738,6 +741,10 @@ private final class GroupEditorController: NSViewController {
     }
 
     @objc private func cancelTapped() { onFinish(nil) }
+
+    func submitFromKeyboard() {
+        saveTapped()
+    }
 
     @objc private func saveTapped() {
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)

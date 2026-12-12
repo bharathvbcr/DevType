@@ -15,6 +15,9 @@ extension SnippetEditorController {
         let presented = MacroPalettePanel.present(
             from: view.window,
             loc: loc,
+            onCancel: { [weak self] in
+                self?.restoreReplacementFocus()
+            },
             onInsert: { [weak self] descriptor in
                 self?.insert(descriptor: descriptor)
             }
@@ -86,10 +89,17 @@ extension SnippetEditorController {
             initial: initial,
             isEditing: isEditing,
             loc: loc,
+            onCancel: { [weak self] in
+                self?.restoreReplacementFocus()
+            },
             onSave: { [weak self] token in
                 self?.replaceReplacementText(in: targetRange, with: token)
             }
         )
+    }
+
+    private func restoreReplacementFocus() {
+        view.window?.makeFirstResponder(replacementView)
     }
 
     private func replaceReplacementText(in range: NSRange, with token: String) {
