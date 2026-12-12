@@ -93,6 +93,125 @@ final class VoiceStreamingLinearityTests: XCTestCase {
         XCTAssertEqual(assembler.settledText, "")
     }
 
+    func testResetAllowsReusingIDsAndResetsByteBudgetAndSettledPrefix() {
+        var assembler = LiveTranscriptAssembler()
+        XCTAssertTrue(assembler.ingest(segment("a", 5, "old settled", .final)))
+        XCTAssertTrue(assembler.ingest(segment("b", 2, "old active")))
+        assembler.reset()
+
+        XCTAssertEqual(assembler.settledText, "")
+        XCTAssertEqual(assembler.activeText, "")
+        XCTAssertEqual(assembler.cumulativeText, "")
+        XCTAssertEqual(assembler.segmentCount, 0)
+        XCTAssertFalse(assembler.lastSegmentWasFinal)
+
+        // Reusing an older ID at a lower revision proves indexByID and settledEntryCount cleared.
+        XCTAssertTrue(assembler.ingest(segment("a", 1, "fresh")))
+        XCTAssertEqual(assembler.settledText, "")
+        XCTAssertEqual(assembler.activeText, "fresh")
+        XCTAssertEqual(assembler.cumulativeText, "fresh")
+
+        XCTAssertTrue(assembler.ingest(segment("b", 1, "done", .final)))
+        XCTAssertEqual(assembler.settledText, "fresh done")
+        XCTAssertEqual(assembler.activeText, "")
+        XCTAssertEqual(assembler.cumulativeText, "fresh done")
+        XCTAssertEqual(assembler.segmentCount, 2)
+
+        // Filling the byte budget and resetting must restore full capacity.
+        assembler.reset()
+        let chunk = String(repeating: "a", count: SpeechSegment.maximumResultBytes)
+        let maxChunks = SpeechSegment.maximumTranscriptBytes / SpeechSegment.maximumResultBytes
+        for index in 0..<maxChunks {
+            XCTAssertTrue(assembler.ingest(segment("c\(index)", 1, chunk, .final)))
+        }
+        XCTAssertFalse(assembler.ingest(segment("overflow", 1, "x", .final)))
+
+        assembler.reset()
+        XCTAssertTrue(assembler.ingest(segment("c0", 1, chunk, .final)))
+        XCTAssertEqual(assembler.segmentCount, 1)
+    }
+
+    func testSettledEntryEditRebuildsSettledAndCumulativeText() {
+        var assembler = LiveTranscriptAssembler()
+        XCTAssertTrue(assembler.ingest(segment("s0", 1, "first", .final)))
+        XCTAssertTrue(assembler.ingest(segment("s1", 1, "second", .final)))
+        XCTAssertTrue(assembler.ingest(segment("s2", 1, "draft")))
+        XCTAssertEqual(assembler.settledText, "first second")
+        XCTAssertEqual(assembler.activeText, "draft")
+        XCTAssertEqual(assembler.cumulativeText, "first second draft")
+
+        // Revise an already-settled earlier segment while a trailing volatile segment is active.
+        XCTAssertTrue(assembler.ingest(segment("s0", 2, "FIRST", .final)))
+        XCTAssertEqual(assembler.settledText, "FIRST second")
+        XCTAssertEqual(assembler.activeText, "draft")
+        XCTAssertEqual(assembler.cumulativeText, "FIRST second draft")
+
+        // Subsequent trailing volatile updates must stay decoupled from cachedSettled.
+        XCTAssertTrue(assembler.ingest(segment("s2", 2, "drafting")))
+        XCTAssertEqual(assembler.settledText, "FIRST second")
+        XCTAssertEqual(assembler.activeText, "drafting")
+        XCTAssertEqual(assembler.cumulativeText, "FIRST second drafting")
+
+        // Editing a settled segment to empty drops its contribution without leaving doubled spaces.
+        XCTAssertTrue(assembler.ingest(segment("s0", 3, "", .final)))
+        XCTAssertEqual(assembler.settledText, "second")
+        XCTAssertEqual(assembler.cumulativeText, "second drafting")
+    }
+
+    func testEmptyThenRecoveredVolatilePartialLeavesNoTrailingSpace() {
+        var assembler = LiveTranscriptAssembler()
+        XCTAssertTrue(assembler.ingest(segment("s0", 1, "settled", .final)))
+        XCTAssertTrue(assembler.ingest(segment("s1", 1, "typing")))
+        XCTAssertEqual(assembler.cumulativeText, "settled typing")
+
+        // A volatile partial that trims to empty must truncate cachedCumulative back to cachedSettled.
+        XCTAssertTrue(assembler.ingest(segment("s1", 2, "   ")))
+        XCTAssertEqual(assembler.settledText, "settled")
+        XCTAssertEqual(assembler.activeText, "")
+        XCTAssertEqual(assembler.cumulativeText, "settled")
+
+        // Recovering non-empty volatile text must re-insert a single separating space.
+        XCTAssertTrue(assembler.ingest(segment("s1", 3, "recovered")))
+        XCTAssertEqual(assembler.settledText, "settled")
+        XCTAssertEqual(assembler.activeText, "recovered")
+        XCTAssertEqual(assembler.cumulativeText, "settled recovered")
+
+        // Clearing again then sealing via an empty final keeps cachedSettled and cachedCumulative clean.
+        XCTAssertTrue(assembler.ingest(segment("s1", 4, "")))
+        XCTAssertTrue(assembler.ingest(segment("silence", 1, "", .final)))
+        XCTAssertEqual(assembler.settledText, "settled")
+        XCTAssertEqual(assembler.activeText, "")
+        XCTAssertEqual(assembler.cumulativeText, "settled")
+        XCTAssertTrue(assembler.lastSegmentWasFinal)
+    }
+
+    func testTranscriptByteBudgetEnforcedOnInsertAndReplacement() {
+        var assembler = LiveTranscriptAssembler()
+        let fullChunk = String(repeating: "a", count: SpeechSegment.maximumResultBytes)
+        let maxChunks = SpeechSegment.maximumTranscriptBytes / SpeechSegment.maximumResultBytes
+        for index in 0..<maxChunks {
+            XCTAssertTrue(assembler.ingest(segment("b\(index)", 1, fullChunk, .final)))
+        }
+        XCTAssertEqual(assembler.segmentCount, maxChunks)
+
+        // At exact budget, any non-empty new segment is rejected.
+        XCTAssertFalse(assembler.ingest(segment("over", 1, "x", .final)))
+        XCTAssertEqual(assembler.segmentCount, maxChunks)
+
+        // Replacing an existing segment within the same byte footprint still succeeds.
+        let replacement = String(repeating: "b", count: SpeechSegment.maximumResultBytes)
+        XCTAssertTrue(assembler.ingest(segment("b\(maxChunks - 1)", 2, replacement, .final)))
+        XCTAssertTrue(assembler.settledText.hasSuffix(replacement))
+
+        // Shrinking an existing segment frees budget for exactly the freed bytes.
+        let shorter = String(repeating: "c", count: SpeechSegment.maximumResultBytes - 1)
+        XCTAssertTrue(assembler.ingest(segment("b\(maxChunks - 1)", 3, shorter, .final)))
+        XCTAssertFalse(assembler.ingest(segment("two-bytes", 1, "xy", .final)))
+        XCTAssertTrue(assembler.ingest(segment("one-byte", 1, "x", .final)))
+        XCTAssertEqual(assembler.segmentCount, maxChunks + 1)
+        XCTAssertTrue(assembler.cumulativeText.hasSuffix(" x"))
+    }
+
     func testBoundedStreamAtMaxSegmentsStaysConsistent() {
         var assembler = LiveTranscriptAssembler()
         for index in 0..<(LiveTranscriptAssembler.maxSegments + 20) {
@@ -131,6 +250,48 @@ final class VoiceStreamingLinearityTests: XCTestCase {
         XCTAssertGreaterThan(sink, 0)
         let ratio = Double(tLarge) / Double(max(tSmall, 1))
         XCTAssertLessThan(ratio, 24, "8x the segments cost \(ratio)x: join is not linear")
+    }
+
+    /// 512 multi-partial segments is 8x the work of 64 when `LiveTranscriptAssembler.ingest(_:)`
+    /// maintains its settled prefix incrementally, and ~64x if each partial rebuilds the prefix.
+    func testAssemblerIngestGrowsLinearlyWithMultiPartialSegments() {
+        func makeStream(segmentCount: Int, revisionsPerSegment: Int = 4) -> [SpeechSegment] {
+            var stream: [SpeechSegment] = []
+            stream.reserveCapacity(segmentCount * revisionsPerSegment)
+            for index in 0..<segmentCount {
+                for revision in 1...revisionsPerSegment {
+                    let payload = String(repeating: "a", count: 64 * revision)
+                    stream.append(segment(
+                        "s\(index)",
+                        UInt64(revision),
+                        payload,
+                        revision == revisionsPerSegment ? .final : .volatile
+                    ))
+                }
+            }
+            return stream
+        }
+
+        let small = makeStream(segmentCount: 64)
+        let large = makeStream(segmentCount: 512)
+        var sink = 0
+        let tSmall = bestOf(7) {
+            var assembler = LiveTranscriptAssembler()
+            for item in small {
+                _ = assembler.ingest(item)
+            }
+            sink &+= assembler.cumulativeText.utf8.count &+ assembler.rebuildCount
+        }
+        let tLarge = bestOf(7) {
+            var assembler = LiveTranscriptAssembler()
+            for item in large {
+                _ = assembler.ingest(item)
+            }
+            sink &+= assembler.cumulativeText.utf8.count &+ assembler.rebuildCount
+        }
+        XCTAssertGreaterThan(sink, 0)
+        let ratio = Double(tLarge) / Double(max(tSmall, 1))
+        XCTAssertLessThan(ratio, 24, "8x the multi-partial segments cost \(ratio)x: ingest is not linear")
     }
 
     // MARK: - Reconciler counts

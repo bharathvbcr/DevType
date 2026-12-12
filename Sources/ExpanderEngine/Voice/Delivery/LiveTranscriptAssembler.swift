@@ -26,15 +26,27 @@ public struct LiveTranscriptAssembler: Sendable, Equatable {
 
     /// Finalized and in-flight segments, in arrival order.
     private var entries: [(id: String, entry: Entry)] = []
+    private var indexByID: [String: Int] = [:]
+    private var totalTextBytes = 0
+    private var settledEntryCount = 0
 
-    /// Derived from `entries`, rebuilt once per mutation. The recognizer reads these several
-    /// times per partial, and each read used to join every segment again.
+    /// Derived from `entries`, maintained incrementally per mutation. The recognizer reads
+    /// these several times per partial, and each read used to join every segment again.
+    /// Kept in separate buffers so mutating the trailing volatile partial in `cachedCumulative`
+    /// never triggers a copy-on-write copy of `cachedSettled`.
     private var cachedSettled = ""
     private var cachedCumulative = ""
 
     /// How many times the derived text was rebuilt. A test seam: it must grow by one per
     /// changed segment and never on a read.
     private(set) var rebuildCount = 0
+
+    private enum Mutation {
+        case none
+        case trailingActiveUpdated
+        case settledTailExtended
+        case settledEntryEdited
+    }
 
     public init() {}
 
@@ -46,32 +58,37 @@ public struct LiveTranscriptAssembler: Sendable, Equatable {
     /// Ingests one segment. Returns `true` when it changed the transcript.
     @discardableResult
     public mutating func ingest(_ segment: SpeechSegment) -> Bool {
-        let changed = apply(segment)
-        if changed { rebuild() }
-        return changed
+        let mutation = apply(segment)
+        guard mutation != .none else { return false }
+        rebuild(for: mutation)
+        return true
     }
 
-    private mutating func apply(_ segment: SpeechSegment) -> Bool {
-        guard segment.validatedStorageBytes != nil else { return false }
+    private mutating func apply(_ segment: SpeechSegment) -> Mutation {
+        guard segment.validatedStorageBytes != nil else { return .none }
         let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let index = entries.firstIndex(where: { $0.id == segment.segmentID }) {
+        if let index = indexByID[segment.segmentID] {
             let existing = entries[index].entry
 
             // A finalized segment is settled; only a later revision of that same
             // finalization may touch it, never a stray volatile update arriving afterwards.
             guard segment.canReplace(revision: existing.revision, finality: existing.isFinal ? .final : .volatile),
-                  fitsTextBudget(text, replacing: index) else { return false }
+                  fitsTextBudget(text, replacing: index) else { return .none }
 
             let updated = Entry(text: text, revision: segment.revision, isFinal: segment.finality == .final)
-            guard updated != existing else { return false }
+            guard updated != existing else { return .none }
             entries[index].entry = updated
-            return true
+            totalTextBytes = totalTextBytes - existing.text.utf8.count + text.utf8.count
+            if index < settledEntryCount {
+                return .settledEntryEdited
+            }
+            return updated.isFinal ? .settledTailExtended : .trailingActiveUpdated
         }
 
         let emptyFinal = text.isEmpty && segment.finality == .final
         guard emptyFinal || entries.count < Self.maxSegments,
-              fitsTextBudget(text, replacing: nil) else { return false }
+              fitsTextBudget(text, replacing: nil) else { return .none }
 
         // A new segment id means the recognizer moved on, so everything before it is
         // settled — whether or not it ever reported `isFinal`.
@@ -82,30 +99,30 @@ public struct LiveTranscriptAssembler: Sendable, Equatable {
         // the task. Waiting for a flag that never arrives left every utterance volatile and
         // erasable, which is exactly how a pause came to wipe earlier text.
         var sealed = false
-        for index in entries.indices where !entries[index].entry.isFinal {
-            entries[index].entry.isFinal = true
+        var cursor = entries.count - 1
+        while cursor >= 0, !entries[cursor].entry.isFinal {
+            entries[cursor].entry.isFinal = true
             sealed = true
+            cursor -= 1
         }
 
         // An utterance that finalizes with no speech carries no text; recording it would
         // add an empty slot that shows up as a doubled separator.
-        if emptyFinal { return sealed }
+        if emptyFinal { return sealed ? .settledTailExtended : .none }
 
+        indexByID[segment.segmentID] = entries.count
         entries.append((
             id: segment.segmentID,
             entry: Entry(text: text, revision: segment.revision, isFinal: segment.finality == .final)
         ))
-        return true
+        totalTextBytes += text.utf8.count
+        return (sealed || segment.finality == .final) ? .settledTailExtended : .trailingActiveUpdated
     }
 
     private func fitsTextBudget(_ text: String, replacing index: Int?) -> Bool {
-        var remaining = SpeechSegment.maximumTranscriptBytes - text.utf8.count
-        for position in entries.indices where position != index {
-            let bytes = entries[position].entry.text.utf8.count
-            guard bytes <= remaining else { return false }
-            remaining -= bytes
-        }
-        return remaining >= 0
+        let replacedBytes = index.map { entries[$0].entry.text.utf8.count } ?? 0
+        let otherBytes = totalTextBytes - replacedBytes
+        return text.utf8.count <= SpeechSegment.maximumTranscriptBytes - otherBytes
     }
 
     /// Everything the recognizer has settled: all segments except a trailing one that is
@@ -126,20 +143,56 @@ public struct LiveTranscriptAssembler: Sendable, Equatable {
     /// shrink, erased it from the document.
     public var cumulativeText: String { cachedCumulative }
 
-    /// Joins the settled segments once, then appends the active one to a copy. Entry text is
-    /// stored trimmed, so this matches `combineUtterances` without trimming again.
-    private mutating func rebuild() {
-        rebuildCount &+= 1
-        let settledCount = entries.last?.entry.isFinal == true ? entries.count : entries.count - 1
-        var settled = ""
-        settled.reserveCapacity(entries.reduce(settledCount) { $0 + $1.entry.text.utf8.count })
-        for index in 0..<settledCount {
-            VoiceTranscriptReconciler.appendSegment(&settled, next: entries[index].entry.text)
+    private var currentSettledCount: Int {
+        entries.last?.entry.isFinal == true ? entries.count : max(0, entries.count - 1)
+    }
+
+    private mutating func truncateCumulative(toUTF8Count count: Int) {
+        if count == 0 {
+            cachedCumulative.removeAll(keepingCapacity: true)
+            return
         }
-        var cumulative = settled
-        VoiceTranscriptReconciler.appendSegment(&cumulative, next: activeText)
-        cachedSettled = settled
-        cachedCumulative = cumulative
+        guard count < cachedCumulative.utf8.count else { return }
+        let cutoff = cachedCumulative.utf8.index(cachedCumulative.utf8.startIndex, offsetBy: count)
+        cachedCumulative.removeSubrange(cutoff..<cachedCumulative.endIndex)
+    }
+
+    /// Updates `cachedSettled` and `cachedCumulative` incrementally for trailing updates and
+    /// newly settled tails, falling back to a full settled-prefix rebuild only when an
+    /// already-settled entry is revised. Entry text is stored trimmed, so this matches
+    /// `combineUtterances` without trimming again.
+    private mutating func rebuild(for mutation: Mutation) {
+        rebuildCount &+= 1
+        switch mutation {
+        case .none:
+            return
+        case .trailingActiveUpdated:
+            truncateCumulative(toUTF8Count: cachedSettled.utf8.count)
+            VoiceTranscriptReconciler.appendSegment(&cachedCumulative, next: activeText)
+        case .settledTailExtended:
+            let newSettledCount = currentSettledCount
+            truncateCumulative(toUTF8Count: cachedSettled.utf8.count)
+            for index in settledEntryCount..<newSettledCount {
+                let text = entries[index].entry.text
+                VoiceTranscriptReconciler.appendSegment(&cachedSettled, next: text)
+                VoiceTranscriptReconciler.appendSegment(&cachedCumulative, next: text)
+            }
+            settledEntryCount = newSettledCount
+            VoiceTranscriptReconciler.appendSegment(&cachedCumulative, next: activeText)
+        case .settledEntryEdited:
+            let newSettledCount = currentSettledCount
+            let active = activeText
+            cachedSettled.removeAll(keepingCapacity: true)
+            cachedSettled.reserveCapacity(max(0, totalTextBytes - active.utf8.count) + newSettledCount)
+            for index in 0..<newSettledCount {
+                VoiceTranscriptReconciler.appendSegment(&cachedSettled, next: entries[index].entry.text)
+            }
+            settledEntryCount = newSettledCount
+            cachedCumulative.removeAll(keepingCapacity: true)
+            cachedCumulative.reserveCapacity(cachedSettled.utf8.count + active.utf8.count + 1)
+            cachedCumulative.append(contentsOf: cachedSettled)
+            VoiceTranscriptReconciler.appendSegment(&cachedCumulative, next: active)
+        }
     }
 
     /// Whether the most recent segment sealed an utterance, meaning the caller should
@@ -152,6 +205,9 @@ public struct LiveTranscriptAssembler: Sendable, Equatable {
 
     public mutating func reset() {
         entries.removeAll()
+        indexByID.removeAll()
+        totalTextBytes = 0
+        settledEntryCount = 0
         cachedSettled = ""
         cachedCumulative = ""
     }
