@@ -23,17 +23,66 @@ final class SpeechTriggersAppTests: XCTestCase {
         super.tearDown()
     }
 
-    private final class MockSpeechPlaybackController: SpeechPlaybackControlling {
+    private final class MockSpeechOutputClient: SpeechOutputClient, @unchecked Sendable {
         private(set) var isSpeaking = false
         private(set) var spokenTexts: [String] = []
+        private(set) var spokenSnippets: [SnippetModel] = []
         private(set) var stopCount = 0
-        private var observers: [UUID: (Bool) -> Void] = [:]
+        private var observers: [UUID: @Sendable (Bool) -> Void] = [:]
 
-        func speak(_ text: String) {
+        func availableVoices() -> [SpeechVoiceDescriptor] { [] }
+
+        @discardableResult
+        func speak(
+            _ text: String,
+            voiceIdentifier: String?,
+            rate: Float?,
+            pitchMultiplier: Float?,
+            volume: Float?
+        ) -> Task<Void, Never> {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+            guard !trimmed.isEmpty else { return Task {} }
             spokenTexts.append(trimmed)
             setSpeaking(true)
+            return Task {}
+        }
+
+        @discardableResult
+        func speak(
+            snippet: SnippetModel,
+            voiceIdentifier: String?,
+            rate: Float?,
+            pitchMultiplier: Float?,
+            volume: Float?
+        ) -> Task<Void, Never> {
+            spokenSnippets.append(snippet)
+            guard !snippet.isSecret else {
+                setSpeaking(false)
+                return Task {}
+            }
+            let trimmed = snippet.replacementText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return Task {} }
+            spokenTexts.append(trimmed)
+            setSpeaking(true)
+            return Task {}
+        }
+
+        @discardableResult
+        func speak(secret: SecretModel) -> Task<Void, Never> {
+            setSpeaking(false)
+            return Task {}
+        }
+
+        @discardableResult
+        func preview(
+            _ text: String,
+            configuration: SpeechOutputConfiguration
+        ) -> Task<Void, Never> {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return Task {} }
+            spokenTexts.append(trimmed)
+            setSpeaking(true)
+            return Task {}
         }
 
         func stop() {
@@ -42,7 +91,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         @discardableResult
-        func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        func addStateObserver(_ observer: @escaping @Sendable (Bool) -> Void) -> UUID {
             let token = UUID()
             observers[token] = observer
             return token
@@ -113,7 +162,7 @@ final class SpeechTriggersAppTests: XCTestCase {
     // MARK: - Snippet Editor Audio Preview Pill
 
     func testSnippetEditorListenPillAuditionsAndStopsOnDismiss() throws {
-        let speech = MockSpeechPlaybackController()
+        let speech = MockSpeechOutputClient()
         let controller = SnippetEditorController(
             existing: nil,
             draft: nil,
@@ -136,6 +185,8 @@ final class SpeechTriggersAppTests: XCTestCase {
         // Start audition
         listenButton.performClick(nil)
         XCTAssertEqual(speech.spokenTexts, ["Hello DevType speech audition"])
+        XCTAssertEqual(speech.spokenSnippets.count, 1)
+        XCTAssertEqual(speech.spokenSnippets[0].replacementText, "Hello DevType speech audition")
         XCTAssertTrue(controller.isAuditioningSpeech)
         XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen.stop"))
 
@@ -163,7 +214,7 @@ final class SpeechTriggersAppTests: XCTestCase {
     // MARK: - AppDelegate Focus-Preserving Toggle
 
     func testToggleSpeakSelectionStopsImmediatelyWhenAlreadySpeaking() {
-        let speech = MockSpeechPlaybackController()
+        let speech = MockSpeechOutputClient()
         speech.speak("Currently reading aloud")
         XCTAssertTrue(speech.isSpeaking)
 

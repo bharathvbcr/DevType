@@ -3,10 +3,10 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
-private final class MockSpeechSynthesizer: SpeechSynthesizing {
+private final class MockSpeechOutputClient: SpeechOutputClient, @unchecked Sendable {
     var voices: [SpeechVoiceDescriptor]
     private(set) var isSpeaking: Bool = false
-    var onSpeakingStateChanged: ((Bool) -> Void)?
+    private var observers: [UUID: @Sendable (Bool) -> Void] = [:]
 
     private(set) var spokenUtterances: [(text: String, configuration: SpeechOutputConfiguration)] = []
     private(set) var stopCallCount = 0
@@ -23,12 +23,39 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
     }
 
     @discardableResult
-    func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+    func speak(
+        _ text: String,
+        voiceIdentifier: String?,
+        rate: Float?,
+        pitchMultiplier: Float?,
+        volume: Float?
+    ) -> Task<Void, Never> {
+        Task {}
+    }
+
+    @discardableResult
+    func speak(
+        snippet: SnippetModel,
+        voiceIdentifier: String?,
+        rate: Float?,
+        pitchMultiplier: Float?,
+        volume: Float?
+    ) -> Task<Void, Never> {
+        Task {}
+    }
+
+    @discardableResult
+    func speak(secret: SecretModel) -> Task<Void, Never> {
+        Task {}
+    }
+
+    @discardableResult
+    func preview(_ text: String, configuration: SpeechOutputConfiguration) -> Task<Void, Never> {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Task {} }
         spokenUtterances.append((text: text, configuration: configuration))
         isSpeaking = true
-        onSpeakingStateChanged?(true)
-        return true
+        notifyObservers(true)
+        return Task {}
     }
 
     func stop() {
@@ -36,14 +63,31 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         let wasSpeaking = isSpeaking
         isSpeaking = false
         if wasSpeaking {
-            onSpeakingStateChanged?(false)
+            notifyObservers(false)
         }
+    }
+
+    @discardableResult
+    func addStateObserver(_ observer: @escaping @Sendable (Bool) -> Void) -> UUID {
+        let token = UUID()
+        observers[token] = observer
+        return token
+    }
+
+    func removeStateObserver(_ token: UUID) {
+        observers.removeValue(forKey: token)
     }
 
     func simulateFinish() {
         guard isSpeaking else { return }
         isSpeaking = false
-        onSpeakingStateChanged?(false)
+        notifyObservers(false)
+    }
+
+    private func notifyObservers(_ speaking: Bool) {
+        for observer in observers.values {
+            observer(speaking)
+        }
     }
 }
 
@@ -67,8 +111,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
     func testVoicePopupFallsBackToSystemDefaultWhenStoredVoiceIsMissing() {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
-        let mock = MockSpeechSynthesizer()
-        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        let mock = MockSpeechOutputClient()
+        let controller = VoicePreferencesViewController(speechClient: mock)
         _ = controller.view
         controller.reload()
 
@@ -83,8 +127,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testVoiceSelectionAndSlidersPersistClampedValuesAndUpdateReadouts() {
-        let mock = MockSpeechSynthesizer()
-        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        let mock = MockSpeechOutputClient()
+        let controller = VoicePreferencesViewController(speechClient: mock)
         _ = controller.view
         controller.reload()
 
@@ -108,7 +152,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(controller.voiceSpeechVolumeValueLabel.stringValue, "40%")
 
         // Reopening Preferences restores the persisted selections.
-        let reopened = VoicePreferencesViewController(speechSynthesizer: mock)
+        let reopened = VoicePreferencesViewController(speechClient: mock)
         _ = reopened.view
         reopened.reload()
         XCTAssertEqual(reopened.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
@@ -118,8 +162,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testPreviewButtonTogglesPlayStopAndResetsOnCompletion() throws {
-        let mock = MockSpeechSynthesizer()
-        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        let mock = MockSpeechOutputClient()
+        let controller = VoicePreferencesViewController(speechClient: mock)
         _ = controller.view
         controller.reload()
 
@@ -155,8 +199,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         VoicePreferences.speechPitch = 1.6
         VoicePreferences.speechVolume = 0.25
 
-        let mock = MockSpeechSynthesizer()
-        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        let mock = MockSpeechOutputClient()
+        let controller = VoicePreferencesViewController(speechClient: mock)
         _ = controller.view
         controller.reload()
 
@@ -178,9 +222,9 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testRetireLiveOperationsAndDeinitStopActiveSpeechPreview() {
-        let mock = MockSpeechSynthesizer()
+        let mock = MockSpeechOutputClient()
         var controller: VoicePreferencesViewController? = VoicePreferencesViewController(
-            speechSynthesizer: mock
+            speechClient: mock
         )
         _ = controller?.view
         controller?.reload()
@@ -205,8 +249,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testSwitchingAwayFromVoiceTabAndLocalizationReplacementStopSpeechPreview() throws {
-        let mock = MockSpeechSynthesizer()
-        let host = PreferencesViewController(hotkeyManager: nil, speechSynthesizer: mock)
+        let mock = MockSpeechOutputClient()
+        let host = PreferencesViewController(hotkeyManager: nil, speechClient: mock)
         _ = host.view
         host.select(.voice)
 
@@ -227,8 +271,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
     }
 
     func testSpeechOutputControlsHaveExplicitAccessibilityLabels() throws {
-        let mock = MockSpeechSynthesizer()
-        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        let mock = MockSpeechOutputClient()
+        let controller = VoicePreferencesViewController(speechClient: mock)
         _ = controller.view
         controller.reload()
 

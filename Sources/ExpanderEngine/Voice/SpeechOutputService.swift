@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 
 /// Descriptor for an installed local macOS speech synthesis voice.
@@ -11,6 +10,12 @@ public struct SpeechVoiceDescriptor: Equatable, Hashable, Sendable {
         self.identifier = identifier
         self.name = name
         self.language = language
+    }
+
+    public init(candidate: SynthesisVoiceCandidate) {
+        self.identifier = candidate.identifier
+        self.name = candidate.name
+        self.language = candidate.language
     }
 
     /// Human-readable label shown in the Voice preferences popup.
@@ -51,18 +56,84 @@ public struct SpeechOutputConfiguration: Equatable, Sendable {
     public static let defaults = SpeechOutputConfiguration()
 }
 
-/// Testable seam for local on-device speech synthesis.
-public protocol SpeechSynthesizing: AnyObject {
+/// Unified speech output client interface in `ExpanderEngine`.
+///
+/// Connects all speech trigger surfaces (global hotkey, Command Palette, Snippet Editor
+/// audition, and Voice Preferences preview) to the single on-device synthesis coordinator
+/// and audio session arbiter.
+public protocol SpeechOutputClient: AnyObject, Sendable {
+    /// True while speech synthesis is preparing, speaking, or paused.
     var isSpeaking: Bool { get }
-    var onSpeakingStateChanged: ((Bool) -> Void)? { get set }
 
+    /// Lists admitted built-in Apple on-device voices (`com.apple.`).
     func availableVoices() -> [SpeechVoiceDescriptor]
+
+    /// Speaks plain text on-device using saved `VoicePreferences` or explicit overrides.
     @discardableResult
-    func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool
+    func speak(
+        _ text: String,
+        voiceIdentifier: String?,
+        rate: Float?,
+        pitchMultiplier: Float?,
+        volume: Float?
+    ) -> Task<Void, Never>
+
+    /// Speaks a non-secret snippet body, enforcing fail-closed admission rules before playback.
+    @discardableResult
+    func speak(
+        snippet: SnippetModel,
+        voiceIdentifier: String?,
+        rate: Float?,
+        pitchMultiplier: Float?,
+        volume: Float?
+    ) -> Task<Void, Never>
+
+    /// Always refuses speaking a `SecretModel` fail-closed without touching `SecretStore`.
+    @discardableResult
+    func speak(secret: SecretModel) -> Task<Void, Never>
+
+    /// Speaks a HUD-suppressed preview utterance (e.g. Voice Preferences) under the
+    /// `preferencesPreview` audio lease.
+    @discardableResult
+    func preview(
+        _ text: String,
+        configuration: SpeechOutputConfiguration
+    ) -> Task<Void, Never>
+
+    /// Stops active speech playback immediately.
     func stop()
+
+    /// Registers an observer invoked on the main thread when speaking state changes.
+    @discardableResult
+    func addStateObserver(_ observer: @escaping @Sendable (Bool) -> Void) -> UUID
+
+    /// Removes a previously registered state observer.
+    func removeStateObserver(_ token: UUID)
 }
 
-public extension SpeechSynthesizing {
+public extension SpeechOutputClient {
+    @discardableResult
+    func speak(_ text: String) -> Task<Void, Never> {
+        speak(
+            text,
+            voiceIdentifier: nil,
+            rate: nil,
+            pitchMultiplier: nil,
+            volume: nil
+        )
+    }
+
+    @discardableResult
+    func speak(snippet: SnippetModel) -> Task<Void, Never> {
+        speak(
+            snippet: snippet,
+            voiceIdentifier: nil,
+            rate: nil,
+            pitchMultiplier: nil,
+            volume: nil
+        )
+    }
+
     /// Returns `identifier` if it is present in `voices`; otherwise returns `nil` (System Default).
     func resolveVoiceIdentifier(
         _ identifier: String?,
@@ -74,143 +145,5 @@ public extension SpeechSynthesizing {
             return nil
         }
         return raw
-    }
-}
-
-/// Strictly on-device speech synthesis service backed by `AVSpeechSynthesizer` (macOS 14+).
-public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
-    private let lock = NSLock()
-    private var speaking = false
-    private var activeUtteranceID: ObjectIdentifier?
-    private var stateHandler: ((Bool) -> Void)?
-
-    public override init() {
-        super.init()
-        synthesizer.delegate = self
-    }
-
-    deinit {
-        lock.withLock {
-            stateHandler = nil
-            activeUtteranceID = nil
-            speaking = false
-        }
-        synthesizer.delegate = nil
-        synthesizer.stopSpeaking(at: .immediate)
-    }
-
-    public var isSpeaking: Bool {
-        lock.withLock { speaking }
-    }
-
-    public var onSpeakingStateChanged: ((Bool) -> Void)? {
-        get { lock.withLock { stateHandler } }
-        set { lock.withLock { stateHandler = newValue } }
-    }
-
-    public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .map { voice in
-                SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
-                )
-            }
-            .sorted { lhs, rhs in
-                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameOrder != .orderedSame {
-                    return nameOrder == .orderedAscending
-                }
-                if lhs.language != rhs.language {
-                    return lhs.language < rhs.language
-                }
-                return lhs.identifier < rhs.identifier
-            }
-    }
-
-    @discardableResult
-    public func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if let voiceID = configuration.voiceIdentifier,
-           let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-            utterance.voice = voice
-        } else {
-            utterance.voice = nil
-        }
-        utterance.rate = VoicePreferences.clampSpeechRate(configuration.rate)
-        utterance.pitchMultiplier = VoicePreferences.clampSpeechPitch(configuration.pitch)
-        utterance.volume = VoicePreferences.clampSpeechVolume(configuration.volume)
-
-        let (needsStop, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let wasActive = speaking || activeUtteranceID != nil
-            activeUtteranceID = ObjectIdentifier(utterance)
-            speaking = true
-            return (wasActive, stateHandler)
-        }
-
-        if needsStop {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        synthesizer.speak(utterance)
-        notifyStateChanged(true, handler: handler)
-        return true
-    }
-
-    public func stop() {
-        let (wasSpeaking, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let previouslySpeaking = speaking
-            activeUtteranceID = nil
-            speaking = false
-            return (previouslySpeaking, stateHandler)
-        }
-        synthesizer.stopSpeaking(at: .immediate)
-        if wasSpeaking {
-            notifyStateChanged(false, handler: handler)
-        }
-    }
-
-    // MARK: - AVSpeechSynthesizerDelegate
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didFinish utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didCancel utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    private func completeUtterance(_ utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
-        let (didEndActive, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            guard activeUtteranceID == utteranceID else { return (false, nil) }
-            activeUtteranceID = nil
-            speaking = false
-            return (true, stateHandler)
-        }
-        if didEndActive {
-            notifyStateChanged(false, handler: handler)
-        }
-    }
-
-    private func notifyStateChanged(_ isSpeaking: Bool, handler: ((Bool) -> Void)?) {
-        guard let handler else { return }
-        if Thread.isMainThread {
-            handler(isSpeaking)
-        } else {
-            DispatchQueue.main.async {
-                handler(isSpeaking)
-            }
-        }
     }
 }

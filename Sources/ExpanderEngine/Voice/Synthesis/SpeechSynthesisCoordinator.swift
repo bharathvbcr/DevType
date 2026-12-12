@@ -57,11 +57,28 @@ public actor SpeechSynthesisCoordinator {
 
     /// Returns all permitted built-in Apple voices from the backend under `privacyRoute`.
     public func availableVoices(privacyRoute: PrivacyRoute = .onDeviceOnly) -> [SynthesisVoiceCandidate] {
+        availableVoicesSync(privacyRoute: privacyRoute)
+    }
+
+    /// Synchronous, nonisolated view of permitted built-in Apple voices for UI surfaces.
+    public nonisolated func availableVoicesSync(
+        privacyRoute: PrivacyRoute = .onDeviceOnly
+    ) -> [SynthesisVoiceCandidate] {
         OnDeviceVoiceFilter.admittedVoices(
             from: backend.availableVoices(),
             privacyRoute: privacyRoute,
             descriptor: providerDescriptor
         )
+    }
+
+    /// Runs the fail-closed admission gate on plain text without acquiring audio hardware.
+    public nonisolated func validate(text: String) -> Result<String, SpeechSynthesisFailure> {
+        admissionGate.validate(text: text)
+    }
+
+    /// Runs the fail-closed admission gate on a snippet without acquiring audio hardware.
+    public nonisolated func validate(snippet: SnippetModel) -> Result<String, SpeechSynthesisFailure> {
+        admissionGate.validate(snippet: snippet)
     }
 
     // MARK: - Playback Entry Points

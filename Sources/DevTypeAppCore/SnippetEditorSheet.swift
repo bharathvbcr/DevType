@@ -138,7 +138,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
     let onDismiss: () -> Void
     let announcement: (String) -> Void
-    let speechController: SpeechPlaybackControlling
+    let speechController: any SpeechOutputClient
     let resourceTransaction = SnippetEditTransaction()
 
     /// Values shown in the form: edit target, or template draft, or blank.
@@ -275,7 +275,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         groups: [SnippetGroup],
         currentGroupID: UUID?,
         loc: LocalizationManager,
-        speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared,
+        speechController: any SpeechOutputClient = VoiceSpeechController.shared,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void
@@ -295,9 +295,18 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init(nibName: nil, bundle: nil)
         self.speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
-            guard let self, !isSpeaking, self.isAuditioningSpeech else { return }
-            self.isAuditioningSpeech = false
-            self.updateListenButtonState()
+            let update: @MainActor () -> Void = { [weak self] in
+                guard let self, !isSpeaking, self.isAuditioningSpeech else { return }
+                self.isAuditioningSpeech = false
+                self.updateListenButtonState()
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { update() }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { update() }
+                }
+            }
         }
     }
 
@@ -945,7 +954,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         }
         isAuditioningSpeech = true
         updateListenButtonState()
-        speechController.speak(text)
+        let auditionSnippet = SnippetModel(
+            title: titleField.stringValue,
+            triggerKeyword: triggerField.stringValue,
+            replacementText: text,
+            isSecret: existing?.isSecret ?? draft?.isSecret ?? false
+        )
+        speechController.speak(snippet: auditionSnippet)
     }
 
     func stopAuditionSpeechIfNeeded() {

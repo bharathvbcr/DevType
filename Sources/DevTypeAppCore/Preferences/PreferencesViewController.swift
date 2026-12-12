@@ -54,12 +54,12 @@ final class PreferencesViewController: NSViewController {
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+        speechClient: any SpeechOutputClient = VoiceSpeechController.shared
     ) {
         self.restorationState = restorationState
         voice = VoicePreferencesViewController(
             onLocalizationBlockingOperationDidEnd: onLocalizationBlockingOperationDidEnd,
-            speechSynthesizer: speechSynthesizer
+            speechClient: speechClient
         )
         super.init(nibName: nil, bundle: nil)
         refreshHotkeyManager(hotkeyManager)

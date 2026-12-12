@@ -238,6 +238,7 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: delegate)
         XCTAssertTrue(launchBody.contains("VoiceSystemLifecycleObserver"))
         XCTAssertTrue(launchBody.contains("VoiceDictationController.shared.cancelDictation()"))
+        XCTAssertTrue(launchBody.contains("VoiceAudioSessionArbiter.shared.revokeAll()"))
 
         let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: delegate)
         let invalidateRange = try XCTUnwrap(terminateBody.range(of: "voiceLifecycleObserver?.invalidate()"))
