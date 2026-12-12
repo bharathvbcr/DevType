@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ExpanderEngine
 import XCTest
 import SourceTreeTestSupport
@@ -145,6 +145,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         XCTAssertTrue(source.contains("NSSegmentedControl"))
         XCTAssertTrue(source.contains("NSSavePanel"))
         XCTAssertTrue(source.contains("SnippetImporter.formatMigrationReport"))
+        XCTAssertTrue(source.contains("projectPreview:"))
         XCTAssertFalse(
             source.contains("private func buildPreviewItems()"),
             "The UI must not maintain a second trigger-collision implementation."
@@ -317,5 +318,102 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
         presentation.dismiss()
         XCTAssertNil(host.attachedSheet)
         XCTAssertFalse(presentation.isVisible)
+    }
+}
+
+@MainActor
+final class SnippetImportPreviewSheetModeTests: XCTestCase {
+    func testModeSelectionRefreshesSummaryPillsRowsAndDestinationGroupNamesLive() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewSheet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let yaml = """
+        matches:
+          - trigger: ":same"
+            replace: "new exact"
+          - trigger: ":case"
+            replace: "new folded"
+          - trigger: ":fresh"
+            replace: "brand new"
+        """
+        let source = directory.appendingPathComponent("General.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let groupName = try XCTUnwrap(plan.groups.first?.name)
+        let existing = [
+            SnippetGroup(name: groupName, snippets: [
+                SnippetModel(title: "Exact", triggerKeyword: ":same", replacementText: "old exact"),
+                SnippetModel(title: "Folded", triggerKeyword: ":CASE", replacementText: "old folded")
+            ])
+        ]
+        let initialPreview = SnippetStore.previewImport(plan, against: existing, mode: .merge)
+
+        var confirmedMode: SnippetStore.ImportMode?
+        let sheet = SnippetImportPreviewSheet(
+            preview: initialPreview,
+            projectPreview: { mode in
+                SnippetStore.previewImport(plan, against: existing, mode: mode)
+            },
+            onConfirm: { mode in
+                confirmedMode = mode
+            },
+            onCancel: nil
+        )
+        _ = sheet.view
+
+        let loc = LocalizationManager.shared
+        let column = sheet.tableView.tableColumns.first
+
+        // Initial .merge state
+        XCTAssertEqual(sheet.preview.mode, .merge)
+        XCTAssertTrue(sheet.skippedPill.isHidden)
+        XCTAssertFalse(sheet.conflictPill.isHidden)
+        XCTAssertEqual(sheet.newPill.accessibilityValue() as? String, loc.s("import.preview.stat.new", 1))
+        XCTAssertEqual(sheet.updatePill.accessibilityValue() as? String, loc.s("import.preview.stat.updated", 1))
+        XCTAssertEqual(sheet.conflictPill.accessibilityValue() as? String, loc.s("import.preview.stat.conflicts", 1))
+
+        // Switch to Skip Conflicting
+        sheet.modePopup.selectItem(at: 1)
+        sheet.modeChanged(sheet.modePopup)
+        XCTAssertEqual(sheet.preview.mode, .skipConflicts)
+        XCTAssertFalse(sheet.skippedPill.isHidden)
+        XCTAssertTrue(sheet.conflictPill.isHidden)
+        XCTAssertFalse(sheet.updatePill.isHidden)
+        XCTAssertEqual(sheet.newPill.accessibilityValue() as? String, loc.s("import.preview.stat.new", 1))
+        XCTAssertEqual(sheet.skippedPill.accessibilityValue() as? String, loc.s("import.preview.stat.skipped", 2))
+        XCTAssertEqual(sheet.updatePill.accessibilityValue() as? String, loc.s("import.preview.stat.updated", 0))
+
+        let skippedRow = sheet.tableView(sheet.tableView, viewFor: column, row: 0)
+        XCTAssertTrue(
+            skippedRow?.accessibilityLabel()?.contains(loc.s("import.preview.status.skipped")) == true
+        )
+
+        // Switch to Import as Copies
+        sheet.modePopup.selectItem(at: 2)
+        sheet.modeChanged(sheet.modePopup)
+        let copyGroupName = "\(groupName) 2"
+        XCTAssertEqual(sheet.preview.mode, .intoNewGroup)
+        XCTAssertTrue(sheet.skippedPill.isHidden)
+        XCTAssertFalse(sheet.conflictPill.isHidden)
+        XCTAssertEqual(sheet.newPill.accessibilityValue() as? String, loc.s("import.preview.stat.new", 3))
+        XCTAssertEqual(sheet.updatePill.accessibilityValue() as? String, loc.s("import.preview.stat.updated", 0))
+        XCTAssertEqual(sheet.conflictPill.accessibilityValue() as? String, loc.s("import.preview.stat.conflicts", 0))
+
+        let copyRow = sheet.tableView(sheet.tableView, viewFor: column, row: 0)
+        XCTAssertTrue(copyRow?.accessibilityLabel()?.contains(copyGroupName) == true)
+        XCTAssertTrue(copyRow?.accessibilityLabel()?.contains(loc.s("import.preview.status.new")) == true)
+
+        // Switch back to Merge
+        sheet.modePopup.selectItem(at: 0)
+        sheet.modeChanged(sheet.modePopup)
+        XCTAssertEqual(sheet.preview.mode, .merge)
+        XCTAssertTrue(sheet.skippedPill.isHidden)
+        XCTAssertFalse(sheet.conflictPill.isHidden)
+        XCTAssertEqual(sheet.updatePill.accessibilityValue() as? String, loc.s("import.preview.stat.updated", 1))
+        XCTAssertNil(confirmedMode)
     }
 }

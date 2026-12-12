@@ -411,9 +411,11 @@
 "import.preview.stat.new" = "%d개 신규";
 "import.preview.stat.updated" = "%d개 업데이트";
 "import.preview.stat.conflicts" = "%d개 충돌";
+"import.preview.stat.skipped" = "%d개 건너뜀";
 "import.preview.status.new" = "신규";
 "import.preview.status.update" = "업데이트";
 "import.preview.status.conflict" = "충돌";
+"import.preview.status.skipped" = "건너뜀";
 "import.preview.count.withSource" = "%d개의 스니펫(%d개 그룹)이 %@에서 발견되었습니다.";
 "import.preview.tab.importable" = "가져오기 가능 (%d)";
 "import.preview.tab.diagnostics" = "경고 및 건너뜀 (%d)";

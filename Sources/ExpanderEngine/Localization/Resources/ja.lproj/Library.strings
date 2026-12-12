@@ -411,9 +411,11 @@
 "import.preview.stat.new" = "%d個の新規";
 "import.preview.stat.updated" = "%d個の更新";
 "import.preview.stat.conflicts" = "%d個の競合";
+"import.preview.stat.skipped" = "%d個のスキップ";
 "import.preview.status.new" = "新規";
 "import.preview.status.update" = "更新";
 "import.preview.status.conflict" = "競合";
+"import.preview.status.skipped" = "スキップ";
 "import.preview.count.withSource" = "%d個のスニペット（%dグループ）が%@から見つかりました。";
 "import.preview.tab.importable" = "インポート可能 (%d)";
 "import.preview.tab.diagnostics" = "警告とスキップ (%d)";
