@@ -11,6 +11,12 @@ final class AppearanceReactiveThemeTests: XCTestCase {
     override func tearDown() {
         DevTypeAccessibility.reduceTransparencyOverride = nil
         DevTypeAccessibility.increaseContrastOverride = nil
+        DevTypeAccessibility.reduceMotionOverride = nil
+        DevTypeAccessibility.differentiateWithoutColorOverride = nil
+        DevTypeAccessibility.textScaleOverride = nil
+        MainActor.assumeIsolated {
+            ThemeEngine.shared.resetSimulation()
+        }
         super.tearDown()
     }
 

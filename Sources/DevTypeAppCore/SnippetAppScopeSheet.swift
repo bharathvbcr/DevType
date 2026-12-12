@@ -107,7 +107,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private let tableView = NSTableView()
     private let bundleField = GlassTextField()
     private let summaryLabel = DevTypeTheme.makeLabel(
-        "", font: DevTypeTheme.font(10.5), color: DevTypeTheme.textTertiary, wrapping: true
+        "", style: .micro, color: DevTypeTheme.textTertiary, wrapping: true
     )
     private var removeButton: NSButton?
 
@@ -156,7 +156,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         let badge = IconBadgeView(symbol: "macwindow.on.rectangle", tint: DevTypeTheme.accent, size: 34)
         badge.translatesAutoresizingMaskIntoConstraints = false
         let title = DevTypeTheme.makeLabel(
-            loc.s("appscope.title"), font: DevTypeTheme.font(15, .semibold), color: DevTypeTheme.textPrimary
+            loc.s("appscope.title"), style: .headline, weight: .semibold, color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
@@ -183,7 +183,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         tableView.headerView = nil
-        tableView.rowHeight = 24
+        tableView.dtBindRowHeight(base: 24)
         tableView.backgroundColor = .clear
         tableView.dataSource = self
         tableView.delegate = self
@@ -196,7 +196,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
         bundleField.translatesAutoresizingMaskIntoConstraints = false
         bundleField.placeholderString = loc.s("appscope.bundleID.placeholder")
-        bundleField.font = DevTypeTheme.font(12)
+        bundleField.dtBindFont(style: .footnote)
         bundleField.target = self
         bundleField.action = #selector(addTyped)
         bundleField.setAccessibilityLabel(loc.s("appscope.bundleID.placeholder"))
@@ -352,7 +352,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row < currentList.count else { return nil }
         let label = DevTypeTheme.makeLabel(
-            currentList[row], font: DevTypeTheme.font(12), color: DevTypeTheme.textPrimary
+            currentList[row], style: .footnote, color: DevTypeTheme.textPrimary
         )
         label.setAccessibilityLabel(currentList[row])
         return label

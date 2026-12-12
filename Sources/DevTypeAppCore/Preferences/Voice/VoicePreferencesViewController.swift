@@ -20,7 +20,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceTracingSwitch = NSSwitch()
     let voiceTraceStatusLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5),
+        style: .micro,
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
@@ -50,7 +50,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voicePerAppToneTable = NSTableView()
     let voicePerAppToneEmptyLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5),
+        style: .caption,
         color: DevTypeTheme.textTertiary
     )
     let voicePerAppBundleField = NSTextField()
@@ -61,20 +61,20 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var voiceQuickPickButtons: [VoiceModifierKey: CapsuleButton] = [:]
     let voiceFnTipLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5),
+        style: .micro,
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
     let voiceEventTapBanner = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .medium),
+        style: .micro, weight: .medium,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
     let voiceDictionaryTable = NSTableView()
     let voiceDictionaryEmptyLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5),
+        style: .caption,
         color: DevTypeTheme.textTertiary
     )
     let voiceDictSpokenField = NSTextField()
@@ -83,7 +83,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceTriggersTable = NSTableView()
     let voiceTriggersEmptyLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5),
+        style: .caption,
         color: DevTypeTheme.textTertiary
     )
     let voiceTriggerPhraseField = NSTextField()
@@ -137,17 +137,17 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceSpeechVolumeSlider = NSSlider()
     let voiceSpeechRateValueLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(11),
+        style: .caption2, family: .monospaced,
         color: DevTypeTheme.textSecondary
     )
     let voiceSpeechPitchValueLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(11),
+        style: .caption2, family: .monospaced,
         color: DevTypeTheme.textSecondary
     )
     let voiceSpeechVolumeValueLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(11),
+        style: .caption2, family: .monospaced,
         color: DevTypeTheme.textSecondary
     )
     var voiceSpeechPreviewButton: CapsuleButton?
@@ -419,6 +419,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         } else {
             return nil
         }
-        return makeRowLabel(in: tableView, column: tableColumn, text: text, font: DevTypeTheme.font(11))
+        return makeRowLabel(in: tableView, column: tableColumn, text: text, font: DevTypeTheme.font(.caption2))
     }
 }

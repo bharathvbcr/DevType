@@ -290,11 +290,16 @@ enum DevTypeTheme {
 
     // MARK: Typography
 
-    static func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        .systemFont(ofSize: size, weight: weight)
+    static func font(_ style: DevTypeTextStyle, _ weight: NSFont.Weight = .regular) -> NSFont {
+        ThemeEngine.currentSnapshot.font(for: style, weight: weight, family: .system)
     }
-    static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        .monospacedSystemFont(ofSize: size, weight: weight)
+
+    static func mono(_ style: DevTypeTextStyle, _ weight: NSFont.Weight = .regular) -> NSFont {
+        ThemeEngine.currentSnapshot.font(for: style, weight: weight, family: .monospaced)
+    }
+
+    static func monospacedDigit(_ style: DevTypeTextStyle, _ weight: NSFont.Weight = .regular) -> NSFont {
+        ThemeEngine.currentSnapshot.font(for: style, weight: weight, family: .monospacedDigit)
     }
 
     // MARK: SF Symbols
@@ -656,6 +661,24 @@ enum DevTypeTheme {
 
     static func makeLabel(
         _ text: String,
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        color: NSColor,
+        wrapping: Bool = false
+    ) -> NSTextField {
+        ThemedLabel(
+            text: text,
+            style: style,
+            weight: weight,
+            family: family,
+            color: color,
+            wrapping: wrapping
+        )
+    }
+
+    static func makeLabel(
+        _ text: String,
         font: NSFont,
         color: NSColor,
         wrapping: Bool = false
@@ -669,7 +692,7 @@ enum DevTypeTheme {
     /// The small semibold label above a field. Both editor sheets had a byte-identical
     /// private `caption(_:)`; it is one styling decision, not two.
     static func makeFieldCaption(_ text: String) -> NSTextField {
-        let label = makeLabel(text, font: font(11, .semibold), color: textSecondary)
+        let label = makeLabel(text, style: .caption2, weight: .semibold, color: textSecondary)
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
     }
@@ -720,8 +743,8 @@ enum DevTypeTheme {
         textStack.alignment = .leading
         textStack.spacing = 2
 
-        let titleLabel = makeLabel(title, font: font(16, .bold), color: textPrimary)
-        let subtitleLabel = makeLabel(subtitle, font: font(11, .medium), color: accentBright)
+        let titleLabel = makeLabel(title, style: .title3, weight: .bold, color: textPrimary)
+        let subtitleLabel = makeLabel(subtitle, style: .caption2, weight: .medium, color: accentBright)
         textStack.addArrangedSubview(titleLabel)
         textStack.addArrangedSubview(subtitleLabel)
 
@@ -742,8 +765,8 @@ extension NSView {
 }
 
 /// Layer-backed `NSView` that re-resolves dynamic `NSColor` fills and borders
-/// whenever `effectiveAppearance` or (optionally) accessibility display options change.
-class ThemedSurfaceView: NSView {
+/// whenever `effectiveAppearance` or `ThemeEngine` snapshots change.
+class ThemedSurfaceView: NSView, ThemeReactive {
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
@@ -753,7 +776,6 @@ class ThemedSurfaceView: NSView {
     var borderWidthProvider: (() -> CGFloat)? {
         didSet { applyThemeColors() }
     }
-    private var displayOptionsObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -784,17 +806,12 @@ class ThemedSurfaceView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
+    func startObservingDisplayOptions() {
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
-    func startObservingDisplayOptions() {
-        guard displayOptionsObserver == nil else { return }
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            self?.applyThemeColors()
-        }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyThemeColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -846,14 +863,13 @@ final class HairlineView: ThemedSurfaceView {
 }
 
 /// Layer-backed `NSImageView` that re-resolves dynamic `NSColor` borders/fills on appearance changes.
-final class ThemedImageView: NSImageView {
+final class ThemedImageView: NSImageView, ThemeReactive {
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
     var borderColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
-    private var displayOptionsObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -875,9 +891,7 @@ final class ThemedImageView: NSImageView {
         layer?.masksToBounds = masksToBounds
         layer?.borderWidth = borderWidth
         if observesDisplayOptions {
-            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-                self?.applyThemeColors()
-            }
+            ThemeEngine.shared.register(self, applyImmediately: false)
         }
         applyThemeColors()
     }
@@ -885,10 +899,8 @@ final class ThemedImageView: NSImageView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyThemeColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -909,14 +921,13 @@ final class ThemedImageView: NSImageView {
 }
 
 /// Layer-backed `NSButton` that re-resolves dynamic `NSColor` fills/borders on appearance changes.
-final class ThemedButton: NSButton {
+final class ThemedButton: NSButton, ThemeReactive {
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
     var borderColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
-    private var displayOptionsObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -936,9 +947,7 @@ final class ThemedButton: NSButton {
         layer?.cornerRadius = cornerRadius
         layer?.borderWidth = borderWidth
         if observesDisplayOptions {
-            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-                self?.applyThemeColors()
-            }
+            ThemeEngine.shared.register(self, applyImmediately: false)
         }
         applyThemeColors()
     }
@@ -946,10 +955,8 @@ final class ThemedButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyThemeColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -970,11 +977,10 @@ final class ThemedButton: NSButton {
 }
 
 /// Layer-backed `NSScrollView` that re-resolves dynamic `NSColor` borders/fills on appearance changes.
-final class ThemedScrollView: NSScrollView {
+final class ThemedScrollView: NSScrollView, ThemeReactive {
     var borderColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
-    private var displayOptionsObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -992,9 +998,7 @@ final class ThemedScrollView: NSScrollView {
         layer?.cornerRadius = cornerRadius
         layer?.borderWidth = borderWidth
         if observesDisplayOptions {
-            displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-                self?.applyThemeColors()
-            }
+            ThemeEngine.shared.register(self, applyImmediately: false)
         }
         applyThemeColors()
     }
@@ -1002,10 +1006,8 @@ final class ThemedScrollView: NSScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyThemeColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1025,7 +1027,7 @@ final class ThemedScrollView: NSScrollView {
 // MARK: - Glass container (Liquid Glass on macOS 26+, material fallback below)
 
 /// A rounded glass surface. Add content to `contentView`.
-final class GlassContainerView: NSView {
+final class GlassContainerView: NSView, ThemeReactive {
     let contentView = NSView()
 
     private let cornerRadius: CGFloat
@@ -1038,7 +1040,7 @@ final class GlassContainerView: NSView {
     private var visualEffectView: NSVisualEffectView?
     private var tintView: NSView?
     private var isOpaqueFallback = false
-    private var displayOptionsObserver: NSObjectProtocol?
+    private var lastSnapshot: ThemeSnapshot
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.panel,
@@ -1052,41 +1054,34 @@ final class GlassContainerView: NSView {
         self.material = material
         self.blending = blending
         self.showsBorder = showsBorder
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
 
-        rebuildSurface()
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            self?.handleDisplayOptionsChange()
-        }
+        rebuildSurface(for: lastSnapshot)
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
-    }
-
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        applyAppearance(for: lastSnapshot)
     }
 
-    private func handleDisplayOptionsChange() {
-        let shouldBeOpaque = DevTypeAccessibility.reduceTransparency
-        if shouldBeOpaque != isOpaqueFallback {
-            rebuildSurface()
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        if snapshot.reduceTransparency != isOpaqueFallback {
+            rebuildSurface(for: snapshot)
         } else {
-            applyAppearance()
+            applyAppearance(for: snapshot)
         }
     }
 
-    private func rebuildSurface() {
+    private func rebuildSurface(for snapshot: ThemeSnapshot) {
         contentView.removeFromSuperview()
         glassView?.removeFromSuperview()
         glassView = nil
@@ -1097,12 +1092,12 @@ final class GlassContainerView: NSView {
 
         // §5.2: Reduce Transparency fallback. Switches cleanly between frosted glass
         // and an opaque card when system display preferences change.
-        if DevTypeAccessibility.reduceTransparency {
+        if snapshot.reduceTransparency {
             isOpaqueFallback = true
             contentView.frame = bounds
             contentView.autoresizingMask = [.width, .height]
             addSubview(contentView)
-            applyAppearance()
+            applyAppearance(for: snapshot)
             return
         }
 
@@ -1128,7 +1123,7 @@ final class GlassContainerView: NSView {
                 glassView = glass
                 contentView.frame = bounds
                 contentView.autoresizingMask = [.width, .height]
-                applyAppearance()
+                applyAppearance(for: snapshot)
                 return
             }
         }
@@ -1152,16 +1147,16 @@ final class GlassContainerView: NSView {
         contentView.autoresizingMask = [.width, .height]
         addSubview(contentView)
 
-        applyAppearance()
+        applyAppearance(for: snapshot)
     }
 
-    private func applyAppearance() {
+    private func applyAppearance(for snapshot: ThemeSnapshot) {
         dtPerformWithEffectiveAppearance {
-            let highContrast = DevTypeAccessibility.increaseContrast
+            let highContrast = snapshot.increaseContrast
             if isOpaqueFallback {
                 layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
                 if showsBorder {
-                    layer?.borderWidth = highContrast ? 1.5 : 1
+                    layer?.borderWidth = snapshot.borderWidth
                     layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
                         highContrast ? 0.65 : 0.45
                     ).cgColor
@@ -1173,7 +1168,7 @@ final class GlassContainerView: NSView {
                 layer?.backgroundColor = nil
                 _ = DTSetValueForKeyCatching(glass, tint, "tintColor")
                 if showsBorder && highContrast {
-                    layer?.borderWidth = 1.5
+                    layer?.borderWidth = snapshot.borderWidth
                     layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.55).cgColor
                 } else {
                     layer?.borderWidth = 0
@@ -1183,7 +1178,7 @@ final class GlassContainerView: NSView {
                 layer?.backgroundColor = nil
                 tintView?.layer?.backgroundColor = tint.cgColor
                 if showsBorder {
-                    layer?.borderWidth = highContrast ? 1.5 : 1
+                    layer?.borderWidth = snapshot.borderWidth
                     layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
                         highContrast ? 0.48 : 0.26
                     ).cgColor
@@ -1198,19 +1193,20 @@ final class GlassContainerView: NSView {
 
 /// Rounded card used inside windows: frosted material + tint + hairline.
 /// Fully constraint-driven so the card stretches correctly in Auto Layout chains.
-final class GlassCardView: NSView {
+final class GlassCardView: NSView, ThemeReactive {
     let contentView = NSView()
 
     private let tint: NSColor
     private var visualEffectView: NSVisualEffectView?
     private var tintView: NSView?
-    private var displayOptionsObserver: NSObjectProtocol?
+    private var lastSnapshot: ThemeSnapshot
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.card,
         tint: NSColor = DevTypeTheme.accent.withAlphaComponent(0.07)
     ) {
         self.tint = tint
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
@@ -1225,35 +1221,27 @@ final class GlassCardView: NSView {
             contentView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
-        syncBackdropSurface()
-        applyAppearance()
-
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            self?.handleDisplayOptionsChange()
-        }
+        syncBackdropSurface(for: lastSnapshot)
+        applyAppearance(for: lastSnapshot)
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit {
-        if let observer = displayOptionsObserver {
-            DevTypeAccessibility.removeDisplayOptionsObserver(observer)
-        }
-    }
-
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        applyAppearance(for: lastSnapshot)
     }
 
-    private func handleDisplayOptionsChange() {
-        syncBackdropSurface()
-        applyAppearance()
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        syncBackdropSurface(for: snapshot)
+        applyAppearance(for: snapshot)
     }
 
-    private func syncBackdropSurface() {
-        if DevTypeAccessibility.reduceTransparency {
+    private func syncBackdropSurface(for snapshot: ThemeSnapshot) {
+        if snapshot.reduceTransparency {
             visualEffectView?.removeFromSuperview()
             visualEffectView = nil
             tintView?.removeFromSuperview()
@@ -1287,11 +1275,11 @@ final class GlassCardView: NSView {
         }
     }
 
-    private func applyAppearance() {
+    private func applyAppearance(for snapshot: ThemeSnapshot) {
         dtPerformWithEffectiveAppearance {
-            layer?.borderWidth = DevTypeAccessibility.increaseContrast ? 1.5 : 1
+            layer?.borderWidth = snapshot.borderWidth
             layer?.borderColor = DevTypeTheme.hairline.cgColor
-            if DevTypeAccessibility.reduceTransparency {
+            if snapshot.reduceTransparency {
                 layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
             } else {
                 layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
@@ -1304,17 +1292,26 @@ final class GlassCardView: NSView {
 // MARK: - Capsule button
 
 /// Fully rounded push button drawn in the Crimson Glass language.
-final class CapsuleButton: NSButton {
+final class CapsuleButton: NSButton, ThemeReactive {
     enum Style {
         case primary      // crimson gradient, white text
         case secondary    // frosted outline
         case destructive  // crimson tinted outline
     }
 
-    var buttonStyle: Style = .secondary { didSet { needsDisplay = true } }
+    var buttonStyle: Style = .secondary {
+        didSet {
+            rebuildSymbols(for: lastSnapshot)
+            font = lastSnapshot.font(for: .body, weight: buttonStyle == .primary ? .semibold : .medium)
+            needsDisplay = true
+        }
+    }
     private var hovering = false { didSet { needsDisplay = true } }
+    private var symbolName: String?
+    private var trailingSymbolName: String?
     private var symbolImage: NSImage?
     private var trailingSymbolImage: NSImage?
+    private var lastSnapshot: ThemeSnapshot
 
     override var title: String {
         didSet {
@@ -1342,6 +1339,9 @@ final class CapsuleButton: NSButton {
         target: AnyObject? = nil,
         action: Selector? = nil
     ) {
+        self.symbolName = symbol
+        self.trailingSymbolName = trailingSymbol
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         self.title = title
         self.target = target
@@ -1350,24 +1350,7 @@ final class CapsuleButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        font = DevTypeTheme.font(13, style == .primary ? .semibold : .medium)
         translatesAutoresizingMaskIntoConstraints = false
-        if let symbol {
-            symbolImage = DevTypeTheme.tintedSymbol(
-                symbol,
-                size: 12,
-                weight: .semibold,
-                color: style == .primary ? .white : (style == .destructive ? DevTypeTheme.accentBright : DevTypeTheme.textPrimary)
-            )
-        }
-        if let trailingSymbol {
-            trailingSymbolImage = DevTypeTheme.tintedSymbol(
-                trailingSymbol,
-                size: 11,
-                weight: .medium,
-                color: style == .primary ? .white : DevTypeTheme.textSecondary
-            )
-        }
         // §5.1: `CapsuleButton` draws its own title, so AppKit has no text to
         // report. Without an explicit label VoiceOver announces "button" only.
         setAccessibilityRole(NSAccessibility.Role.button)
@@ -1377,33 +1360,59 @@ final class CapsuleButton: NSButton {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func setSymbol(_ name: String?) {
-        symbolImage = name.flatMap {
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: .body, weight: buttonStyle == .primary ? .semibold : .medium)
+        rebuildSymbols(for: snapshot)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private func rebuildSymbols(for snapshot: ThemeSnapshot) {
+        let primarySize = snapshot.scaled(12)
+        let trailingSize = snapshot.scaled(11)
+        symbolImage = symbolName.flatMap {
             DevTypeTheme.tintedSymbol(
                 $0,
-                size: 12,
+                size: primarySize,
                 weight: .semibold,
                 color: buttonStyle == .primary ? .white : (buttonStyle == .destructive ? DevTypeTheme.accentBright : DevTypeTheme.textPrimary)
             )
         }
+        trailingSymbolImage = trailingSymbolName.flatMap {
+            DevTypeTheme.tintedSymbol(
+                $0,
+                size: trailingSize,
+                weight: .medium,
+                color: buttonStyle == .primary ? .white : DevTypeTheme.textSecondary
+            )
+        }
+    }
 
+    func setSymbol(_ name: String?) {
+        symbolName = name
+        rebuildSymbols(for: lastSnapshot)
         needsDisplay = true
         invalidateIntrinsicContentSize()
     }
 
     override var intrinsicContentSize: NSSize {
+        let resolvedFont = font ?? lastSnapshot.font(for: .body, weight: .medium)
         let textSize = (title as NSString).size(withAttributes: [
-            .font: font ?? DevTypeTheme.font(13, .medium)
+            .font: resolvedFont
         ])
-        var width = textSize.width + 30
-        if symbolImage != nil { width += 18 }
-        if trailingSymbolImage != nil { width += 16 }
-        return NSSize(width: max(44, ceil(width)), height: 26)
+        var width = textSize.width + lastSnapshot.scaled(30)
+        if symbolImage != nil { width += lastSnapshot.scaled(18) }
+        if trailingSymbolImage != nil { width += lastSnapshot.scaled(16) }
+        let height = max(lastSnapshot.controlHeight, ceil(textSize.height) + 10)
+        return NSSize(width: max(lastSnapshot.scaled(44), ceil(width)), height: height)
     }
 
     override func updateTrackingAreas() {
@@ -1415,7 +1424,10 @@ final class CapsuleButton: NSButton {
     override func mouseExited(with event: NSEvent) { hovering = false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let highContrast = lastSnapshot.increaseContrast
+        let borderWidth = buttonStyle == .primary ? lastSnapshot.strongBorderWidth : lastSnapshot.borderWidth
+        let inset = borderWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let radius = rect.height / 2
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         let highlighted = cell?.isHighlighted == true && isEnabled
@@ -1433,8 +1445,11 @@ final class CapsuleButton: NSButton {
                 gradient?.draw(in: path, angle: 90)
                 NSGraphicsContext.restoreGraphicsState()
                 NSGraphicsContext.saveGraphicsState()
-                DevTypeTheme.accentBright.withAlphaComponent(0.55).setStroke()
-                path.lineWidth = 1
+                let strokeColor = highContrast
+                    ? NSColor.white.withAlphaComponent(0.92)
+                    : DevTypeTheme.accentBright.withAlphaComponent(0.55)
+                strokeColor.setStroke()
+                path.lineWidth = borderWidth
                 path.stroke()
             } else {
                 DevTypeTheme.accent.withAlphaComponent(0.30).setFill()
@@ -1442,16 +1457,16 @@ final class CapsuleButton: NSButton {
             }
         case .secondary:
             // §5.3: white overlays were invisible under a light appearance.
-            DevTypeTheme.contrastOverlay(hovering ? 0.11 : 0.065).setFill()
+            DevTypeTheme.contrastOverlay(hovering ? (highContrast ? 0.16 : 0.11) : (highContrast ? 0.10 : 0.065)).setFill()
             path.fill()
-            DevTypeTheme.contrastOverlay(hovering ? 0.28 : 0.20).setStroke()
-            path.lineWidth = 1
+            DevTypeTheme.contrastOverlay(hovering ? (highContrast ? 0.56 : 0.28) : (highContrast ? 0.44 : 0.20)).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         case .destructive:
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.16 : 0.09).setFill()
+            DevTypeTheme.accent.withAlphaComponent(hovering ? (highContrast ? 0.24 : 0.16) : (highContrast ? 0.16 : 0.09)).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.55 : 0.38).setStroke()
-            path.lineWidth = 1
+            DevTypeTheme.accent.withAlphaComponent(hovering ? (highContrast ? 0.88 : 0.55) : (highContrast ? 0.72 : 0.38)).setStroke()
+            path.lineWidth = lastSnapshot.differentiateWithoutColor ? max(borderWidth, 1.5) : borderWidth
             path.stroke()
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -1463,8 +1478,8 @@ final class CapsuleButton: NSButton {
 
         // Keyboard focus ring.
         if window?.firstResponder === self {
-            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: radius - 1, yRadius: radius - 1)
+            (highContrast ? DevTypeTheme.textPrimary : DevTypeTheme.accent.withAlphaComponent(0.65)).setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: max(0, radius - 1), yRadius: max(0, radius - 1))
             ring.lineWidth = 2
             ring.stroke()
         }
@@ -1477,10 +1492,14 @@ final class CapsuleButton: NSButton {
         case .secondary: textColor = DevTypeTheme.textPrimary
         case .destructive: textColor = DevTypeTheme.accentBright
         }
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? DevTypeTheme.font(13, .medium),
+        let resolvedFont = font ?? lastSnapshot.font(for: .body, weight: .medium)
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: resolvedFont,
             .foregroundColor: textColor.withAlphaComponent(alpha)
         ]
+        if buttonStyle == .destructive && lastSnapshot.differentiateWithoutColor && symbolImage == nil {
+            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
         let textSize = (title as NSString).size(withAttributes: attributes)
         let imageSize = symbolImage?.size ?? .zero
         let trailingSize = trailingSymbolImage?.size ?? .zero
@@ -1539,11 +1558,14 @@ final class CapsuleButton: NSButton {
 /// Circular, icon-only sibling of `CapsuleButton.secondary`: same frosted fill,
 /// hover, highlight, and focus ring, minus the title. For header affordances that
 /// have no horizontal room for a label — the glyph plus a tooltip carries them.
-final class GlassIconButton: NSButton {
+final class GlassIconButton: NSButton, ThemeReactive {
     private var hovering = false { didSet { needsDisplay = true } }
     private var isActive = false { didSet { needsDisplay = true } }
+    private var symbolName: String
+    private var symbolTint: NSColor
     private var symbolImage: NSImage?
-    private let diameter: CGFloat
+    private let baseDiameter: CGFloat
+    private var lastSnapshot: ThemeSnapshot
 
     override var isEnabled: Bool {
         didSet { needsDisplay = true }
@@ -1556,7 +1578,10 @@ final class GlassIconButton: NSButton {
         target: AnyObject?,
         action: Selector?
     ) {
-        self.diameter = diameter
+        self.baseDiameter = diameter
+        self.symbolName = symbol
+        self.symbolTint = DevTypeTheme.textPrimary
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         title = ""
         self.target = target
@@ -1565,12 +1590,6 @@ final class GlassIconButton: NSButton {
         wantsLayer = true
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
-        symbolImage = DevTypeTheme.tintedSymbol(
-            symbol,
-            size: diameter * 0.5,
-            weight: .semibold,
-            color: DevTypeTheme.textPrimary
-        )
         // §5.1: nothing here is a title AppKit can report, so the label is explicit.
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(accessibilityLabel)
@@ -1579,10 +1598,29 @@ final class GlassIconButton: NSButton {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        rebuildSymbol(for: snapshot)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private func rebuildSymbol(for snapshot: ThemeSnapshot) {
+        let effectiveDiameter = snapshot.scaled(baseDiameter)
+        symbolImage = DevTypeTheme.tintedSymbol(
+            symbolName,
+            size: effectiveDiameter * 0.5,
+            weight: .semibold,
+            color: symbolTint
+        )
+    }
 
     func update(
         symbol: String,
@@ -1590,13 +1628,10 @@ final class GlassIconButton: NSButton {
         active: Bool = false,
         accessibilityLabel: String? = nil
     ) {
+        self.symbolName = symbol
+        self.symbolTint = tint
         self.isActive = active
-        symbolImage = DevTypeTheme.tintedSymbol(
-            symbol,
-            size: diameter * 0.5,
-            weight: .semibold,
-            color: tint
-        )
+        rebuildSymbol(for: lastSnapshot)
         if let accessibilityLabel {
             setAccessibilityLabel(accessibilityLabel)
         }
@@ -1604,7 +1639,8 @@ final class GlassIconButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: diameter, height: diameter)
+        let effectiveDiameter = lastSnapshot.scaled(baseDiameter)
+        return NSSize(width: effectiveDiameter, height: effectiveDiameter)
     }
 
     override func updateTrackingAreas() {
@@ -1616,23 +1652,36 @@ final class GlassIconButton: NSButton {
     override func mouseExited(with event: NSEvent) { hovering = false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let highContrast = lastSnapshot.increaseContrast
+        let borderWidth = isActive ? lastSnapshot.strongBorderWidth : lastSnapshot.borderWidth
+        let inset = borderWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let radius = rect.height / 2
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
         if isActive {
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.24 : 0.16).setFill()
+            DevTypeTheme.accent.withAlphaComponent(hovering ? (highContrast ? 0.30 : 0.24) : (highContrast ? 0.22 : 0.16)).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.65 : 0.45).setStroke()
-            path.lineWidth = 1
+            DevTypeTheme.accent.withAlphaComponent(hovering ? (highContrast ? 0.90 : 0.65) : (highContrast ? 0.78 : 0.45)).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
+            if lastSnapshot.differentiateWithoutColor {
+                let innerRing = NSBezierPath(
+                    roundedRect: rect.insetBy(dx: 2.5, dy: 2.5),
+                    xRadius: max(0, radius - 2.5),
+                    yRadius: max(0, radius - 2.5)
+                )
+                DevTypeTheme.textPrimary.withAlphaComponent(0.75).setStroke()
+                innerRing.lineWidth = 1
+                innerRing.stroke()
+            }
         } else {
             // §5.3: contrast overlays rather than white ones, so the frosted fill
             // survives a light appearance.
-            DevTypeTheme.contrastOverlay(hovering ? 0.11 : 0.065).setFill()
+            DevTypeTheme.contrastOverlay(hovering ? (highContrast ? 0.16 : 0.11) : (highContrast ? 0.10 : 0.065)).setFill()
             path.fill()
-            DevTypeTheme.contrastOverlay(hovering ? 0.28 : 0.20).setStroke()
-            path.lineWidth = 1
+            DevTypeTheme.contrastOverlay(hovering ? (highContrast ? 0.56 : 0.28) : (highContrast ? 0.44 : 0.20)).setStroke()
+            path.lineWidth = borderWidth
             path.stroke()
         }
 
@@ -1642,8 +1691,8 @@ final class GlassIconButton: NSButton {
         }
 
         if window?.firstResponder === self {
-            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: radius - 1, yRadius: radius - 1)
+            (highContrast ? DevTypeTheme.textPrimary : DevTypeTheme.accent.withAlphaComponent(0.65)).setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: max(0, radius - 1), yRadius: max(0, radius - 1))
             ring.lineWidth = 2
             ring.stroke()
         }
@@ -1673,7 +1722,7 @@ final class GlassIconButton: NSButton {
 
 /// Primary capsule with a trailing chevron segment. Main click runs `primaryAction`;
 /// hovering/clicking the chevron is separate — used for “Add from Template”.
-final class SplitCapsuleButton: NSView {
+final class SplitCapsuleButton: NSView, ThemeReactive {
     private enum Zone {
         case none
         case primary
@@ -1682,10 +1731,12 @@ final class SplitCapsuleButton: NSView {
 
     private let primaryTitle: String
     private let disclosureTooltip: String
-    private let symbolImage: NSImage?
+    private let symbolName: String?
+    private var symbolImage: NSImage?
     private weak var target: AnyObject?
     private let primaryAction: Selector
     private let disclosureAction: Selector
+    private var lastSnapshot: ThemeSnapshot
 
     private var hoverZone: Zone = .none {
         didSet {
@@ -1695,7 +1746,9 @@ final class SplitCapsuleButton: NSView {
     }
     private var pressZone: Zone = .none { didSet { needsDisplay = true } }
 
-    private let disclosureWidth: CGFloat = 22
+    private var disclosureWidth: CGFloat {
+        lastSnapshot.scaled(22)
+    }
 
     init(
         title: String,
@@ -1707,14 +1760,11 @@ final class SplitCapsuleButton: NSView {
     ) {
         self.primaryTitle = title
         self.disclosureTooltip = disclosureTooltip
+        self.symbolName = symbol
         self.target = target
         self.primaryAction = primaryAction
         self.disclosureAction = disclosureAction
-        if let symbol {
-            symbolImage = DevTypeTheme.tintedSymbol(symbol, size: 12, weight: .semibold, color: .white)
-        } else {
-            symbolImage = nil
-        }
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -1728,18 +1778,30 @@ final class SplitCapsuleButton: NSView {
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
         setAccessibilityHelp(disclosureTooltip)
+
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        symbolImage = symbolName.flatMap {
+            DevTypeTheme.tintedSymbol($0, size: snapshot.scaled(12), weight: .semibold, color: .white)
+        }
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
     override var intrinsicContentSize: NSSize {
         let textSize = (primaryTitle as NSString).size(withAttributes: [
-            .font: DevTypeTheme.font(13, .semibold)
+            .font: lastSnapshot.font(for: .body, weight: .semibold)
         ])
-        var width = textSize.width + 30 + disclosureWidth
-        if symbolImage != nil { width += 18 }
-        return NSSize(width: max(66, ceil(width)), height: 26)
+        var width = textSize.width + lastSnapshot.scaled(30) + disclosureWidth
+        if symbolImage != nil { width += lastSnapshot.scaled(18) }
+        let height = max(lastSnapshot.controlHeight, ceil(textSize.height) + 10)
+        return NSSize(width: max(lastSnapshot.scaled(66), ceil(width)), height: height)
     }
 
     override func updateTrackingAreas() {
@@ -1809,7 +1871,10 @@ final class SplitCapsuleButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let highContrast = lastSnapshot.increaseContrast
+        let borderWidth = lastSnapshot.strongBorderWidth
+        let inset = borderWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let radius = rect.height / 2
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
@@ -1824,8 +1889,11 @@ final class SplitCapsuleButton: NSView {
         NSGraphicsContext.restoreGraphicsState()
 
         NSGraphicsContext.saveGraphicsState()
-        DevTypeTheme.accentBright.withAlphaComponent(0.55).setStroke()
-        path.lineWidth = 1
+        let strokeColor = highContrast
+            ? NSColor.white.withAlphaComponent(0.92)
+            : DevTypeTheme.accentBright.withAlphaComponent(0.55)
+        strokeColor.setStroke()
+        path.lineWidth = borderWidth
         path.stroke()
         NSGraphicsContext.restoreGraphicsState()
 
@@ -1849,15 +1917,18 @@ final class SplitCapsuleButton: NSView {
             overlay.fill()
         }
 
-        DevTypeTheme.accentDeep.withAlphaComponent(0.35).setStroke()
+        let dividerColor = highContrast
+            ? NSColor.white.withAlphaComponent(0.85)
+            : DevTypeTheme.accentDeep.withAlphaComponent(0.35)
+        dividerColor.setStroke()
         let divider = NSBezierPath()
         divider.move(to: NSPoint(x: splitX, y: rect.minY + 5))
         divider.line(to: NSPoint(x: splitX, y: rect.maxY - 5))
-        divider.lineWidth = 1
+        divider.lineWidth = highContrast ? 1.5 : 1
         divider.stroke()
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(13, .semibold),
+            .font: lastSnapshot.font(for: .body, weight: .semibold),
             .foregroundColor: NSColor.white
         ]
         let textSize = (primaryTitle as NSString).size(withAttributes: attributes)
@@ -1887,7 +1958,7 @@ final class SplitCapsuleButton: NSView {
         }
         (primaryTitle as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
 
-        if let chevron = DevTypeTheme.tintedSymbol("chevron.down", size: 9, weight: .bold, color: .white) {
+        if let chevron = DevTypeTheme.tintedSymbol("chevron.down", size: lastSnapshot.scaled(9), weight: .bold, color: .white) {
             let cx = bounds.maxX - disclosureWidth / 2 - chevron.size.width / 2
             let cy = (bounds.height - chevron.size.height) / 2
             chevron.draw(
@@ -1904,12 +1975,19 @@ final class SplitCapsuleButton: NSView {
 
 // MARK: - Pill badge
 
-/// Small rounded badge: tinted fill + optional status dot + label.
-final class PillBadgeView: NSView {
+/// Small rounded badge: tinted fill + optional status dot (or non-color glyph) + label.
+final class PillBadgeView: NSView, ThemeReactive {
     private let label: NSTextField
     private let dot = NSView()
+    private let statusIconView = NSImageView()
     private var tint: NSColor
     private let showsDot: Bool
+    private let textStyle: DevTypeTextStyle
+    private let fontWeight: NSFont.Weight
+    private let fontFamily: DevTypeFontFamily
+    private let customFont: NSFont?
+    private var statusSymbolName: String?
+    private var lastSnapshot: ThemeSnapshot
 
     /// Upper bound on the pill's width. A long trigger keyword truncates inside
     /// the badge instead of shoving the row's title and preview off-screen.
@@ -1928,14 +2006,35 @@ final class PillBadgeView: NSView {
 
     private var maxWidthConstraint: NSLayoutConstraint?
 
-    init(text: String, tint: NSColor, showsDot: Bool = false, font: NSFont? = nil, truncates: Bool = false) {
+    /// True when the non-color status icon is currently shown in place of the color-only dot.
+    var isShowingNonColorGlyph: Bool {
+        showsDot && !statusIconView.isHidden
+    }
+
+    init(
+        text: String,
+        tint: NSColor,
+        showsDot: Bool = false,
+        style: DevTypeTextStyle = .micro,
+        weight: NSFont.Weight = .semibold,
+        family: DevTypeFontFamily = .system,
+        font: NSFont? = nil,
+        statusSymbol: String? = nil,
+        truncates: Bool = false
+    ) {
         self.tint = tint
         self.showsDot = showsDot
+        self.textStyle = style
+        self.fontWeight = weight
+        self.fontFamily = family
+        self.customFont = font
+        self.statusSymbolName = statusSymbol
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
-        label.font = font ?? DevTypeTheme.font(10.5, .semibold)
         if truncates { label.lineBreakMode = .byTruncatingTail }
         setup()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
@@ -1950,7 +2049,12 @@ final class PillBadgeView: NSView {
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.layer?.cornerRadius = 3
         dot.isHidden = !showsDot
+        statusIconView.translatesAutoresizingMaskIntoConstraints = false
+        statusIconView.imageScaling = .scaleProportionallyUpOrDown
+        statusIconView.isHidden = true
+        statusIconView.setAccessibilityElement(false)
         addSubview(dot)
+        addSubview(statusIconView)
         addSubview(label)
 
         // A pill sits next to flexible text in most of its callers. Without these
@@ -1969,7 +2073,13 @@ final class PillBadgeView: NSView {
                 dot.centerYAnchor.constraint(equalTo: centerYAnchor),
                 dot.widthAnchor.constraint(equalToConstant: 6),
                 dot.heightAnchor.constraint(equalToConstant: 6),
-                label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 5)
+
+                statusIconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                statusIconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+                statusIconView.widthAnchor.constraint(equalToConstant: 11),
+                statusIconView.heightAnchor.constraint(equalToConstant: 11),
+
+                label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6)
             ])
         } else {
             NSLayoutConstraint.activate([
@@ -1981,7 +2091,25 @@ final class PillBadgeView: NSView {
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
         ])
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        label.font = customFont ?? snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
         applyTint()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private func resolvedStatusSymbolName() -> String {
+        if let statusSymbolName { return statusSymbolName }
+        if tint === DevTypeTheme.statusGreen { return "checkmark.circle.fill" }
+        if tint === DevTypeTheme.statusOrange || tint === DevTypeTheme.accent || tint === DevTypeTheme.accentBright {
+            return "exclamationmark.triangle.fill"
+        }
+        if tint === DevTypeTheme.statusBlue { return "lock.shield.fill" }
+        return "circle.inset.filled"
     }
 
     /// `NSView` has no intrinsic content size, so the old
@@ -1997,10 +2125,22 @@ final class PillBadgeView: NSView {
 
     private func applyTint() {
         updateCornerRadius()
+        let highContrast = lastSnapshot.increaseContrast
+        let useNonColorGlyph = showsDot && lastSnapshot.differentiateWithoutColor
+        dot.isHidden = !showsDot || useNonColorGlyph
+        statusIconView.isHidden = !useNonColorGlyph
+        if useNonColorGlyph {
+            statusIconView.image = DevTypeTheme.tintedSymbol(
+                resolvedStatusSymbolName(),
+                size: lastSnapshot.scaled(10),
+                weight: .semibold,
+                color: tint
+            )
+        }
         dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
+            layer?.backgroundColor = tint.withAlphaComponent(highContrast ? 0.22 : 0.15).cgColor
+            layer?.borderWidth = lastSnapshot.borderWidth
+            layer?.borderColor = tint.withAlphaComponent(highContrast ? 0.72 : 0.40).cgColor
             dot.layer?.backgroundColor = tint.cgColor
         }
         label.textColor = tint
@@ -2008,11 +2148,7 @@ final class PillBadgeView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.15).cgColor
-            layer?.borderColor = tint.withAlphaComponent(0.40).cgColor
-            dot.layer?.backgroundColor = tint.cgColor
-        }
+        applyTint()
     }
 
     func update(text: String, tint newTint: NSColor) {
@@ -2063,7 +2199,7 @@ final class PillBadgeView: NSView {
 /// one `gap` past the end of the first, and the track slides by exactly
 /// `textWidth + gap` per cycle, which lands the copy precisely where the
 /// original started.
-final class MarqueeLabel: NSView {
+final class MarqueeLabel: NSView, ThemeReactive {
     /// Points travelled per second once the text starts moving.
     private static let speed: CGFloat = 40
     /// Blank run between the end of the text and the start of the repeat.
@@ -2076,13 +2212,17 @@ final class MarqueeLabel: NSView {
     private let track = NSView()
     private let primary = NSTextField(labelWithString: "")
     private let secondary = NSTextField(labelWithString: "")
-    private let lineHeight: CGFloat
+    private let textStyle: DevTypeTextStyle?
+    private let fontWeight: NSFont.Weight
+    private let fontFamily: DevTypeFontFamily
+    private var lineHeight: CGFloat
+    private var lastSnapshot: ThemeSnapshot
     /// Distance the currently-installed animation was built for, so `layout()`
     /// can run as often as it likes without restarting (and visibly jumping) it.
     private var animatedDistance: CGFloat = -1
     /// Measured width of the text. `layout()` and `intrinsicContentSize` run far more often than
-    /// the string changes, and the string can be a whole snippet body. Cleared by `stringValue`;
-    /// the font is fixed at `init`.
+    /// the string changes, and the string can be a whole snippet body. Cleared by `stringValue`
+    /// and theme broadcasts.
     private var cachedTextWidth: CGFloat?
 
     /// Whether this label *wants* to scroll. It still only moves when the text
@@ -2115,9 +2255,36 @@ final class MarqueeLabel: NSView {
         }
     }
 
-    init(font: NSFont, color: NSColor) {
-        lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: font]).height)
+    init(
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        color: NSColor
+    ) {
+        let snapshot = ThemeEngine.shared.snapshot
+        let resolvedFont = snapshot.font(for: style, weight: weight, family: family)
+        self.textStyle = style
+        self.fontWeight = weight
+        self.fontFamily = family
+        self.lastSnapshot = snapshot
+        self.lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
         super.init(frame: .zero)
+        configure(font: resolvedFont, color: color)
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    init(font: NSFont, color: NSColor) {
+        self.textStyle = nil
+        self.fontWeight = .regular
+        self.fontFamily = .system
+        self.lastSnapshot = ThemeEngine.shared.snapshot
+        self.lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: font]).height)
+        super.init(frame: .zero)
+        configure(font: font, color: color)
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    private func configure(font: NSFont, color: NSColor) {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         // Without this the second copy and the overflowing text spill across the
@@ -2143,11 +2310,18 @@ final class MarqueeLabel: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// Honour the system Reduce Motion setting — the text still truncates and the
-    /// full string is available from the tooltip, so nothing is lost by holding
-    /// it still.
-    private static var prefersReducedMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        if let textStyle {
+            let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+            primary.font = resolvedFont
+            secondary.font = resolvedFont
+            lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+            cachedTextWidth = nil
+            invalidateIntrinsicContentSize()
+        }
+        animatedDistance = -1
+        needsLayout = true
     }
 
     private var textWidth: CGFloat {
@@ -2167,7 +2341,7 @@ final class MarqueeLabel: NSView {
         let full = ceil(textWidth)
         let height = bounds.height
         let overflows = full > bounds.width + 0.5
-        let moving = isScrolling && overflows && !Self.prefersReducedMotion
+        let moving = isScrolling && overflows && !lastSnapshot.reduceMotion
 
         // A truncating tail would put an ellipsis in the middle of the scroll.
         primary.lineBreakMode = moving ? .byClipping : .byTruncatingTail
@@ -2226,20 +2400,19 @@ final class MarqueeLabel: NSView {
 // MARK: - Key cap
 
 /// Tiny keyboard-key chip used for shortcut hints (↩, esc, ⌘1…).
-final class KeyCapView: NSView {
+final class KeyCapView: NSView, ThemeReactive {
     private let label: NSTextField
+    private var lastSnapshot: ThemeSnapshot
 
     init(_ text: String) {
         label = NSTextField(labelWithString: text)
+        lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
-        label.font = DevTypeTheme.font(10, .semibold)
         label.textColor = DevTypeTheme.textSecondary
         label.translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 5
-        layer?.borderWidth = 1
-        applyThemeColors()
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
@@ -2250,6 +2423,15 @@ final class KeyCapView: NSView {
         // §5.1: key caps are decorative hints — the enclosing row speaks for them.
         dtApplyAccessibility(isElement: false)
         label.setAccessibilityElement(false)
+        ThemeEngine.shared.register(self)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        label.font = snapshot.font(for: .tiny, weight: .semibold)
+        applyThemeColors()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -2258,10 +2440,12 @@ final class KeyCapView: NSView {
     }
 
     private func applyThemeColors() {
+        let highContrast = lastSnapshot.increaseContrast
         dtPerformWithEffectiveAppearance {
             // §5.3: dynamic overlays — the white fills disappeared in Light Mode.
-            layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
-            layer?.borderColor = DevTypeTheme.contrastOverlay(0.20).cgColor
+            layer?.backgroundColor = DevTypeTheme.contrastOverlay(highContrast ? 0.12 : 0.07).cgColor
+            layer?.borderWidth = lastSnapshot.borderWidth
+            layer?.borderColor = DevTypeTheme.contrastOverlay(highContrast ? 0.45 : 0.20).cgColor
         }
     }
 
@@ -2281,21 +2465,22 @@ final class KeyCapView: NSView {
 // MARK: - Icon badge
 
 /// SF symbol centered in a tinted, rounded square — card headers, status rows.
-final class IconBadgeView: NSView {
+final class IconBadgeView: NSView, ThemeReactive {
     private let imageView = NSImageView()
     private var symbolName: String
     private var tint: NSColor
     private let pointSize: CGFloat
+    private var lastSnapshot: ThemeSnapshot
 
     init(symbol: String, tint: NSColor = DevTypeTheme.accent, size: CGFloat = 30, pointSize: CGFloat = 13) {
         self.symbolName = symbol
         self.tint = tint
         self.pointSize = pointSize
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = size * 0.28
-        applyTint()
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.imageScaling = .scaleProportionallyUpOrDown
         setSymbol(symbol, tint: tint)
@@ -2308,16 +2493,23 @@ final class IconBadgeView: NSView {
             imageView.widthAnchor.constraint(equalToConstant: size * 0.62),
             imageView.heightAnchor.constraint(equalToConstant: size * 0.62)
         ])
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        applyTint()
+    }
+
     private func applyTint() {
+        let highContrast = lastSnapshot.increaseContrast
         dtPerformWithEffectiveAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = tint.withAlphaComponent(0.34).cgColor
+            layer?.backgroundColor = tint.withAlphaComponent(highContrast ? 0.22 : 0.16).cgColor
+            layer?.borderWidth = lastSnapshot.borderWidth
+            layer?.borderColor = tint.withAlphaComponent(highContrast ? 0.60 : 0.34).cgColor
         }
     }
 
@@ -2343,12 +2535,31 @@ final class IconBadgeView: NSView {
 // MARK: - Rounded table selection
 
 /// Row view that paints DevType's rounded crimson selection.
-final class RoundedSelectionRowView: NSTableRowView {
+final class RoundedSelectionRowView: NSTableRowView, ThemeReactive {
     static let defaultSelectionRadius: CGFloat = 9
     static let defaultSelectionInset = NSEdgeInsets(top: 2.5, left: 6, bottom: 2.5, right: 6)
 
     var selectionRadius: CGFloat = RoundedSelectionRowView.defaultSelectionRadius
     var selectionInset = RoundedSelectionRowView.defaultSelectionInset
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        needsDisplay = true
+    }
+
+    /// True when the leading non-color / high-contrast selection bar is rendered for this row.
+    var isShowingSelectionIndicatorBar: Bool {
+        isSelected && (lastSnapshot.increaseContrast || lastSnapshot.differentiateWithoutColor)
+    }
 
     /// Identifier every table dequeues this row view under.
     ///
@@ -2379,6 +2590,7 @@ final class RoundedSelectionRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
+        let highContrast = lastSnapshot.increaseContrast
         let rect = NSRect(
             x: bounds.origin.x + selectionInset.left,
             y: bounds.origin.y + selectionInset.top,
@@ -2387,15 +2599,34 @@ final class RoundedSelectionRowView: NSTableRowView {
         )
         let path = NSBezierPath(roundedRect: rect, xRadius: selectionRadius, yRadius: selectionRadius)
         if isEmphasized {
-            DevTypeTheme.accent.withAlphaComponent(0.32).setFill()
+            DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.42 : 0.32).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = 1
+            DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.85 : 0.45).setStroke()
+            path.lineWidth = lastSnapshot.strongBorderWidth
             path.stroke()
+            if lastSnapshot.differentiateWithoutColor {
+                let indicator = NSBezierPath(
+                    roundedRect: NSRect(
+                        x: rect.minX + 1,
+                        y: rect.minY + 4,
+                        width: 3,
+                        height: max(0, rect.height - 8)
+                    ),
+                    xRadius: 1.5,
+                    yRadius: 1.5
+                )
+                DevTypeTheme.accentBright.setFill()
+                indicator.fill()
+            }
         } else {
             // §5.3: dynamic so unemphasized selection stays visible in Light Mode.
-            DevTypeTheme.contrastOverlay(0.12).setFill()
+            DevTypeTheme.contrastOverlay(highContrast ? 0.22 : 0.12).setFill()
             path.fill()
+            if highContrast {
+                DevTypeTheme.contrastOverlay(0.48).setStroke()
+                path.lineWidth = lastSnapshot.borderWidth
+                path.stroke()
+            }
         }
     }
 
@@ -2415,10 +2646,10 @@ final class GlassTextField: NSTextField {
         super.init(frame: frameRect)
         isBezeled = true
         bezelStyle = .roundedBezel
-        font = DevTypeTheme.font(13)
         textColor = DevTypeTheme.textPrimary
         translatesAutoresizingMaskIntoConstraints = false
         focusRingType = .none
+        dtBindFont(style: .body)
     }
 
     @available(*, unavailable)
@@ -2474,8 +2705,8 @@ extension NSWindow {
 /// residue of a real bug — applied to only one of them.
 final class EmptyStateView: NSView {
     private let badge: IconBadgeView
-    private let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textSecondary)
-    private let subtitleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary, wrapping: true)
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textSecondary)
+    private let subtitleLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
     private let ctaButton = CapsuleButton(title: "", symbol: "plus", style: .primary, target: nil, action: nil)
 
     /// - Parameters:

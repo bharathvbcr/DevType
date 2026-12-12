@@ -102,7 +102,7 @@ extension SnippetManagerViewController {
 
     @objc func densityChanged() {
         isCompactDensity = densityControl.selectedSegment == 1
-        tableView.rowHeight = isCompactDensity ? 38 : 52
+        tableView.dtBindRowHeight(base: isCompactDensity ? 38 : 52)
         tableView.reloadData()
     }
 

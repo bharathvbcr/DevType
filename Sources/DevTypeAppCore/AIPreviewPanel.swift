@@ -382,15 +382,15 @@ enum AIPreviewWordDiff {
     }
 
     static func attributed(from original: String, to updated: String) -> NSAttributedString {
-        let base: [NSAttributedString.Key: Any] = [.font: DevTypeTheme.font(12)]
+        let base: [NSAttributedString.Key: Any] = [.font: DevTypeTheme.font(.footnote)]
         let deleted: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12),
+            .font: DevTypeTheme.font(.footnote),
             .foregroundColor: NSColor.systemRed,
             .backgroundColor: NSColor.systemRed.withAlphaComponent(0.12),
             .strikethroughStyle: NSUnderlineStyle.single.rawValue
         ]
         let inserted: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12),
+            .font: DevTypeTheme.font(.footnote),
             .foregroundColor: NSColor.systemGreen,
             .backgroundColor: NSColor.systemGreen.withAlphaComponent(0.12)
         ]
@@ -479,7 +479,7 @@ private final class AIPreviewController: NSViewController {
     private var showingDiff = false
 
     private let spinner = NSProgressIndicator()
-    private let waitingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12), color: DevTypeTheme.textTertiary)
+    private let waitingLabel = DevTypeTheme.makeLabel("", style: .footnote, color: DevTypeTheme.textTertiary)
     private let textView = NSTextView()
     private var scrollView = NSScrollView()
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
@@ -493,7 +493,7 @@ private final class AIPreviewController: NSViewController {
     private var kindPopup: NSPopUpButton!
     private var tonePopup: NSPopUpButton!
     private var titleLabel: NSTextField!
-    private var errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.statusOrange)
+    private var errorLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.statusOrange)
 
     init(
         input: String,
@@ -553,7 +553,7 @@ private final class AIPreviewController: NSViewController {
         let badge = IconBadgeView(symbol: "sparkles", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
         titleLabel = DevTypeTheme.makeLabel(
             loc.s(kind.localizationKey),
-            font: DevTypeTheme.font(14, .bold),
+            style: .subheadline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -577,7 +577,7 @@ private final class AIPreviewController: NSViewController {
 
         let subtitleLabel = DevTypeTheme.makeLabel(
             loc.s("ai.preview.subtitle"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -593,7 +593,7 @@ private final class AIPreviewController: NSViewController {
         // Tone popup
         tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         tonePopup.translatesAutoresizingMaskIntoConstraints = false
-        tonePopup.font = DevTypeTheme.font(11, .medium)
+        tonePopup.dtBindFont(style: .caption2, weight: .medium)
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.default"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.professional"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.casual"))
@@ -604,7 +604,7 @@ private final class AIPreviewController: NSViewController {
 
         kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
-        kindPopup.font = DevTypeTheme.font(11, .medium)
+        kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
         for k in AITransformKind.builtInPalette {
             let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
@@ -646,7 +646,7 @@ private final class AIPreviewController: NSViewController {
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
-        textView.font = DevTypeTheme.font(13)
+        textView.dtBindFont(style: .body)
         textView.textColor = DevTypeTheme.textPrimary
         textView.textContainerInset = NSSize(width: 4, height: 4)
         // A scroll view does not size its document view — the document view has to be told

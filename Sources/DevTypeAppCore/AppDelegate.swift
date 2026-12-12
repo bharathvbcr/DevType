@@ -4,7 +4,7 @@ import ExpanderEngine
 import ServiceManagement
 
 // MARK: - Main Application Delegate
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, ThemeReactive {
     var statusItem: NSStatusItem?
     var statusItemContext = StatusItemContext()
     var statusMenu: NSMenu?
@@ -86,8 +86,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var onboardingCloseObserver: NSObjectProtocol?
     let hotkeyManager = HotkeyManager()
     let loc = LocalizationManager.shared
-    /// §5.2: token for the `accessibilityDisplayOptionsDidChange` observer.
-    private var accessibilityObserver: NSObjectProtocol?
     /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
@@ -188,10 +186,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // §5.2: Differentiate Without Color / Reduce Motion / Reduce Transparency
-        // / Increase Contrast can all change while we run. Nothing in `Sources/`
-        // used to observe them at all.
-        accessibilityObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            self?.refreshStatusItemUI()
+        // / Increase Contrast are observed centrally by `ThemeEngine`.
+        MainActor.assumeIsolated {
+            ThemeEngine.shared.register(self, applyImmediately: false)
         }
 
         voiceLifecycleObserver = VoiceSystemLifecycleObserver {
@@ -268,9 +265,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         SnippetStore.shared.flushUsageStats()
         LastExternalAppTracker.shared.stop()
         EventTapEngine.shared.shutdownTapThread()
-        if let accessibilityObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
-        }
         if let libraryHealthToken {
             LibraryHealthMonitor.shared.removeObserver(libraryHealthToken)
         }
@@ -282,6 +276,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DevTypeLog.app.info("[App] terminate — usage stats flushed")
         UncleanExitSentinel.noteCleanTermination()
+    }
+
+    @MainActor
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        refreshStatusItemUI()
     }
 }
 

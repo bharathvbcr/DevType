@@ -113,7 +113,7 @@ private enum MacroPaletteRow {
 private final class MacroCategoryHeaderView: NSView {
     private let label = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .bold),
+        style: .micro, weight: .bold,
         color: DevTypeTheme.accentBright
     )
 
@@ -145,22 +145,22 @@ private final class MacroCategoryHeaderView: NSView {
 private final class MacroPaletteCellView: NSView {
     private let nameLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(13, .semibold),
+        style: .body, weight: .semibold,
         color: DevTypeTheme.textPrimary
     )
     private let detailLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11),
+        style: .caption2,
         color: DevTypeTheme.textSecondary
     )
     private let tokenLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(11, .medium),
+        style: .caption2, weight: .medium, family: .monospaced,
         color: DevTypeTheme.accentBright
     )
     private let exampleLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.mono(11),
+        style: .caption2, family: .monospaced,
         color: DevTypeTheme.textTertiary
     )
 
@@ -252,7 +252,7 @@ private final class MacroPaletteController: NSViewController,
     private let scrollView = NSScrollView()
     private let countLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(10.5, .medium),
+        style: .micro, weight: .medium,
         color: DevTypeTheme.textTertiary
     )
     private let emptyState = NSView()
@@ -300,7 +300,7 @@ private final class MacroPaletteController: NSViewController,
         let badge = IconBadgeView(symbol: "curlybraces", tint: DevTypeTheme.accent, size: 30, pointSize: 14)
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("macro.palette.title"),
-            font: DevTypeTheme.font(14, .bold),
+            style: .subheadline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -309,12 +309,12 @@ private final class MacroPaletteController: NSViewController,
             string: loc.s("macro.palette.search"),
             attributes: [
                 .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(15, .light)
+                .font: DevTypeTheme.font(.headline, .light)
             ]
         )
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.font = DevTypeTheme.font(15, .light)
+        searchField.dtBindFont(style: .headline, weight: .light)
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
@@ -337,7 +337,7 @@ private final class MacroPaletteController: NSViewController,
         scrollView.drawsBackground = false
 
         tableView.headerView = nil
-        tableView.rowHeight = Self.macroRowHeight
+        tableView.dtBindRowHeight(base: Self.macroRowHeight)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .regular
@@ -359,19 +359,19 @@ private final class MacroPaletteController: NSViewController,
         let navigateCap = KeyCapView("↑↓")
         let navigateLabel = DevTypeTheme.makeLabel(
             loc.s("macro.palette.hint.navigate"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         let insertCap = KeyCapView("↩")
         let insertLabel = DevTypeTheme.makeLabel(
             loc.s("macro.palette.hint.insert"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         let closeCap = KeyCapView("esc")
         let closeLabel = DevTypeTheme.makeLabel(
             loc.s("macro.palette.hint.close"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
 
@@ -438,13 +438,13 @@ private final class MacroPaletteController: NSViewController,
 
         let title = DevTypeTheme.makeLabel(
             loc.s("macro.palette.empty"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textSecondary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("macro.palette.emptyHint"),
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textTertiary
         )
         subtitle.translatesAutoresizingMaskIntoConstraints = false
@@ -570,10 +570,11 @@ private final class MacroPaletteController: NSViewController,
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard rows.indices.contains(row) else { return Self.macroRowHeight }
+        let snapshot = ThemeEngine.currentSnapshot
+        guard rows.indices.contains(row) else { return snapshot.rowHeight(base: Self.macroRowHeight) }
         switch rows[row] {
-        case .header: return Self.headerRowHeight
-        case .macro: return Self.macroRowHeight
+        case .header: return snapshot.rowHeight(base: Self.headerRowHeight)
+        case .macro: return snapshot.rowHeight(base: Self.macroRowHeight)
         }
     }
 

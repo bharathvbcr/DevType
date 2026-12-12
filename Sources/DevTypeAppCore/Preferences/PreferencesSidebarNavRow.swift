@@ -68,7 +68,7 @@ final class SidebarNavRow: NSButton {
         )
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12.5, isSelectedRow ? .semibold : .medium),
+            .font: DevTypeTheme.font(.callout, isSelectedRow ? .semibold : .medium),
             .foregroundColor: isSelectedRow ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary
         ]
         let textSize = (title as NSString).size(withAttributes: attributes)

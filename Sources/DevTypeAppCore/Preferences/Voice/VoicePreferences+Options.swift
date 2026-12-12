@@ -22,7 +22,7 @@ extension VoicePreferencesViewController {
         let toneRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.tone"),
             control: voiceTonePopup,
-            font: DevTypeTheme.font(12, .semibold)
+            font: DevTypeTheme.font(.footnote, .semibold)
         )
         let verbatimRow = makeToggleRow(
             title: loc.s("prefs.voice.verbatim"),
@@ -31,7 +31,7 @@ extension VoicePreferencesViewController {
         )
         let verbatimHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.verbatim.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -49,7 +49,7 @@ extension VoicePreferencesViewController {
         let realTimeTypingRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.liveDelivery"),
             control: voiceLiveDeliveryPopup,
-            font: DevTypeTheme.font(12, .semibold)
+            font: DevTypeTheme.font(.footnote, .semibold)
         )
         let disfluencyRow = makeToggleRow(
             title: loc.s("prefs.voice.removeDisfluencies"),

@@ -24,14 +24,14 @@ final class HomeViewController: NSViewController {
     private let checklistRowsStack = NSStackView()
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
-    private let scratchHintLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary, wrapping: true)
+    private let scratchHintLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
     private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
     private var selectedStarterTrigger: String?
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
     private let warningBanner = HomeInteractiveBannerButton()
-    private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
+    private let warningLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.statusOrange, wrapping: true)
     private lazy var warningResolveBtn = CapsuleButton(
         title: loc.s("stats.insight.conflicts.action"),
         style: .secondary,
@@ -202,7 +202,7 @@ final class HomeViewController: NSViewController {
 
         let title = DevTypeTheme.makeLabel(
             loc.s("home.checklist.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
 
@@ -212,7 +212,7 @@ final class HomeViewController: NSViewController {
             action: #selector(dismissChecklistTapped)
         )
         dismissBtn.isBordered = false
-        dismissBtn.font = DevTypeTheme.font(11.5, .medium)
+        dismissBtn.dtBindFont(style: .caption, weight: .medium)
         dismissBtn.contentTintColor = DevTypeTheme.textSecondary
         dismissBtn.translatesAutoresizingMaskIntoConstraints = false
         dismissBtn.setAccessibilityRole(.button)
@@ -260,7 +260,7 @@ final class HomeViewController: NSViewController {
 
         let title = DevTypeTheme.makeLabel(
             loc.s("home.status.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
 
@@ -355,7 +355,7 @@ final class HomeViewController: NSViewController {
 
         let title = DevTypeTheme.makeLabel(
             loc.s("home.quickActions.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
@@ -432,7 +432,7 @@ final class HomeViewController: NSViewController {
 
         let title = DevTypeTheme.makeLabel(
             loc.s("home.try.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
@@ -446,7 +446,7 @@ final class HomeViewController: NSViewController {
         starterChipsStack.translatesAutoresizingMaskIntoConstraints = false
 
         scratchField.placeholderString = loc.s("home.try.placeholder")
-        scratchField.font = DevTypeTheme.mono(13)
+        scratchField.dtBindFont(style: .body, family: .monospaced)
         scratchField.translatesAutoresizingMaskIntoConstraints = false
         scratchField.focusRingType = .exterior
 
@@ -493,22 +493,22 @@ final class HomeViewController: NSViewController {
 
         let title = DevTypeTheme.makeLabel(
             loc.s("home.hotkeys.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
-        let searchLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.search"), font: DevTypeTheme.font(12), color: DevTypeTheme.textSecondary)
+        let searchLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.search"), style: .footnote, color: DevTypeTheme.textSecondary)
         let searchStack = NSStackView(views: [searchShortcutPill, searchLabel])
         searchStack.orientation = .horizontal
         searchStack.spacing = 6
 
-        let aiLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.ai"), font: DevTypeTheme.font(12), color: DevTypeTheme.textSecondary)
+        let aiLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.ai"), style: .footnote, color: DevTypeTheme.textSecondary)
         let aiStack = NSStackView(views: [aiShortcutPill, aiLabel])
         aiStack.orientation = .horizontal
         aiStack.spacing = 6
 
-        let voiceLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.dictation"), font: DevTypeTheme.font(12), color: DevTypeTheme.textSecondary)
+        let voiceLabel = DevTypeTheme.makeLabel(loc.s("home.hotkeys.dictation"), style: .footnote, color: DevTypeTheme.textSecondary)
         let voiceStack = NSStackView(views: [voiceShortcutPill, voiceLabel])
         voiceStack.orientation = .horizontal
         voiceStack.spacing = 6
@@ -544,7 +544,7 @@ final class HomeViewController: NSViewController {
 
         let topTitle = DevTypeTheme.makeLabel(
             loc.s("home.top.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         topTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -570,7 +570,7 @@ final class HomeViewController: NSViewController {
 
         let recentTitle = DevTypeTheme.makeLabel(
             loc.s("home.recent.title"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         recentTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -878,7 +878,7 @@ final class HomeViewController: NSViewController {
                 target: self,
                 action: #selector(openSearchPaletteTapped)
             )
-            btn.font = DevTypeTheme.mono(11, .medium)
+            btn.dtBindFont(style: .caption2, weight: .medium, family: .monospaced)
             btn.setAccessibilityLabel("\(loc.s("home.checklist.step.searchPalette")) (\(shortcutText))")
             paletteActionButton = btn
         }
@@ -933,7 +933,7 @@ final class HomeViewController: NSViewController {
         titleButton.setAccessibilityLabel(title)
 
         var attrs: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
+            .font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
             .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
         ]
         if completed {
@@ -951,7 +951,7 @@ final class HomeViewController: NSViewController {
         if let subtitle, !subtitle.isEmpty {
             let subLabel = DevTypeTheme.makeLabel(
                 subtitle,
-                font: DevTypeTheme.font(11.5),
+                style: .caption,
                 color: DevTypeTheme.textTertiary
             )
             leftStack.addArrangedSubview(subLabel)
@@ -1047,7 +1047,7 @@ final class HomeViewController: NSViewController {
         if snippets.isEmpty {
             let empty = DevTypeTheme.makeLabel(
                 emptyMessage,
-                font: DevTypeTheme.font(11.5),
+                style: .caption,
                 color: DevTypeTheme.textTertiary,
                 wrapping: true
             )
@@ -1149,13 +1149,13 @@ final class HomeSnippetRowButton: NSButton {
         updateAppearance()
 
         let pillText = snippet.triggerKeyword.isEmpty ? snippet.displayTitle : snippet.triggerKeyword
-        let pill = PillBadgeView(text: pillText, tint: DevTypeTheme.accent, font: DevTypeTheme.mono(10.5, .bold))
+        let pill = PillBadgeView(text: pillText, tint: DevTypeTheme.accent, style: .micro, weight: .bold, family: .monospaced)
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.setAccessibilityElement(false)
 
         let titleLabel = DevTypeTheme.makeLabel(
             snippet.displayTitle,
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false

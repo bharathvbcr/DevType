@@ -4,7 +4,7 @@ import ExpanderEngine
 
 /// Slim Crimson Glass determinate progress bar shared by `ActivityStatusHUDPanel`,
 /// `AsyncProgressRowView`, and menu bar active-operation rows.
-final class AsyncProgressBarView: NSView {
+final class AsyncProgressBarView: NSView, ThemeReactive {
     private let trackLayer = CALayer()
     private let fillLayer = CALayer()
 
@@ -26,10 +26,16 @@ final class AsyncProgressBarView: NSView {
         layer?.addSublayer(trackLayer)
         layer?.addSublayer(fillLayer)
         updateColors()
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        updateColors()
+        updateFillFrame()
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: 5)
@@ -67,7 +73,7 @@ final class AsyncProgressBarView: NSView {
 /// active foreground operations from `AsyncOperationCenter` with live progress
 /// and cancellation controls.
 @MainActor
-final class ActivityStatusHUDPanel: NSPanel {
+final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     static let shared = ActivityStatusHUDPanel()
 
     override var canBecomeKey: Bool { false }
@@ -78,11 +84,9 @@ final class ActivityStatusHUDPanel: NSPanel {
     private let operationCenter: AsyncOperationCenter
     private let loc: LocalizationManager
     private var observerToken: UUID?
-    private var displayOptionsObserver: NSObjectProtocol?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
 
-    private let surfaceView = NSView()
-    private var visualEffectView: NSVisualEffectView?
+    private let surfaceContainer: AdaptivePanelContainer
     private let headerTitleLabel: NSTextField
     private let headerCountLabel: NSTextField
     private let rowsStack = NSStackView()
@@ -98,14 +102,22 @@ final class ActivityStatusHUDPanel: NSPanel {
     ) {
         self.operationCenter = operationCenter
         self.loc = loc
+        self.surfaceContainer = AdaptivePanelContainer(
+            cornerRadius: DevTypeTheme.Radius.card,
+            material: .hudWindow,
+            blendingMode: .behindWindow
+        )
         self.headerTitleLabel = DevTypeTheme.makeLabel(
             loc.s("activity.ops.header"),
-            font: DevTypeTheme.font(12.5, .semibold),
+            style: .callout,
+            weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         self.headerCountLabel = DevTypeTheme.makeLabel(
             "",
-            font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+            style: .micro,
+            weight: .medium,
+            family: .monospacedDigit,
             color: DevTypeTheme.textSecondary
         )
 
@@ -126,12 +138,7 @@ final class ActivityStatusHUDPanel: NSPanel {
         setAccessibilityLabel(loc.s("ax.activity.hud.title"))
 
         setupLayout()
-        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
-            MainActor.assumeIsolated {
-                self?.refreshSurfaceAppearance()
-                self?.rebuildRows(for: self?.renderedOperations ?? [])
-            }
-        }
+        ThemeEngine.shared.register(self, applyImmediately: false)
         observerToken = operationCenter.addObserver(deliverInitial: true) { [weak self] operations in
             self?.apply(operations: operations)
         }
@@ -141,8 +148,11 @@ final class ActivityStatusHUDPanel: NSPanel {
         if let observerToken {
             operationCenter.removeObserver(observerToken)
         }
-        if let displayOptionsObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if !renderedOperations.isEmpty {
+            rebuildRows(for: renderedOperations)
         }
     }
 
@@ -152,19 +162,8 @@ final class ActivityStatusHUDPanel: NSPanel {
     }
 
     private func setupLayout() {
-        surfaceView.wantsLayer = true
-        surfaceView.layer?.cornerRadius = DevTypeTheme.Radius.card
-        surfaceView.layer?.masksToBounds = true
-        surfaceView.layer?.borderWidth = 1
-        surfaceView.translatesAutoresizingMaskIntoConstraints = false
-
-        let effect = NSVisualEffectView()
-        effect.material = .hudWindow
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.translatesAutoresizingMaskIntoConstraints = false
-        surfaceView.addSubview(effect)
-        visualEffectView = effect
+        surfaceContainer.translatesAutoresizingMaskIntoConstraints = false
+        let surfaceHost = surfaceContainer.contentView
 
         let headerRow = NSStackView(views: [headerTitleLabel, NSView(), headerCountLabel])
         headerRow.orientation = .horizontal
@@ -188,38 +187,22 @@ final class ActivityStatusHUDPanel: NSPanel {
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         rootStack.setCustomSpacing(8, after: headerRow)
 
-        surfaceView.addSubview(rootStack)
-        contentView = surfaceView
+        surfaceHost.addSubview(rootStack)
+        contentView = surfaceContainer
 
         NSLayoutConstraint.activate([
-            surfaceView.widthAnchor.constraint(equalToConstant: Self.panelWidth),
+            surfaceContainer.widthAnchor.constraint(equalToConstant: Self.panelWidth),
 
-            effect.topAnchor.constraint(equalTo: surfaceView.topAnchor),
-            effect.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor),
-            effect.trailingAnchor.constraint(equalTo: surfaceView.trailingAnchor),
-            effect.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor),
-
-            rootStack.topAnchor.constraint(equalTo: surfaceView.topAnchor, constant: 10),
-            rootStack.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor),
-            rootStack.trailingAnchor.constraint(equalTo: surfaceView.trailingAnchor),
-            rootStack.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor),
+            rootStack.topAnchor.constraint(equalTo: surfaceHost.topAnchor, constant: 10),
+            rootStack.leadingAnchor.constraint(equalTo: surfaceHost.leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: surfaceHost.trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: surfaceHost.bottomAnchor),
 
             headerRow.leadingAnchor.constraint(equalTo: rootStack.leadingAnchor, constant: 14),
             headerRow.trailingAnchor.constraint(equalTo: rootStack.trailingAnchor, constant: -14),
             headerDivider.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             rowsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
-
-        refreshSurfaceAppearance()
-    }
-
-    private func refreshSurfaceAppearance() {
-        let reduceTransparency = DevTypeAccessibility.reduceTransparency
-        visualEffectView?.isHidden = reduceTransparency
-        surfaceView.layer?.backgroundColor = reduceTransparency
-            ? DevTypeTheme.cardBackgroundSolid.cgColor
-            : NSColor.clear.cgColor
-        surfaceView.layer?.borderColor = DevTypeTheme.hairline.cgColor
     }
 
     private func apply(operations: [AsyncOperation]) {
@@ -266,8 +249,8 @@ final class ActivityStatusHUDPanel: NSPanel {
             }
         }
 
-        surfaceView.layoutSubtreeIfNeeded()
-        let fittingHeight = max(72, surfaceView.fittingSize.height)
+        surfaceContainer.layoutSubtreeIfNeeded()
+        let fittingHeight = max(72, surfaceContainer.fittingSize.height)
         setContentSize(NSSize(width: Self.panelWidth, height: fittingHeight))
         positionNearMenuBar()
     }
@@ -296,7 +279,8 @@ final class ActivityStatusHUDPanel: NSPanel {
 
         let titleLabel = DevTypeTheme.makeLabel(
             operation.title,
-            font: DevTypeTheme.font(12, .medium),
+            style: .footnote,
+            weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -311,7 +295,9 @@ final class ActivityStatusHUDPanel: NSPanel {
         if let detail = operation.detail, !detail.isEmpty {
             let detailLabel = DevTypeTheme.makeLabel(
                 detail,
-                font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+                style: .micro,
+                weight: .regular,
+                family: .monospacedDigit,
                 color: DevTypeTheme.textSecondary
             )
             detailLabel.lineBreakMode = .byTruncatingTail

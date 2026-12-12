@@ -50,7 +50,7 @@ final class ToggleChip: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        font = DevTypeTheme.font(11, .semibold)
+        font = DevTypeTheme.font(.caption2, .semibold)
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
@@ -81,7 +81,7 @@ final class ToggleChip: NSButton {
 
     override var intrinsicContentSize: NSSize {
         let textSize = (title as NSString).size(withAttributes: [
-            .font: font ?? DevTypeTheme.font(11, .semibold)
+            .font: font ?? DevTypeTheme.font(.caption2, .semibold)
         ])
         // Padding covers the 10pt glyph + 5pt gap and still leaves ~10pt of
         // breathing room per side. Any wider and the four chips stop fitting on
@@ -117,7 +117,7 @@ final class ToggleChip: NSButton {
         let tint: NSColor = isOn ? DevTypeTheme.accentBright : DevTypeTheme.textTertiary
         let textColor: NSColor = isOn ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? DevTypeTheme.font(11, .semibold),
+            .font: font ?? DevTypeTheme.font(.caption2, .semibold),
             .foregroundColor: textColor
         ]
         let textSize = (title as NSString).size(withAttributes: attributes)

@@ -99,7 +99,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
     // Bulk Operations Bar
     let bulkBar = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.12))
-    let selectedCountLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12, .bold), color: DevTypeTheme.textPrimary)
+    let selectedCountLabel = DevTypeTheme.makeLabel("", style: .footnote, weight: .bold, color: DevTypeTheme.textPrimary)
     var primaryActionBar: NSStackView?
     var utilityActionBar: NSStackView?
     weak var bulkOverflowButton: NSPopUpButton?
@@ -192,7 +192,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("manager.title"),
-            font: DevTypeTheme.font(18, .bold),
+            style: .title, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -269,7 +269,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
         let groupsCaption = DevTypeTheme.makeLabel(
             loc.s("manager.groups.caption"),
-            font: DevTypeTheme.font(10, .bold),
+            style: .tiny, weight: .bold,
             color: DevTypeTheme.textTertiary
         )
         groupsCaption.translatesAutoresizingMaskIntoConstraints = false
@@ -303,7 +303,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         groupOutline.dataSource = self
         groupOutline.delegate = self
         groupOutline.rowSizeStyle = .default
-        groupOutline.rowHeight = 30
+        groupOutline.dtBindRowHeight(base: 30)
         groupOutline.intercellSpacing = NSSize(width: 0, height: 2)
         groupOutline.backgroundColor = .clear
         groupOutline.selectionHighlightStyle = .regular
@@ -413,7 +413,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         tableView.backgroundColor = .clear
         tableView.gridStyleMask = []
         tableView.headerView = nil
-        tableView.rowHeight = isCompactDensity ? 38 : 52
+        tableView.dtBindRowHeight(base: isCompactDensity ? 38 : 52)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.selectionHighlightStyle = .regular
         tableView.allowsEmptySelection = true
@@ -648,7 +648,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.controlSize = .small
         popup.bezelStyle = .rounded
-        popup.font = DevTypeTheme.font(11, .semibold)
+        popup.dtBindFont(style: .caption2, weight: .semibold)
         popup.addItem(withTitle: title)
         popup.item(at: 0)?.image = DevTypeTheme.tintedSymbol(
             symbol,

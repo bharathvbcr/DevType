@@ -149,13 +149,13 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     private let tableContainer = PreferenceTableAreaView()
     private let emptyLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5),
+        style: .caption,
         color: DevTypeTheme.textTertiary
     )
     private let feedbackBanner = NSView()
     private let feedbackLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11, .medium),
+        style: .caption2, weight: .medium,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
@@ -291,7 +291,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     private func setupUI() {
         tableView.headerView = nil
-        tableView.rowHeight = 22
+        tableView.dtBindRowHeight(base: 22)
         tableView.backgroundColor = .clear
         tableView.gridStyleMask = []
         tableView.usesAlternatingRowBackgroundColors = false
@@ -337,7 +337,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
         bundleIDField.translatesAutoresizingMaskIntoConstraints = false
         bundleIDField.placeholderString = config.bundleIDPlaceholder
-        bundleIDField.font = DevTypeTheme.font(12)
+        bundleIDField.dtBindFont(style: .footnote)
         bundleIDField.setAccessibilityLabel(config.bundleIDPlaceholder)
         bundleIDField.target = self
         bundleIDField.action = #selector(addTypedTapped)
@@ -497,7 +497,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
             label.identifier = identifier
             label.lineBreakMode = .byTruncatingTail
         }
-        label.font = DevTypeTheme.mono(11)
+        label.dtBindFont(style: .caption2, family: .monospaced)
         label.stringValue = items[row]
         label.textColor = DevTypeTheme.textPrimary
         label.setAccessibilityLabel(items[row])

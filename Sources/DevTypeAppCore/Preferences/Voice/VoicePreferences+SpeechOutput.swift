@@ -9,7 +9,7 @@ extension VoicePreferencesViewController {
         let speechCard = makeCard(title: loc.s("prefs.voice.speech.card"), symbol: "speaker.wave.2")
         let speechHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.speech.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -23,7 +23,7 @@ extension VoicePreferencesViewController {
         let voiceRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.speech.voice"),
             control: voiceSpeechVoicePopup,
-            font: DevTypeTheme.font(12, .semibold)
+            font: DevTypeTheme.font(.footnote, .semibold)
         )
 
         let rateRow = makeSpeechSliderRow(
@@ -105,7 +105,7 @@ extension VoicePreferencesViewController {
 
         let label = DevTypeTheme.makeLabel(
             title,
-            font: DevTypeTheme.font(12, .semibold),
+            style: .footnote, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         label.translatesAutoresizingMaskIntoConstraints = false

@@ -27,7 +27,7 @@ extension VoicePreferencesViewController {
         whisperRow.translatesAutoresizingMaskIntoConstraints = false
         let whisperLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.whisper.server"),
-            font: DevTypeTheme.font(12.5, .medium),
+            style: .callout, weight: .medium,
             color: DevTypeTheme.textPrimary,
             wrapping: true
         )

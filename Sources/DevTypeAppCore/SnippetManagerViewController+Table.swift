@@ -9,10 +9,10 @@ private final class SnippetRowView: NSView {
     private static let maxPillWidth: CGFloat = 150
 
     let enableSwitch = NSSwitch()
-    private let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textPrimary)
-    private let previewLabel = MarqueeLabel(font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
-    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, font: DevTypeTheme.mono(11, .bold), truncates: true)
-    private let usageLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.mono(10, .medium), color: DevTypeTheme.textTertiary)
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
+    private let previewLabel = MarqueeLabel(font: DevTypeTheme.font(.caption2), color: DevTypeTheme.textSecondary)
+    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
+    private let usageLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
     private let textStack = NSStackView()
     private let metricsStack = NSStackView()
     /// Thumbnail for image snippets. Zero-width for every other kind, so text rows are laid out
@@ -210,7 +210,7 @@ private final class SnippetRowView: NSView {
         enableSwitch.state = snippet.enabled ? .on : .off
         titleLabel.stringValue = snippet.displayTitle
         titleLabel.textColor = snippet.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
-        titleLabel.font = isCompact ? DevTypeTheme.font(12, .semibold) : DevTypeTheme.font(13, .semibold)
+        titleLabel.font = isCompact ? DevTypeTheme.font(.footnote, .semibold) : DevTypeTheme.font(.body, .semibold)
         configureThumbnail(for: snippet, isCompact: isCompact)
 
         // The filename is the least informative thing about an image, and the thumbnail beside
@@ -275,8 +275,8 @@ private final class SnippetRowView: NSView {
 private final class GroupRowView: NSView {
     private let iconChip = NSView()
     private let iconView = NSImageView()
-    private let nameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12.5, .medium), color: DevTypeTheme.textPrimary)
-    private let countLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5, .semibold), color: DevTypeTheme.textTertiary)
+    private let nameLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
+    private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .semibold, color: DevTypeTheme.textTertiary)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -352,7 +352,7 @@ private final class GroupRowView: NSView {
             nameLabel.attributedStringValue = NSAttributedString(
                 string: name,
                 attributes: [
-                    .font: nameLabel.font ?? DevTypeTheme.font(12.5, .medium),
+                    .font: nameLabel.font ?? DevTypeTheme.font(.callout, .medium),
                     .foregroundColor: DevTypeTheme.textTertiary,
                     .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                     .strikethroughColor: DevTypeTheme.textTertiary

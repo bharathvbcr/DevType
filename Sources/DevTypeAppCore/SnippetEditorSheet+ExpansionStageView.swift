@@ -29,11 +29,11 @@ final class ExpansionStageView: NSView {
     private var currentDelimiterSet: DelimiterSet = .allNonWord
 
     override init(frame frameRect: NSRect) {
-        chipLabel = DevTypeTheme.makeLabel(":trigger", font: DevTypeTheme.mono(12, .bold), color: DevTypeTheme.textTertiary)
-        delimiterPlusLabel = DevTypeTheme.makeLabel("+", font: DevTypeTheme.font(11, .semibold), color: DevTypeTheme.textTertiary)
-        delimiterChipLabel = DevTypeTheme.makeLabel("Space", font: DevTypeTheme.mono(10.5, .medium), color: DevTypeTheme.textSecondary)
-        previewLabel = DevTypeTheme.makeLabel("—", font: DevTypeTheme.mono(11.5), color: DevTypeTheme.textTertiary)
-        keptDelimiterLabel = DevTypeTheme.makeLabel("Space", font: DevTypeTheme.mono(10, .medium), color: DevTypeTheme.textTertiary)
+        chipLabel = DevTypeTheme.makeLabel(":trigger", style: .footnote, weight: .bold, family: .monospaced, color: DevTypeTheme.textTertiary)
+        delimiterPlusLabel = DevTypeTheme.makeLabel("+", style: .caption2, weight: .semibold, color: DevTypeTheme.textTertiary)
+        delimiterChipLabel = DevTypeTheme.makeLabel("Space", style: .micro, weight: .medium, family: .monospaced, color: DevTypeTheme.textSecondary)
+        previewLabel = DevTypeTheme.makeLabel("—", style: .caption, family: .monospaced, color: DevTypeTheme.textTertiary)
+        keptDelimiterLabel = DevTypeTheme.makeLabel("Space", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
         super.init(frame: frameRect)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false

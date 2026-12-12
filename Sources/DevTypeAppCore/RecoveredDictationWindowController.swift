@@ -88,7 +88,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         )
         let guidance = DevTypeTheme.makeLabel(
             presentation.guidance,
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -99,7 +99,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
-        textView.font = DevTypeTheme.font(13)
+        textView.dtBindFont(style: .body)
         textView.textColor = DevTypeTheme.textPrimary
         textView.backgroundColor = .clear
         textView.textContainerInset = NSSize(width: 10, height: 10)

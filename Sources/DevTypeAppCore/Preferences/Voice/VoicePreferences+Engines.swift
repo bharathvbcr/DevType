@@ -10,7 +10,7 @@ extension VoicePreferencesViewController {
         let modelsCard = makeCard(title: loc.s("prefs.voice.models.card"), symbol: "waveform.and.mic")
         let modelsHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.models.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -30,12 +30,12 @@ extension VoicePreferencesViewController {
         let activeModelRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.activeModel"),
             control: voiceModelPopup,
-            font: DevTypeTheme.font(12, .semibold)
+            font: DevTypeTheme.font(.footnote, .semibold)
         )
 
         let speechModelsLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.speechModels"),
-            font: DevTypeTheme.font(11.5, .semibold),
+            style: .caption, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         let speechModelsInventory = makeVoiceRecognitionModelInventory()
@@ -44,7 +44,7 @@ extension VoicePreferencesViewController {
 
         let speechModelsHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.speechModels.hint"),
-            font: DevTypeTheme.font(10),
+            style: .tiny,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
@@ -95,21 +95,21 @@ extension VoicePreferencesViewController {
             let presentation = voiceEngineStatus(for: engine)
             let name = DevTypeTheme.makeLabel(
                 loc.s(engine.localizationKey),
-                font: DevTypeTheme.font(11, .medium),
+                style: .caption2, weight: .medium,
                 color: DevTypeTheme.textPrimary
             )
             name.lineBreakMode = .byTruncatingTail
 
             let source = DevTypeTheme.makeLabel(
                 loc.s(Self.sourceKey(for: engine)),
-                font: DevTypeTheme.font(10.5),
+                style: .micro,
                 color: DevTypeTheme.textSecondary
             )
             source.widthAnchor.constraint(equalToConstant: 76).isActive = true
 
             let status = DevTypeTheme.makeLabel(
                 presentation.text,
-                font: DevTypeTheme.font(10.5, .medium),
+                style: .micro, weight: .medium,
                 color: presentation.color
             )
             status.lineBreakMode = .byTruncatingTail

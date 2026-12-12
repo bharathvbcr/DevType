@@ -110,7 +110,7 @@ enum LibraryExporter {
         // Accessory view: a labelled format picker above the panel's buttons.
         let label = DevTypeTheme.makeLabel(
             loc.s("export.format"),
-            font: DevTypeTheme.font(12, .medium),
+            style: .footnote, weight: .medium,
             color: .labelColor
         )
         label.translatesAutoresizingMaskIntoConstraints = false

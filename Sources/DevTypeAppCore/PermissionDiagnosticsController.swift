@@ -111,28 +111,28 @@ final class PermissionDiagnosticsController: NSViewController {
         let badge = IconBadgeView(symbol: "number.square", tint: DevTypeTheme.accent, size: 30, pointSize: 13)
         let header = DevTypeTheme.makeLabel(
             loc.s("diagnostics.identity.title"),
-            font: DevTypeTheme.font(13, .bold),
+            style: .body, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
 
         let hint = NSTextField(wrappingLabelWithString: loc.s("diagnostics.identity.hint"))
-        hint.font = DevTypeTheme.font(11)
+        hint.dtBindFont(style: .caption2)
         hint.textColor = DevTypeTheme.textSecondary
         hint.preferredMaxLayoutWidth = 520
 
         for label in [bundleIDLabel, appPathLabel, cdHashLabel] {
-            label.font = DevTypeTheme.mono(11, label === bundleIDLabel ? .semibold : .regular)
+            label.dtBindFont(style: .caption2, weight: label === bundleIDLabel ? .semibold : .regular, family: .monospaced)
             label.textColor = label === bundleIDLabel ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         }
         appPathLabel.maximumNumberOfLines = 3
         appPathLabel.cell?.truncatesLastVisibleLine = true
         cdHashLabel.lineBreakMode = .byTruncatingMiddle
-        siblingsLabel.font = DevTypeTheme.mono(11)
+        siblingsLabel.dtBindFont(style: .caption2, family: .monospaced)
         siblingsLabel.textColor = DevTypeTheme.statusOrange
         siblingsLabel.preferredMaxLayoutWidth = 520
         siblingsLabel.isHidden = true
-        injectHealthLabel.font = DevTypeTheme.font(11, .medium)
+        injectHealthLabel.dtBindFont(style: .caption2, weight: .medium)
         injectHealthLabel.textColor = DevTypeTheme.textSecondary
         injectHealthLabel.preferredMaxLayoutWidth = 520
 
@@ -171,20 +171,20 @@ final class PermissionDiagnosticsController: NSViewController {
         let badge = IconBadgeView(symbol: "doc.text.magnifyingglass", tint: DevTypeTheme.accent, size: 30, pointSize: 13)
         let header = DevTypeTheme.makeLabel(
             loc.s("diagnostics.logs.title"),
-            font: DevTypeTheme.font(13, .bold),
+            style: .body, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
 
         let hint = NSTextField(wrappingLabelWithString: loc.s("diagnostics.logs.hint"))
-        hint.font = DevTypeTheme.font(11)
+        hint.dtBindFont(style: .caption2)
         hint.textColor = DevTypeTheme.textSecondary
         hint.preferredMaxLayoutWidth = 520
         hint.translatesAutoresizingMaskIntoConstraints = false
 
         let status = DevTypeTheme.makeLabel(
             loc.s("diagnostics.logs.idle"),
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textSecondary
         )
         status.translatesAutoresizingMaskIntoConstraints = false
@@ -195,7 +195,7 @@ final class PermissionDiagnosticsController: NSViewController {
         let filter = NSSearchField()
         filter.translatesAutoresizingMaskIntoConstraints = false
         filter.placeholderString = loc.s("diagnostics.logs.filter")
-        filter.font = DevTypeTheme.font(11.5)
+        filter.dtBindFont(style: .caption)
         filter.sendsSearchStringImmediately = true
         filter.sendsWholeSearchString = false
         filter.target = self
@@ -224,7 +224,7 @@ final class PermissionDiagnosticsController: NSViewController {
         textView.isSelectable = true
         textView.drawsBackground = false
         textView.textColor = DevTypeTheme.textSecondary
-        textView.font = DevTypeTheme.mono(10)
+        textView.dtBindFont(style: .tiny, family: .monospaced)
         textView.isRichText = false
         textView.importsGraphics = false
         textView.isAutomaticQuoteSubstitutionEnabled = false

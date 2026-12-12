@@ -272,7 +272,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         let badge = IconBadgeView(symbol: "sparkles", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("ai.palette.title"),
-            font: DevTypeTheme.font(14, .bold),
+            style: .subheadline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -284,7 +284,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             : loc.s("ai.palette.localOnly")
         let subtitleLabel = DevTypeTheme.makeLabel(
             subtitleText,
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: modelUnavailable == nil ? DevTypeTheme.textTertiary : DevTypeTheme.statusOrange
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -319,7 +319,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         }
         let previewLabel = DevTypeTheme.makeLabel(
             previewText,
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textSecondary
         )
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -329,7 +329,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
         // Search Field
         searchField.placeholderString = loc.s("ai.panel.searchPlaceholder")
-        searchField.font = DevTypeTheme.font(12)
+        searchField.dtBindFont(style: .footnote)
         searchField.focusRingType = .none
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
@@ -346,7 +346,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         scrollView.drawsBackground = false
 
         tableView.headerView = nil
-        tableView.rowHeight = 44
+        tableView.dtBindRowHeight(base: 44)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .regular
@@ -365,7 +365,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             ? loc.s("ai.palette.hint.pick") + " / " + loc.s("ai.panel.customPrompt")
             : loc.s("ai.palette.customUnavailable")
         customField.isEnabled = modelUnavailable == nil
-        customField.font = DevTypeTheme.font(12)
+        customField.dtBindFont(style: .footnote)
         customField.focusRingType = .none
         customField.delegate = self
         customField.translatesAutoresizingMaskIntoConstraints = false
@@ -384,7 +384,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         )
         saveSelectionButton.bezelStyle = .rounded
         saveSelectionButton.controlSize = .small
-        saveSelectionButton.font = DevTypeTheme.font(12, .medium)
+        saveSelectionButton.dtBindFont(style: .footnote, weight: .medium)
         saveSelectionButton.keyEquivalent = ""
         saveSelectionButton.translatesAutoresizingMaskIntoConstraints = false
         saveSelectionButton.isHidden = !showSaveSelection
@@ -395,19 +395,19 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         let quickCap = KeyCapView("1-9")
         let quickLabel = DevTypeTheme.makeLabel(
             loc.s("ai.palette.quick"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         let navigateCap = KeyCapView("↑↓")
         let navigateLabel = DevTypeTheme.makeLabel(
             loc.s("search.hint.navigate"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         let pickCap = KeyCapView("↩")
         let pickLabel = DevTypeTheme.makeLabel(
             loc.s("ai.palette.hint.pick"),
-            font: DevTypeTheme.font(10.5, .medium),
+            style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         let footerStack = NSStackView(views: [quickCap, quickLabel, navigateCap, navigateLabel, pickCap, pickLabel])
@@ -492,13 +492,13 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
         let title = DevTypeTheme.makeLabel(
             loc.s("ai.palette.empty"),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textSecondary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("ai.palette.emptyHint"),
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textTertiary
         )
         subtitle.translatesAutoresizingMaskIntoConstraints = false
@@ -709,8 +709,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
 private final class AIActionRowView: NSTableCellView {
     private let shortcutCap = KeyCapView("1")
-    private let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textPrimary)
-    private let detailLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10.5), color: DevTypeTheme.textSecondary)
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
+    private let detailLabel = DevTypeTheme.makeLabel("", style: .micro, color: DevTypeTheme.textSecondary)
     private let tagPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
 
     override init(frame frameRect: NSRect) {

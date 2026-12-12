@@ -241,7 +241,7 @@ enum ToastPanel {
 
         let title = DevTypeTheme.makeLabel(
             clamped(message),
-            font: DevTypeTheme.font(13, .semibold),
+            style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
@@ -254,7 +254,7 @@ enum ToastPanel {
         if let detail, !detail.isEmpty {
             let subtitle = DevTypeTheme.makeLabel(
                 detail,
-                font: DevTypeTheme.font(11),
+                style: .caption2,
                 color: DevTypeTheme.textSecondary
             )
             subtitle.translatesAutoresizingMaskIntoConstraints = false

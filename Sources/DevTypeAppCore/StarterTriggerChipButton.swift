@@ -31,7 +31,7 @@ final class StarterTriggerChipButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .exterior
-        font = DevTypeTheme.mono(11.5, .medium)
+        font = DevTypeTheme.mono(.caption, .medium)
         translatesAutoresizingMaskIntoConstraints = false
 
         let preview = SnippetOneLinePreview.text(snippet.replacementText)
@@ -120,7 +120,7 @@ final class StarterTriggerChipButton: NSButton {
             attributedTitle = NSAttributedString(
                 string: title,
                 attributes: [
-                    .font: DevTypeTheme.mono(11.5, .medium),
+                    .font: DevTypeTheme.mono(.caption, .medium),
                     .foregroundColor: textColor,
                     .paragraphStyle: paragraph
                 ]

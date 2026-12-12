@@ -106,14 +106,14 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
         )
         let title = DevTypeTheme.makeLabel(
             loc.s("manager.template.title"),
-            font: DevTypeTheme.font(15, .bold),
+            style: .headline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("manager.template.subtitle"),
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -121,14 +121,14 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
 
         let aiHint = DevTypeTheme.makeLabel(
             loc.s("manager.template.ai.hint"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
         aiHint.translatesAutoresizingMaskIntoConstraints = false
 
         tableView.headerView = nil
-        tableView.rowHeight = 36
+        tableView.dtBindRowHeight(base: 36)
         tableView.backgroundColor = .clear
         tableView.gridStyleMask = []
         tableView.usesAlternatingRowBackgroundColors = false
@@ -235,7 +235,7 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
         case .header(let title):
             let label = DevTypeTheme.makeLabel(
                 title.uppercased(),
-                font: DevTypeTheme.font(10, .semibold),
+                style: .tiny, weight: .semibold,
                 color: DevTypeTheme.textTertiary
             )
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -271,8 +271,9 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .header = rows[row] { return 26 }
-        return 38
+        let snapshot = ThemeEngine.currentSnapshot
+        if case .header = rows[row] { return snapshot.rowHeight(base: 26) }
+        return snapshot.rowHeight(base: 38)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -292,8 +293,8 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
 
 private final class TemplateRowView: NSTableCellView {
     private let iconView = NSImageView()
-    private let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12.5, .medium), color: DevTypeTheme.textPrimary)
-    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, font: DevTypeTheme.mono(10.5, .bold))
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
+    private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .micro, weight: .bold, family: .monospaced)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

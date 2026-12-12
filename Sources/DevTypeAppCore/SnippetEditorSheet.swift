@@ -166,8 +166,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let markdownPreviewView = NSTextView()
     weak var markdownPreviewScroll: NSScrollView?
     var isMarkdownPreviewActive = false
-    let errorLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.accentBright, wrapping: true)
-    let charCountLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
+    let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    let charCountLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
     var editorContainer: NSView!
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
@@ -187,13 +187,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         masksToBounds: true,
         observesDisplayOptions: true
     )
-    let imageNameLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11, .medium), color: DevTypeTheme.textSecondary)
+    let imageNameLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.textSecondary)
     var saveButton: CapsuleButton?
     /// Inline live-validation readout next to the Trigger caption (✓ / conflict).
-    let triggerStatusLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.statusGreen)
+    let triggerStatusLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.statusGreen)
     /// §1: full-width sentence under the trigger field describing exactly what
     /// will happen with the trigger the user has typed.
-    let triggerRuleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .medium), color: DevTypeTheme.textTertiary)
+    let triggerRuleLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
     /// Last computed trigger validity so Save enablement stays in sync.
     var isTriggerValid = false
     /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
@@ -326,7 +326,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         )
         let headerLabel = DevTypeTheme.makeLabel(
             loc.s(isNew ? "editor.add" : "editor.edit"),
-            font: DevTypeTheme.font(15, .bold),
+            style: .headline, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -379,7 +379,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // Trigger (left) + Group (right), side by side
         let triggerCaption = caption(loc.s("editor.trigger"))
         triggerField.placeholderAttributedString = placeholder(loc.s("editor.trigger.placeholder"))
-        triggerField.font = DevTypeTheme.mono(13, .medium)
+        triggerField.dtBindFont(style: .body, weight: .medium, family: .monospaced)
         triggerField.stringValue = seed?.triggerKeyword ?? ""
         triggerField.delegate = self
         triggerField.setAccessibilityLabel(loc.s("editor.trigger"))
@@ -586,14 +586,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let escHint = KeyCapView("esc")
         let escLabel = DevTypeTheme.makeLabel(
             loc.s("common.cancel"),
-            font: DevTypeTheme.font(9.5, .medium),
+            style: .tiny, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         escLabel.translatesAutoresizingMaskIntoConstraints = false
         let saveHint = KeyCapView("⌘↩")
         let saveHintLabel = DevTypeTheme.makeLabel(
             loc.s("editor.save"),
-            font: DevTypeTheme.font(9.5, .medium),
+            style: .tiny, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
         saveHintLabel.translatesAutoresizingMaskIntoConstraints = false

@@ -158,8 +158,47 @@ enum FloatingPanelChrome {
 
 // MARK: - Fixed-size panels
 
+private var dtWindowSizeLockKey: UInt8 = 0
+
+@MainActor
+private final class WindowContentSizeLock: ThemeReactive {
+    private weak var window: NSWindow?
+    private let baseSize: NSSize
+    private let widthConstraint: NSLayoutConstraint
+    private let heightConstraint: NSLayoutConstraint
+
+    init(
+        window: NSWindow,
+        baseSize: NSSize,
+        widthConstraint: NSLayoutConstraint,
+        heightConstraint: NSLayoutConstraint
+    ) {
+        self.window = window
+        self.baseSize = baseSize
+        self.widthConstraint = widthConstraint
+        self.heightConstraint = heightConstraint
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let window else { return }
+        var target = NSSize(
+            width: snapshot.scaled(baseSize.width),
+            height: snapshot.scaled(baseSize.height)
+        )
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            target.width = min(target.width, max(baseSize.width, visible.width - 32))
+            target.height = min(target.height, max(baseSize.height, visible.height - 32))
+        }
+        widthConstraint.constant = target.width
+        heightConstraint.constant = target.height
+        window.contentMinSize = target
+        window.contentMaxSize = target
+        window.setContentSize(target)
+    }
+}
+
 extension NSWindow {
-    /// Holds a fixed-size panel at exactly `size`, in the one place that actually holds.
+    /// Holds a fixed-size panel at its theme-scaled `size`, in the one place that actually holds.
     ///
     /// Under Auto Layout a window keeps its current size only at
     /// `NSLayoutConstraint.Priority.windowSizeStayPut` (500). Every label's intrinsic width resists
@@ -171,17 +210,33 @@ extension NSWindow {
     ///
     /// Required width and height constraints on the content view do take part, and they outrank
     /// every optional intrinsic size, so overflowing text is compressed and truncated where it
-    /// sits and the footer never leaves the panel. Call once the content view is installed.
+    /// sits and the footer never leaves the panel. The lock registers weakly with `ThemeEngine`
+    /// so panel bounds recompute live when macOS Text Size changes. Call once the content view is installed.
     func dtLockContentSize(_ size: NSSize) {
-        contentMinSize = size
-        contentMaxSize = size
         guard let contentView else {
+            contentMinSize = size
+            contentMaxSize = size
             assertionFailure("dtLockContentSize(_:) must run after the content view is installed")
             return
         }
-        NSLayoutConstraint.activate([
-            contentView.widthAnchor.constraint(equalToConstant: size.width),
-            contentView.heightAnchor.constraint(equalToConstant: size.height)
-        ])
+        MainActor.assumeIsolated {
+            let widthConstraint = contentView.widthAnchor.constraint(equalToConstant: size.width)
+            let heightConstraint = contentView.heightAnchor.constraint(equalToConstant: size.height)
+            NSLayoutConstraint.activate([widthConstraint, heightConstraint])
+
+            let lock = WindowContentSizeLock(
+                window: self,
+                baseSize: size,
+                widthConstraint: widthConstraint,
+                heightConstraint: heightConstraint
+            )
+            objc_setAssociatedObject(
+                self,
+                &dtWindowSizeLockKey,
+                lock,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(lock)
+        }
     }
 }

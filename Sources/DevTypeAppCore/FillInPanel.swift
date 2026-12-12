@@ -282,14 +282,14 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
 
         // Header
         let badge = IconBadgeView(symbol: "text.insert", tint: DevTypeTheme.accent, size: 32, pointSize: 14)
-        let titleLabel = DevTypeTheme.makeLabel(formTitle, font: DevTypeTheme.font(14, .bold), color: DevTypeTheme.textPrimary)
+        let titleLabel = DevTypeTheme.makeLabel(formTitle, style: .subheadline, weight: .bold, color: DevTypeTheme.textPrimary)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.lineBreakMode = .byTruncatingTail
         // The title is snippet-authored; it truncates in the header rather than widening the panel.
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let subtitleLabel = DevTypeTheme.makeLabel(
             loc.s("fillin.subtitle"),
-            font: DevTypeTheme.font(10.5),
+            style: .micro,
             color: DevTypeTheme.textTertiary
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -368,7 +368,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
 
         let previewCaption = DevTypeTheme.makeLabel(
             loc.s("fillin.preview"),
-            font: DevTypeTheme.font(11, .semibold),
+            style: .caption2, weight: .semibold,
             color: DevTypeTheme.textSecondary
         )
         previewCaption.translatesAutoresizingMaskIntoConstraints = false
@@ -397,7 +397,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             previewText.isRichText = true
             previewText.drawsBackground = false
             previewText.backgroundColor = .clear
-            previewText.font = DevTypeTheme.font(12.5)
+            previewText.dtBindFont(style: .callout)
             previewText.textColor = DevTypeTheme.textPrimary
             previewText.textContainerInset = NSSize(width: 10, height: 10)
             previewText.minSize = NSSize(width: 0, height: 0)
@@ -682,7 +682,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         paragraph.lineSpacing = 4
 
         let baseAttributes: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12.5),
+            .font: DevTypeTheme.font(.callout),
             .foregroundColor: result.failure == nil ? DevTypeTheme.textPrimary : DevTypeTheme.accentBright,
             .paragraphStyle: paragraph
         ]
@@ -693,7 +693,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             let highlightAttributes: [NSAttributedString.Key: Any] = [
                 .backgroundColor: DevTypeTheme.accent.withAlphaComponent(0.22),
                 .foregroundColor: DevTypeTheme.accentBright,
-                .font: DevTypeTheme.font(12.5, .medium)
+                .font: DevTypeTheme.font(.callout, .medium)
             ]
             for range in ranges {
                 guard range.location >= 0, range.length > 0, range.location + range.length <= totalLength else {
@@ -745,7 +745,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
 
         let label = DevTypeTheme.makeLabel(
             loc.s("fillin.draft.restored"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -756,7 +756,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         clear.translatesAutoresizingMaskIntoConstraints = false
         clear.bezelStyle = .rounded
         clear.controlSize = .small
-        clear.font = DevTypeTheme.font(11, .semibold)
+        clear.dtBindFont(style: .caption2, weight: .semibold)
         clear.setContentHuggingPriority(.required, for: .horizontal)
         clear.setContentCompressionResistancePriority(.required, for: .horizontal)
         clearDraftButton = clear
@@ -783,7 +783,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             KeyCapView("⌘↩"),
             DevTypeTheme.makeLabel(
                 loc.s("fillin.insert"),
-                font: DevTypeTheme.font(10.5, .medium),
+                style: .micro, weight: .medium,
                 color: DevTypeTheme.textTertiary
             )
         ]
@@ -792,7 +792,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             views.append(
                 DevTypeTheme.makeLabel(
                     loc.s("fillin.hint.newline"),
-                    font: DevTypeTheme.font(10.5, .medium),
+                    style: .micro, weight: .medium,
                     color: DevTypeTheme.textTertiary
                 )
             )
@@ -801,7 +801,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         views.append(
             DevTypeTheme.makeLabel(
                 loc.s("common.cancel"),
-                font: DevTypeTheme.font(10.5, .medium),
+                style: .micro, weight: .medium,
                 color: DevTypeTheme.textTertiary
             )
         )
@@ -837,7 +837,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         if field.kind != .part {
             let caption = DevTypeTheme.makeLabel(
                 field.name,
-                font: DevTypeTheme.font(11, .semibold),
+                style: .caption2, weight: .semibold,
                 color: DevTypeTheme.textSecondary
             )
             // §4: the caption is a sibling view of the control, so it is decoration
@@ -884,7 +884,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             let text = FillInTextView()
             text.string = initialValue
             text.isRichText = false
-            text.font = DevTypeTheme.font(12.5)
+            text.dtBindFont(style: .callout)
             text.textColor = DevTypeTheme.textPrimary
             text.backgroundColor = .clear
             text.insertionPointColor = DevTypeTheme.accentBright
@@ -963,7 +963,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
 
             let label = DevTypeTheme.makeLabel(
                 loc.s("fillin.include", field.name),
-                font: DevTypeTheme.font(12, .medium),
+                style: .footnote, weight: .medium,
                 color: DevTypeTheme.textPrimary
             )
             label.translatesAutoresizingMaskIntoConstraints = false

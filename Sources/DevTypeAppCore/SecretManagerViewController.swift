@@ -24,10 +24,10 @@ private final class SecretTableView: NSTableView {
 /// The value is never among the things it can render — `SecretModel` has no field holding one —
 /// so the dots are a fixed mask rather than a redaction of something present.
 private final class SecretRowView: NSView {
-    private let titleLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(13, .semibold), color: DevTypeTheme.textPrimary)
-    private let maskLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary)
-    private let detailLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
-    private let disabledBadge = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(10, .semibold), color: DevTypeTheme.textTertiary)
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
+    private let maskLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary)
+    private let detailLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary)
+    private let disabledBadge = DevTypeTheme.makeLabel("", style: .tiny, weight: .semibold, color: DevTypeTheme.textTertiary)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -115,9 +115,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         let badge = IconBadgeView(symbol: "key.fill", tint: DevTypeTheme.accent, size: 34, pointSize: 15)
         let title = DevTypeTheme.makeLabel(loc.s("secrets.title"),
-                                           font: DevTypeTheme.font(20, .semibold), color: DevTypeTheme.textPrimary)
+                                           style: .largeTitle, weight: .semibold, color: DevTypeTheme.textPrimary)
         let hint = DevTypeTheme.makeLabel(loc.s("secrets.hint"),
-                                          font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary, wrapping: true)
+                                          style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
         let headingText = NSStackView(views: [title, hint])
         headingText.orientation = .vertical
         headingText.alignment = .leading
@@ -137,7 +137,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil
-        table.rowHeight = 44
+        table.dtBindRowHeight(base: 44)
         table.style = .inset
         table.backgroundColor = .clear
         table.dataSource = self
@@ -162,11 +162,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         emptyState.isHidden = true
         card.contentView.addSubview(emptyState)
 
-        status.font = DevTypeTheme.font(11)
+        status.dtBindFont(style: .caption2)
         status.textColor = .systemOrange
 
         let keyboardHint = DevTypeTheme.makeLabel(loc.s("secrets.keyboard.hint"),
-                                                  font: DevTypeTheme.font(10), color: DevTypeTheme.textTertiary)
+                                                  style: .tiny, color: DevTypeTheme.textTertiary)
 
         let buttons = NSStackView()
         buttons.orientation = .horizontal
@@ -194,7 +194,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         let repair = CapsuleButton(title: loc.s("secrets.repair"), target: self, action: #selector(repairStorage))
         repair.toolTip = loc.s("secrets.repair.hint")
-        repair.font = DevTypeTheme.font(11, .medium)
+        repair.dtBindFont(style: .caption2, weight: .medium)
 
         let footer = NSStackView(views: [keyboardHint, repair])
         footer.orientation = .horizontal

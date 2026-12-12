@@ -204,7 +204,7 @@ final class LibraryHealthBannerView: NSView {
     private let iconView = NSImageView()
     private let messageLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(11.5, .semibold),
+        style: .caption, weight: .semibold,
         color: DevTypeTheme.textPrimary,
         wrapping: true
     )

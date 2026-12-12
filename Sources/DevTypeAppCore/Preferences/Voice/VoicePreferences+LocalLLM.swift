@@ -15,12 +15,12 @@ extension VoicePreferencesViewController {
 
         let localEndpointLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.localLLM.endpointLabel"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
 
         localLLMEndpointField.translatesAutoresizingMaskIntoConstraints = false
-        localLLMEndpointField.font = DevTypeTheme.font(12)
+        localLLMEndpointField.dtBindFont(style: .footnote)
         localLLMEndpointField.placeholderString = "http://localhost:11434/v1/chat/completions"
         localLLMEndpointField.target = self
         localLLMEndpointField.action = #selector(localLLMEndpointChanged)
@@ -54,7 +54,7 @@ extension VoicePreferencesViewController {
 
         let localModelLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.cleanupModels"),
-            font: DevTypeTheme.font(11.5, .medium),
+            style: .caption, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
 
@@ -66,7 +66,7 @@ extension VoicePreferencesViewController {
         localLLMModelPopup.setAccessibilityTitleUIElement(localModelLabel)
 
         localLLMModelField.translatesAutoresizingMaskIntoConstraints = false
-        localLLMModelField.font = DevTypeTheme.font(12)
+        localLLMModelField.dtBindFont(style: .footnote)
         localLLMModelField.placeholderString = loc.s("prefs.voice.localLLM.customPlaceholder")
         localLLMModelField.target = self
         localLLMModelField.action = #selector(localLLMModelChanged)
@@ -83,7 +83,7 @@ extension VoicePreferencesViewController {
 
         let localSubHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.cleanupModels.hint"),
-            font: DevTypeTheme.font(10),
+            style: .tiny,
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )

@@ -124,7 +124,8 @@ public final class VoiceHUDPanel: NSPanel {
         self.announcer = announcer
         self.stateLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.status.listening"),
-            font: DevTypeTheme.font(11, .medium),
+            style: .caption2,
+            weight: .medium,
             color: DevTypeTheme.textSecondary
         )
         self.stateLabel.maximumNumberOfLines = 1
@@ -134,20 +135,24 @@ public final class VoiceHUDPanel: NSPanel {
             text: loc.s("voice.hud.mode.handsFree"),
             tint: DevTypeTheme.statusGreen,
             showsDot: false,
-            font: DevTypeTheme.font(9.5, .semibold)
+            style: .tiny,
+            weight: .semibold
         )
         self.modeBadgeView.isHidden = true
 
         self.timerLabel = DevTypeTheme.makeLabel(
             "0:00",
-            font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
+            style: .micro,
+            weight: .medium,
+            family: .monospacedDigit,
             color: DevTypeTheme.textTertiary
         )
         self.timerLabel.isHidden = true
 
         self.transcriptLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.placeholder"),
-            font: DevTypeTheme.font(14.5, .regular),
+            style: .subheadline,
+            weight: .regular,
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
@@ -300,7 +305,7 @@ public final class VoiceHUDPanel: NSPanel {
         let btn = NSButton(title: title, target: self, action: #selector(lockHandsFree))
         btn.isBordered = false
         btn.wantsLayer = true
-        btn.font = DevTypeTheme.font(10, .semibold)
+        btn.dtBindFont(style: .tiny, weight: .semibold)
         btn.contentTintColor = DevTypeTheme.accent
         btn.image = DevTypeTheme.tintedSymbol("lock.open", size: 9.5, weight: .semibold, color: DevTypeTheme.accent)
         btn.imagePosition = .imageLeading
@@ -331,7 +336,9 @@ public final class VoiceHUDPanel: NSPanel {
 
         let label = DevTypeTheme.makeLabel(
             text,
-            font: DevTypeTheme.mono(9.5, .medium),
+            style: .tiny,
+            weight: .medium,
+            family: .monospaced,
             color: DevTypeTheme.textTertiary
         )
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -616,7 +623,7 @@ public final class VoiceHUDPanel: NSPanel {
                 for seg in diffSegments {
                     if seg.isCut {
                         let cutAttrs: [NSAttributedString.Key: Any] = [
-                            .font: DevTypeTheme.font(14.5, .regular),
+                            .font: DevTypeTheme.font(.subheadline, .regular),
                             .foregroundColor: DevTypeTheme.textTertiary,
                             .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                             .strikethroughColor: DevTypeTheme.statusOrange
@@ -624,7 +631,7 @@ public final class VoiceHUDPanel: NSPanel {
                         attrStr.append(NSAttributedString(string: seg.text + " ", attributes: cutAttrs))
                     } else {
                         let keptAttrs: [NSAttributedString.Key: Any] = [
-                            .font: DevTypeTheme.font(14.5, .regular),
+                            .font: DevTypeTheme.font(.subheadline, .regular),
                             .foregroundColor: DevTypeTheme.textPrimary
                         ]
                         attrStr.append(NSAttributedString(string: seg.text + " ", attributes: keptAttrs))
@@ -719,7 +726,7 @@ public final class VoiceHUDPanel: NSPanel {
         progress: SpeechSynthesisProgress
     ) -> NSAttributedString {
         let baseAttrs: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(14.5, .regular),
+            .font: DevTypeTheme.font(.subheadline, .regular),
             .foregroundColor: DevTypeTheme.textPrimary
         ]
         let attributed = NSMutableAttributedString(string: text, attributes: baseAttrs)
@@ -727,7 +734,7 @@ public final class VoiceHUDPanel: NSPanel {
         let range = progress.nsRange
         if range.length > 0, range.location >= 0, range.location + range.length <= nsLength {
             attributed.addAttributes([
-                .font: DevTypeTheme.font(14.5, .semibold),
+                .font: DevTypeTheme.font(.subheadline, .semibold),
                 .foregroundColor: DevTypeTheme.accent
             ], range: range)
         }
@@ -771,7 +778,7 @@ public final class VoiceHUDPanel: NSPanel {
     private func measuredSize(forText text: String) -> CGSize {
         LiquidBlobGeometry.streamingHUDSize(
             forText: text,
-            font: DevTypeTheme.font(14.5, .regular),
+            font: DevTypeTheme.font(.subheadline, .regular),
             chromeHeight: LiquidBlobGeometry.defaultChromeHeight,
             base: CGSize(width: Self.baseWidth, height: Self.baseHeight),
             maximum: CGSize(width: Self.maxWidth, height: Self.maxHeight),
@@ -987,7 +994,7 @@ private final class HUDActionPillButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        font = DevTypeTheme.font(10.5, .semibold)
+        font = DevTypeTheme.font(.micro, .semibold)
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
@@ -1008,7 +1015,7 @@ private final class HUDActionPillButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        let labelSize = (title as NSString).size(withAttributes: [.font: font ?? DevTypeTheme.font(10.5, .semibold)])
+        let labelSize = (title as NSString).size(withAttributes: [.font: font ?? DevTypeTheme.font(.micro, .semibold)])
         return NSSize(width: ceil(labelSize.width) + 16, height: 18)
     }
 
@@ -1029,7 +1036,7 @@ private final class HUDActionPillButton: NSButton {
         path.stroke()
 
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: font ?? DevTypeTheme.font(10.5, .semibold),
+            .font: font ?? DevTypeTheme.font(.micro, .semibold),
             .foregroundColor: DevTypeTheme.statusOrange
         ]
         let size = (title as NSString).size(withAttributes: attrs)
@@ -1050,15 +1057,13 @@ private final class HUDActionPillButton: NSButton {
 // MARK: - Transparent Liquid Glass Blob HUD View
 
 /// Organic Liquid Glass (macOS 26+) or material fallback, masked to an inset blob path.
-final class LiquidGlassBlobHUDView: NSView {
-    /// Host for HUD chrome — lives inside the glass `contentView` / solid fill.
-    let contentHost = NSView()
+final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
+    /// Host for HUD chrome — lives inside the `AdaptivePanelContainer.contentView`.
+    var contentHost: NSView { surfaceContainer.contentView }
 
-    private(set) var isUsingLiquidGlass = false
+    var isUsingLiquidGlass: Bool { surfaceContainer.isUsingLiquidGlass }
 
-    private var glassSurface: NSView?
-    private var visualEffectView: NSVisualEffectView?
-    private var solidBackground: NSView?
+    private let surfaceContainer: AdaptivePanelContainer
     private let rimLayer = CAShapeLayer()
     private var displayLink: CADisplayLink?
     private var phase: Double = 0.0
@@ -1066,12 +1071,30 @@ final class LiquidGlassBlobHUDView: NSView {
     private var smoothedAudioLevel: Float = 0.06
     private var animationEnabled = false
     private var glowActive = true
-    private var lastGlassCornerRadius: CGFloat = -1
 
     override init(frame frameRect: NSRect) {
+        self.surfaceContainer = AdaptivePanelContainer(
+            usesPillCornerRadius: true,
+            material: .hudWindow,
+            blendingMode: .behindWindow,
+            prefersLiquidGlass: true,
+            glassTintProvider: { DevTypeTheme.accent.withAlphaComponent(0.09) },
+            borderColorProvider: { _ in nil }
+        )
         super.init(frame: frameRect)
         wantsLayer = true
-        setupSurface()
+        surfaceContainer.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surfaceContainer)
+        NSLayoutConstraint.activate([
+            surfaceContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surfaceContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surfaceContainer.topAnchor.constraint(equalTo: topAnchor),
+            surfaceContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        rimLayer.fillColor = nil
+        layer?.addSublayer(rimLayer)
+        applyTheme(ThemeEngine.shared.snapshot)
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
@@ -1081,91 +1104,20 @@ final class LiquidGlassBlobHUDView: NSView {
         displayLink?.invalidate()
     }
 
-    private func setupSurface() {
-        if DevTypeAccessibility.reduceTransparency {
-            let solid = NSView()
-            solid.wantsLayer = true
-            dtPerformWithEffectiveAppearance {
-                solid.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-            }
-            solid.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(solid)
-            contentHost.translatesAutoresizingMaskIntoConstraints = false
-            solid.addSubview(contentHost)
-            solidBackground = solid
-            NSLayoutConstraint.activate(pin(solid, to: self) + pin(contentHost, to: solid))
-            installRim(on: self)
-            return
-        }
-
-        if installLiquidGlass() {
-            isUsingLiquidGlass = true
-            return
-        }
-
-        installVisualEffectFallback()
-    }
-
-    private func installLiquidGlass() -> Bool {
-        guard #available(macOS 26.0, *),
-              let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type else {
-            return false
-        }
-        let glass = glassClass.init(frame: bounds)
-        // NSGlassEffectView.Style.regular is raw value 0. This HUD carries live
-        // text over arbitrary desktop content, where regular glass preserves
-        // legibility better than the clear media-overlay variant. Runtime KVC
-        // keeps the target buildable with pre-macOS-26 SDKs used by CI.
-        _ = DTSetValueForKeyCatching(glass, NSNumber(value: 0), "style")
-        let tint = DevTypeTheme.accent.withAlphaComponent(0.09)
-        let configured =
-            DTSetValueForKeyCatching(glass, tint, "tintColor")
-            && DTSetValueForKeyCatching(glass, contentHost, "contentView")
-        guard configured else { return false }
-
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glass)
-        NSLayoutConstraint.activate(pin(glass, to: self))
-        contentHost.translatesAutoresizingMaskIntoConstraints = true
-        contentHost.frame = bounds
-        contentHost.autoresizingMask = [.width, .height]
-        glassSurface = glass
-        return true
-    }
-
-    private func installVisualEffectFallback() {
-        let effect = NSVisualEffectView()
-        effect.material = .hudWindow
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(effect)
-        contentHost.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(contentHost)
-        NSLayoutConstraint.activate(pin(effect, to: self) + pin(contentHost, to: effect))
-        visualEffectView = effect
-        installRim(on: self)
-    }
-
-    private func installRim(on view: NSView) {
-        rimLayer.fillColor = nil
-        rimLayer.lineWidth = DevTypeAccessibility.increaseContrast ? 1.2 : 0.7
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        rimLayer.isHidden = isUsingLiquidGlass && !snapshot.increaseContrast
+        rimLayer.lineWidth = snapshot.increaseContrast ? 1.5 : 0.7
         dtPerformWithEffectiveAppearance {
             rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
-                DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
+                snapshot.increaseContrast ? 0.55 : 0.30
             ).cgColor
         }
-        view.wantsLayer = true
-        view.layer?.addSublayer(rimLayer)
-    }
-
-    private func pin(_ child: NSView, to parent: NSView) -> [NSLayoutConstraint] {
-        [
-            child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
-            child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
-            child.topAnchor.constraint(equalTo: parent.topAnchor),
-            child.bottomAnchor.constraint(equalTo: parent.bottomAnchor)
-        ]
+        if snapshot.reduceMotion {
+            stopDisplayLink()
+        } else if animationEnabled {
+            startDisplayLinkIfNeeded()
+        }
+        updateBlobPath()
     }
 
     func setAnimationEnabled(_ enabled: Bool) {
@@ -1184,13 +1136,7 @@ final class LiquidGlassBlobHUDView: NSView {
         glowActive = active
         if isUsingLiquidGlass {
             let tintAlpha: CGFloat = active ? 0.10 : 0.04
-            if let glass = glassSurface {
-                _ = DTSetValueForKeyCatching(
-                    glass,
-                    DevTypeTheme.accent.withAlphaComponent(tintAlpha),
-                    "tintColor"
-                )
-            }
+            surfaceContainer.updateGlassTint { DevTypeTheme.accent.withAlphaComponent(tintAlpha) }
         } else {
             rimLayer.opacity = active ? 1.0 : 0.55
         }
@@ -1231,30 +1177,12 @@ final class LiquidGlassBlobHUDView: NSView {
 
     override func layout() {
         super.layout()
-        if contentHost.superview == glassSurface {
-            contentHost.frame = bounds
-        }
-        updateGlassCornerRadius()
         updateBlobPath()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        dtPerformWithEffectiveAppearance {
-            rimLayer.strokeColor = DevTypeTheme.accent.withAlphaComponent(
-                DevTypeAccessibility.increaseContrast ? 0.48 : 0.30
-            ).cgColor
-            solidBackground?.layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-        }
-        updateBlobPath()
-    }
-
-    private func updateGlassCornerRadius() {
-        guard let glass = glassSurface else { return }
-        let radius = bounds.height / 2
-        guard abs(radius - lastGlassCornerRadius) > 0.5 else { return }
-        _ = DTSetValueForKeyCatching(glass, NSNumber(value: radius), "cornerRadius")
-        lastGlassCornerRadius = radius
+        applyTheme(ThemeEngine.shared.snapshot)
     }
 
     private func updateBlobPath() {
@@ -1272,10 +1200,9 @@ final class LiquidGlassBlobHUDView: NSView {
         clip.path = path
         layer?.mask = clip
 
-        if let effect = visualEffectView {
-            // maskImage shapes the vibrancy sample; layer mask above clips subviews.
-            effect.maskImage = LiquidBlobGeometry.maskImage(path: path, size: bounds.size)
-        }
+        surfaceContainer.setVisualEffectMaskImage(
+            LiquidBlobGeometry.maskImage(path: path, size: bounds.size)
+        )
 
         if rimLayer.superlayer != nil {
             rimLayer.path = path
@@ -1287,7 +1214,7 @@ final class LiquidGlassBlobHUDView: NSView {
 // MARK: - Fluid Harmonic Wave Visualizer View
 
 /// Compact harmonic metering. Original drawing — Apple does not ship Siri waveform assets.
-final class FluidWaveVisualizerView: NSView {
+final class FluidWaveVisualizerView: NSView, ThemeReactive {
     private var currentAudioLevel: Float = 0.0
     private var smoothedLevel: Float = 0.04
     private var phase: Double = 0.0
@@ -1305,6 +1232,7 @@ final class FluidWaveVisualizerView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
@@ -1312,6 +1240,15 @@ final class FluidWaveVisualizerView: NSView {
 
     deinit {
         displayLink?.invalidate()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if snapshot.reduceMotion {
+            stopDisplayLink()
+        } else if animationEnabled {
+            startDisplayLinkIfNeeded()
+        }
+        needsDisplay = true
     }
 
     func setAnimationEnabled(_ enabled: Bool) {

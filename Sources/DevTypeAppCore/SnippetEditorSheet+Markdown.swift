@@ -88,7 +88,7 @@ extension SnippetEditorController {
         markdownPreviewView.drawsBackground = false
         markdownPreviewView.backgroundColor = .clear
         markdownPreviewView.textColor = DevTypeTheme.textPrimary
-        markdownPreviewView.font = DevTypeTheme.font(12.5)
+        markdownPreviewView.dtBindFont(style: .callout)
         markdownPreviewView.textContainerInset = NSSize(width: 6, height: 6)
         markdownPreviewView.minSize = NSSize(width: 0, height: 0)
         markdownPreviewView.maxSize = NSSize(
@@ -155,7 +155,7 @@ extension SnippetEditorController {
         let compiled = MarkdownRichTextCompiler.compile(
             resolvedMarkdown,
             literalRanges: literalRanges,
-            baseFont: DevTypeTheme.font(12.5),
+            baseFont: DevTypeTheme.font(.callout),
             textColor: DevTypeTheme.textPrimary
         )
         markdownPreviewView.textStorage?.setAttributedString(compiled.attributedString)
@@ -289,7 +289,7 @@ final class MarkdownPreviewToggleButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var titleFont: NSFont { DevTypeTheme.font(10.5, .semibold) }
+    private var titleFont: NSFont { DevTypeTheme.font(.micro, .semibold) }
 
     override var intrinsicContentSize: NSSize {
         let titleWidth = (title as NSString).size(withAttributes: [.font: titleFont]).width

@@ -127,7 +127,7 @@ extension SnippetEditorController {
         // Measured from the string, not `fittingSize` — the collapsing height
         // constraint below is part of the label's own layout, so asking the view
         // would just hand back whatever the constraint currently says.
-        let font = errorLabel.font ?? DevTypeTheme.font(11, .medium)
+        let font = errorLabel.font ?? DevTypeTheme.font(.caption2, .medium)
         let bounds = (message as NSString).boundingRect(
             with: NSSize(width: errorLabel.preferredMaxLayoutWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],

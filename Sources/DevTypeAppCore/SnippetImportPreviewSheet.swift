@@ -120,7 +120,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         // MARK: Top Header
         let header = DevTypeTheme.makeLabel(
             loc.s("import.preview.title"),
-            font: DevTypeTheme.font(18, .bold),
+            style: .title, weight: .bold,
             color: DevTypeTheme.textPrimary
         )
         header.translatesAutoresizingMaskIntoConstraints = false
@@ -128,7 +128,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let sourceBadge = PillBadgeView(
             text: loc.s("import.preview.detected", preview.plan.kind.rawValue),
             tint: DevTypeTheme.textSecondary,
-            font: DevTypeTheme.font(11, .medium)
+            style: .caption2, weight: .medium
         )
         sourceBadge.translatesAutoresizingMaskIntoConstraints = false
 
@@ -139,7 +139,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 preview.plan.groupCount,
                 preview.plan.kind.rawValue
             ),
-            font: DevTypeTheme.font(12.5),
+            style: .callout,
             color: DevTypeTheme.textSecondary
         )
         countLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -179,7 +179,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         let modeLabel = DevTypeTheme.makeLabel(
             loc.s("import.preview.mode"),
-            font: DevTypeTheme.font(12, .medium),
+            style: .footnote, weight: .medium,
             color: DevTypeTheme.textSecondary
         )
         let modeRow = NSStackView(views: [modeLabel, modePopup])
@@ -225,7 +225,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         scroll.drawsBackground = false
 
         tableView.headerView = nil
-        tableView.rowHeight = 52
+        tableView.dtBindRowHeight(base: 52)
         tableView.intercellSpacing = NSSize(width: 0, height: 6)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
@@ -236,7 +236,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         scroll.documentView = tableView
 
         emptyDiagnosticsLabel.stringValue = loc.s("import.preview.diagnostics.empty")
-        emptyDiagnosticsLabel.font = DevTypeTheme.font(13, .medium)
+        emptyDiagnosticsLabel.dtBindFont(style: .body, weight: .medium)
         emptyDiagnosticsLabel.textColor = DevTypeTheme.textTertiary
         emptyDiagnosticsLabel.alignment = .center
         emptyDiagnosticsLabel.isHidden = true
@@ -400,7 +400,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             btn.tag = filter.rawValue
             btn.isBordered = false
             btn.wantsLayer = true
-            btn.font = DevTypeTheme.font(11, .semibold)
+            btn.dtBindFont(style: .caption2, weight: .semibold)
             btn.layer?.cornerRadius = 11
             btn.layer?.borderWidth = 1
             btn.setAccessibilityRole(.radioButton)
@@ -447,7 +447,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 btn.attributedTitle = NSAttributedString(
                     string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
                     attributes: [
-                        .font: DevTypeTheme.font(11, .semibold),
+                        .font: DevTypeTheme.font(.caption2, .semibold),
                         .foregroundColor: DevTypeTheme.textPrimary
                     ]
                 )
@@ -458,7 +458,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 btn.attributedTitle = NSAttributedString(
                     string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
                     attributes: [
-                        .font: DevTypeTheme.font(11, .medium),
+                        .font: DevTypeTheme.font(.caption2, .medium),
                         .foregroundColor: DevTypeTheme.textSecondary
                     ]
                 )
@@ -534,7 +534,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             .map { SnippetImportFlow.localizedNote($0, loc: loc) }
             .joined(separator: " ")
         let label = NSTextField(wrappingLabelWithString: summaryText)
-        label.font = DevTypeTheme.font(11.5, .medium)
+        label.dtBindFont(style: .caption, weight: .medium)
         label.textColor = DevTypeTheme.textPrimary
         label.maximumNumberOfLines = 3
         label.lineBreakMode = .byWordWrapping
@@ -628,13 +628,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let pill = PillBadgeView(
             text: item.snippet.triggerKeyword,
             tint: DevTypeTheme.accent,
-            font: DevTypeTheme.mono(11, .bold)
+            style: .caption2, weight: .bold, family: .monospaced
         )
         pill.maximumWidth = 140
 
         let titleLabel = DevTypeTheme.makeLabel(
             item.snippet.displayTitle,
-            font: DevTypeTheme.font(12.5, .medium),
+            style: .callout, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -688,13 +688,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let triggerPill = PillBadgeView(
             text: triggerText,
             tint: DevTypeTheme.accent,
-            font: DevTypeTheme.mono(11, .bold)
+            style: .caption2, weight: .bold, family: .monospaced
         )
         triggerPill.maximumWidth = 140
 
         let titleLabel = DevTypeTheme.makeLabel(
             diagnostic.displayTitle,
-            font: DevTypeTheme.font(12.5, .medium),
+            style: .callout, weight: .medium,
             color: DevTypeTheme.textPrimary
         )
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -766,7 +766,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         let groupLabel = DevTypeTheme.makeLabel(
             groupName,
-            font: DevTypeTheme.font(11),
+            style: .caption2,
             color: DevTypeTheme.textTertiary
         )
         groupLabel.lineBreakMode = .byTruncatingTail
@@ -796,7 +796,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         icon.image = DevTypeTheme.tintedSymbol(symbolName, size: 11, weight: .semibold, color: tint)
         icon.translatesAutoresizingMaskIntoConstraints = false
 
-        let label = DevTypeTheme.makeLabel(text, font: DevTypeTheme.font(10.5, .semibold), color: tint)
+        let label = DevTypeTheme.makeLabel(text, style: .micro, weight: .semibold, color: tint)
         label.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
         label.setContentHuggingPriority(.defaultHigh + 1, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
