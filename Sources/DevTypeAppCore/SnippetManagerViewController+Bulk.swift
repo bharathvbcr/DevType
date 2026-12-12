@@ -106,26 +106,24 @@ extension SnippetManagerViewController {
             return
         }
 
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = loc.s("manager.delete")
-        alert.informativeText = loc.s("manager.bulk.selected", selectedIDs.count)
-        alert.addButton(withTitle: loc.s("common.delete"))
-        alert.addButton(withTitle: loc.s("common.cancel"))
-
-        if let window = view.window {
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self, response == .alertFirstButtonReturn else { return }
-                self.mutateValidated(self.loc.s("manager.bulk.delete")) { groups in
-                    let liveByID = Dictionary(grouping: groups.flatMap(\.snippets), by: \.id)
-                    guard selectedSnippets.allSatisfy({ expected in
-                        liveByID[expected.id] == [expected]
-                    }) else { return false }
-                    for gi in groups.indices {
-                        groups[gi].snippets.removeAll(where: { selectedIDs.contains($0.id) })
-                    }
-                    return true
+        DevTypeAlert.confirm(
+            title: loc.p("manager.bulk.delete.confirm.title", count: selectedIDs.count, selectedIDs.count),
+            message: loc.p("manager.bulk.delete.confirm.message", count: selectedIDs.count, selectedIDs.count),
+            confirmTitle: loc.s("common.delete"),
+            destructive: true,
+            style: .critical,
+            window: view.window
+        ) { [weak self] in
+            guard let self else { return }
+            self.mutateValidated(self.loc.s("manager.bulk.delete")) { groups in
+                let liveByID = Dictionary(grouping: groups.flatMap(\.snippets), by: \.id)
+                guard selectedSnippets.allSatisfy({ expected in
+                    liveByID[expected.id] == [expected]
+                }) else { return false }
+                for gi in groups.indices {
+                    groups[gi].snippets.removeAll(where: { selectedIDs.contains($0.id) })
                 }
+                return true
             }
         }
     }
@@ -144,43 +142,48 @@ extension SnippetManagerViewController {
         flushPendingFilter()
         let selectedRows = tableView.selectedRowIndexes
         guard !selectedRows.isEmpty else { return }
-        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
+        guard !selectedSnippets.isEmpty else { return }
+        let selectedIDs = Set(selectedSnippets.map(\.id))
+        guard selectedIDs.count == selectedSnippets.count else {
+            DevTypeAlert.warn(
+                title: loc.s("library.save.title"),
+                message: loc.s("manager.action.stale.message"),
+                window: view.window
+            )
+            return
+        }
 
-        let alert = NSAlert()
-        alert.messageText = loc.s("manager.bulk.prefixSuffix.title")
-        alert.addButton(withTitle: loc.s("manager.bulk.prefixSuffix.apply", selectedIDs.count))
-        alert.addButton(withTitle: loc.s("common.cancel"))
+        BulkTriggerEditSheet.present(
+            from: view.window,
+            snippets: selectedSnippets,
+            loc: loc
+        ) { [weak self] options in
+            guard let self, let options else { return }
+            guard !options.prefix.isEmpty || !options.suffix.isEmpty else { return }
 
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 260, height: 60)
+            self.mutateValidated(self.loc.s("manager.bulk.prefixSuffix")) { groups in
+                let liveByID = Dictionary(grouping: groups.flatMap(\.snippets), by: \.id)
+                guard selectedSnippets.allSatisfy({ expected in
+                    liveByID[expected.id] == [expected]
+                }) else { return false }
 
-        let prefixField = NSTextField()
-        prefixField.placeholderString = loc.s("manager.bulk.prefixSuffix.prefix")
-        let suffixField = NSTextField()
-        suffixField.placeholderString = loc.s("manager.bulk.prefixSuffix.suffix")
-
-        stack.addArrangedSubview(prefixField)
-        stack.addArrangedSubview(suffixField)
-        alert.accessoryView = stack
-
-        if let window = view.window {
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self, response == .alertFirstButtonReturn else { return }
-                let prefix = prefixField.stringValue
-                let suffix = suffixField.stringValue
-                guard !prefix.isEmpty || !suffix.isEmpty else { return }
-
-                self.mutate(self.loc.s("manager.bulk.prefixSuffix")) { groups in
-                    for gi in groups.indices {
-                        for si in groups[gi].snippets.indices {
-                            if selectedIDs.contains(groups[gi].snippets[si].id) {
-                                groups[gi].snippets[si].triggerKeyword = prefix + groups[gi].snippets[si].triggerKeyword + suffix
-                            }
+                var changed = false
+                for gi in groups.indices {
+                    for si in groups[gi].snippets.indices {
+                        guard selectedIDs.contains(groups[gi].snippets[si].id) else { continue }
+                        if let nextTrigger = BulkTriggerEditPlan.updatedTrigger(
+                            for: groups[gi].snippets[si].triggerKeyword,
+                            prefix: options.prefix,
+                            suffix: options.suffix,
+                            skipTriggerless: options.skipTriggerless
+                        ) {
+                            groups[gi].snippets[si].triggerKeyword = nextTrigger
+                            changed = true
                         }
                     }
                 }
+                return changed
             }
         }
     }

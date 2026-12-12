@@ -306,7 +306,7 @@ extension SnippetManagerViewController {
                 action = #selector(clearFilter)
             } else if activeFilter != .all {
                 title = loc.s(activeFilter.localizationKey)
-                subtitle = loc.s("snippets.empty.noMatch", "")
+                subtitle = loc.s("snippets.filter.empty")
                 cta = loc.s("manager.filter.all")
                 action = #selector(resetFilterChip)
             } else {
