@@ -108,6 +108,23 @@ When writing code for DevType, please keep the following core principles in mind
 - Use `DevTypeSafety`'s `@try/@catch` trampolines for risky AX and pasteboard calls.
 - Always provide graceful fallbacks (e.g. falling back from AX text replacement to HID keystroke paste).
 
+### 4. Swift Linting & Formatting (SwiftLint & SwiftFormat)
+DevType enforces **SwiftLint** (`--strict`) and **SwiftFormat** (`--lint`) across `Sources`, `Tests`, and `Package.swift` using pinned versions declared in `Scripts/swift-lint-tools.env` (`.swiftlint.yml` and `.swiftformat`). Custom SwiftLint rules enforce core privacy and safety standards above (`no_telemetry_imports`, `no_print_in_app_sources`, `no_urlsession_shared`) alongside strict rules such as `force_cast` and `force_try`.
+
+```bash
+# Install pinned, SHA-256-verified SwiftLint and SwiftFormat binaries
+./Scripts/install-swift-lint-tools.sh
+export PATH="${HOME}/.cache/devtype-swift-lint-tools/bin:${PATH}"
+
+# Run strict SwiftLint + SwiftFormat checks (same gate as CI and ci-local.sh)
+./Scripts/ci-swift-lint.sh
+
+# Auto-format and apply safe SwiftLint autofixes locally
+./Scripts/ci-swift-lint.sh --fix
+```
+
+Do not disable lint rules inline without a brief justification comment. See [AGENTS.md](AGENTS.md) for baseline burn-down and agent parity commands.
+
 ---
 
 ## 🧪 Testing & Verification
@@ -151,6 +168,7 @@ git checkout -b feature/my-new-feature
 ### Step 2: Make Changes & Test Thoroughly
 - Implement your changes following project conventions.
 - Add or update relevant tests.
+- Run `./Scripts/ci-swift-lint.sh` (or `./Scripts/ci-swift-lint.sh --fix`) to verify SwiftLint and SwiftFormat compliance.
 - Verify everything passes: `./Scripts/ci-local.sh`.
 
 ### Step 3: Commit Conventions

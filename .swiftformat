@@ -1,0 +1,44 @@
+# SwiftFormat configuration for DevType.
+# Enforced via ./Scripts/ci-swift-lint.sh (--lint) in CI and ./Scripts/ci-local.sh.
+#
+# Rules here are aligned with .swiftlint.yml so running swiftformat never
+# introduces a SwiftLint violation.
+
+--swiftversion 5.9
+--indent 4
+
+--exclude .build,Sources/DevTypeSafety,Tests/TestWindowShield,Tests/DevTypeSafetyOrderFrontTests
+
+# Codebase-inferred formatting conventions
+--binarygrouping none
+--decimalgrouping 3,4
+--fractiongrouping enabled
+--hexgrouping none
+--ifdef no-indent
+--nospaceoperators ...,..<
+--octalgrouping none
+--patternlet inline
+--stripunusedargs closure-only
+--trailingcommas never
+
+# Disable semantic/opinionated rewrites to preserve Swift 5.9 safety and avoid SwiftLint conflicts
+--disable andOperator
+--disable blankLinesAtEndOfScope
+--disable blankLinesAtStartOfScope
+--disable conditionalAssignment
+--disable docComments
+--disable extensionAccessControl
+--disable hoistAwait
+--disable hoistTry
+--disable noForceTryInTests
+--disable noForceUnwrapInTests
+--disable opaqueGenericParameters
+--disable preferKeyPath
+--disable redundantParens
+--disable redundantReturn
+--disable redundantSelf
+--disable redundantType
+--disable repeatedGuard
+--disable sortImports
+--disable trailingClosures
+--disable wrapMultilineStatementBraces

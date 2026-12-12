@@ -1,0 +1,30 @@
+name: SwiftLint and SwiftFormat tools
+description: >
+  Restore or download SHA-256-verified pinned SwiftLint and SwiftFormat binaries
+  cached by runner OS, architecture, and tool versions.
+
+runs:
+  using: composite
+  steps:
+    - name: Read pinned tool versions
+      id: versions
+      shell: bash
+      run: |
+        set -euo pipefail
+        source ./Scripts/swift-lint-tools.env
+        echo "swiftlint=${SWIFTLINT_VERSION}" >> "${GITHUB_OUTPUT}"
+        echo "swiftformat=${SWIFTFORMAT_VERSION}" >> "${GITHUB_OUTPUT}"
+        echo "bin_dir=${HOME}/.cache/devtype-swift-lint-tools/bin" >> "${GITHUB_OUTPUT}"
+
+    - name: Cache SwiftLint and SwiftFormat binaries
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.versions.outputs.bin_dir }}
+        key: devtype-swift-lint-tools-${{ runner.os }}-${{ runner.arch }}-sl${{ steps.versions.outputs.swiftlint }}-sf${{ steps.versions.outputs.swiftformat }}
+
+    - name: Install and verify pinned SwiftLint and SwiftFormat
+      shell: bash
+      run: |
+        set -euo pipefail
+        ./Scripts/install-swift-lint-tools.sh "${{ steps.versions.outputs.bin_dir }}"
+        echo "${{ steps.versions.outputs.bin_dir }}" >> "${GITHUB_PATH}"

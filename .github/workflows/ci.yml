@@ -118,7 +118,7 @@ jobs:
           retention-days: 14
 
   lint:
-    name: Repo hygiene
+    name: Repo hygiene & Swift lint
     runs-on: macos-14
     timeout-minutes: 15
     steps:
@@ -140,3 +140,9 @@ jobs:
 
       - name: Hygiene
         run: ./Scripts/ci-hygiene.sh
+
+      - name: SwiftLint and SwiftFormat tools
+        uses: ./.github/actions/swift-lint-tools
+
+      - name: Swift lint and format
+        run: ./Scripts/ci-swift-lint.sh
