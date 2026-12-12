@@ -43,12 +43,16 @@ public final class VoiceHUDPanel: NSPanel {
     private enum AnnouncedState: Equatable {
         case listening
         case transcribing
+        case speaking
+        case paused
         case success(String)
         case error(String)
     }
 
+    private static let accessibilityPlaybackSource = "voiceHUDPanel"
+
     private let clipboardWriter: (String) -> Bool
-    private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
+    private let announcer: (String, NSAccessibilityPriorityLevel, Bool) -> Void
     private var lastAnnouncedState: AnnouncedState?
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
@@ -91,13 +95,33 @@ public final class VoiceHUDPanel: NSPanel {
     private static let maxWidth: CGFloat = 520
     private static let maxHeight: CGFloat = 188
 
+    nonisolated private static func defaultAnnounce(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringSpeechPlayback: Bool
+    ) {
+        if allowDuringSpeechPlayback {
+            DevTypeAccessibility.announce(
+                message,
+                priority: priority,
+                allowDuringSpeechPlayback: true
+            )
+        } else {
+            DevTypeAccessibility.announce(message, priority: priority)
+        }
+    }
+
     public convenience init() {
         self.init(
             clipboardWriter: { text in
                 PasteboardBroker.shared.writeUserClipboardString(text)
             },
-            announcer: { message, priority in
-                DevTypeAccessibility.announce(message, priority: priority)
+            announcer: { message, priority, allowDuringSpeechPlayback in
+                VoiceHUDPanel.defaultAnnounce(
+                    message,
+                    priority: priority,
+                    allowDuringSpeechPlayback: allowDuringSpeechPlayback
+                )
             }
         )
     }
@@ -109,14 +133,31 @@ public final class VoiceHUDPanel: NSPanel {
             clipboardWriter: { text in
                 PasteboardBroker.shared.writeUserClipboardString(text)
             },
-            announcer: announcer
+            announcer: { message, priority, _ in
+                announcer(message, priority)
+            }
+        )
+    }
+
+    convenience init(
+        announcerWithSpeechOverride: @escaping (String, NSAccessibilityPriorityLevel, Bool) -> Void
+    ) {
+        self.init(
+            clipboardWriter: { text in
+                PasteboardBroker.shared.writeUserClipboardString(text)
+            },
+            announcer: announcerWithSpeechOverride
         )
     }
 
     init(
         clipboardWriter: @escaping (String) -> Bool,
-        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void = { message, priority in
-            DevTypeAccessibility.announce(message, priority: priority)
+        announcer: @escaping (String, NSAccessibilityPriorityLevel, Bool) -> Void = { message, priority, allowDuringSpeechPlayback in
+            VoiceHUDPanel.defaultAnnounce(
+                message,
+                priority: priority,
+                allowDuringSpeechPlayback: allowDuringSpeechPlayback
+            )
         }
     ) {
         let loc = LocalizationManager.shared
@@ -528,6 +569,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = ""
             currentModelName = modelName
             currentDictationMode = mode
@@ -550,6 +592,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = transcript
             currentModelName = modelName
             currentDictationMode = mode
@@ -572,6 +615,7 @@ public final class VoiceHUDPanel: NSPanel {
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             currentModelName = modelName
             applyModePresentation(isCaptureActive: false, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
@@ -588,6 +632,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .speaking(let text, let progress, let isPaused, let voiceName):
             isSpeakingMode = true
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(!isPaused, source: Self.accessibilityPlaybackSource)
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             applyModePresentation(isCaptureActive: false, showEscHint: false)
@@ -606,12 +651,23 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
             showOnScreen()
+            if isPaused {
+                announceIfChanged(.paused, message: statusText, priority: .medium)
+            } else {
+                announceIfChanged(
+                    .speaking,
+                    message: statusText,
+                    priority: .low,
+                    allowDuringSpeechPlayback: true
+                )
+            }
 
         case .success(let text, let diffSegments):
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
             applyModePresentation(isCaptureActive: false, showEscHint: false)
@@ -663,6 +719,7 @@ public final class VoiceHUDPanel: NSPanel {
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             isSpeakingMode = false
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
             updateCancelButton(isSpeaking: false, loc: loc)
@@ -749,11 +806,12 @@ public final class VoiceHUDPanel: NSPanel {
     private func announceIfChanged(
         _ token: AnnouncedState,
         message: String,
-        priority: NSAccessibilityPriorityLevel
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringSpeechPlayback: Bool = false
     ) {
         guard lastAnnouncedState != token else { return }
         lastAnnouncedState = token
-        announcer(message, priority)
+        announcer(message, priority, allowDuringSpeechPlayback)
     }
 
     private static func announcementPreview(for text: String, maxLength: Int = 100) -> String {
@@ -962,6 +1020,7 @@ public final class VoiceHUDPanel: NSPanel {
     public func hide() {
         closeRecoveryPopover()
         DevTypeAccessibility.isVoiceCaptureActive = false
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
         lastAnnouncedState = nil
         cancelAutoDismiss()
         terminalDismissDelay = nil
