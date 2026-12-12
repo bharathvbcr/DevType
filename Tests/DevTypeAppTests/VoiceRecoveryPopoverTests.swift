@@ -54,9 +54,9 @@ final class VoiceRecoveryPopoverTests: XCTestCase {
         )
         let raw = RawTranscript(
             text: text,
-            segments: [],
             localeIdentifier: "en_US",
-            providerID: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy
+            providerID: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+            modelVersion: "1"
         )
         let final = FinalTranscript(
             text: text,
