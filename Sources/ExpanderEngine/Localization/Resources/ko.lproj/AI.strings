@@ -138,4 +138,11 @@
 "ai.preview.tone.professional" = "전문적인";
 "ai.preview.tone.casual" = "편안한";
 "ai.preview.tone.concise" = "매우 간결하게";
+"ai.preview.streaming" = "스트리밍 중…";
+"ai.preview.announce.started" = "%@ 생성 중…";
+"ai.preview.announce.completed" = "%@ 완료.";
+"ai.preview.announce.diffShown" = "단어 비교를 표시하는 중입니다.";
+"ai.preview.announce.resultShown" = "변환된 텍스트를 표시하는 중입니다.";
+"ax.aiActionRow.help" = "Return 키로 실행하거나 %@ 키로 빠르게 선택하세요.";
+"ax.aiActionRow.helpNoShortcut" = "Return 키로 실행하세요.";
 "ai.availability.requirement" = "온디바이스 AI 변환에는 Apple Intelligence가 있는 macOS 26 이상이 필요합니다.";

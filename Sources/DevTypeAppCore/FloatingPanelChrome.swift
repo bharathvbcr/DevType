@@ -53,6 +53,67 @@ class FormKeyablePanel: NSPanel {
     }
 }
 
+/// A borderless keyable panel for AI flows that routes shortcuts through the native AppKit
+/// responder chain instead of local `.keyDown` event monitors.
+///
+/// - Significant modifiers are masked to `[.command, .option, .control, .shift]` so Caps Lock
+///   and numeric-pad flags never break shortcuts.
+/// - Active IME composition (`hasMarkedText()`) is respected before any shortcut is intercepted.
+/// - `cancelOperation(_:)` invokes `cancelHandler` when Escape bubbles up the responder chain.
+class AIFloatingPanel: NSPanel {
+    /// Modifiers that distinguish shortcuts, ignoring Caps Lock, Function, and numeric-pad flags.
+    static let significantModifierMask: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+
+    /// Set immediately after construction, before the panel is ordered front.
+    var takesMainWindowStatus = true
+
+    /// Wired by the controller to handle Escape / `cancelOperation(_:)`.
+    var cancelHandler: (() -> Void)?
+
+    /// Wired by the controller to handle panel-specific shortcuts before AppKit's default
+    /// `performKeyEquivalent(with:)` dispatch. Return `true` to consume the event.
+    var keyEquivalentHandler: ((_ event: NSEvent, _ significantModifiers: NSEvent.ModifierFlags) -> Bool)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { takesMainWindowStatus }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let cancelHandler {
+            cancelHandler()
+            return
+        }
+        super.cancelOperation(sender)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if let textView = firstResponder as? NSTextView, textView.hasMarkedText() {
+            return super.performKeyEquivalent(with: event)
+        }
+        let significant = event.modifierFlags.intersection(Self.significantModifierMask)
+        if let keyEquivalentHandler, keyEquivalentHandler(event, significant) {
+            return true
+        }
+        if super.performKeyEquivalent(with: event) {
+            return true
+        }
+        if event.keyCode == 53,
+           significant.isEmpty,
+           !isFieldEditorFirstResponder,
+           let cancelHandler {
+            cancelHandler()
+            return true
+        }
+        return false
+    }
+
+    private var isFieldEditorFirstResponder: Bool {
+        (firstResponder as? NSTextView)?.isFieldEditor == true
+    }
+}
+
 /// Top-left origin, so a stack laid out inside a scroll view reads top-to-bottom.
 ///
 /// Four files declared their own one-line copy of this (`FillInFlippedDocumentView`,

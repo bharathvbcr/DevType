@@ -138,4 +138,11 @@
 "ai.preview.tone.professional" = "Professional";
 "ai.preview.tone.casual" = "Casual";
 "ai.preview.tone.concise" = "Ultra Concise";
+"ai.preview.streaming" = "Streaming…";
+"ai.preview.announce.started" = "Generating %@…";
+"ai.preview.announce.completed" = "%@ ready.";
+"ai.preview.announce.diffShown" = "Showing word diff.";
+"ai.preview.announce.resultShown" = "Showing transformed text.";
+"ax.aiActionRow.help" = "Press Return to run, or %@ for quick pick.";
+"ax.aiActionRow.helpNoShortcut" = "Press Return to run.";
 "ai.availability.requirement" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";

@@ -138,4 +138,11 @@
 "ai.preview.tone.professional" = "プロフェッショナル";
 "ai.preview.tone.casual" = "カジュアル";
 "ai.preview.tone.concise" = "極めて簡潔";
+"ai.preview.streaming" = "ストリーミング中…";
+"ai.preview.announce.started" = "%@を生成中…";
+"ai.preview.announce.completed" = "%@が完了しました。";
+"ai.preview.announce.diffShown" = "単語の差分を表示しています。";
+"ai.preview.announce.resultShown" = "変換後のテキストを表示しています。";
+"ax.aiActionRow.help" = "Return で実行、または %@ でクイック選択します。";
+"ax.aiActionRow.helpNoShortcut" = "Return で実行します。";
 "ai.availability.requirement" = "オンデバイスAI変換にはApple Intelligence対応のmacOS 26以降が必要です。";

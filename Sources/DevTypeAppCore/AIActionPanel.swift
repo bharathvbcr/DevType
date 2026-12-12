@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import ExpanderEngine
 
 /// User-facing action metadata shared by palette rendering and filtering.
@@ -143,7 +142,7 @@ enum AIActionPanel {
         }
         #endif
 
-        let panel = KeyablePanel(
+        let panel = AIFloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -168,11 +167,18 @@ enum AIActionPanel {
             }
         )
         panel.contentView = controller.view
+        panel.initialFirstResponder = controller.initialFirstResponder
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        panel.keyEquivalentHandler = { [weak controller] event, significant in
+            controller?.handleKeyEquivalent(event, significantModifiers: significant) ?? false
+        }
         FloatingPanelChrome.positionNearTop(panel)
 
         NSApp.activate(ignoringOtherApps: true)
         WindowOrdering.makeKeyAndOrderFront(panel, context: "AIAction")
-        controller.focusSearch()
+        panel.makeFirstResponder(controller.initialFirstResponder)
         FloatingPanelChrome.animateIn(panel)
 
         self.panel = panel
@@ -211,13 +217,13 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let allActions: [AITransformKind]
     private var filteredActions: [AITransformKind] = []
     private var selection = 0
-    private var keyMonitor: Any?
 
     private let searchField = NSSearchField()
     private let customField = NSTextField()
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
     private let emptyState = NSView()
+    private var saveSelectionButton: NSButton?
 
     init(
         input: String,
@@ -247,9 +253,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    deinit {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-    }
+    var initialFirstResponder: NSView { searchField }
 
     /// Save the text this panel already holds. `close` drops the panel without
     /// activating the source app, which would cover the editor that is about to open.
@@ -279,15 +283,26 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         // A short list needs a reason, or it reads as actions having gone missing. The
         // subtitle already sits under the title and says what the panel is for; when the
         // model is out, saying why is more useful than saying that again.
-        let subtitleText = modelUnavailable == nil
-            ? loc.s(source == .clipboard ? "ai.palette.clipboardSubtitle" : "ai.palette.subtitle")
-            : loc.s("ai.palette.localOnly")
+        let subtitleText: String
+        if let reason = modelUnavailable {
+            subtitleText = "\(AITransformFlow.localizedAvailability(reason, loc: loc)) — \(loc.s("ai.palette.localOnly"))"
+        } else {
+            subtitleText = loc.s(source == .clipboard ? "ai.palette.clipboardSubtitle" : "ai.palette.subtitle")
+        }
         let subtitleLabel = DevTypeTheme.makeLabel(
             subtitleText,
             font: DevTypeTheme.font(10.5),
             color: modelUnavailable == nil ? DevTypeTheme.textTertiary : DevTypeTheme.statusOrange
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        if modelUnavailable != nil {
+            subtitleLabel.lineBreakMode = .byWordWrapping
+            subtitleLabel.maximumNumberOfLines = 2
+            subtitleLabel.cell?.wraps = true
+            subtitleLabel.preferredMaxLayoutWidth = 340
+            subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            subtitleLabel.toolTip = subtitleText
+        }
 
         let headerText = NSStackView(views: [titleLabel, subtitleLabel])
         headerText.orientation = .vertical
@@ -330,7 +345,6 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         // Search Field
         searchField.placeholderString = loc.s("ai.panel.searchPlaceholder")
         searchField.font = DevTypeTheme.font(12)
-        searchField.focusRingType = .none
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(searchField)
@@ -366,7 +380,6 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             : loc.s("ai.palette.customUnavailable")
         customField.isEnabled = modelUnavailable == nil
         customField.font = DevTypeTheme.font(12)
-        customField.focusRingType = .none
         customField.delegate = self
         customField.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(customField)
@@ -390,6 +403,9 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         saveSelectionButton.isHidden = !showSaveSelection
         if showSaveSelection {
             root.addSubview(saveSelectionButton)
+            self.saveSelectionButton = saveSelectionButton
+        } else {
+            self.saveSelectionButton = nil
         }
 
         let quickCap = KeyCapView("1-9")
@@ -421,12 +437,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             headerText.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
-            headerText.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             headerText.trailingAnchor.constraint(lessThanOrEqualTo: escCap.leadingAnchor, constant: -10),
             escCap.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             escCap.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
-            previewBox.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             previewBox.heightAnchor.constraint(equalToConstant: 28),
@@ -464,6 +478,18 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
         ])
+        if modelUnavailable != nil {
+            NSLayoutConstraint.activate([
+                headerText.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                previewBox.topAnchor.constraint(equalTo: headerText.bottomAnchor, constant: 8),
+                previewBox.topAnchor.constraint(greaterThanOrEqualTo: badge.bottomAnchor, constant: 10)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                headerText.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+                previewBox.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10)
+            ])
+        }
         if showSaveSelection {
             NSLayoutConstraint.activate([
                 saveSelectionButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -472,7 +498,21 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             ])
         }
 
+        configureKeyViewLoop()
         view = glass
+    }
+
+    private func configureKeyViewLoop() {
+        var loop: [NSView] = [searchField, tableView]
+        if customField.isEnabled {
+            loop.append(customField)
+        }
+        if let saveSelectionButton, !saveSelectionButton.isHidden {
+            loop.append(saveSelectionButton)
+        }
+        for index in loop.indices {
+            loop[index].nextKeyView = loop[(index + 1) % loop.count]
+        }
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -531,20 +571,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             query: searchField.stringValue,
             localize: { loc.s($0) }
         ))
-        installKeyMonitor()
     }
 
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
-    }
-
-    func focusSearch() {
-        view.window?.makeFirstResponder(searchField)
-    }
-
-    func focusTable() {
-        view.window?.makeFirstResponder(tableView)
+    func cancelFromKeyboard() {
+        onCancel()
     }
 
     /// Whether the instruction field is taking keystrokes.
@@ -558,46 +588,60 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.currentEditor() != nil
     }
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-
-            // Quick pick 1..9. This monitor runs before the field editor sees the event, so
-            // the guard decides whether a digit is a shortcut or a character. In the filter
-            // it stays a shortcut (that is the footer's "1-9 Quick", and no action name has
-            // a digit in it); in the instruction field it is part of a sentence the user is
-            // composing — "summarize in 3 bullets" must not fire action 3 and throw the rest
-            // away. ⌘ asks for the shortcut from either field.
-            let chars = event.charactersIgnoringModifiers ?? ""
-            if let num = Int(chars), num >= 1 && num <= 9,
-               !self.isEditingInstructionField || event.modifierFlags.contains(.command) {
+    func handleKeyEquivalent(_ event: NSEvent, significantModifiers: NSEvent.ModifierFlags) -> Bool {
+        // Quick pick 1..9: in the filter field plain digits remain a shortcut (no action name
+        // contains a digit); in the instruction field digits belong to the user's prompt unless
+        // paired with ⌘.
+        let chars = event.charactersIgnoringModifiers ?? ""
+        if let num = Int(chars), (1...9).contains(num) {
+            let isCommandPick = significantModifiers == .command
+            let isPlainPick = significantModifiers.isEmpty && !isEditingInstructionField
+            if isCommandPick || isPlainPick {
                 let idx = num - 1
-                if idx < self.filteredActions.count {
-                    self.onPick(AIActionSelection(kind: self.filteredActions[idx]))
-                    return nil
+                if filteredActions.indices.contains(idx) {
+                    onPick(AIActionSelection(kind: filteredActions[idx]))
+                    return true
                 }
             }
+        }
 
-            switch Int(event.keyCode) {
-            case kVK_UpArrow:
-                self.moveSelection(-1)
-                return nil
-            case kVK_DownArrow:
-                self.moveSelection(1)
-                return nil
-            case kVK_Escape:
-                self.onCancel()
-                return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
-                    self.confirmReturn()
-                    return nil
-                }
-                return event
-            default:
-                return event
+        // Plain Return outside text fields (e.g. tableView or focused button):
+        // text fields route Return through `control(_:textView:doCommandBy:)` after IME.
+        if event.keyCode == 36 || event.keyCode == 76, significantModifiers.isEmpty {
+            if searchField.currentEditor() != nil || isEditingInstructionField {
+                return false
             }
+            if let button = view.window?.firstResponder as? NSButton, button.isEnabled {
+                button.performClick(nil)
+                return true
+            }
+            confirmReturn()
+            return true
+        }
+
+        return false
+    }
+
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        switch commandSelector {
+        case #selector(NSResponder.moveUp(_:)):
+            moveSelection(-1)
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            moveSelection(1)
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            confirmReturn()
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            onCancel()
+            return true
+        default:
+            return false
         }
     }
 
@@ -762,5 +806,16 @@ private final class AIActionRowView: NSTableCellView {
         titleLabel.stringValue = title
         detailLabel.stringValue = detail
         tagPill.update(text: tag, tint: tagTint)
+
+        dtHideSubviewsFromAccessibility()
+        let loc = LocalizationManager.shared
+        let help = shortcut.map { loc.s("ax.aiActionRow.help", $0) }
+            ?? loc.s("ax.aiActionRow.helpNoShortcut")
+        dtApplyAccessibility(
+            role: .row,
+            label: "\(title), \(tag)",
+            value: detail,
+            help: help
+        )
     }
 }

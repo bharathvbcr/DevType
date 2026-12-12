@@ -110,7 +110,7 @@ enum AIPreviewPanel {
         pendingRestoreOnCancel = restoreOnCancel
         pendingRestoreSourceApp = sourceApp
 
-        let panel = KeyablePanel(
+        let panel = AIFloatingPanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -148,6 +148,13 @@ enum AIPreviewPanel {
             generationRunner: generationRunner
         )
         panel.contentView = controller.view
+        panel.initialFirstResponder = controller.initialFirstResponder
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        panel.keyEquivalentHandler = { [weak controller] event, significant in
+            controller?.handleKeyEquivalent(event, significantModifiers: significant) ?? false
+        }
         FloatingPanelChrome.positionNearTop(panel)
 
         // Publish the session before starting work. Local transforms complete synchronously;
@@ -158,6 +165,7 @@ enum AIPreviewPanel {
 
         NSApp.activate(ignoringOtherApps: true)
         WindowOrdering.makeKeyAndOrderFront(panel, context: "AIPreview")
+        panel.makeFirstResponder(controller.initialFirstResponder)
         FloatingPanelChrome.animateIn(panel)
         controller.startGeneration()
     }
@@ -475,16 +483,19 @@ private final class AIPreviewController: NSViewController {
     /// The request a still-unwinding predecessor left behind, consumed by the next start.
     private var supersededHandle: AITransformDiscardHandle?
     private var resultText = ""
-    private var keyMonitor: Any?
     private var showingDiff = false
 
     private let spinner = NSProgressIndicator()
     private let waitingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12), color: DevTypeTheme.textTertiary)
+    private let streamingSpinner = NSProgressIndicator()
+    private let streamingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textSecondary)
+    private var streamingStatusStrip: NSStackView!
     private let textView = NSTextView()
     private var scrollView = NSScrollView()
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
 
+    private var cancelButton: CapsuleButton!
     private var replaceButton: CapsuleButton!
     private var replaceAndCopyButton: CapsuleButton!
     private var copyButton: CapsuleButton!
@@ -525,9 +536,7 @@ private final class AIPreviewController: NSViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    deinit {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-    }
+    var initialFirstResponder: NSView { tonePopup }
 
     /// Stops generation and returns the request that was abandoned, so the next preview can
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
@@ -537,7 +546,6 @@ private final class AIPreviewController: NSViewController {
         discardHandle = nil
         supersededHandle = nil
         abandoned?.discard()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         return abandoned
     }
 
@@ -686,6 +694,25 @@ private final class AIPreviewController: NSViewController {
         errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         root.addSubview(errorLabel)
 
+        streamingSpinner.style = .spinning
+        streamingSpinner.controlSize = .small
+        streamingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        streamingSpinner.isDisplayedWhenStopped = false
+        streamingLabel.translatesAutoresizingMaskIntoConstraints = false
+        streamingLabel.stringValue = loc.s("ai.preview.streaming")
+        streamingLabel.lineBreakMode = .byTruncatingTail
+        streamingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        streamingStatusStrip = NSStackView(views: [streamingSpinner, streamingLabel])
+        streamingStatusStrip.orientation = .horizontal
+        streamingStatusStrip.alignment = .centerY
+        streamingStatusStrip.spacing = 6
+        streamingStatusStrip.translatesAutoresizingMaskIntoConstraints = false
+        streamingStatusStrip.isHidden = true
+        streamingStatusStrip.setAccessibilityElement(true)
+        streamingStatusStrip.setAccessibilityRole(.group)
+        streamingStatusStrip.setAccessibilityLabel(loc.s("ai.preview.streaming"))
+        root.addSubview(streamingStatusStrip)
+
         let hairline = DevTypeTheme.makeHairline()
         root.addSubview(hairline)
 
@@ -696,6 +723,7 @@ private final class AIPreviewController: NSViewController {
             action: #selector(cancelTapped)
         )
         cancel.keyEquivalent = "\u{1b}"
+        cancelButton = cancel
 
         retryButton = CapsuleButton(
             title: loc.s("common.retry") + "  ⌘R",
@@ -782,6 +810,10 @@ private final class AIPreviewController: NSViewController {
             errorLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -10),
 
+            streamingStatusStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            streamingStatusStrip.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -18),
+            streamingStatusStrip.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -10),
+
             hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             hairline.bottomAnchor.constraint(equalTo: secondaryActions.topAnchor, constant: -12),
@@ -808,17 +840,25 @@ private final class AIPreviewController: NSViewController {
             glass.heightAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.height)
         ])
 
+        configureKeyViewLoop()
         view = glass
     }
 
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        installKeyMonitor()
-    }
-
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+    private func configureKeyViewLoop() {
+        let loop: [NSView] = [
+            tonePopup,
+            kindPopup,
+            textView,
+            diffButton,
+            retryButton,
+            copyButton,
+            cancelButton,
+            replaceAndCopyButton,
+            replaceButton
+        ]
+        for index in loop.indices {
+            loop[index].nextKeyView = loop[(index + 1) % loop.count]
+        }
     }
 
     func startGeneration() {
@@ -848,6 +888,8 @@ private final class AIPreviewController: NSViewController {
         spinner.isHidden = false
         waitingLabel.isHidden = false
         spinner.startAnimation(nil)
+        streamingSpinner.stopAnimation(nil)
+        streamingStatusStrip.isHidden = true
         errorLabel.isHidden = true
         errorLabel.stringValue = ""
         wordsDeltaPill.isHidden = true
@@ -860,6 +902,7 @@ private final class AIPreviewController: NSViewController {
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
         titleLabel.stringValue = loc.s(kind.localizationKey)
+        DevTypeAccessibility.announce(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
             applyCompletion(local, generation: generation)
@@ -926,13 +969,17 @@ private final class AIPreviewController: NSViewController {
 
     /// Applies the newest queued partial. Growth is appended to the text storage, which lays
     /// out only the new tail; a revision of earlier text replaces the view.
-    private func showPartial(_ partial: String) {
+    private func showPartial(_ partial: String, isStreaming: Bool = true) {
         guard isLive(partialGeneration), refusalGeneration != partialGeneration else { return }
         if scrollView.isHidden {
             spinner.stopAnimation(nil)
             spinner.isHidden = true
             waitingLabel.isHidden = true
             scrollView.isHidden = false
+        }
+        if isStreaming {
+            streamingStatusStrip.isHidden = false
+            streamingSpinner.startAnimation(nil)
         }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
@@ -979,6 +1026,7 @@ private final class AIPreviewController: NSViewController {
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: text)
             errorLabel.isHidden = true
             updateDeltas(for: text)
+            DevTypeAccessibility.announce(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
             if error == .refusal {
                 refusalGeneration = generation
@@ -989,9 +1037,10 @@ private final class AIPreviewController: NSViewController {
                 wordsDeltaPill.isHidden = true
                 charsDeltaPill.isHidden = true
             } else if let unshownPartial, partialGeneration == generation {
-                showPartial(unshownPartial)
+                showPartial(unshownPartial, isStreaming: false)
             }
-            errorLabel.stringValue = AITransformFlow.localizedError(error, loc: loc)
+            let errorMessage = AITransformFlow.localizedError(error, loc: loc)
+            errorLabel.stringValue = errorMessage
             errorLabel.isHidden = false
             if resultText.isEmpty {
                 scrollView.isHidden = true
@@ -1000,6 +1049,7 @@ private final class AIPreviewController: NSViewController {
             replaceAndCopyButton.isEnabled = !resultText.isEmpty
             copyButton.isEnabled = !resultText.isEmpty
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
+            DevTypeAccessibility.announce(errorMessage, priority: .high)
         }
     }
 
@@ -1011,6 +1061,8 @@ private final class AIPreviewController: NSViewController {
         spinner.stopAnimation(nil)
         spinner.isHidden = true
         waitingLabel.isHidden = true
+        streamingSpinner.stopAnimation(nil)
+        streamingStatusStrip.isHidden = true
         retryButton.isEnabled = true
     }
 
@@ -1045,57 +1097,76 @@ private final class AIPreviewController: NSViewController {
         )
     }
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+    func cancelFromKeyboard() {
+        cancelTapped()
+    }
 
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    func handleKeyEquivalent(_ event: NSEvent, significantModifiers: NSEvent.ModifierFlags) -> Bool {
+        let key = event.charactersIgnoringModifiers?.lowercased()
 
-            // ⌘R -> Retry
-            if flags == .command && event.charactersIgnoringModifiers == "r" {
-                if self.retryButton.isEnabled {
-                    self.retryTapped()
-                    return nil
-                }
+        // ⌘R -> Retry
+        if significantModifiers == .command, key == "r" {
+            if retryButton.isEnabled {
+                retryTapped()
+                return true
             }
+            return false
+        }
 
-            // ⌘C -> Copy
-            if flags == .command && event.charactersIgnoringModifiers == "c" {
-                if self.copyButton.isEnabled {
-                    self.copyTapped()
-                    return nil
-                }
+        // ⌘C -> Copy selection when textView has a selection, otherwise full transformed result.
+        if significantModifiers == .command, key == "c" {
+            if view.window?.firstResponder === textView, textView.selectedRange().length > 0 {
+                textView.copy(nil)
+                return true
             }
+            if copyButton.isEnabled {
+                copyTapped()
+                return true
+            }
+            return false
+        }
 
-            // ⌥↩ -> Replace & Copy
-            if flags.contains(.option) && (event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter)) {
-                if self.replaceAndCopyButton.isEnabled {
+        let isReturnKey = event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter)
+
+        // ⌥↩ -> Replace & Copy
+        if significantModifiers == .option, isReturnKey {
+            if replaceAndCopyButton.isEnabled {
+                TextInjectionPipeline.shared.noteAcceptChord(
+                    DeliveryChord(keyCode: event.keyCode, modifierFlags: significantModifiers)
+                )
+                self.replaceAndCopyTapped()
+                return true
+            }
+            return false
+        }
+
+        // ↩ -> Activate focused button when one holds focus, otherwise fallback to Replace.
+        if significantModifiers.isEmpty, isReturnKey {
+            if let focusedButton = view.window?.firstResponder as? NSButton,
+               !(focusedButton is NSPopUpButton),
+               focusedButton !== replaceButton,
+               focusedButton.isEnabled {
+                if focusedButton === replaceAndCopyButton {
                     TextInjectionPipeline.shared.noteAcceptChord(
-                        DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
+                        DeliveryChord(keyCode: event.keyCode, modifierFlags: significantModifiers)
                     )
                     self.replaceAndCopyTapped()
-                    return nil
+                    return true
                 }
+                focusedButton.performClick(nil)
+                return true
             }
-
-            switch Int(event.keyCode) {
-            case kVK_Escape:
-                self.cancelTapped()
-                return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if self.replaceButton.isEnabled, flags.isEmpty {
-                    TextInjectionPipeline.shared.noteAcceptChord(
-                        DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
-                    )
-                    self.replaceTapped()
-                    return nil
-                }
-                return event
-            default:
-                return event
+            if replaceButton.isEnabled {
+                TextInjectionPipeline.shared.noteAcceptChord(
+                    DeliveryChord(keyCode: event.keyCode, modifierFlags: significantModifiers)
+                )
+                self.replaceTapped()
+                return true
             }
+            return false
         }
+
+        return false
     }
 
     @objc private func kindChanged() {
@@ -1149,9 +1220,11 @@ private final class AIPreviewController: NSViewController {
         if showingDiff {
             diffButton.title = loc.s("ai.preview.result")
             textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
+            DevTypeAccessibility.announce(loc.s("ai.preview.announce.diffShown"))
         } else {
             diffButton.title = loc.s("ai.preview.diff")
             textView.string = resultText
+            DevTypeAccessibility.announce(loc.s("ai.preview.announce.resultShown"))
         }
     }
 

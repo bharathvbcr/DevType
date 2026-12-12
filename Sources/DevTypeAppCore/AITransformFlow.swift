@@ -380,13 +380,26 @@ enum AITransformFlow {
         loc.s(reason.localizationKey)
     }
 
-    private static func softAlert(title: String, message: String, loc: LocalizationManager) {
-        DevTypeAlert.present(
-            title: title,
-            message: message,
-            style: .informational,
-            buttons: [loc.s("common.ok")],
-            handler: nil
+    #if DEBUG
+    /// Test hook invoked whenever `softAlert` presents non-blocking feedback.
+    static var softAlertObserver: ((_ title: String, _ message: String) -> Void)?
+    #endif
+
+    private static func softAlert(title: String, message: String, loc _: LocalizationManager) {
+        #if DEBUG
+        if let softAlertObserver {
+            softAlertObserver(title, message)
+            return
+        }
+        #endif
+        // Non-activating floating banner (`ToastPanel.NonActivatingPanel`) so transient hotkey
+        // errors never call `NSAlert.runModal()` or steal focus from the source app. `ToastPanel`
+        // announces both title and detail via `DevTypeAccessibility.announce`.
+        ToastPanel.show(
+            title,
+            detail: message,
+            symbol: "exclamationmark.triangle.fill",
+            preempt: true
         )
     }
 }

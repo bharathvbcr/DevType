@@ -225,14 +225,21 @@ final class AITransformFlowTests: XCTestCase {
         AIPreferences.isEnabled = false
         defer { AIPreferences.isEnabled = original }
 
-        var alertShown = false
+        var modalAlertShown = false
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
-            alertShown = true
+            modalAlertShown = true
         }
         defer { DevTypeAlert.presenterOverride = nil }
 
+        var softAlertTitle: String?
+        AITransformFlow.softAlertObserver = { title, _ in
+            softAlertTitle = title
+        }
+        defer { AITransformFlow.softAlertObserver = nil }
+
         AITransformFlow.presentFromHotkey { _, _, _ in }
-        XCTAssertTrue(alertShown)
+        XCTAssertEqual(softAlertTitle, LocalizationManager.shared.s("ai.alert.disabled.title"))
+        XCTAssertFalse(modalAlertShown, "Transient hotkey errors must not use blocking DevTypeAlert.present")
     }
 
     func testPresentFromEngineForcesPreview() {
@@ -248,11 +255,17 @@ final class AITransformFlowTests: XCTestCase {
         AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
         defer { AIPreferences.resetOutputMode(for: .removeMarkdown) }
 
-        var alertShown = false
+        var modalAlertShown = false
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
-            alertShown = true
+            modalAlertShown = true
         }
         defer { DevTypeAlert.presenterOverride = nil }
+
+        var softAlertTitle: String?
+        AITransformFlow.softAlertObserver = { title, _ in
+            softAlertTitle = title
+        }
+        defer { AITransformFlow.softAlertObserver = nil }
 
         AITransformFlow.run(
             input: "   ",
@@ -262,18 +275,25 @@ final class AITransformFlowTests: XCTestCase {
             forcePreview: false,
             replacing: nil
         ) { _, _, _ in }
-        XCTAssertTrue(alertShown)
+        XCTAssertEqual(softAlertTitle, LocalizationManager.shared.s("ai.alert.failed.title"))
+        XCTAssertFalse(modalAlertShown)
     }
 
     func testRunDirectFailureAlert() {
         AIPreferences.setOutputMode(.direct, for: .custom)
         defer { AIPreferences.resetOutputMode(for: .custom) }
 
-        let exp = expectation(description: "alert shown")
+        var modalAlertShown = false
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
-            exp.fulfill()
+            modalAlertShown = true
         }
         defer { DevTypeAlert.presenterOverride = nil }
+
+        let exp = expectation(description: "soft alert shown")
+        AITransformFlow.softAlertObserver = { _, _ in
+            exp.fulfill()
+        }
+        defer { AITransformFlow.softAlertObserver = nil }
 
         AITransformFlow.run(
             input: "hello",
@@ -284,5 +304,39 @@ final class AITransformFlowTests: XCTestCase {
             replacing: nil
         ) { _, _, _ in }
         waitForExpectations(timeout: 5.0)
+        XCTAssertFalse(modalAlertShown)
+    }
+
+    func testSoftAlertPresentsNonBlockingToastAndAnnouncesWithoutModalAlert() {
+        _ = NSApplication.shared
+        let original = AIPreferences.isEnabled
+        AIPreferences.isEnabled = false
+        defer {
+            AIPreferences.isEnabled = original
+            ToastPanel.dismiss()
+            DevTypeAccessibility.announcementObserver = nil
+            DevTypeAlert.presenterOverride = nil
+            AITransformFlow.softAlertObserver = nil
+        }
+
+        var modalAlertShown = false
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            modalAlertShown = true
+        }
+
+        var announced: [String] = []
+        DevTypeAccessibility.announcementObserver = { message, _ in
+            announced.append(message)
+        }
+
+        AITransformFlow.presentFromHotkey { _, _, _ in }
+
+        XCTAssertFalse(modalAlertShown, "softAlert must never call DevTypeAlert.present / NSAlert.runModal()")
+        let expectedTitle = LocalizationManager.shared.s("ai.alert.disabled.title")
+        let expectedMessage = LocalizationManager.shared.s("ai.alert.disabled.message")
+        XCTAssertTrue(
+            announced.contains { $0.contains(expectedTitle) && $0.contains(expectedMessage) },
+            "Expected VoiceOver announcement containing title and message, got: \(announced)"
+        )
     }
 }

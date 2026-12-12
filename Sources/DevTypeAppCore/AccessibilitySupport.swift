@@ -70,6 +70,13 @@ enum DevTypeAccessibility {
     @MainActor
     static var isVoiceCaptureActive = false
 
+    #if DEBUG
+    /// Test hook invoked whenever `announce(_:priority:allowDuringVoiceCapture:)` runs on the
+    /// main actor with a non-empty message, regardless of whether system VoiceOver is running.
+    @MainActor
+    static var announcementObserver: ((String, NSAccessibilityPriorityLevel) -> Void)?
+    #endif
+
     /// Pure guard deciding whether an announcement should be posted given VoiceOver and
     /// voice capture state. Urgent (`.high`) announcements bypass the capture suppression.
     static func shouldPostAnnouncement(
@@ -129,6 +136,9 @@ enum DevTypeAccessibility {
         priority: NSAccessibilityPriorityLevel,
         allowDuringVoiceCapture: Bool
     ) {
+        #if DEBUG
+        announcementObserver?(message, priority)
+        #endif
         guard shouldPostAnnouncement(
             message,
             priority: priority,
