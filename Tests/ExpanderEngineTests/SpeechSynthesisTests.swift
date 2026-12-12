@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import ExpanderEngine
 
@@ -428,5 +429,168 @@ final class SpeechSynthesisTests: XCTestCase {
         VoicePreferences.resetAllForTesting()
         XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
         XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+    }
+
+    // MARK: - AVSpeechOutputService On-Device Voice Filter
+
+    func testAVSpeechOutputServiceAvailableVoicesFiltersThirdPartyAndNonAppleVoices() {
+        let candidates = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                name: "Kyoko",
+                language: "ja-JP",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.Alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.extension.Spoofed",
+                name: "Spoofed Extension",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            )
+        ]
+
+        let service = AVSpeechOutputService(
+            privacyRoute: .onDeviceOnly,
+            voiceCandidatesProvider: { candidates },
+            preferredLanguageProvider: { "en-US" },
+            speakHandler: { _, _ in true }
+        )
+
+        let voices = service.availableVoices()
+        XCTAssertEqual(
+            voices.map(\.identifier),
+            [
+                "com.apple.voice.compact.ja-JP.Kyoko",
+                "com.apple.voice.compact.en-US.Samantha"
+            ]
+        )
+    }
+
+    func testAVSpeechOutputServiceSpeakAdmitsAppleVoiceAndFailsClosedOnThirdPartyOrMissingVoice() {
+        let candidates = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.Alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.extension.Spoofed",
+                name: "Spoofed Extension",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            )
+        ]
+
+        var spoken: [(text: String, voiceIdentifier: String, rate: Float, pitch: Float, volume: Float)] = []
+        let service = AVSpeechOutputService(
+            privacyRoute: .onDeviceOnly,
+            voiceCandidatesProvider: { candidates },
+            preferredLanguageProvider: { "en-US" },
+            speakHandler: { (utterance: AVSpeechUtterance, candidate: SynthesisVoiceCandidate) in
+                spoken.append((
+                    text: utterance.speechString,
+                    voiceIdentifier: candidate.identifier,
+                    rate: utterance.rate,
+                    pitch: utterance.pitchMultiplier,
+                    volume: utterance.volume
+                ))
+                return true
+            }
+        )
+
+        // Third-party bundle identifier must fail closed without falling back.
+        let thirdPartyResult = service.speak(
+            "Should not speak",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: "com.example.neuraltts.Alice")
+        )
+        XCTAssertFalse(thirdPartyResult)
+        XCTAssertFalse(service.isSpeaking)
+        XCTAssertTrue(spoken.isEmpty)
+
+        // Third-party AudioUnit extension even with com.apple. prefix must fail closed.
+        let extensionResult = service.speak(
+            "Should not speak",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: "com.apple.voice.extension.Spoofed")
+        )
+        XCTAssertFalse(extensionResult)
+        XCTAssertFalse(service.isSpeaking)
+        XCTAssertTrue(spoken.isEmpty)
+
+        // Unlisted voice identifier must fail closed.
+        let missingResult = service.speak(
+            "Should not speak",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: "com.apple.voice.removed.Ghost")
+        )
+        XCTAssertFalse(missingResult)
+        XCTAssertFalse(service.isSpeaking)
+        XCTAssertTrue(spoken.isEmpty)
+
+        // Admitted Apple voice succeeds with clamped parameters.
+        let admittedResult = service.speak(
+            "  Hello Apple voice  ",
+            configuration: SpeechOutputConfiguration(
+                voiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+                rate: 0.6,
+                pitch: 1.25,
+                volume: 0.8
+            )
+        )
+        XCTAssertTrue(admittedResult)
+        XCTAssertTrue(service.isSpeaking)
+        XCTAssertEqual(spoken.count, 1)
+        XCTAssertEqual(spoken[0].text, "Hello Apple voice")
+        XCTAssertEqual(spoken[0].voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(spoken[0].rate, 0.6, accuracy: 0.001)
+        XCTAssertEqual(spoken[0].pitch, 1.25, accuracy: 0.001)
+        XCTAssertEqual(spoken[0].volume, 0.8, accuracy: 0.001)
+
+        service.stop()
+        XCTAssertFalse(service.isSpeaking)
+    }
+
+    func testAVSpeechOutputServiceFailsClosedWhenNoPermittedAppleVoiceExists() {
+        let onlyThirdParty = [
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.Alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            )
+        ]
+
+        var speakInvocations = 0
+        let service = AVSpeechOutputService(
+            privacyRoute: .onDeviceOnly,
+            voiceCandidatesProvider: { onlyThirdParty },
+            preferredLanguageProvider: { "en-US" },
+            speakHandler: { _, _ in
+                speakInvocations += 1
+                return true
+            }
+        )
+
+        XCTAssertTrue(service.availableVoices().isEmpty)
+        XCTAssertFalse(service.speak("System default request", configuration: .defaults))
+        XCTAssertEqual(speakInvocations, 0)
+        XCTAssertFalse(service.isSpeaking)
     }
 }

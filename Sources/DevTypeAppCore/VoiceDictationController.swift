@@ -259,6 +259,9 @@ public final class VoiceDictationController: @unchecked Sendable {
     private convenience init() {
         self.init(speechHandoff: {
             await VoiceSpeechController.shared.stopForDictationHandoff()
+            await MainActor.run {
+                SpeechPlaybackController.shared.stop()
+            }
         })
     }
 
