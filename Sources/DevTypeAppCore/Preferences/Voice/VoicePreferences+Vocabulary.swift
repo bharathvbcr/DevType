@@ -100,7 +100,8 @@ extension VoicePreferencesViewController {
         // Trigger Key recorder + Reset button
         let recorder = ShortcutRecorderView(
             shortcut: HotkeyPreferences.voiceShortcut,
-            allowsModifierOnly: true
+            allowsModifierOnly: true,
+            accessibilityLabel: loc.s("prefs.voice.triggerKey")
         )
         recorder.onChange = { [weak self] shortcut in
             self?.applyVoiceShortcut(shortcut)

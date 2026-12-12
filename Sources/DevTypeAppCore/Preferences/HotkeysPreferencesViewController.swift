@@ -37,7 +37,10 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         )
         hint.translatesAutoresizingMaskIntoConstraints = false
 
-        let recorder = ShortcutRecorderView(shortcut: HotkeyPreferences.inlineSearchShortcut)
+        let recorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.inlineSearchShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.inlineSearch")
+        )
         recorder.onChange = { [weak self] shortcut in
             self?.applyInlineShortcut(shortcut)
         }
@@ -67,7 +70,10 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         )
         speakHint.translatesAutoresizingMaskIntoConstraints = false
 
-        let speakRecorder = ShortcutRecorderView(shortcut: HotkeyPreferences.speakSelectionShortcut)
+        let speakRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.speakSelectionShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.speakSelection")
+        )
         speakRecorder.onChange = { [weak self] shortcut in
             self?.applySpeakSelectionShortcut(shortcut)
         }
@@ -105,7 +111,10 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             rowHeight: 24
         )
 
-        let newRecorder = ShortcutRecorderView(shortcut: nil)
+        let newRecorder = ShortcutRecorderView(
+            shortcut: nil,
+            accessibilityLabel: loc.s("prefs.hotkeys.macros")
+        )
         macroRecorder = newRecorder
 
         macroKindPopup.translatesAutoresizingMaskIntoConstraints = false

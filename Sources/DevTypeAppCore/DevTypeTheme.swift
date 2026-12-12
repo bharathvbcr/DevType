@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import DevTypeSafety
 
 // MARK: - Crimson Glass Design System
@@ -1718,6 +1719,7 @@ final class SplitCapsuleButton: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        focusRingType = .none
 
         setContentHuggingPriority(.required, for: .vertical)
         setContentHuggingPriority(.required, for: .horizontal)
@@ -1775,6 +1777,30 @@ final class SplitCapsuleButton: NSView {
         pressZone = .none
         guard zone == pressed else { return }
         fire(zone)
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch Int(event.keyCode) {
+        case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter:
+            fire(.primary)
+        case kVK_DownArrow:
+            fire(.disclosure)
+        default:
+            super.keyDown(with: event)
+        }
     }
 
     override func accessibilityPerformPress() -> Bool {
@@ -1855,6 +1881,14 @@ final class SplitCapsuleButton: NSView {
         divider.line(to: NSPoint(x: splitX, y: rect.maxY - 5))
         divider.lineWidth = 1
         divider.stroke()
+
+        // Keyboard focus ring.
+        if window?.firstResponder === self {
+            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: radius - 1, yRadius: radius - 1)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
 
         let attributes: [NSAttributedString.Key: Any] = [
             .font: DevTypeTheme.font(13, .semibold),

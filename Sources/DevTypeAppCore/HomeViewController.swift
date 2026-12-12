@@ -30,6 +30,7 @@ final class HomeViewController: NSViewController {
     private var selectedStarterTrigger: String?
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
+    private let warningBannerContainer = NSView()
     private let warningBanner = HomeInteractiveBannerButton()
     private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
     private lazy var warningResolveBtn = CapsuleButton(
@@ -128,7 +129,7 @@ final class HomeViewController: NSViewController {
 
         // Warning banner (hidden by default)
         setupWarningBanner()
-        mainStack.addArrangedSubview(warningBanner)
+        mainStack.addArrangedSubview(warningBannerContainer)
 
         // 2. Quick Actions Card
         let quickActionsCard = makeQuickActionsCard()
@@ -158,7 +159,7 @@ final class HomeViewController: NSViewController {
 
             checklistCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             statusCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            warningBannerContainer.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             quickActionsCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             scratchCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             shortcutsCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -293,6 +294,11 @@ final class HomeViewController: NSViewController {
     }
 
     private func setupWarningBanner() {
+        warningBannerContainer.identifier = NSUserInterfaceItemIdentifier("home.warningBannerContainer")
+        warningBannerContainer.translatesAutoresizingMaskIntoConstraints = false
+        warningBannerContainer.isHidden = true
+        warningBannerContainer.setAccessibilityRole(.group)
+
         warningBanner.identifier = NSUserInterfaceItemIdentifier("home.warningBanner")
         warningBanner.translatesAutoresizingMaskIntoConstraints = false
         warningBanner.isHidden = true
@@ -317,15 +323,22 @@ final class HomeViewController: NSViewController {
         chevron.translatesAutoresizingMaskIntoConstraints = false
         chevron.setAccessibilityElement(false)
 
-        // The whole banner opens the Conflicts filter (PR #58); the Resolve button inside it
-        // opens the resolver sheet directly (PR #65). HomeInteractiveBannerButton.hitTest
-        // forwards clicks on embedded controls so the button keeps working.
+        // The whole banner opens the Conflicts filter (PR #58); the Resolve button sits as a
+        // sibling above it inside `warningBannerContainer` so no button nests inside another
+        // button in the accessibility tree while both controls remain independently clickable.
         warningBanner.addSubview(icon)
         warningBanner.addSubview(warningLabel)
-        warningBanner.addSubview(warningResolveBtn)
         warningBanner.addSubview(chevron)
 
+        warningBannerContainer.addSubview(warningBanner)
+        warningBannerContainer.addSubview(warningResolveBtn)
+
         NSLayoutConstraint.activate([
+            warningBanner.topAnchor.constraint(equalTo: warningBannerContainer.topAnchor),
+            warningBanner.bottomAnchor.constraint(equalTo: warningBannerContainer.bottomAnchor),
+            warningBanner.leadingAnchor.constraint(equalTo: warningBannerContainer.leadingAnchor),
+            warningBanner.trailingAnchor.constraint(equalTo: warningBannerContainer.trailingAnchor),
+
             icon.leadingAnchor.constraint(equalTo: warningBanner.leadingAnchor, constant: 12),
             icon.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),
@@ -337,9 +350,9 @@ final class HomeViewController: NSViewController {
             warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8),
 
             warningResolveBtn.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -10),
-            warningResolveBtn.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
-            warningResolveBtn.topAnchor.constraint(greaterThanOrEqualTo: warningBanner.topAnchor, constant: 6),
-            warningResolveBtn.bottomAnchor.constraint(lessThanOrEqualTo: warningBanner.bottomAnchor, constant: -6),
+            warningResolveBtn.centerYAnchor.constraint(equalTo: warningBannerContainer.centerYAnchor),
+            warningResolveBtn.topAnchor.constraint(greaterThanOrEqualTo: warningBannerContainer.topAnchor, constant: 6),
+            warningResolveBtn.bottomAnchor.constraint(lessThanOrEqualTo: warningBannerContainer.bottomAnchor, constant: -6),
 
             chevron.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
             chevron.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
@@ -797,10 +810,12 @@ final class HomeViewController: NSViewController {
         let conflicts = TriggerConflictsCache.shared.conflicts(in: store)
         if !conflicts.isEmpty {
             let message = loc.s("stats.insight.conflicts.desc", conflicts.count)
+            warningBannerContainer.isHidden = false
             warningBanner.isHidden = false
             warningLabel.stringValue = message
             warningBanner.setAccessibilityLabel(message)
         } else {
+            warningBannerContainer.isHidden = true
             warningBanner.isHidden = true
         }
 
@@ -924,13 +939,7 @@ final class HomeViewController: NSViewController {
             image: DevTypeTheme.tintedSymbol(symbolName, size: 16, weight: .medium, color: symbolColor) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleButton = NSButton(title: title, target: self, action: rowAction)
-        titleButton.isBordered = false
-        titleButton.alignment = .left
-        titleButton.translatesAutoresizingMaskIntoConstraints = false
-        titleButton.setAccessibilityRole(.button)
-        titleButton.setAccessibilityLabel(title)
+        icon.setAccessibilityElement(false)
 
         var attrs: [NSAttributedString.Key: Any] = [
             .font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
@@ -940,9 +949,35 @@ final class HomeViewController: NSViewController {
             attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             attrs[.strikethroughColor] = DevTypeTheme.textSecondary
         }
-        titleButton.attributedTitle = NSAttributedString(string: title, attributes: attrs)
 
-        let leftStack = NSStackView(views: [icon, titleButton])
+        let titleView: NSView
+        if let actionButton {
+            let titleLabel = DevTypeTheme.makeLabel(
+                title,
+                font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
+                color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+            )
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
+            titleLabel.attributedStringValue = NSAttributedString(string: title, attributes: attrs)
+            titleView = titleLabel
+
+            let existingLabel = actionButton.accessibilityLabel()
+            let actionTitle = (existingLabel?.isEmpty == false ? existingLabel : nil) ?? actionButton.title
+            if !actionTitle.contains(title) {
+                actionButton.setAccessibilityLabel("\(title) — \(actionTitle)")
+            }
+        } else {
+            let titleButton = NSButton(title: title, target: self, action: rowAction)
+            titleButton.isBordered = false
+            titleButton.alignment = .left
+            titleButton.translatesAutoresizingMaskIntoConstraints = false
+            titleButton.setAccessibilityRole(.button)
+            titleButton.setAccessibilityLabel(title)
+            titleButton.attributedTitle = NSAttributedString(string: title, attributes: attrs)
+            titleView = titleButton
+        }
+
+        let leftStack = NSStackView(views: [icon, titleView])
         leftStack.orientation = .horizontal
         leftStack.alignment = .centerY
         leftStack.spacing = 8
@@ -1091,19 +1126,26 @@ final class HomeInteractiveBannerButton: NSButton {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        guard bounds.contains(local) else { return nil }
-        // Let embedded controls (the Resolve button) take their own clicks; everything
-        // else in the banner routes to the banner's own action.
-        if let hit = super.hitTest(point), hit !== self, hit is NSControl, !(hit is NSImageView) {
-            return hit
-        }
-        return self
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        needsDisplay = true
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        needsDisplay = true
+        return resigned
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         // statusOrange is a dynamic colour; re-resolve the layer colours for Light/Dark.
         updateAppearance()
+        needsDisplay = true
     }
 
     override func updateTrackingAreas() {
@@ -1113,6 +1155,16 @@ final class HomeInteractiveBannerButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if window?.firstResponder === self {
+            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
 
     private func updateAppearance() {
         layer?.backgroundColor = DevTypeTheme.statusOrange
@@ -1207,6 +1259,24 @@ final class HomeSnippetRowButton: NSButton {
         return bounds.contains(local) ? self : nil
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        needsDisplay = true
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        needsDisplay = true
+        return resigned
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+        needsDisplay = true
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         replaceTrackingAreaOverBounds()
@@ -1214,6 +1284,16 @@ final class HomeSnippetRowButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if window?.firstResponder === self {
+            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 5, yRadius: 5)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
 
     private func updateAppearance() {
         layer?.backgroundColor = hovering

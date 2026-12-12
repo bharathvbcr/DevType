@@ -202,18 +202,24 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         let banner = try XCTUnwrap(
             descendants(of: home.view).compactMap { $0 as? HomeInteractiveBannerButton }.first
         )
+        let container = try XCTUnwrap(banner.superview)
+        XCTAssertEqual(container.accessibilityRole(), .group)
+        XCTAssertTrue(
+            descendants(of: banner).compactMap { $0 as? NSButton }.allSatisfy { $0 === banner },
+            "Conflict banner button must not nest another NSButton inside itself"
+        )
         let resolve = try XCTUnwrap(
-            descendants(of: banner).compactMap { $0 as? NSButton }.first {
+            container.subviews.compactMap { $0 as? NSButton }.first {
                 $0 !== banner && $0.title == loc.s("stats.insight.conflicts.action")
             }
         )
-        let superview = try XCTUnwrap(banner.superview)
-        // The banner opens the Conflicts filter, but the embedded Resolve button (PR #65)
-        // must still receive its own clicks rather than being swallowed by the banner.
-        let resolveCenter = superview.convert(NSPoint(x: resolve.bounds.midX, y: resolve.bounds.midY), from: resolve)
-        XCTAssertTrue(banner.hitTest(resolveCenter) === resolve)
-        let labelPoint = superview.convert(NSPoint(x: 20, y: banner.bounds.midY), from: banner)
-        XCTAssertTrue(banner.hitTest(labelPoint) === banner)
+        let containerSuperview = try XCTUnwrap(container.superview)
+        // The banner opens the Conflicts filter, and the sibling Resolve button inside
+        // the banner container must still receive its own clicks rather than being swallowed.
+        let resolveCenter = containerSuperview.convert(NSPoint(x: resolve.bounds.midX, y: resolve.bounds.midY), from: resolve)
+        XCTAssertTrue(container.hitTest(resolveCenter) === resolve)
+        let labelPoint = containerSuperview.convert(NSPoint(x: 20, y: banner.bounds.midY), from: banner)
+        XCTAssertTrue(container.hitTest(labelPoint) === banner)
     }
 
     func testHomeTopAndRecentRowsAreClickableAndSelectSnippet() throws {
