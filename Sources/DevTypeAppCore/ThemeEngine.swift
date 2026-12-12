@@ -180,6 +180,9 @@ final class ThemeEngine {
     private var workspaceObserver: NSObjectProtocol?
     private var coalescePending = false
 
+    /// True between a display-options notification and the coalesced refresh that answers it.
+    var isRefreshPending: Bool { coalescePending }
+
     private init() {
         let initial = ThemeSnapshot.currentFromSystem()
         self.snapshot = initial
@@ -227,13 +230,21 @@ final class ThemeEngine {
     func scheduleCoalescedRefresh() {
         guard !coalescePending else { return }
         coalescePending = true
-        DispatchQueue.main.async { [weak self] in
+        // A zero-delay run-loop timer in the common modes, not `DispatchQueue.main.async`.
+        // A main-queue block cannot start while the main queue is already running one, so a
+        // change posted from inside a main-queue block that then spins a nested run loop (a
+        // modal session, an async-dispatched UI task, XCTest after an async test) never ran
+        // the refresh; `coalescePending` stayed true and every later display-option change
+        // was dropped for the life of the process. A timer fires on any spin of the main run
+        // loop, nested or not, and still collapses a burst of notifications into one pass.
+        let timer = Timer(timeInterval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.coalescePending = false
                 self.refreshFromSystem()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     /// Re-reads system display options immediately and broadcasts to all live subscribers.

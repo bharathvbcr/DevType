@@ -75,7 +75,13 @@ final class AppearanceReactiveThemeTests: XCTestCase {
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: NSWorkspace.shared
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        // Spin until the coalesced refresh has run rather than for a fixed 20ms: one spin of the
+        // run loop can be spent on a source a previous test left behind, and under load the
+        // refresh then lands after the assertions (bounded, so a lost refresh still fails).
+        let deadline = Date(timeIntervalSinceNow: 5)
+        repeat {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        } while MainActor.assumeIsolated({ ThemeEngine.shared.isRefreshPending }) && Date() < deadline
     }
 
     // MARK: - Semantic tokens

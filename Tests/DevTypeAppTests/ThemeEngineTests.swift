@@ -67,7 +67,10 @@ final class ThemeEngineTests: XCTestCase {
                 object: NSWorkspace.shared
             )
         }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        let deadline = Date(timeIntervalSinceNow: 5)
+        repeat {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        } while ThemeEngine.shared.isRefreshPending && Date() < deadline
 
         XCTAssertEqual(
             spy.received.count,
@@ -75,6 +78,35 @@ final class ThemeEngineTests: XCTestCase {
             "Rapid accessibilityDisplayOptionsDidChangeNotification posts must coalesce onto a single main-thread pass"
         )
         XCTAssertEqual(spy.received.last?.increaseContrast, true)
+    }
+
+    func testCoalescedRefreshRunsWhenScheduledFromInsideAMainQueueBlock() {
+        ThemeEngine.shared.resetSimulation()
+        let spy = SpySubscriber()
+        ThemeEngine.shared.register(spy, applyImmediately: false)
+        let finished = expectation(description: "main-queue block finished")
+
+        // The notification can arrive while the main queue is busy running a block that spins
+        // a nested run loop. The coalesced refresh must still land, and must not leave the
+        // engine stuck so that the next change is dropped too.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                DevTypeAccessibility.increaseContrastOverride = true
+                ThemeEngine.shared.scheduleCoalescedRefresh()
+                ThemeEngine.shared.scheduleCoalescedRefresh()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                XCTAssertEqual(spy.received.count, 1, "the refresh must run inside a nested run loop")
+                XCTAssertEqual(spy.received.last?.increaseContrast, true)
+
+                DevTypeAccessibility.increaseContrastOverride = false
+                ThemeEngine.shared.scheduleCoalescedRefresh()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                XCTAssertEqual(spy.received.count, 2, "a later change must not be dropped")
+                XCTAssertEqual(spy.received.last?.increaseContrast, false)
+                finished.fulfill()
+            }
+        }
+        wait(for: [finished], timeout: 5)
     }
 
     func testSimulatedSnapshotPropagatesToLabelsControlsTablesAndLockedWindows() {
