@@ -34,6 +34,7 @@
 "ax.groupeditor.customDelimiters" = "Custom delimiter characters";
 "ax.editor.delimiterMode" = "Delimiter mode";
 "ax.fillin.form" = "Fill-in fields";
+"ax.fillin.preview" = "Live fill-in preview";
 
 /* §5.1: SF Symbol accessibility descriptions. */
 "ax.symbol.manage" = "Manage snippets";

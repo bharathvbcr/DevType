@@ -1289,6 +1289,7 @@ final class SourceContractTests: XCTestCase {
             "Sources/DevTypeAppCore/MacroPalettePanel.swift",
             "Sources/DevTypeAppCore/SnippetTemplatePanel.swift",
             "Sources/DevTypeAppCore/FillInPanel.swift",
+            "Sources/DevTypeAppCore/FillInBuilderSheet.swift",
             "Sources/DevTypeAppCore/TestExpansionLab.swift",
         ] {
             let text = try source(path)

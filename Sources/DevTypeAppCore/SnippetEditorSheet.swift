@@ -85,8 +85,9 @@ enum SnippetEditorSheet {
             loc: loc,
             persist: completion,
             onDismiss: {
-                // §2: a macro palette left open would outlive its host sheet.
+                // §2: a macro palette or fill-in builder left open would outlive its host sheet.
                 MacroPalettePanel.dismiss()
+                FillInBuilderSheet.dismiss()
                 activeController?.stopAuditionSpeechIfNeeded()
                 if let host = hostWindow, panel.isSheet {
                     host.endSheet(panel)
@@ -171,6 +172,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     var macroButton: NSButton!
+    var fillInButton: NSButton!
     /// The attach-image button, disabled while Secret is on: a snippet cannot be both.
     weak var imageButton: NSButton?
     /// Audio preview pill in the composer toolbar (Listen / Stop).

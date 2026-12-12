@@ -521,6 +521,7 @@ public enum MacroParser {
         var trailingKeys: [String] = []
         var fieldID = 0
         var skipDepth = 0
+        var activePartStack: [(fieldID: Int, start: Int)] = []
         var volatileOccurrence = 0
         // Keep case spans and cursor anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
@@ -528,7 +529,11 @@ public enum MacroParser {
         for token in tokens {
             guard out.failure == nil else { break }
             if case .fillPartEnd = token {
-                if skipDepth > 0 { skipDepth -= 1 }
+                if skipDepth > 0 {
+                    skipDepth -= 1
+                } else if let openPart = activePartStack.popLast() {
+                    out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start)
+                }
                 continue
             }
             if case .fillPartStart(_, let defaultOn) = token {
@@ -538,7 +543,11 @@ public enum MacroParser {
                     skipDepth += 1
                 } else {
                     let value = fillValues[fieldID] ?? (defaultOn ? "yes" : "no")
-                    if value.lowercased() == "no" { skipDepth = 1 }
+                    if value.lowercased() == "no" {
+                        skipDepth = 1
+                    } else {
+                        activePartStack.append((fieldID: fieldID, start: out.length))
+                    }
                 }
                 fieldID += 1
                 continue
@@ -554,10 +563,10 @@ public enum MacroParser {
             case .text(let s):
                 out.append(s)
             case .fillText(_, let def), .fillArea(_, let def):
-                out.append(fillValues[fieldID] ?? def, literal: true)
+                out.append(fillValues[fieldID] ?? def, literal: true, fieldID: fieldID)
                 fieldID += 1
             case .fillPopup(_, let options, let def):
-                out.append(fillValues[fieldID] ?? (def.isEmpty ? (options.first ?? "") : def), literal: true)
+                out.append(fillValues[fieldID] ?? (def.isEmpty ? (options.first ?? "") : def), literal: true, fieldID: fieldID)
                 fieldID += 1
             case .snippet(let abbrev):
                 out.append("%snippet:\(abbrev)%", literal: true)
@@ -596,6 +605,7 @@ public enum MacroParser {
 
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
+        while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
         return (out, trailingKeys)
     }
 }

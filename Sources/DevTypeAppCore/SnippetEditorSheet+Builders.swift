@@ -348,6 +348,17 @@ extension SnippetEditorController {
         macro.setAccessibilityHelp(loc.s("editor.hint.macros"))
         macroButton = macro
 
+        let fillIn = ComposerPillButton(
+            title: loc.s("editor.fillin"),
+            symbol: "text.insert",
+            shortcut: nil,
+            target: self,
+            action: #selector(showFillInBuilder(_:))
+        )
+        fillIn.toolTip = loc.s("editor.hint.fillin")
+        fillIn.setAccessibilityHelp(loc.s("editor.hint.fillin"))
+        fillInButton = fillIn
+
         let image = ComposerPillButton(
             title: loc.s("editor.image.attach"),
             symbol: "photo",
@@ -390,6 +401,7 @@ extension SnippetEditorController {
         container.addSubview(previewScroll)
         container.addSubview(toolbarRule)
         container.addSubview(macro)
+        container.addSubview(fillIn)
         container.addSubview(image)
         container.addSubview(listen)
         container.addSubview(charCountLabel)
@@ -421,7 +433,10 @@ extension SnippetEditorController {
             macro.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             macro.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
 
-            image.leadingAnchor.constraint(equalTo: macro.trailingAnchor, constant: 6),
+            fillIn.leadingAnchor.constraint(equalTo: macro.trailingAnchor, constant: 6),
+            fillIn.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
+
+            image.leadingAnchor.constraint(equalTo: fillIn.trailingAnchor, constant: 6),
             image.centerYAnchor.constraint(equalTo: macro.centerYAnchor),
 
             listen.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6),

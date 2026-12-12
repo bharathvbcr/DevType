@@ -142,7 +142,17 @@ extension EventTapEngine {
                     )
                     return
                 }
-                presenter(snippet.displayTitle, fields) { values in
+                let preview: ([Int: String]) -> FillInPreview = { values in
+                    MacroRenderer.preview(
+                        content: snippet.replacementText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboardSnapshot,
+                        context: renderContext,
+                        caseShape: caseShape
+                    )
+                }
+                presenter(snippet.displayTitle, fields, preview) { values in
                     guard let values else {
                         self.processingQueue.async {
                             self.refuseAfterSwallow(

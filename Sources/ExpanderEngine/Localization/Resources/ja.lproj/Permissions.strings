@@ -34,6 +34,7 @@
 "ax.groupeditor.customDelimiters" = "カスタム区切り文字";
 "ax.editor.delimiterMode" = "区切りモード";
 "ax.fillin.form" = "入力フィールド";
+"ax.fillin.preview" = "ライブ入力プレビュー";
 "ax.symbol.manage" = "スニペットを管理";
 "ax.symbol.allSnippets" = "すべてのスニペット";
 "ax.symbol.search" = "検索";

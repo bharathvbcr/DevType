@@ -7,8 +7,21 @@ private final class PanelCloseWatcher: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { onClose() }
 }
 
+private final class FillInTextView: NSTextView {
+    var onFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if result { onFocus?() }
+        return result
+    }
+}
+
 /// Floating glass panel that collects fill-in values before an expansion completes.
 enum FillInPanel {
+    static let singlePaneWidth: CGFloat = 460
+    static let splitPaneWidth: CGFloat = 740
+
     private static var closeWatcher: PanelCloseWatcher?
     /// Single-instance state. Two stacked forms would each hold a matching
     /// suspension and silently disable expansion app-wide until both were dealt
@@ -26,6 +39,7 @@ enum FillInPanel {
         fields: [FillField],
         loc: LocalizationManager = .shared,
         draftStore: FillInDraftStore = .shared,
+        preview: (([Int: String]) -> FillInPreview)? = nil,
         completion: @escaping ([Int: String]?) -> Void
     ) -> NSPanel {
         // A second fill-in request cancels the pending form instead of stacking:
@@ -36,8 +50,9 @@ enum FillInPanel {
         let draftKey = FillInDraftStore.Key(title: title, fields: fields)
         let restoredDraft = draftStore.restore(for: draftKey)
 
+        let initialWidth = preview == nil ? singlePaneWidth : splitPaneWidth
         let panel = FormKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 240),
+            contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: 240),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -78,6 +93,7 @@ enum FillInPanel {
             fields: fields,
             restoredDraft: restoredDraft,
             loc: loc,
+            preview: preview,
             onSubmit: { values in
                 draftStore.clear(for: draftKey)
                 finish(values)
@@ -171,22 +187,28 @@ private final class FillInDraftBannerView: NSView {
 
 // MARK: - Form controller
 
-private final class FillInFormController: NSViewController {
+private final class FillInFormController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
     private let formTitle: String
     private let fields: [FillField]
     private let restoredDraft: [Int: String]?
     private let loc: LocalizationManager
+    private let previewProvider: (([Int: String]) -> FillInPreview)?
     private let onSubmit: ([Int: String]) -> Void
     private let onCancel: () -> Void
     private let onClearDraft: () -> Void
 
     private var defaultValues: [Int: String] = [:]
     private var values: [Int: String] = [:]
-    private var textFields: [Int: NSTextField] = [:]
-    private var textViews: [Int: NSTextView] = [:]
+    private var textFields: [Int: GlassTextField] = [:]
+    private var textViews: [Int: FillInTextView] = [:]
     private var popups: [Int: NSPopUpButton] = [:]
     private var toggles: [Int: NSSwitch] = [:]
     private var orderedControls: [NSView] = []
+    private var activeFieldID: Int?
+    private var previewTextView: NSTextView?
+
+    private var showsPreview: Bool { previewProvider != nil }
+    private var fieldColumnWidth: CGFloat { showsPreview ? 320 : 400 }
 
     private var pinButton: GlassIconButton?
     private var draftBanner: FillInDraftBannerView?
@@ -212,9 +234,15 @@ private final class FillInFormController: NSViewController {
         let spacing = max(0, fields.count - 1) * 12
         let bannerHeight = restoredDraft != nil ? 40 : 0
         let footerHintHeight = 26
+        if showsPreview {
+            return NSSize(
+                width: FillInPanel.splitPaneWidth,
+                height: CGFloat(min(540, max(360, 170 + fieldHeight + spacing + bannerHeight + footerHintHeight)))
+            )
+        }
         return NSSize(
-            width: 460,
-            height: min(540, max(240, 150 + fieldHeight + spacing + bannerHeight + footerHintHeight))
+            width: FillInPanel.singlePaneWidth,
+            height: CGFloat(min(540, max(240, 150 + fieldHeight + spacing + bannerHeight + footerHintHeight)))
         )
     }
 
@@ -223,6 +251,7 @@ private final class FillInFormController: NSViewController {
         fields: [FillField],
         restoredDraft: [Int: String]?,
         loc: LocalizationManager,
+        preview: (([Int: String]) -> FillInPreview)?,
         onSubmit: @escaping ([Int: String]) -> Void,
         onCancel: @escaping () -> Void,
         onClearDraft: @escaping () -> Void
@@ -231,9 +260,11 @@ private final class FillInFormController: NSViewController {
         self.fields = fields
         self.restoredDraft = restoredDraft
         self.loc = loc
+        self.previewProvider = preview
         self.onSubmit = onSubmit
         self.onCancel = onCancel
         self.onClearDraft = onClearDraft
+        self.activeFieldID = fields.first?.id
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -246,7 +277,7 @@ private final class FillInFormController: NSViewController {
             tint: DevTypeTheme.accent.withAlphaComponent(0.09),
             material: .popover
         )
-        glass.frame = NSRect(x: 0, y: 0, width: 460, height: preferredSize.height)
+        glass.frame = NSRect(origin: .zero, size: preferredSize)
         let root = glass.contentView
 
         // Header
@@ -290,11 +321,17 @@ private final class FillInFormController: NSViewController {
             root.addSubview(banner)
         }
 
+        let headerHairline = DevTypeTheme.makeHairline()
+        if showsPreview {
+            root.addSubview(headerHairline)
+        }
+
         // Field stack. Valid snippets can contain many fill-ins and multiline rows are taller
         // than single-line rows, so the form body scrolls independently while its title and
         // Insert/Cancel actions remain reachable.
         let stack = NSStackView()
         stack.orientation = .vertical
+        stack.alignment = .leading
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -322,6 +359,76 @@ private final class FillInFormController: NSViewController {
         formScroll.drawsBackground = false
         formScroll.documentView = document
         root.addSubview(formScroll)
+
+        // Optional right-hand live preview pane.
+        let verticalDivider = NSView()
+        verticalDivider.wantsLayer = true
+        verticalDivider.translatesAutoresizingMaskIntoConstraints = false
+        verticalDivider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
+
+        let previewCaption = DevTypeTheme.makeLabel(
+            loc.s("fillin.preview"),
+            font: DevTypeTheme.font(11, .semibold),
+            color: DevTypeTheme.textSecondary
+        )
+        previewCaption.translatesAutoresizingMaskIntoConstraints = false
+        previewCaption.setAccessibilityElement(false)
+
+        let previewBox = NSView()
+        previewBox.wantsLayer = true
+        previewBox.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.layer?.cornerRadius = 10
+        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
+        previewBox.layer?.borderWidth = 1
+        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+
+        if showsPreview {
+            let previewScroll = NSScrollView()
+            previewScroll.translatesAutoresizingMaskIntoConstraints = false
+            previewScroll.hasVerticalScroller = true
+            previewScroll.autohidesScrollers = true
+            previewScroll.hasHorizontalScroller = false
+            previewScroll.borderType = .noBorder
+            previewScroll.drawsBackground = false
+
+            let previewText = NSTextView()
+            previewText.isEditable = false
+            previewText.isSelectable = true
+            previewText.isRichText = true
+            previewText.drawsBackground = false
+            previewText.backgroundColor = .clear
+            previewText.font = DevTypeTheme.font(12.5)
+            previewText.textColor = DevTypeTheme.textPrimary
+            previewText.textContainerInset = NSSize(width: 10, height: 10)
+            previewText.minSize = NSSize(width: 0, height: 0)
+            previewText.maxSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            previewText.isVerticallyResizable = true
+            previewText.isHorizontallyResizable = false
+            previewText.autoresizingMask = [.width]
+            previewText.textContainer?.containerSize = NSSize(
+                width: 310,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            previewText.textContainer?.widthTracksTextView = true
+            previewText.setAccessibilityLabel(loc.s("ax.fillin.preview"))
+            previewScroll.documentView = previewText
+            previewTextView = previewText
+
+            previewBox.addSubview(previewScroll)
+            root.addSubview(verticalDivider)
+            root.addSubview(previewCaption)
+            root.addSubview(previewBox)
+
+            NSLayoutConstraint.activate([
+                previewScroll.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 2),
+                previewScroll.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 2),
+                previewScroll.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -2),
+                previewScroll.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -2),
+            ])
+        }
 
         // Footer divider, inline keyboard hints, and action buttons
         let hairline = DevTypeTheme.makeHairline()
@@ -362,10 +469,6 @@ private final class FillInFormController: NSViewController {
             pin.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             pin.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
-            formScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            formScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            formScroll.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
-
             document.widthAnchor.constraint(equalTo: formScroll.contentView.widthAnchor),
             stack.topAnchor.constraint(equalTo: document.topAnchor),
             stack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
@@ -386,30 +489,94 @@ private final class FillInFormController: NSViewController {
             insert.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
         ]
 
-        let topToHeader = formScroll.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 16)
+        // The form column starts below the header (and, in split mode, below the header hairline).
+        // A restored-draft banner sits at the top of the form column only, so it never overlaps
+        // the live preview pane.
+        let contentTop: NSLayoutYAxisAnchor = showsPreview ? headerHairline.bottomAnchor : badge.bottomAnchor
+        let topToHeader = formScroll.topAnchor.constraint(equalTo: contentTop, constant: showsPreview ? 14 : 16)
         formScrollTopToHeader = topToHeader
 
         if let banner {
             let topToBanner = formScroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
             formScrollTopToBanner = topToBanner
             constraints.append(contentsOf: [
-                banner.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
-                banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                banner.topAnchor.constraint(equalTo: contentTop, constant: showsPreview ? 14 : 12),
+                banner.leadingAnchor.constraint(equalTo: formScroll.leadingAnchor),
+                banner.trailingAnchor.constraint(equalTo: formScroll.trailingAnchor),
                 topToBanner
             ])
         } else {
             constraints.append(topToHeader)
         }
 
+        if showsPreview {
+            constraints.append(contentsOf: [
+                headerHairline.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+                headerHairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                headerHairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+                formScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                formScroll.widthAnchor.constraint(equalToConstant: 332),
+                formScroll.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
+
+                verticalDivider.topAnchor.constraint(equalTo: headerHairline.bottomAnchor),
+                verticalDivider.bottomAnchor.constraint(equalTo: hairline.topAnchor),
+                verticalDivider.leadingAnchor.constraint(equalTo: formScroll.trailingAnchor, constant: 16),
+                verticalDivider.widthAnchor.constraint(equalToConstant: 1),
+
+                previewCaption.topAnchor.constraint(equalTo: headerHairline.bottomAnchor, constant: 14),
+                previewCaption.leadingAnchor.constraint(equalTo: verticalDivider.trailingAnchor, constant: 18),
+                previewCaption.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+
+                previewBox.topAnchor.constraint(equalTo: previewCaption.bottomAnchor, constant: 8),
+                previewBox.leadingAnchor.constraint(equalTo: previewCaption.leadingAnchor),
+                previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                previewBox.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
+            ])
+        } else {
+            constraints.append(contentsOf: [
+                formScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                formScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                formScroll.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
+            ])
+        }
+
         NSLayoutConstraint.activate(constraints)
+        // Explicit Tab key-view loop across form controls, footer actions, pin and draft clear.
         rebuildKeyViewLoop()
+
         view = glass
+        refreshPreview()
     }
 
     func focusFirstField() {
-        guard let first = orderedControls.first else { return }
-        view.window?.makeFirstResponder(first)
+        // Prefer the first typed field so the user can start entering text at once; fall back
+        // to the first control of any kind. Either way the preview highlights that field.
+        for field in fields {
+            switch field.kind {
+            case .text:
+                if let control = textFields[field.id] {
+                    activeFieldID = field.id
+                    view.window?.makeFirstResponder(control)
+                    refreshPreview()
+                    return
+                }
+            case .area:
+                if let control = textViews[field.id] {
+                    activeFieldID = field.id
+                    view.window?.makeFirstResponder(control)
+                    refreshPreview()
+                    return
+                }
+            default:
+                continue
+            }
+        }
+        if let firstControl = orderedControls.first {
+            activeFieldID = fields.first?.id
+            view.window?.makeFirstResponder(firstControl)
+            refreshPreview()
+        }
     }
 
     func submitFromKeyboard() {
@@ -461,6 +628,82 @@ private final class FillInFormController: NSViewController {
             rebuildKeyViewLoop()
             view.needsLayout = true
         }
+        refreshPreview()
+    }
+
+    @objc private func popupChanged(_ sender: NSPopUpButton) {
+        activeFieldID = sender.tag
+        refreshPreview()
+    }
+
+    @objc private func toggleChanged(_ sender: NSSwitch) {
+        activeFieldID = sender.tag
+        refreshPreview()
+    }
+
+    // MARK: - Live change delegates
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        if let field = notification.object as? NSTextField {
+            activeFieldID = field.tag
+            refreshPreview()
+        }
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSTextField {
+            activeFieldID = field.tag
+        }
+        refreshPreview()
+    }
+
+    func textDidBeginEditing(_ notification: Notification) {
+        if let textView = notification.object as? NSTextView,
+           let id = textViews.first(where: { $0.value === textView })?.key {
+            activeFieldID = id
+            refreshPreview()
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        if let textView = notification.object as? NSTextView,
+           let id = textViews.first(where: { $0.value === textView })?.key {
+            activeFieldID = id
+        }
+        refreshPreview()
+    }
+
+    private func refreshPreview() {
+        guard let previewProvider, let previewTextView else { return }
+        let result = previewProvider(collectValues())
+        let displayText = result.failure?.message ?? result.text
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: DevTypeTheme.font(12.5),
+            .foregroundColor: result.failure == nil ? DevTypeTheme.textPrimary : DevTypeTheme.accentBright,
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSMutableAttributedString(string: displayText, attributes: baseAttributes)
+
+        if result.failure == nil, let activeID = activeFieldID, let ranges = result.fieldRanges[activeID] {
+            let totalLength = attributed.length
+            let highlightAttributes: [NSAttributedString.Key: Any] = [
+                .backgroundColor: DevTypeTheme.accent.withAlphaComponent(0.22),
+                .foregroundColor: DevTypeTheme.accentBright,
+                .font: DevTypeTheme.font(12.5, .medium)
+            ]
+            for range in ranges {
+                guard range.location >= 0, range.length > 0, range.location + range.length <= totalLength else {
+                    continue
+                }
+                attributed.addAttributes(highlightAttributes, range: range)
+            }
+        }
+
+        previewTextView.textStorage?.setAttributedString(attributed)
     }
 
     func collectValues() -> [Int: String] {
@@ -591,25 +834,33 @@ private final class FillInFormController: NSViewController {
         container.spacing = 5
         container.alignment = .leading
 
-        let caption = DevTypeTheme.makeLabel(
-            field.name,
-            font: DevTypeTheme.font(11, .semibold),
-            color: DevTypeTheme.textSecondary
-        )
-        // §4: the caption is a sibling view of the control, so it is decoration
-        // for AX purposes — every control below carries `field.name` itself.
-        caption.setAccessibilityElement(false)
-        // Snippet-authored, so unbounded: it truncates inside the form instead of pushing the
-        // scrolled document — and with it the panel — wider.
-        caption.lineBreakMode = .byTruncatingTail
-        caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        container.addArrangedSubview(caption)
+        if field.kind != .part {
+            let caption = DevTypeTheme.makeLabel(
+                field.name,
+                font: DevTypeTheme.font(11, .semibold),
+                color: DevTypeTheme.textSecondary
+            )
+            // §4: the caption is a sibling view of the control, so it is decoration
+            // for AX purposes — every control below carries `field.name` itself.
+            caption.setAccessibilityElement(false)
+            // Snippet-authored, so unbounded: it truncates inside the form instead of pushing the
+            // scrolled document — and with it the panel — wider.
+            caption.lineBreakMode = .byTruncatingTail
+            caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            container.addArrangedSubview(caption)
+        }
 
         switch field.kind {
         case .text:
             let input = GlassTextField()
             input.stringValue = initialValue
-            input.widthAnchor.constraint(equalToConstant: 400).isActive = true
+            input.tag = field.id
+            input.delegate = self
+            input.onFocus = { [weak self] in
+                self?.activeFieldID = field.id
+                self?.refreshPreview()
+            }
+            input.widthAnchor.constraint(equalToConstant: fieldColumnWidth).isActive = true
             input.setAccessibilityLabel(field.name)
             textFields[field.id] = input
             orderedControls.append(input)
@@ -630,7 +881,7 @@ private final class FillInFormController: NSViewController {
             scroll.borderType = .noBorder
             scroll.drawsBackground = false
 
-            let text = NSTextView()
+            let text = FillInTextView()
             text.string = initialValue
             text.isRichText = false
             text.font = DevTypeTheme.font(12.5)
@@ -638,6 +889,11 @@ private final class FillInFormController: NSViewController {
             text.backgroundColor = .clear
             text.insertionPointColor = DevTypeTheme.accentBright
             text.textContainerInset = NSSize(width: 6, height: 5)
+            text.delegate = self
+            text.onFocus = { [weak self] in
+                self?.activeFieldID = field.id
+                self?.refreshPreview()
+            }
             // A document view has to be told to follow its viewport; a scroll view will not
             // size it. Without this the field keeps whatever width AppKit gave it when the
             // scroll view was first tiled — which in the AI preview panel, built the same
@@ -651,7 +907,7 @@ private final class FillInFormController: NSViewController {
             text.isHorizontallyResizable = false
             text.autoresizingMask = [.width]
             text.textContainer?.containerSize = NSSize(
-                width: 394,
+                width: fieldColumnWidth - 6,
                 height: CGFloat.greatestFiniteMagnitude
             )
             text.textContainer?.widthTracksTextView = true
@@ -667,7 +923,7 @@ private final class FillInFormController: NSViewController {
                 scroll.leadingAnchor.constraint(equalTo: editorContainer.leadingAnchor, constant: 3),
                 scroll.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor, constant: -3),
                 scroll.bottomAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: -3),
-                editorContainer.widthAnchor.constraint(equalToConstant: 400),
+                editorContainer.widthAnchor.constraint(equalToConstant: fieldColumnWidth),
                 // The 3 pt chrome inset on each edge leaves an 82 pt text viewport. Keep the
                 // editable region comfortably above the 80 pt usability floor rather than
                 // measuring only the decorative container.
@@ -683,30 +939,52 @@ private final class FillInFormController: NSViewController {
             } else if !field.defaultValue.isEmpty, let idx = options.firstIndex(of: field.defaultValue) {
                 popup.selectItem(at: idx)
             }
+            popup.tag = field.id
+            popup.target = self
+            popup.action = #selector(popupChanged(_:))
+            popup.lineBreakMode = .byTruncatingTail
+            popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            popup.widthAnchor.constraint(equalToConstant: fieldColumnWidth).isActive = true
             popup.setAccessibilityLabel(field.name)
             popups[field.id] = popup
             orderedControls.append(popup)
             container.addArrangedSubview(popup)
         case .part:
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 8
+            let row = NSView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+
             let toggle = NSSwitch()
             toggle.translatesAutoresizingMaskIntoConstraints = false
             toggle.controlSize = .small
             toggle.state = (initialValue.lowercased() != "no") ? .on : .off
+            toggle.tag = field.id
+            toggle.target = self
+            toggle.action = #selector(toggleChanged(_:))
+
             let label = DevTypeTheme.makeLabel(
                 loc.s("fillin.include", field.name),
                 font: DevTypeTheme.font(12, .medium),
                 color: DevTypeTheme.textPrimary
             )
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             // §4: NSSwitch carries no title of its own; the label beside it is a
             // separate view that AppKit will not associate automatically.
             toggle.setAccessibilityLabel(loc.s("fillin.include", field.name))
             label.setAccessibilityElement(false)
-            row.addArrangedSubview(toggle)
-            row.addArrangedSubview(label)
+
+            row.addSubview(label)
+            row.addSubview(toggle)
+            NSLayoutConstraint.activate([
+                row.widthAnchor.constraint(equalToConstant: fieldColumnWidth),
+                row.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+                label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -10),
+                toggle.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                toggle.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            ])
             toggles[field.id] = toggle
             orderedControls.append(toggle)
             container.addArrangedSubview(row)

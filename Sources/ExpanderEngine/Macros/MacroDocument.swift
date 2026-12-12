@@ -30,19 +30,37 @@ struct MacroDocument {
     private(set) var text = ""
     private(set) var length = 0
     private(set) var literals: [NSRange] = []
+    private(set) var fieldRanges: [(fieldID: Int, range: NSRange)] = []
     private(set) var cursors: [Int] = []
     var operations: [Operation] = []
     var failure: MacroRenderFailure?
 
     init(_ text: String = "", literal: Bool = false) { append(text, literal: literal) }
 
-    mutating func append(_ value: String, literal: Bool = false) {
+    mutating func append(_ value: String, literal: Bool = false, fieldID: Int? = nil) {
         guard failure == nil else { return }
         let count = value.utf16.prefix(Self.maximumUTF16 + 1).count
         guard count <= Self.maximumUTF16 - length else { failure = .sizeLimit; return }
-        if literal, count > 0 { literals.append(NSRange(location: length, length: count)) }
+        let span = NSRange(location: length, length: count)
+        if literal, count > 0 { literals.append(span) }
+        if let fieldID, count > 0 { fieldRanges.append((fieldID: fieldID, range: span)) }
         text += value
         length += count
+    }
+
+    mutating func addFieldRange(fieldID: Int, from start: Int) {
+        guard failure == nil, start >= 0, start <= length else { return }
+        let spanLength = length - start
+        guard spanLength > 0 else { return }
+        fieldRanges.append((fieldID: fieldID, range: NSRange(location: start, length: spanLength)))
+    }
+
+    func groupedFieldRanges() -> [Int: [NSRange]] {
+        var grouped: [Int: [NSRange]] = [:]
+        for entry in fieldRanges where entry.range.length > 0 {
+            grouped[entry.fieldID, default: []].append(entry.range)
+        }
+        return grouped
     }
 
     mutating func cursor() { cursors.append(length) }
@@ -95,6 +113,14 @@ struct MacroDocument {
             let intersection = NSIntersectionRange($0, range)
             return intersection.length == 0 ? nil : NSRange(location: intersection.location - range.location, length: intersection.length)
         }
+        result.fieldRanges = fieldRanges.compactMap { entry in
+            let intersection = NSIntersectionRange(entry.range, range)
+            guard intersection.length > 0 else { return nil }
+            return (
+                fieldID: entry.fieldID,
+                range: NSRange(location: intersection.location - range.location, length: intersection.length)
+            )
+        }
         result.cursors = cursors.filter { $0 >= range.location && $0 <= end }.map { $0 - range.location }
         return result
     }
@@ -134,6 +160,15 @@ struct MacroDocument {
         var result = MacroDocument()
         var mapped = Array(repeating: 0, count: cursors.count)
         var pendingCursors = Set(cursors.indices)
+        var fieldOffsets: [Int] = []
+        fieldOffsets.reserveCapacity(fieldRanges.count * 2)
+        for entry in fieldRanges {
+            fieldOffsets.append(entry.range.location)
+            fieldOffsets.append(entry.range.location + entry.range.length)
+        }
+        var mappedFieldOffsets = Array(repeating: 0, count: fieldOffsets.count)
+        var pendingFieldOffsets = Set(fieldOffsets.indices)
+
         for segment in segments {
             let piece = source.substring(with: segment.range)
             let end = segment.range.location + segment.range.length
@@ -145,16 +180,48 @@ struct MacroDocument {
                 mapped[index] = result.length + shapedPrefix.utf16.count
                 pendingCursors.remove(index)
             }
+            for index in pendingFieldOffsets where fieldOffsets[index] >= segment.range.location && fieldOffsets[index] < end {
+                let prefix = source.substring(
+                    with: NSRange(location: segment.range.location, length: fieldOffsets[index] - segment.range.location)
+                )
+                let shapedPrefix = segment.literal ? prefix : shaping(prefix, segment.range.location)
+                mappedFieldOffsets[index] = result.length + shapedPrefix.utf16.count
+                pendingFieldOffsets.remove(index)
+            }
             result.append(segment.literal ? piece : shaping(piece, segment.range.location), literal: segment.literal)
         }
         for index in pendingCursors { mapped[index] = result.length }
+        for index in pendingFieldOffsets { mappedFieldOffsets[index] = result.length }
         result.cursors = mapped
+        result.fieldRanges = fieldRanges.enumerated().compactMap { idx, entry in
+            let start = mappedFieldOffsets[idx * 2]
+            let end = mappedFieldOffsets[idx * 2 + 1]
+            let span = end - start
+            guard span > 0 else { return nil }
+            return (fieldID: entry.fieldID, range: NSRange(location: start, length: span))
+        }
         return result
     }
 
     func transformed(_ transform: TextCaseTransform, locale: Locale) -> MacroDocument {
         var result = MacroDocument(transform.apply(to: text, locale: locale), literal: true)
         result.cursors = transform.transformedCursorOffsets(in: text, offsets: cursors, locale: locale)
+        if !fieldRanges.isEmpty {
+            var boundaries: [Int] = []
+            boundaries.reserveCapacity(fieldRanges.count * 2)
+            for entry in fieldRanges {
+                boundaries.append(entry.range.location)
+                boundaries.append(entry.range.location + entry.range.length)
+            }
+            let mapped = transform.transformedCursorOffsets(in: text, offsets: boundaries, locale: locale)
+            result.fieldRanges = fieldRanges.enumerated().compactMap { idx, entry in
+                let start = mapped[idx * 2]
+                let end = mapped[idx * 2 + 1]
+                let span = end - start
+                guard start >= 0, end <= result.length, span > 0 else { return nil }
+                return (fieldID: entry.fieldID, range: NSRange(location: start, length: span))
+            }
+        }
         if result.cursors.contains(where: { $0 < 0 || $0 > result.length }) { result.failure = .invalidStructure }
         return result
     }
@@ -199,6 +266,34 @@ struct MacroDocument {
             }
         }
         literals = retained + replacement.literals.map { NSRange(location: range.location + $0.location, length: $0.length) }
+        var retainedFields: [(fieldID: Int, range: NSRange)] = []
+        for entry in fieldRanges {
+            let entryEnd = entry.range.location + entry.range.length
+            if entry.range.location >= end {
+                retainedFields.append((fieldID: entry.fieldID, range: NSRange(location: entry.range.location + delta, length: entry.range.length)))
+            } else if entryEnd <= range.location {
+                retainedFields.append(entry)
+            } else if entry.range.location <= range.location, entryEnd >= end {
+                let newLength = entry.range.length + delta
+                if newLength > 0 {
+                    retainedFields.append((fieldID: entry.fieldID, range: NSRange(location: entry.range.location, length: newLength)))
+                }
+            } else {
+                if entry.range.location < range.location {
+                    let count = min(entryEnd, range.location) - entry.range.location
+                    if count > 0 {
+                        retainedFields.append((fieldID: entry.fieldID, range: NSRange(location: entry.range.location, length: count)))
+                    }
+                }
+                if entryEnd > end {
+                    let start = max(entry.range.location, end)
+                    retainedFields.append((fieldID: entry.fieldID, range: NSRange(location: start + delta, length: entryEnd - start)))
+                }
+            }
+        }
+        fieldRanges = retainedFields + replacement.fieldRanges.map {
+            (fieldID: $0.fieldID, range: NSRange(location: range.location + $0.range.location, length: $0.range.length))
+        }
         text = (text as NSString).replacingCharacters(in: range, with: replacement.text)
         length += delta
         operations = updated

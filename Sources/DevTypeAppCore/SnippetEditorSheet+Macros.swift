@@ -67,10 +67,79 @@ extension SnippetEditorController {
         insert(descriptor: descriptor)
     }
 
+    /// Opens the visual Fill-In Builder sheet. If the caret sits inside an existing
+    /// `%fill...%` token, pre-populates the builder with that token's parsed properties
+    /// and replaces that exact token on save.
+    @objc func showFillInBuilder(_ sender: Any?) {
+        guard !hasImage else { return }
+        let selected = replacementView.selectedRange()
+        if let located = FillInBuilder.locateToken(in: replacementView.string, caretUTF16: selected.location) {
+            presentFillInBuilder(initial: located.spec, replacing: located.range, isEditing: true)
+        } else {
+            presentFillInBuilder(initial: FillInSpec(), replacing: selected, isEditing: false)
+        }
+    }
+
+    func presentFillInBuilder(initial: FillInSpec, replacing targetRange: NSRange, isEditing: Bool) {
+        FillInBuilderSheet.present(
+            from: view.window,
+            initial: initial,
+            isEditing: isEditing,
+            loc: loc,
+            onSave: { [weak self] token in
+                self?.replaceReplacementText(in: targetRange, with: token)
+            }
+        )
+    }
+
+    private func replaceReplacementText(in range: NSRange, with token: String) {
+        placeholderRanges = []
+        placeholderCursor = 0
+
+        let currentLength = (replacementView.string as NSString).length
+        let clampedLocation = min(max(0, range.location), currentLength)
+        let clampedLength = min(max(0, range.length), currentLength - clampedLocation)
+        let safeRange = NSRange(location: clampedLocation, length: clampedLength)
+
+        replacementView.insertText(token, replacementRange: safeRange)
+        replacementView.didChangeText()
+        view.window?.makeFirstResponder(replacementView)
+
+        let updatedLength = (replacementView.string as NSString).length
+        let end = min(clampedLocation + (token as NSString).length, updatedLength)
+        replacementView.setSelectedRange(NSRange(location: max(0, end), length: 0))
+        refreshPreview()
+    }
+
+    private static func fillInKind(for descriptor: MacroDescriptor) -> FillInSpec.Kind? {
+        guard descriptor.category == .fillIns else { return nil }
+        switch descriptor.id {
+        case "fill.area": return .area
+        case "fill.popup": return .popup
+        case "fill.part": return .part
+        default: return .text
+        }
+    }
+
     /// §2: smart insertion — the biggest win over the old menu. The token goes
     /// in, then its first editable span is *selected* so the user types straight
     /// over it instead of hand-editing raw macro syntax. Tab walks the rest.
     private func insert(descriptor: MacroDescriptor) {
+        if let kind = Self.fillInKind(for: descriptor) {
+            let selected = replacementView.selectedRange()
+            // Defer to the next turn so `MacroPalettePanel.dismiss()` finishes ending its
+            // sheet before `FillInBuilderSheet` begins a new sheet on the same host window.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.presentFillInBuilder(
+                    initial: FillInSpec(kind: kind),
+                    replacing: selected,
+                    isEditing: false
+                )
+            }
+            return
+        }
+
         // Cleared first so the `didChangeText()` below has nothing stale to
         // shift; that notification also refreshes `lastTextLength` for us.
         placeholderRanges = []

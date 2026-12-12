@@ -34,6 +34,7 @@
 "ax.groupeditor.customDelimiters" = "사용자 지정 구분자 문자";
 "ax.editor.delimiterMode" = "구분자 모드";
 "ax.fillin.form" = "입력 필드";
+"ax.fillin.preview" = "실시간 입력 미리보기";
 "ax.symbol.manage" = "스니펫 관리";
 "ax.symbol.allSnippets" = "모든 스니펫";
 "ax.symbol.search" = "검색";
