@@ -17,8 +17,11 @@ public final class SelectionMonitor {
     /// Prefs key owned by the AI tab (`devtype.ai.*`). Default off.
     public static let featureEnabledDefaultsKey = "devtype.ai.enabled"
 
-    /// Prefs key governing background selection caching for speech triggers. Default on so
-    /// speech triggers keep working even when AI is disabled.
+    /// Prefs key that opts speech triggers into background selection caching. Default off:
+    /// the passive monitor reads the focused element's selected text on every AX focus or
+    /// selection change, and that must stay something a user turns on (with AI), not something
+    /// every install runs. Speak Selection does not need it: the hotkey and palette paths read
+    /// on demand through `SelectionReader.readSelectionForExplicitUserAction`.
     public static let speechTriggersEnabledDefaultsKey = "devtype.speech.triggersEnabled"
 
     /// How long a cached selection remains usable for the typed path.
@@ -203,15 +206,10 @@ public final class SelectionMonitor {
 
     // MARK: - Feature gate
 
-    /// Whether speech triggers keep the background selection cache active. Defaults to `true`
-    /// when unset so speech triggers work independently of `devtype.ai.enabled`.
+    /// Whether speech triggers keep the background selection cache active. `false` when unset,
+    /// so the passive monitor runs only for a user who opted in (AI, or this key).
     public var isSpeechTriggersEnabled: Bool {
-        get {
-            guard defaults.object(forKey: Self.speechTriggersEnabledDefaultsKey) != nil else {
-                return true
-            }
-            return defaults.bool(forKey: Self.speechTriggersEnabledDefaultsKey)
-        }
+        get { defaults.bool(forKey: Self.speechTriggersEnabledDefaultsKey) }
         set {
             defaults.set(newValue, forKey: Self.speechTriggersEnabledDefaultsKey)
             syncWithPreferences()

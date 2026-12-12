@@ -128,8 +128,14 @@ final class SpeechTriggerEngineTests: XCTestCase {
 
         let monitor = SelectionMonitor(defaults: defaults, environment: .fixed())
 
-        // Default: speech triggers default to enabled even while AI is off.
+        // Default: neither gate is on, so the passive AX monitor does not run for a fresh
+        // install. Speak Selection reads on demand and does not need it.
         XCTAssertFalse(defaults.bool(forKey: SelectionMonitor.featureEnabledDefaultsKey))
+        XCTAssertFalse(monitor.isSpeechTriggersEnabled)
+        XCTAssertFalse(monitor.isFeatureEnabled)
+
+        // Opting speech triggers in while AI is off -> monitor feature enabled.
+        defaults.set(true, forKey: SelectionMonitor.speechTriggersEnabledDefaultsKey)
         XCTAssertTrue(monitor.isSpeechTriggersEnabled)
         XCTAssertTrue(monitor.isFeatureEnabled)
 
