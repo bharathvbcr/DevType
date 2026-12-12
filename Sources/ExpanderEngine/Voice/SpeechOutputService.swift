@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 
 /// Descriptor for an installed local macOS speech synthesis voice.
@@ -77,27 +76,59 @@ public extension SpeechSynthesizing {
     }
 }
 
-/// Strictly on-device speech synthesis service backed by `AVSpeechSynthesizer` (macOS 14+).
-public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
+/// Strictly on-device speech synthesis adapter delegating to `SpeechSynthesisCoordinator`
+/// and filtering voices through `OnDeviceVoiceFilter`.
+public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendable {
+    private let coordinator: SpeechSynthesisCoordinator
+    private let voicesProvider: @Sendable () -> [SynthesisVoiceCandidate]
+    private let ownerID = UUID()
     private let lock = NSLock()
     private var speaking = false
-    private var activeUtteranceID: ObjectIdentifier?
+    private var requestGeneration: UInt64 = 0
+    private var activeCoordinatorGeneration: SessionGeneration?
+    private var isObserverRegistered = false
+    private var observerToken: UUID?
+    private var speakTask: Task<Void, Never>?
     private var stateHandler: ((Bool) -> Void)?
 
-    public override init() {
-        super.init()
-        synthesizer.delegate = self
+    public convenience init() {
+        self.init(
+            coordinator: .shared,
+            voicesProvider: { OnDeviceVoiceFilter.systemVoices(privacyRoute: .onDeviceOnly) }
+        )
+    }
+
+    public init(
+        coordinator: SpeechSynthesisCoordinator,
+        voicesProvider: @escaping @Sendable () -> [SynthesisVoiceCandidate] = {
+            OnDeviceVoiceFilter.systemVoices(privacyRoute: .onDeviceOnly)
+        }
+    ) {
+        self.coordinator = coordinator
+        self.voicesProvider = voicesProvider
     }
 
     deinit {
-        lock.withLock {
+        let (token, task) = lock.withLock { () -> (UUID?, Task<Void, Never>?) in
+            requestGeneration &+= 1
             stateHandler = nil
-            activeUtteranceID = nil
+            activeCoordinatorGeneration = nil
             speaking = false
+            let currentToken = observerToken
+            observerToken = nil
+            let currentTask = speakTask
+            speakTask = nil
+            return (currentToken, currentTask)
         }
-        synthesizer.delegate = nil
-        synthesizer.stopSpeaking(at: .immediate)
+        task?.cancel()
+        let coordinator = self.coordinator
+        let ownerID = self.ownerID
+        Task {
+            if let token {
+                await coordinator.removeStateObserver(token)
+            }
+            await coordinator.stop(ifOwnedBy: ownerID)
+        }
     }
 
     public var isSpeaking: Bool {
@@ -110,24 +141,27 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
     }
 
     public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .map { voice in
-                SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
-                )
+        OnDeviceVoiceFilter.admittedVoices(
+            from: voicesProvider(),
+            privacyRoute: .onDeviceOnly
+        )
+        .map { voice in
+            SpeechVoiceDescriptor(
+                identifier: voice.identifier,
+                name: voice.name,
+                language: voice.language
+            )
+        }
+        .sorted { lhs, rhs in
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
             }
-            .sorted { lhs, rhs in
-                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameOrder != .orderedSame {
-                    return nameOrder == .orderedAscending
-                }
-                if lhs.language != rhs.language {
-                    return lhs.language < rhs.language
-                }
-                return lhs.identifier < rhs.identifier
+            if lhs.language != rhs.language {
+                return lhs.language < rhs.language
             }
+            return lhs.identifier < rhs.identifier
+        }
     }
 
     @discardableResult
@@ -135,70 +169,153 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if let voiceID = configuration.voiceIdentifier,
-           let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-            utterance.voice = voice
-        } else {
-            utterance.voice = nil
-        }
-        utterance.rate = VoicePreferences.clampSpeechRate(configuration.rate)
-        utterance.pitchMultiplier = VoicePreferences.clampSpeechPitch(configuration.pitch)
-        utterance.volume = VoicePreferences.clampSpeechVolume(configuration.volume)
-
-        let (needsStop, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let wasActive = speaking || activeUtteranceID != nil
-            activeUtteranceID = ObjectIdentifier(utterance)
+        let (myRequest, previousTask, handler) = lock.withLock { () -> (UInt64, Task<Void, Never>?, ((Bool) -> Void)?) in
+            requestGeneration &+= 1
+            let currentRequest = requestGeneration
+            let previous = speakTask
+            speakTask = nil
+            activeCoordinatorGeneration = nil
             speaking = true
-            return (wasActive, stateHandler)
+            return (currentRequest, previous, stateHandler)
+        }
+        previousTask?.cancel()
+        notifyStateChanged(true, handler: handler)
+
+        let rate = VoicePreferences.clampSpeechRate(configuration.rate)
+        let pitch = VoicePreferences.clampSpeechPitch(configuration.pitch)
+        let volume = VoicePreferences.clampSpeechVolume(configuration.volume)
+        let voiceIdentifier = configuration.voiceIdentifier
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.ensureObserverRegistered()
+            guard self.isCurrentRequest(myRequest), !Task.isCancelled else { return }
+            do {
+                _ = try await self.coordinator.speak(
+                    trimmed,
+                    voiceIdentifier: voiceIdentifier,
+                    rate: rate,
+                    pitchMultiplier: pitch,
+                    volume: volume,
+                    privacyRoute: .onDeviceOnly,
+                    ownerID: self.ownerID
+                )
+                if !self.isCurrentRequest(myRequest) || Task.isCancelled {
+                    await self.coordinator.stop(ifOwnedBy: self.ownerID)
+                }
+            } catch {
+                self.markStoppedIfCurrent(requestGeneration: myRequest)
+            }
         }
 
-        if needsStop {
-            synthesizer.stopSpeaking(at: .immediate)
+        let shouldCancel = lock.withLock { () -> Bool in
+            guard requestGeneration == myRequest else { return true }
+            speakTask = task
+            return false
         }
-        synthesizer.speak(utterance)
-        notifyStateChanged(true, handler: handler)
+        if shouldCancel {
+            task.cancel()
+        }
         return true
     }
 
     public func stop() {
-        let (wasSpeaking, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+        let (wasSpeaking, previousTask, handler) = lock.withLock { () -> (Bool, Task<Void, Never>?, ((Bool) -> Void)?) in
+            requestGeneration &+= 1
             let previouslySpeaking = speaking
-            activeUtteranceID = nil
+            let previous = speakTask
+            speakTask = nil
+            activeCoordinatorGeneration = nil
             speaking = false
-            return (previouslySpeaking, stateHandler)
+            return (previouslySpeaking, previous, stateHandler)
         }
-        synthesizer.stopSpeaking(at: .immediate)
+        previousTask?.cancel()
+        let coordinator = self.coordinator
+        let ownerID = self.ownerID
+        Task {
+            await coordinator.stop(ifOwnedBy: ownerID)
+        }
         if wasSpeaking {
             notifyStateChanged(false, handler: handler)
         }
     }
 
-    // MARK: - AVSpeechSynthesizerDelegate
+    // MARK: - Coordinator observation
 
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didFinish utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didCancel utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    private func completeUtterance(_ utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
-        let (didEndActive, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            guard activeUtteranceID == utteranceID else { return (false, nil) }
-            activeUtteranceID = nil
-            speaking = false
-            return (true, stateHandler)
+    private func ensureObserverRegistered() async {
+        let shouldRegister = lock.withLock { () -> Bool in
+            guard !isObserverRegistered else { return false }
+            isObserverRegistered = true
+            return true
         }
-        if didEndActive {
+        guard shouldRegister else { return }
+
+        let token = await coordinator.addStateObserver { [weak self] state, _, eventOwnerID in
+            self?.handleCoordinatorState(state, ownerID: eventOwnerID)
+        }
+        lock.withLock {
+            observerToken = token
+        }
+    }
+
+    private func isCurrentRequest(_ candidate: UInt64) -> Bool {
+        lock.withLock { requestGeneration == candidate }
+    }
+
+    private func markStoppedIfCurrent(requestGeneration candidate: UInt64) {
+        let (didChange, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+            guard requestGeneration == candidate else { return (false, nil) }
+            let wasSpeaking = speaking
+            activeCoordinatorGeneration = nil
+            speaking = false
+            return (wasSpeaking, stateHandler)
+        }
+        if didChange {
+            notifyStateChanged(false, handler: handler)
+        }
+    }
+
+    private func handleCoordinatorState(_ state: SpeechSynthesisState, ownerID eventOwnerID: UUID?) {
+        if eventOwnerID == ownerID {
+            switch state {
+            case .preparing(let generation),
+                 .speaking(let generation, _),
+                 .paused(let generation, _):
+                let (didChange, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+                    activeCoordinatorGeneration = generation
+                    let wasSpeaking = speaking
+                    speaking = true
+                    return (!wasSpeaking, stateHandler)
+                }
+                if didChange {
+                    notifyStateChanged(true, handler: handler)
+                }
+            case .stopping:
+                break
+            case .idle:
+                let (didEnd, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+                    guard activeCoordinatorGeneration != nil else { return (false, nil) }
+                    activeCoordinatorGeneration = nil
+                    let wasSpeaking = speaking
+                    speaking = false
+                    return (wasSpeaking, stateHandler)
+                }
+                if didEnd {
+                    notifyStateChanged(false, handler: handler)
+                }
+            }
+            return
+        }
+
+        // Another owner preempted our preview or the coordinator transitioned to `.idle`.
+        let (didEnd, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+            guard activeCoordinatorGeneration != nil else { return (false, nil) }
+            activeCoordinatorGeneration = nil
+            let wasSpeaking = speaking
+            speaking = false
+            return (wasSpeaking, stateHandler)
+        }
+        if didEnd {
             notifyStateChanged(false, handler: handler)
         }
     }

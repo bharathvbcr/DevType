@@ -22,9 +22,11 @@ public actor SpeechSynthesisCoordinator {
     private var state: SpeechSynthesisState = .idle
     private var activeTotalUTF16Length: Int = 0
     private var activeVoiceName: String = ""
+    private var activeOwnerID: UUID?
     private var isBackendWired = false
 
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
+    private var ownedStateObservers: [UUID: @Sendable (SpeechSynthesisState, String, UUID?) -> Void] = [:]
     private var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
 
     public init(
@@ -49,6 +51,19 @@ public actor SpeechSynthesisCoordinator {
 
     public func setOnStateChange(_ handler: (@Sendable (SpeechSynthesisState, String) -> Void)?) {
         onStateChange = handler
+    }
+
+    @discardableResult
+    public func addStateObserver(
+        _ handler: @escaping @Sendable (SpeechSynthesisState, String, UUID?) -> Void
+    ) -> UUID {
+        let token = UUID()
+        ownedStateObservers[token] = handler
+        return token
+    }
+
+    public func removeStateObserver(_ token: UUID) {
+        ownedStateObservers.removeValue(forKey: token)
     }
 
     public func setOnTerminalDiagnostic(_ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?) {
@@ -85,7 +100,8 @@ public actor SpeechSynthesisCoordinator {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        privacyRoute: PrivacyRoute = .onDeviceOnly
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        ownerID: UUID? = nil
     ) async throws -> SessionGeneration {
         switch admissionGate.validate(snippet: snippet) {
         case .failure(let failure):
@@ -98,7 +114,8 @@ public actor SpeechSynthesisCoordinator {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: privacyRoute
+                privacyRoute: privacyRoute,
+                ownerID: ownerID
             )
         }
     }
@@ -111,7 +128,8 @@ public actor SpeechSynthesisCoordinator {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        privacyRoute: PrivacyRoute = .onDeviceOnly
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        ownerID: UUID? = nil
     ) async throws -> SessionGeneration {
         switch admissionGate.validate(text: text) {
         case .failure(let failure):
@@ -124,7 +142,8 @@ public actor SpeechSynthesisCoordinator {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: privacyRoute
+                privacyRoute: privacyRoute,
+                ownerID: ownerID
             )
         }
     }
@@ -135,7 +154,8 @@ public actor SpeechSynthesisCoordinator {
         rate: Float?,
         pitchMultiplier: Float?,
         volume: Float?,
-        privacyRoute: PrivacyRoute
+        privacyRoute: PrivacyRoute,
+        ownerID: UUID?
     ) async throws -> SessionGeneration {
         ensureBackendWired()
 
@@ -173,6 +193,7 @@ public actor SpeechSynthesisCoordinator {
         let activeGen = generation
         activeTotalUTF16Length = text.utf16.count
         activeVoiceName = resolvedVoice.name
+        activeOwnerID = ownerID
         transition(to: .preparing(generation: activeGen))
 
         let effectiveRate = rate ?? VoicePreferences.speechSynthesisRate
@@ -190,6 +211,7 @@ public actor SpeechSynthesisCoordinator {
         guard started else {
             activeTotalUTF16Length = 0
             activeVoiceName = ""
+            activeOwnerID = nil
             transition(to: .idle)
             recordFailure(.synthesizerUnavailable)
             throw SpeechSynthesisFailure.synthesizerUnavailable
@@ -244,7 +266,14 @@ public actor SpeechSynthesisCoordinator {
         generation = generation.next()
         activeTotalUTF16Length = 0
         activeVoiceName = ""
+        activeOwnerID = nil
         transition(to: .idle)
+    }
+
+    /// Stops active playback only when it is owned by `ownerID`.
+    public func stop(ifOwnedBy ownerID: UUID) {
+        guard activeOwnerID == ownerID else { return }
+        stop()
     }
 
     // MARK: - Delegate Event Handling
@@ -300,6 +329,7 @@ public actor SpeechSynthesisCoordinator {
             guard state.generation == eventGeneration else { return }
             activeTotalUTF16Length = 0
             activeVoiceName = ""
+            activeOwnerID = nil
             transition(to: .idle)
         }
     }
@@ -320,6 +350,10 @@ public actor SpeechSynthesisCoordinator {
         guard state != newState else { return }
         state = newState
         onStateChange?(newState, activeVoiceName)
+        let currentOwnerID = activeOwnerID
+        for observer in ownedStateObservers.values {
+            observer(newState, activeVoiceName, currentOwnerID)
+        }
     }
 
     private func recordFailure(_ failure: SpeechSynthesisFailure) {
