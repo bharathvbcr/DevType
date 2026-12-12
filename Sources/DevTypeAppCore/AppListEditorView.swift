@@ -353,7 +353,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
         )
         chooseAppButton = CapsuleButton(
             title: config.chooseAppTitle,
-            symbol: "app.badge.plus",
+            symbol: "macwindow.badge.plus",
             style: .secondary,
             target: self,
             action: #selector(chooseAppTapped)
