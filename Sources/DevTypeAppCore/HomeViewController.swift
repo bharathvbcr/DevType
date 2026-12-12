@@ -30,13 +30,12 @@ final class HomeViewController: NSViewController {
     private var selectedStarterTrigger: String?
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
-    private let warningBanner = HomeInteractiveBannerButton()
-    private let warningLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11.5), color: DevTypeTheme.statusOrange, wrapping: true)
-    private lazy var warningResolveBtn = CapsuleButton(
-        title: loc.s("stats.insight.conflicts.action"),
-        style: .secondary,
+    private lazy var warningBanner = HomeConflictBannerView(
+        tooltip: loc.s("home.conflicts.tooltip"),
+        resolveTitle: loc.s("stats.insight.conflicts.action"),
         target: self,
-        action: #selector(resolveConflictsTapped)
+        primaryAction: #selector(warningBannerTapped),
+        resolveAction: #selector(resolveConflictsTapped)
     )
     private let searchShortcutPill = PillBadgeView(
         text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
@@ -296,56 +295,6 @@ final class HomeViewController: NSViewController {
         warningBanner.identifier = NSUserInterfaceItemIdentifier("home.warningBanner")
         warningBanner.translatesAutoresizingMaskIntoConstraints = false
         warningBanner.isHidden = true
-        warningBanner.target = self
-        warningBanner.action = #selector(warningBannerTapped)
-        warningBanner.toolTip = loc.s("home.conflicts.tooltip")
-        warningBanner.setAccessibilityRole(.button)
-        warningBanner.setAccessibilityHelp(loc.s("home.conflicts.tooltip"))
-
-        let icon = NSImageView(image: DevTypeTheme.tintedSymbol("exclamationmark.triangle.fill", size: 14, color: DevTypeTheme.statusOrange) ?? NSImage())
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
-
-        warningLabel.translatesAutoresizingMaskIntoConstraints = false
-        warningLabel.setAccessibilityElement(false)
-        warningResolveBtn.controlSize = .small
-        warningResolveBtn.translatesAutoresizingMaskIntoConstraints = false
-
-        let chevron = NSImageView(
-            image: DevTypeTheme.tintedSymbol("chevron.right", size: 11, weight: .semibold, color: DevTypeTheme.statusOrange) ?? NSImage()
-        )
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.setAccessibilityElement(false)
-
-        // The whole banner opens the Conflicts filter (PR #58); the Resolve button inside it
-        // opens the resolver sheet directly (PR #65). HomeInteractiveBannerButton.hitTest
-        // forwards clicks on embedded controls so the button keeps working.
-        warningBanner.addSubview(icon)
-        warningBanner.addSubview(warningLabel)
-        warningBanner.addSubview(warningResolveBtn)
-        warningBanner.addSubview(chevron)
-
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: warningBanner.leadingAnchor, constant: 12),
-            icon.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-
-            warningLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            warningLabel.trailingAnchor.constraint(lessThanOrEqualTo: warningResolveBtn.leadingAnchor, constant: -10),
-            warningLabel.topAnchor.constraint(equalTo: warningBanner.topAnchor, constant: 8),
-            warningLabel.bottomAnchor.constraint(equalTo: warningBanner.bottomAnchor, constant: -8),
-
-            warningResolveBtn.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -10),
-            warningResolveBtn.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
-            warningResolveBtn.topAnchor.constraint(greaterThanOrEqualTo: warningBanner.topAnchor, constant: 6),
-            warningResolveBtn.bottomAnchor.constraint(lessThanOrEqualTo: warningBanner.bottomAnchor, constant: -6),
-
-            chevron.trailingAnchor.constraint(equalTo: warningBanner.trailingAnchor, constant: -12),
-            chevron.centerYAnchor.constraint(equalTo: warningBanner.centerYAnchor),
-            chevron.widthAnchor.constraint(equalToConstant: 10),
-            chevron.heightAnchor.constraint(equalToConstant: 12)
-        ])
     }
 
     private func makeQuickActionsCard() -> NSView {
@@ -798,8 +747,7 @@ final class HomeViewController: NSViewController {
         if !conflicts.isEmpty {
             let message = loc.s("stats.insight.conflicts.desc", conflicts.count)
             warningBanner.isHidden = false
-            warningLabel.stringValue = message
-            warningBanner.setAccessibilityLabel(message)
+            warningBanner.update(message: message)
         } else {
             warningBanner.isHidden = true
         }
@@ -839,14 +787,9 @@ final class HomeViewController: NSViewController {
             title: loc.s("home.checklist.step.expand"),
             subtitle: expansionSubtitle,
             completed: expansionDone,
-            actionButton: expansionDone
-                ? nil
-                : CapsuleButton(
-                    title: loc.s("home.checklist.action.tryNow"),
-                    style: .secondary,
-                    target: self,
-                    action: #selector(focusScratchpadMilestoneTapped)
-                ),
+            actionBadgeTitle: expansionDone ? nil : loc.s("home.checklist.action.tryNow"),
+            actionBadgeTint: DevTypeTheme.textSecondary,
+            actionBadgeFont: DevTypeTheme.font(11.5, .medium),
             rowAction: #selector(focusScratchpadMilestoneTapped)
         )
 
@@ -855,38 +798,21 @@ final class HomeViewController: NSViewController {
             title: loc.s("home.checklist.step.createSnippet"),
             subtitle: nil,
             completed: snippetDone,
-            actionButton: snippetDone
-                ? nil
-                : CapsuleButton(
-                    title: loc.s("home.quickActions.newSnippet"),
-                    style: .primary,
-                    target: self,
-                    action: #selector(newSnippetTapped)
-                ),
+            actionBadgeTitle: snippetDone ? nil : loc.s("home.quickActions.newSnippet"),
+            actionBadgeTint: DevTypeTheme.accent,
+            actionBadgeFont: DevTypeTheme.font(11.5, .semibold),
             rowAction: #selector(newSnippetTapped)
         )
 
         let paletteDone = checklistStore.isSearchPaletteOpened
         let shortcutText = HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " ")
-        let paletteActionButton: NSButton?
-        if paletteDone {
-            paletteActionButton = nil
-        } else {
-            let btn = CapsuleButton(
-                title: shortcutText,
-                style: .secondary,
-                target: self,
-                action: #selector(openSearchPaletteTapped)
-            )
-            btn.font = DevTypeTheme.mono(11, .medium)
-            btn.setAccessibilityLabel("\(loc.s("home.checklist.step.searchPalette")) (\(shortcutText))")
-            paletteActionButton = btn
-        }
         let paletteRow = makeChecklistRow(
             title: loc.s("home.checklist.step.searchPalette"),
             subtitle: nil,
             completed: paletteDone,
-            actionButton: paletteActionButton,
+            actionBadgeTitle: paletteDone ? nil : shortcutText,
+            actionBadgeTint: DevTypeTheme.textSecondary,
+            actionBadgeFont: DevTypeTheme.mono(11, .medium),
             rowAction: #selector(openSearchPaletteTapped)
         )
 
@@ -912,77 +838,21 @@ final class HomeViewController: NSViewController {
         title: String,
         subtitle: String?,
         completed: Bool,
-        actionButton: NSButton?,
+        actionBadgeTitle: String?,
+        actionBadgeTint: NSColor,
+        actionBadgeFont: NSFont,
         rowAction: Selector
-    ) -> NSView {
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        let symbolName = completed ? "checkmark.circle.fill" : "circle"
-        let symbolColor = completed ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
-        let icon = NSImageView(
-            image: DevTypeTheme.tintedSymbol(symbolName, size: 16, weight: .medium, color: symbolColor) ?? NSImage()
+    ) -> HomeChecklistRowButton {
+        HomeChecklistRowButton(
+            title: title,
+            subtitle: subtitle,
+            completed: completed,
+            actionBadgeTitle: actionBadgeTitle,
+            actionBadgeTint: actionBadgeTint,
+            actionBadgeFont: actionBadgeFont,
+            target: self,
+            action: rowAction
         )
-        icon.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleButton = NSButton(title: title, target: self, action: rowAction)
-        titleButton.isBordered = false
-        titleButton.alignment = .left
-        titleButton.translatesAutoresizingMaskIntoConstraints = false
-        titleButton.setAccessibilityRole(.button)
-        titleButton.setAccessibilityLabel(title)
-
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
-            .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        ]
-        if completed {
-            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attrs[.strikethroughColor] = DevTypeTheme.textSecondary
-        }
-        titleButton.attributedTitle = NSAttributedString(string: title, attributes: attrs)
-
-        let leftStack = NSStackView(views: [icon, titleButton])
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 8
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-
-        if let subtitle, !subtitle.isEmpty {
-            let subLabel = DevTypeTheme.makeLabel(
-                subtitle,
-                font: DevTypeTheme.font(11.5),
-                color: DevTypeTheme.textTertiary
-            )
-            leftStack.addArrangedSubview(subLabel)
-        }
-
-        row.addSubview(leftStack)
-
-        var constraints: [NSLayoutConstraint] = [
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-            leftStack.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            leftStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 7),
-            leftStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -7)
-        ]
-
-        if let actionButton {
-            actionButton.translatesAutoresizingMaskIntoConstraints = false
-            row.addSubview(actionButton)
-            constraints.append(contentsOf: [
-                actionButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-                actionButton.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-                leftStack.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -10)
-            ])
-        } else {
-            constraints.append(
-                leftStack.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor)
-            )
-        }
-
-        NSLayoutConstraint.activate(constraints)
-        return row
     }
 
     private func refreshStarterTriggerChips() {
@@ -1071,18 +941,292 @@ final class HomeViewController: NSViewController {
     }
 }
 
-/// Interactive warning banner that routes directly to Snippet Manager filtered to conflicts.
-final class HomeInteractiveBannerButton: NSButton {
-    private var hovering = false { didSet { updateAppearance() } }
+/// Reusable conflict warning banner container (`accessibilityRole = .group`) holding
+/// two sibling buttons: the primary banner action (opens Conflicts filter) and the Resolve
+/// capsule button (opens the conflict resolver sheet directly).
+final class HomeConflictBannerView: NSView {
+    let primaryButton: HomeConflictBannerPrimaryButton
+    let resolveButton: CapsuleButton
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    private var isPrimaryHovered = false { didSet { updateAppearance() } }
+
+    init(
+        tooltip: String,
+        resolveTitle: String,
+        target: AnyObject?,
+        primaryAction: Selector,
+        resolveAction: Selector
+    ) {
+        self.primaryButton = HomeConflictBannerPrimaryButton(
+            tooltip: tooltip,
+            target: target,
+            action: primaryAction
+        )
+        self.resolveButton = CapsuleButton(
+            title: resolveTitle,
+            style: .secondary,
+            target: target,
+            action: resolveAction
+        )
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+
+        primaryButton.onHoverChanged = { [weak self] hovering in
+            self?.isPrimaryHovered = hovering
+        }
+        resolveButton.controlSize = .small
+        resolveButton.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(primaryButton)
+        addSubview(resolveButton)
+
+        NSLayoutConstraint.activate([
+            primaryButton.leadingAnchor.constraint(equalTo: leadingAnchor),
+            primaryButton.topAnchor.constraint(equalTo: topAnchor),
+            primaryButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+            primaryButton.trailingAnchor.constraint(equalTo: resolveButton.leadingAnchor, constant: -8),
+
+            resolveButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            resolveButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            resolveButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 6),
+            resolveButton.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6)
+        ])
+
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(message: String) {
+        primaryButton.update(message: message)
+        setAccessibilityLabel(message)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // statusOrange is a dynamic colour; re-resolve the layer colours for Light/Dark.
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        layer?.backgroundColor = DevTypeTheme.statusOrange
+            .withAlphaComponent(isPrimaryHovered ? 0.20 : 0.12)
+            .cgColor
+        layer?.borderColor = DevTypeTheme.statusOrange
+            .withAlphaComponent(isPrimaryHovered ? 0.50 : 0.30)
+            .cgColor
+    }
+}
+
+/// Primary clickable segment inside `HomeConflictBannerView` that routes to Snippet Manager
+/// filtered to trigger conflicts.
+final class HomeConflictBannerPrimaryButton: NSButton {
+    var onHoverChanged: ((Bool) -> Void)?
+    private let messageLabel = DevTypeTheme.makeLabel(
+        "",
+        font: DevTypeTheme.font(11.5),
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+
+    init(tooltip: String, target: AnyObject?, action: Selector) {
+        super.init(frame: .zero)
         isBordered = false
         title = ""
         wantsLayer = true
         focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        self.target = target
+        self.action = action
+        self.toolTip = tooltip
         layer?.cornerRadius = 8
-        layer?.borderWidth = 1
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol("exclamationmark.triangle.fill", size: 14, color: DevTypeTheme.statusOrange) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+
+        messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.setAccessibilityElement(false)
+
+        let chevron = NSImageView(
+            image: DevTypeTheme.tintedSymbol("chevron.right", size: 11, weight: .semibold, color: DevTypeTheme.statusOrange) ?? NSImage()
+        )
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        chevron.setAccessibilityElement(false)
+
+        addSubview(icon)
+        addSubview(messageLabel)
+        addSubview(chevron)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.heightAnchor.constraint(equalToConstant: 16),
+
+            messageLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -8),
+            messageLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            messageLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+
+            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chevron.widthAnchor.constraint(equalToConstant: 10),
+            chevron.heightAnchor.constraint(equalToConstant: 12)
+        ])
+
+        setAccessibilityRole(.button)
+        setAccessibilityHelp(tooltip)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(message: String) {
+        messageLabel.stringValue = message
+        setAccessibilityLabel(message)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
+    override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 8)
+    }
+}
+
+/// Single focusable checklist row control so clicking anywhere on the row or pressing
+/// Space/Return activates the step with one Tab stop and zero nested buttons.
+final class HomeChecklistRowButton: NSButton {
+    private var hovering = false { didSet { updateAppearance() } }
+
+    init(
+        title: String,
+        subtitle: String?,
+        completed: Bool,
+        actionBadgeTitle: String?,
+        actionBadgeTint: NSColor,
+        actionBadgeFont: NSFont,
+        target: AnyObject?,
+        action: Selector
+    ) {
+        super.init(frame: .zero)
+        isBordered = false
+        self.title = ""
+        wantsLayer = true
+        focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        self.target = target
+        self.action = action
+        layer?.cornerRadius = 6
+
+        let symbolName = completed ? "checkmark.circle.fill" : "circle"
+        let symbolColor = completed ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(symbolName, size: 16, weight: .medium, color: symbolColor) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            "",
+            font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
+            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        )
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: DevTypeTheme.font(12.5, completed ? .regular : .medium),
+            .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        ]
+        if completed {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            attrs[.strikethroughColor] = DevTypeTheme.textSecondary
+        }
+        titleLabel.attributedStringValue = NSAttributedString(string: title, attributes: attrs)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setAccessibilityElement(false)
+
+        let leftStack = NSStackView(views: [icon, titleLabel])
+        leftStack.orientation = .horizontal
+        leftStack.alignment = .centerY
+        leftStack.spacing = 8
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let subtitle, !subtitle.isEmpty {
+            let subLabel = DevTypeTheme.makeLabel(
+                subtitle,
+                font: DevTypeTheme.font(11.5),
+                color: DevTypeTheme.textTertiary
+            )
+            subLabel.setAccessibilityElement(false)
+            leftStack.addArrangedSubview(subLabel)
+        }
+
+        addSubview(leftStack)
+
+        var constraints: [NSLayoutConstraint] = [
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.heightAnchor.constraint(equalToConstant: 16),
+            leftStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            leftStack.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            leftStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7)
+        ]
+
+        if let actionBadgeTitle, !actionBadgeTitle.isEmpty {
+            let badge = PillBadgeView(text: actionBadgeTitle, tint: actionBadgeTint, font: actionBadgeFont)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.setAccessibilityElement(false)
+            addSubview(badge)
+            constraints.append(contentsOf: [
+                badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                badge.centerYAnchor.constraint(equalTo: centerYAnchor),
+                leftStack.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -10)
+            ])
+        } else {
+            constraints.append(
+                leftStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
+
+        setAccessibilityRole(.button)
+        var labelParts = [title]
+        if let subtitle, !subtitle.isEmpty {
+            labelParts.append(subtitle)
+        }
+        if let actionBadgeTitle, !actionBadgeTitle.isEmpty {
+            labelParts.append(actionBadgeTitle)
+        }
+        setAccessibilityLabel(labelParts.joined(separator: ", "))
         updateAppearance()
     }
 
@@ -1091,19 +1235,15 @@ final class HomeInteractiveBannerButton: NSButton {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        guard bounds.contains(local) else { return nil }
-        // Let embedded controls (the Resolve button) take their own clicks; everything
-        // else in the banner routes to the banner's own action.
-        if let hit = super.hitTest(point), hit !== self, hit is NSControl, !(hit is NSImageView) {
-            return hit
-        }
-        return self
+        return bounds.contains(local) ? self : nil
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        // statusOrange is a dynamic colour; re-resolve the layer colours for Light/Dark.
-        updateAppearance()
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == "\r" || event.charactersIgnoringModifiers == "\u{03}" {
+            performClick(nil)
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func updateTrackingAreas() {
@@ -1114,13 +1254,24 @@ final class HomeInteractiveBannerButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 6)
+    }
+
     private func updateAppearance() {
-        layer?.backgroundColor = DevTypeTheme.statusOrange
-            .withAlphaComponent(hovering ? 0.20 : 0.12)
-            .cgColor
-        layer?.borderColor = DevTypeTheme.statusOrange
-            .withAlphaComponent(hovering ? 0.50 : 0.30)
-            .cgColor
+        layer?.backgroundColor = hovering
+            ? DevTypeTheme.contrastOverlay(0.06).cgColor
+            : NSColor.clear.cgColor
     }
 }
 
@@ -1214,6 +1365,20 @@ final class HomeSnippetRowButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 6)
+    }
 
     private func updateAppearance() {
         layer?.backgroundColor = hovering

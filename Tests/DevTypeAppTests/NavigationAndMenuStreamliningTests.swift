@@ -178,10 +178,11 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         home.refresh()
 
         let banner = try XCTUnwrap(
-            descendants(of: home.view).compactMap { $0 as? HomeInteractiveBannerButton }.first
+            descendants(of: home.view).compactMap { $0 as? HomeConflictBannerView }.first
         )
         XCTAssertFalse(banner.isHidden)
-        banner.performClick(nil)
+        XCTAssertEqual(banner.accessibilityRole(), .group)
+        banner.primaryButton.performClick(nil)
         XCTAssertEqual(openedFilter, .conflicts)
     }
 
@@ -200,20 +201,22 @@ final class NavigationAndMenuStreamliningTests: XCTestCase {
         home.view.layoutSubtreeIfNeeded()
 
         let banner = try XCTUnwrap(
-            descendants(of: home.view).compactMap { $0 as? HomeInteractiveBannerButton }.first
+            descendants(of: home.view).compactMap { $0 as? HomeConflictBannerView }.first
         )
-        let resolve = try XCTUnwrap(
-            descendants(of: banner).compactMap { $0 as? NSButton }.first {
-                $0 !== banner && $0.title == loc.s("stats.insight.conflicts.action")
-            }
-        )
+        let primary = banner.primaryButton
+        let resolve = banner.resolveButton
+        XCTAssertEqual(resolve.title, loc.s("stats.insight.conflicts.action"))
+        XCTAssertTrue(primary.superview === banner)
+        XCTAssertTrue(resolve.superview === banner)
+        XCTAssertFalse(descendants(of: primary).contains(where: { $0 === resolve }))
+
         let superview = try XCTUnwrap(banner.superview)
-        // The banner opens the Conflicts filter, but the embedded Resolve button (PR #65)
-        // must still receive its own clicks rather than being swallowed by the banner.
+        // The banner opens the Conflicts filter, and the sibling Resolve button
+        // receives its own clicks without nested button hit-testing.
         let resolveCenter = superview.convert(NSPoint(x: resolve.bounds.midX, y: resolve.bounds.midY), from: resolve)
         XCTAssertTrue(banner.hitTest(resolveCenter) === resolve)
         let labelPoint = superview.convert(NSPoint(x: 20, y: banner.bounds.midY), from: banner)
-        XCTAssertTrue(banner.hitTest(labelPoint) === banner)
+        XCTAssertTrue(banner.hitTest(labelPoint) === primary)
     }
 
     func testHomeTopAndRecentRowsAreClickableAndSelectSnippet() throws {
