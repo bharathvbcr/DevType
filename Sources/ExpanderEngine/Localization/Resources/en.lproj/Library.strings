@@ -430,9 +430,11 @@
 "import.preview.stat.new" = "%d new";
 "import.preview.stat.updated" = "%d updated";
 "import.preview.stat.conflicts" = "%d conflicts";
+"import.preview.stat.skipped" = "%d skipped";
 "import.preview.status.new" = "New";
 "import.preview.status.update" = "Update";
 "import.preview.status.conflict" = "Conflict";
+"import.preview.status.skipped" = "Skipped";
 "import.preview.count.withSource" = "%d snippets in %d groups found from %@.";
 "import.preview.tab.importable" = "Importable (%d)";
 "import.preview.tab.diagnostics" = "Warnings & Skipped (%d)";

@@ -180,16 +180,22 @@ enum SnippetImportFlow {
             window: window
         )
 
-        // Parse once, preview that value, then commit the chosen mode.
+        // Parse once, capture a background library snapshot for pure mode projections,
+        // then commit the chosen mode under the store's serialized lock.
         DispatchQueue.global(qos: .userInitiated).async { [store] in
             do {
                 let plan = try SnippetImporter.prepareImport(from: url)
-                let preview = store.previewImport(plan)
+                let existingGroups = store.loadGroups()
+                let preview = SnippetStore.previewImport(plan, against: existingGroups, mode: .merge)
+                let projectPreview: (SnippetStore.ImportMode) -> SnippetStore.ImportPreview = { mode in
+                    SnippetStore.previewImport(plan, against: existingGroups, mode: mode)
+                }
                 DispatchQueue.main.async {
                     parsingProgress.dismiss()
                     SnippetImportPreviewSheet.present(
                         from: window,
-                        preview: preview
+                        preview: preview,
+                        projectPreview: projectPreview
                     ) { mode in
                         let committingProgress = DevTypeProgressPresentation.present(
                             title: loc.s("alert.import.progress.committing.title"),

@@ -395,6 +395,7 @@ public final class SnippetStore {
             case isNew
             case isUpdate
             case isConflict
+            case isSkipped
         }
 
         public struct Item: Equatable {
@@ -411,18 +412,21 @@ public final class SnippetStore {
 
         /// The exact parsed payload these rows describe and confirmation commits.
         public let plan: SnippetImporter.ImportPlan
+        public let mode: ImportMode
         public let items: [Item]
         /// Per-item diagnostics (skipped, downgraded, translated) carried by the prepared plan.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] { plan.diagnostics }
         public var newCount: Int { items.filter { $0.status == .isNew }.count }
         public var updateCount: Int { items.filter { $0.status == .isUpdate }.count }
         public var conflictCount: Int { items.filter { $0.status == .isConflict }.count }
+        public var skippedCount: Int { items.filter { $0.status == .isSkipped }.count }
         public var skippedDiagnosticCount: Int { diagnostics.filter { $0.severity == .skipped }.count }
         public var downgradedDiagnosticCount: Int { diagnostics.filter { $0.severity == .downgraded }.count }
         public var translatedDiagnosticCount: Int { diagnostics.filter { $0.severity == .translated }.count }
 
-        init(plan: SnippetImporter.ImportPlan, items: [Item]) {
+        init(plan: SnippetImporter.ImportPlan, mode: ImportMode = .merge, items: [Item]) {
             self.plan = plan
+            self.mode = mode
             self.items = items
         }
     }

@@ -108,11 +108,14 @@ final class RuntimeLocalizationUXTests: XCTestCase {
         XCTAssertEqual(SnippetStore.ImportPreview.Status.isNew.localizationKey, "import.preview.status.new")
         XCTAssertEqual(SnippetStore.ImportPreview.Status.isUpdate.localizationKey, "import.preview.status.update")
         XCTAssertEqual(SnippetStore.ImportPreview.Status.isConflict.localizationKey, "import.preview.status.conflict")
+        XCTAssertEqual(SnippetStore.ImportPreview.Status.isSkipped.localizationKey, "import.preview.status.skipped")
 
         let requiredKeys = [
             "import.preview.status.new",
             "import.preview.status.update",
             "import.preview.status.conflict",
+            "import.preview.status.skipped",
+            "import.preview.stat.skipped",
             "ai.palette.quick",
             "ai.palette.empty",
             "ai.palette.emptyHint",
@@ -124,7 +127,9 @@ final class RuntimeLocalizationUXTests: XCTestCase {
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
             for key in requiredKeys {
-                XCTAssertNotNil(table[key], "\(language.rawValue) is missing \(key)")
+                let value = table[key]
+                XCTAssertNotNil(value, "\(language.rawValue) is missing \(key)")
+                XCTAssertFalse(value?.isEmpty ?? true, "\(language.rawValue) has empty \(key)")
             }
         }
 

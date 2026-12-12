@@ -8,6 +8,7 @@ extension SnippetStore.ImportPreview.Status {
         case .isNew: return "import.preview.status.new"
         case .isUpdate: return "import.preview.status.update"
         case .isConflict: return "import.preview.status.conflict"
+        case .isSkipped: return "import.preview.status.skipped"
         }
     }
 }
@@ -35,11 +36,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     public static func present(
         from window: NSWindow?,
         preview: SnippetStore.ImportPreview,
+        projectPreview: ((SnippetImportMode) -> SnippetStore.ImportPreview)? = nil,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
         let vc = SnippetImportPreviewSheet(
             preview: preview,
+            projectPreview: projectPreview,
             onConfirm: onConfirm,
             onCancel: onCancel
         )
@@ -59,16 +62,21 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
     }
 
-    private let preview: SnippetStore.ImportPreview
+    private(set) var preview: SnippetStore.ImportPreview
+    private let projectPreview: ((SnippetImportMode) -> SnippetStore.ImportPreview)?
     private let onConfirm: (SnippetImportMode) -> Void
     private let onCancel: (() -> Void)?
     private let loc = LocalizationManager.shared
 
-    private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let newPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
+    let skippedPill = PillBadgeView(text: "", tint: DevTypeTheme.textSecondary, showsDot: true)
+    let updatePill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue, showsDot: true)
+    let conflictPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary, showsDot: true)
+    let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tabControl = NSSegmentedControl()
     private let filterStack = NSStackView()
     private var filterButtons: [(filter: DiagnosticFilter, button: NSButton)] = []
-    private let tableView = NSTableView()
+    let tableView = NSTableView()
     private let emptyDiagnosticsLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
     private let bottomDivider = DevTypeTheme.makeHairline()
@@ -82,10 +90,12 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     init(
         preview: SnippetStore.ImportPreview,
+        projectPreview: ((SnippetImportMode) -> SnippetStore.ImportPreview)? = nil,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)?
     ) {
         self.preview = preview
+        self.projectPreview = projectPreview
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -145,35 +155,23 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // MARK: Stat Badges & Mode Selector Row
-        let newCount = preview.newCount
-        let updateCount = preview.updateCount
-        let conflictCount = preview.conflictCount
-
-        let newPill = PillBadgeView(
-            text: loc.s("import.preview.stat.new", newCount),
-            tint: DevTypeTheme.statusGreen,
-            showsDot: true
-        )
-        let updatePill = PillBadgeView(
-            text: loc.s("import.preview.stat.updated", updateCount),
-            tint: DevTypeTheme.statusBlue,
-            showsDot: true
-        )
-        let conflictPill = PillBadgeView(
-            text: loc.s("import.preview.stat.conflicts", conflictCount),
-            tint: conflictCount > 0 ? DevTypeTheme.statusOrange : DevTypeTheme.textTertiary,
-            showsDot: true
-        )
-
-        let statsRow = NSStackView(views: [newPill, updatePill, conflictPill])
+        let statsRow = NSStackView(views: [newPill, skippedPill, updatePill, conflictPill])
         statsRow.orientation = .horizontal
         statsRow.spacing = 8
+        statsRow.detachesHiddenViews = true
         statsRow.translatesAutoresizingMaskIntoConstraints = false
 
         modePopup.removeAllItems()
         modePopup.addItem(withTitle: loc.s("import.preview.mode.merge"))
         modePopup.addItem(withTitle: loc.s("import.preview.mode.skip"))
         modePopup.addItem(withTitle: loc.s("import.preview.mode.duplicate"))
+        switch preview.mode {
+        case .merge, .replaceGroup: modePopup.selectItem(at: 0)
+        case .skipConflicts: modePopup.selectItem(at: 1)
+        case .intoNewGroup: modePopup.selectItem(at: 2)
+        }
+        modePopup.target = self
+        modePopup.action = #selector(modeChanged(_:))
         modePopup.setAccessibilityLabel(loc.s("import.preview.mode"))
         modePopup.translatesAutoresizingMaskIntoConstraints = false
 
@@ -367,6 +365,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         NSLayoutConstraint.activate(constraints)
 
         view = root
+        refreshPreviewUI(announce: false)
         syncTabAndFilterUI()
         applyAppearanceColors()
     }
@@ -468,6 +467,61 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     // MARK: - Actions
 
+    private func selectedImportMode() -> SnippetStore.ImportMode {
+        let mode: SnippetStore.ImportMode
+        switch modePopup.indexOfSelectedItem {
+        case 1: mode = .skipConflicts
+        case 2: mode = .intoNewGroup
+        default: mode = .merge
+        }
+        return mode
+    }
+
+    @objc func modeChanged(_ sender: NSPopUpButton) {
+        guard let projectPreview else { return }
+        let mode = selectedImportMode()
+        preview = projectPreview(mode)
+        refreshPreviewUI(announce: true)
+    }
+
+    private func refreshPreviewUI(announce: Bool) {
+        let newText = loc.s("import.preview.stat.new", preview.newCount)
+        let skippedText = loc.s("import.preview.stat.skipped", preview.skippedCount)
+        let updateText = loc.s("import.preview.stat.updated", preview.updateCount)
+        let conflictText = loc.s("import.preview.stat.conflicts", preview.conflictCount)
+
+        newPill.update(
+            text: newText,
+            tint: preview.newCount > 0 ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
+        )
+        skippedPill.update(
+            text: skippedText,
+            tint: preview.skippedCount > 0 ? DevTypeTheme.textSecondary : DevTypeTheme.textTertiary
+        )
+        updatePill.update(
+            text: updateText,
+            tint: preview.updateCount > 0 ? DevTypeTheme.statusBlue : DevTypeTheme.textTertiary
+        )
+        conflictPill.update(
+            text: conflictText,
+            tint: preview.conflictCount > 0 ? DevTypeTheme.statusOrange : DevTypeTheme.textTertiary
+        )
+
+        let isSkipMode = (preview.mode == .skipConflicts)
+        skippedPill.isHidden = !isSkipMode
+        conflictPill.isHidden = isSkipMode
+        updatePill.isHidden = false
+
+        tableView.reloadData()
+
+        if announce {
+            let summaryParts = isSkipMode
+                ? [newText, skippedText, updateText]
+                : [newText, updateText, conflictText]
+            DevTypeAccessibility.announce(summaryParts.joined(separator: ", "))
+        }
+    }
+
     @objc private func tabChanged(_ sender: NSSegmentedControl) {
         activeTab = ActiveTab(rawValue: sender.selectedSegment) ?? .importable
         syncTabAndFilterUI()
@@ -566,12 +620,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @objc private func confirmTapped() {
         didConfirm = true
-        let mode: SnippetStore.ImportMode
-        switch modePopup.indexOfSelectedItem {
-        case 1: mode = .skipConflicts
-        case 2: mode = .intoNewGroup
-        default: mode = .merge
-        }
+        let mode = selectedImportMode()
         closeSheet()
         onConfirm(mode)
     }
@@ -652,6 +701,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case .isNew: statusTint = DevTypeTheme.statusGreen
         case .isUpdate: statusTint = DevTypeTheme.statusBlue
         case .isConflict: statusTint = DevTypeTheme.statusOrange
+        case .isSkipped: statusTint = DevTypeTheme.textSecondary
         }
         let statusText = loc.s(item.status.localizationKey)
         let statusPill = PillBadgeView(text: statusText, tint: statusTint)
