@@ -76,15 +76,15 @@ final class RuntimeLocalizationUXTests: XCTestCase {
             "ai.badge.shortens": "Compact"
         ]
         let localize: (String) -> String = { strings[$0] ?? $0 }
-        let actions: [AITransformKind] = [.proofread, .condense]
+        let actions: [AIActionPaletteItem] = [.builtIn(.proofread), .builtIn(.condense)]
 
         XCTAssertEqual(
             AIActionPaletteProjection(actions: actions, query: "grammar", localize: localize).actions,
-            [.proofread]
+            [.builtIn(.proofread)]
         )
         XCTAssertEqual(
             AIActionPaletteProjection(actions: actions, query: "compact", localize: localize).actions,
-            [.condense]
+            [.builtIn(.condense)]
         )
         XCTAssertEqual(
             AIActionPaletteProjection(actions: actions, query: "  ", localize: localize).actions,
@@ -94,7 +94,7 @@ final class RuntimeLocalizationUXTests: XCTestCase {
 
     func testAIActionProjectionMakesNoResultsAnExplicitState() {
         let projection = AIActionPaletteProjection(
-            actions: [.proofread, .condense],
+            actions: [.builtIn(.proofread), .builtIn(.condense)],
             query: "definitely-not-present",
             localize: { $0 }
         )

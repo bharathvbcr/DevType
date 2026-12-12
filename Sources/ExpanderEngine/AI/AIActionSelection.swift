@@ -15,10 +15,18 @@ public struct AIActionSelection: Equatable, Sendable {
     /// "no instructions" mean the same thing to the model, so only one of them is
     /// representable here.
     public let customInstructions: String?
+    /// Display title of a saved AI snippet when the selection originated from one, used to
+    /// title `FillInPanel` if the prompt template contains fill-in fields.
+    public let snippetTitle: String?
 
-    public init(kind: AITransformKind, customInstructions: String? = nil) {
+    public init(
+        kind: AITransformKind,
+        customInstructions: String? = nil,
+        snippetTitle: String? = nil
+    ) {
         self.kind = kind
         self.customInstructions = customInstructions.flatMap(Self.normalized)
+        self.snippetTitle = snippetTitle.flatMap(Self.normalized)
     }
 
     /// Whether the result must be shown in the preview panel rather than injected directly.
@@ -61,10 +69,21 @@ public struct AIActionSelection: Equatable, Sendable {
         isEditingInstructionField: Bool,
         highlightedAction: AITransformKind?
     ) -> AIActionSelection? {
+        confirmingReturn(
+            instructionFieldText: instructionFieldText,
+            isEditingInstructionField: isEditingInstructionField,
+            highlightedSelection: highlightedAction.map { AIActionSelection(kind: $0) }
+        )
+    }
+
+    public static func confirmingReturn(
+        instructionFieldText: String,
+        isEditingInstructionField: Bool,
+        highlightedSelection: AIActionSelection?
+    ) -> AIActionSelection? {
         if isEditingInstructionField, let instructions = normalized(instructionFieldText) {
             return AIActionSelection(kind: .custom, customInstructions: instructions)
         }
-        guard let highlightedAction else { return nil }
-        return AIActionSelection(kind: highlightedAction)
+        return highlightedSelection
     }
 }

@@ -154,3 +154,4 @@
 "ai.palette.row.axLabel" = "%@、%@";
 "ai.palette.row.axHelp" = "Return で実行。%@ でクイック選択。";
 "ai.palette.row.axHelpNoShortcut" = "Return で実行。";
+"ai.palette.saveCustomPrompt" = "カスタムプロンプトをスニペットとして保存";

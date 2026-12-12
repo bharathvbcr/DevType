@@ -92,7 +92,11 @@ extension AppDelegate {
         }
     }
 
-    func expandFromSearch(_ snippet: SnippetModel, sourceApp: NSRunningApplication?) {
+    func expandFromSearch(
+        _ snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome = .failure(.noFocusedElement)
+    ) {
         let sourceApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
         // Inline search: erase 0, no quiescence (palette typing would always abort).
         let clipboard = NSPasteboard.general.string(forType: .string)
@@ -145,6 +149,34 @@ extension AppDelegate {
                         handler: nil
                     )
                 }
+            }
+            return
+        }
+
+        if let kind = AITransformKind.named(snippet.aiTransform) {
+            if kind == .custom {
+                AITransformFlow.resolveCustomPrompt(
+                    title: snippet.displayTitle,
+                    template: snippet.replacementText,
+                    lookup: lookup,
+                    clipboard: clipboard,
+                    sourceApp: sourceApp,
+                    loc: loc
+                ) { [weak self] instructions in
+                    self?.runPaletteAI(
+                        kind: kind,
+                        customInstructions: instructions,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                }
+            } else {
+                runPaletteAI(
+                    kind: kind,
+                    customInstructions: nil,
+                    sourceApp: sourceApp,
+                    selection: selection
+                )
             }
             return
         }
