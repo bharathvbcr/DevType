@@ -62,8 +62,8 @@ final class FillInLivePreviewAndBuilderTests: XCTestCase {
         let preview = MacroRenderer.preview(
             content: template,
             fillValues: [0: "alice", 1: "pro", 2: "yes", 3: "line 1\nline 2"],
-            triggerCase: .allCaps,
-            context: context
+            context: context,
+            caseShape: .allUpper
         )
         XCTAssertNil(preview.failure)
         XCTAssertEqual(preview.text, "HELLO ALICE — PRO (SEE LINE 1\nLINE 2)")
