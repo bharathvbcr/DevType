@@ -17,6 +17,7 @@
 "updates.checking.title" = "アップデートを確認中";
 "updates.available.title" = "DevType %@ が利用可能です";
 "updates.available.message" = "現在 %@ を使用しています。リリースページからアップデートをダウンロードしてインストールできます。";
+"updates.available.installableMessage" = "現在 %@ を使用しています。DevType はこのアップデートをダウンロード・検証して自動的にインストールおよび再起動できます。";
 "updates.releaseNotes.title" = "リリースノート";
 "updates.releaseNotes.empty" = "このリリースにはリリースノートがありません。";
 "updates.upToDate.title" = "最新の状態です";
@@ -26,9 +27,15 @@
 "updates.failed.message" = "%@ 新しいバージョンがあるかどうかを確認できませんでした。";
 "updates.unknownVersion.title" = "バージョン不明";
 "updates.unknownVersion.message" = "実行中のバージョンを判別できないため、最新リリースと比較できません。`swift run` ビルドでは正常な状態で、パッケージ済みビルドにはバージョンが記録されています。";
+"updates.button.installAndRelaunch" = "インストールして再起動";
 "updates.button.viewRelease" = "リリースを表示";
 "updates.button.skipVersion" = "このバージョンをスキップ";
 "updates.button.later" = "後で";
+"updates.install.failed.title" = "アップデートのインストールに失敗しました";
+"updates.install.failed.message" = "%@ 現在のバージョンの DevType は変更されていません。";
+"updates.install.readOnly.title" = "検証済みディスクイメージを開きました";
+"updates.install.readOnly.translocatedMessage" = "DevType は App Translocation パスから実行されているため、その場で置き換えることができません。検証済みのディスクイメージを Finder で開きました — アップデートを完了するには DevType をアプリケーションフォルダへドラッグしてください。";
+"updates.install.readOnly.nonWritableMessage" = "DevType は読み取り専用またはロックされた場所から実行されているため、その場で置き換えることができません。検証済みのディスクイメージを Finder で開きました — アップデートを完了するには DevType をアプリケーションフォルダへドラッグしてください。";
 "window.snippets" = "DevType — スニペット";
 "window.recovery" = "DevType — 権限の復旧";
 "window.setup" = "DevType — セットアップ";

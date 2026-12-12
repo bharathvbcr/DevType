@@ -15,6 +15,17 @@ public struct ReleaseInfo: Equatable, Sendable {
     public let releaseURL: URL
     /// Publication timestamp, when parseable.
     public let publishedAt: Date?
+    /// Verified download URL for `DevType-<version>.dmg`, constrained strictly to the configured
+    /// repository's `releases/download/<tag>/` path.
+    public let dmgDownloadURL: URL?
+    /// Verified download URL for `DevType-<version>.dmg.sha256`, constrained strictly to the
+    /// configured repository's `releases/download/<tag>/` path.
+    public let checksumDownloadURL: URL?
+
+    /// True when both the release DMG and its SHA-256 checksum asset passed allowlist validation.
+    public var hasInstallableAssets: Bool {
+        dmgDownloadURL != nil && checksumDownloadURL != nil
+    }
 
     public init(
         version: AppVersion,
@@ -22,7 +33,9 @@ public struct ReleaseInfo: Equatable, Sendable {
         name: String?,
         notes: String,
         releaseURL: URL,
-        publishedAt: Date?
+        publishedAt: Date?,
+        dmgDownloadURL: URL? = nil,
+        checksumDownloadURL: URL? = nil
     ) {
         self.version = version
         self.tagName = tagName
@@ -30,6 +43,8 @@ public struct ReleaseInfo: Equatable, Sendable {
         self.notes = notes
         self.releaseURL = releaseURL
         self.publishedAt = publishedAt
+        self.dmgDownloadURL = dmgDownloadURL
+        self.checksumDownloadURL = checksumDownloadURL
     }
 }
 
@@ -87,13 +102,9 @@ public enum UpdateCheckError: Error, Equatable, Sendable {
 
 /// Checks GitHub Releases for a newer DevType, and reports what it finds.
 ///
-/// **It never downloads or installs anything.** The outcome is information; acting on it is a
-/// button that opens the release page in the user's browser. That is deliberate rather than a
-/// missing feature: `.github/workflows/release.yml` publishes with `DEVTYPE_SKIP_NOTARIZE=1`, so
-/// CI-built DMGs are signed but not notarized, and a silently auto-installed non-notarized bundle
-/// is exactly what Gatekeeper is built to stop. Handing the user the release page keeps the
-/// install on the path macOS actually trusts. Swapping in an in-place updater is a separate
-/// change that has to enable notarization in CI first.
+/// `UpdateChecker` itself only fetches release metadata and validates asset URLs. Downloading,
+/// SHA-256 verification, code-signature checks, and atomic installation are performed by
+/// `UpdateInstaller` only after the user explicitly chooses to install an update.
 ///
 /// Privacy: an ephemeral session with no cookie, cache, or credential storage; a static
 /// `User-Agent` carrying no version, machine, or install identifier; no request body; and
@@ -182,7 +193,7 @@ public actor UpdateChecker {
         return .updateAvailable(release)
     }
 
-    /// Runs a check only if the user opted in to automatic checks and the interval has elapsed.
+    /// Runs a check only if automatic checks are enabled and the interval has elapsed.
     /// Returns `nil` when no check was attempted, so a caller cannot mistake "did not run" for
     /// an outcome.
     public func checkIfDue(currentVersion: AppVersion? = AppVersion.current()) async -> UpdateCheckOutcome? {
@@ -315,14 +326,100 @@ public actor UpdateChecker {
             publishedAt = formatter.date(from: published)
         }
 
+        let (dmgDownloadURL, checksumDownloadURL) = parseReleaseAssets(
+            from: json["assets"] as? [[String: Any]],
+            tagName: tagName,
+            version: version
+        )
+
         return ReleaseInfo(
             version: version,
             tagName: tagName,
             name: name,
             notes: notes,
             releaseURL: releaseURL,
-            publishedAt: publishedAt
+            publishedAt: publishedAt,
+            dmgDownloadURL: dmgDownloadURL,
+            checksumDownloadURL: checksumDownloadURL
         )
+    }
+
+    /// Extracts and strictly allowlists `DevType-<version>.dmg` and `DevType-<version>.dmg.sha256`
+    /// from the GitHub release `assets` array. Duplicate or untrusted entries fail closed to `nil`.
+    private static func parseReleaseAssets(
+        from assets: [[String: Any]]?,
+        tagName: String,
+        version: AppVersion
+    ) -> (dmg: URL?, checksum: URL?) {
+        guard let assets else { return (nil, nil) }
+
+        let expectedDMGName = expectedDMGAssetName(for: version)
+        let expectedChecksumName = expectedChecksumAssetName(for: version)
+
+        var dmgMatches: [URL?] = []
+        var checksumMatches: [URL?] = []
+
+        for asset in assets {
+            guard let name = asset["name"] as? String else { continue }
+            let candidate = asset["browser_download_url"] as? String
+            if name == expectedDMGName {
+                dmgMatches.append(
+                    sanitizedAssetDownloadURL(from: candidate, tagName: tagName, assetName: expectedDMGName)
+                )
+            } else if name == expectedChecksumName {
+                checksumMatches.append(
+                    sanitizedAssetDownloadURL(from: candidate, tagName: tagName, assetName: expectedChecksumName)
+                )
+            }
+        }
+
+        let dmgURL: URL? = dmgMatches.count == 1 ? dmgMatches[0] : nil
+        let checksumURL: URL? = checksumMatches.count == 1 ? checksumMatches[0] : nil
+        return (dmgURL, checksumURL)
+    }
+
+    /// Expected DMG asset name for a release version (`DevType-<version>.dmg`).
+    public static func expectedDMGAssetName(for version: AppVersion) -> String {
+        "DevType-\(version.releaseCore).dmg"
+    }
+
+    /// Expected SHA-256 checksum asset name for a release version (`DevType-<version>.dmg.sha256`).
+    public static func expectedChecksumAssetName(for version: AppVersion) -> String {
+        "\(expectedDMGAssetName(for: version)).sha256"
+    }
+
+    /// Accepts an asset `browser_download_url` only when it exactly matches the canonical GitHub
+    /// release download URL for the configured repository, tag, and asset filename.
+    ///
+    /// Unlike `sanitizedReleaseURL(from:tagName:)`, this fails closed and returns `nil` for any
+    /// mismatch rather than synthesizing a URL from a hostile or malformed payload.
+    public static func sanitizedAssetDownloadURL(
+        from candidate: String?,
+        tagName: String,
+        assetName: String
+    ) -> URL? {
+        guard isStrictReleaseTag(tagName),
+              isStrictAssetFilename(assetName),
+              let canonical = URL(
+                string: "https://github.com/\(repositoryOwner)/\(repositoryName)/releases/download/\(tagName)/\(assetName)"
+              ),
+              candidate == canonical.absoluteString else {
+            return nil
+        }
+        return canonical
+    }
+
+    private static func isStrictAssetFilename(_ assetName: String) -> Bool {
+        guard !assetName.isEmpty,
+              !assetName.contains("/"),
+              !assetName.contains("\\"),
+              !assetName.contains(".."),
+              !assetName.contains("%") else {
+            return false
+        }
+        return assetName.allSatisfy { char in
+            char.isASCII && (char.isLetter || char.isNumber || char == "." || char == "-" || char == "_")
+        }
     }
 
     /// Accepts `html_url` only when it exactly matches the canonical release URL built locally;

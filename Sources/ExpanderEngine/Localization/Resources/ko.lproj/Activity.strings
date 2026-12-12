@@ -300,6 +300,15 @@
 "activity.op.appleSpeech.installing" = "기기 내 음성 에셋 설치 중…";
 "activity.op.updateCheck.title" = "업데이트 확인 중…";
 "activity.op.updateCheck.detail" = "릴리스 서버에 연결 중";
+"activity.op.updateInstall.title" = "DevType %@(으)로 업데이트 중";
+"activity.op.updateInstall.preparing" = "업데이트 준비 중…";
+"activity.op.updateInstall.downloadingChecksum" = "체크섬 다운로드 중…";
+"activity.op.updateInstall.downloadingProgress" = "업데이트 다운로드 중… %d%%";
+"activity.op.updateInstall.verifyingChecksum" = "SHA-256 체크섬 검증 중…";
+"activity.op.updateInstall.mounting" = "디스크 이미지 마운트 중…";
+"activity.op.updateInstall.verifyingSignature" = "코드 서명 검증 중…";
+"activity.op.updateInstall.installing" = "설치 준비 중…";
+"activity.op.updateInstall.relaunching" = "DevType 재실행 중…";
 "menu.checkForUpdates.checking" = "업데이트 확인 중…";
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";

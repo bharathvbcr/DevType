@@ -45,13 +45,15 @@ final class UpdateCheckerTests: XCTestCase {
         htmlURL: String? = "https://github.com/bharathvbcr/DevType/releases/tag/v1.3.0",
         body: String? = "Fixed things.",
         name: String? = "DevType v1.3.0",
-        publishedAt: String? = "2026-08-01T12:00:00Z"
+        publishedAt: String? = "2026-08-01T12:00:00Z",
+        assets: [[String: Any]]? = nil
     ) -> Data {
         var json: [String: Any] = ["tag_name": tag]
         if let htmlURL { json["html_url"] = htmlURL }
         if let body { json["body"] = body }
         if let name { json["name"] = name }
         if let publishedAt { json["published_at"] = publishedAt }
+        if let assets { json["assets"] = assets }
         return try! JSONSerialization.data(withJSONObject: json)
     }
 
@@ -167,6 +169,77 @@ final class UpdateCheckerTests: XCTestCase {
         }
     }
 
+    // MARK: - Asset URL allowlisting
+
+    func testExtractsValidDMGAndChecksumAssetURLs() throws {
+        let dmgURL = "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg"
+        let shaURL = "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg.sha256"
+        let data = payload(
+            tag: "v1.3.0",
+            assets: [
+                ["name": "DevType-1.3.0.dmg", "browser_download_url": dmgURL],
+                ["name": "DevType-1.3.0.dmg.sha256", "browser_download_url": shaURL]
+            ]
+        )
+
+        let release = try UpdateChecker.parseRelease(from: data)
+        XCTAssertEqual(release.dmgDownloadURL?.absoluteString, dmgURL)
+        XCTAssertEqual(release.checksumDownloadURL?.absoluteString, shaURL)
+        XCTAssertTrue(release.hasInstallableAssets)
+    }
+
+    func testRejectsForeignHostNonHTTPSAndTraversalAssetURLs() throws {
+        let hostileURLs = [
+            "https://evil.example.com/DevType-1.3.0.dmg",
+            "http://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg",
+            "https://github.com/attacker/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg",
+            "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/../../attacker/DevType-1.3.0.dmg",
+            "https://github.com/bharathvbcr/DevType/releases/download/v1.2.0/DevType-1.3.0.dmg",
+            "file:///tmp/DevType-1.3.0.dmg"
+        ]
+
+        for hostile in hostileURLs {
+            XCTAssertNil(
+                UpdateChecker.sanitizedAssetDownloadURL(
+                    from: hostile,
+                    tagName: "v1.3.0",
+                    assetName: "DevType-1.3.0.dmg"
+                ),
+                "hostile asset URL must be rejected: \(hostile)"
+            )
+            let data = payload(
+                tag: "v1.3.0",
+                assets: [
+                    ["name": "DevType-1.3.0.dmg", "browser_download_url": hostile],
+                    [
+                        "name": "DevType-1.3.0.dmg.sha256",
+                        "browser_download_url": "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg.sha256"
+                    ]
+                ]
+            )
+            let release = try UpdateChecker.parseRelease(from: data)
+            XCTAssertNil(release.dmgDownloadURL)
+            XCTAssertFalse(release.hasInstallableAssets)
+        }
+    }
+
+    func testRejectsDuplicateAssetEntries() throws {
+        let dmgURL = "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg"
+        let shaURL = "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg.sha256"
+        let data = payload(
+            tag: "v1.3.0",
+            assets: [
+                ["name": "DevType-1.3.0.dmg", "browser_download_url": dmgURL],
+                ["name": "DevType-1.3.0.dmg", "browser_download_url": dmgURL],
+                ["name": "DevType-1.3.0.dmg.sha256", "browser_download_url": shaURL]
+            ]
+        )
+
+        let release = try UpdateChecker.parseRelease(from: data)
+        XCTAssertNil(release.dmgDownloadURL, "duplicate asset names must fail closed")
+        XCTAssertFalse(release.hasInstallableAssets)
+    }
+
     // MARK: - Skip policy
 
     func testSkippingSuppressesThatVersionOnly() {
@@ -192,11 +265,25 @@ final class UpdateCheckerTests: XCTestCase {
 
     // MARK: - Automatic check policy
 
-    func testAutomaticCheckIsOffByDefault() {
-        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled,
-                       "no network request until the user opts in")
-        XCTAssertFalse(UpdatePreferences.isAutomaticCheckDue(),
-                       "never due while disabled, regardless of elapsed time")
+    func testAutomaticCheckIsOnByDefaultAndOptOutPersists() {
+        XCTAssertTrue(
+            UpdatePreferences.automaticCheckEnabled,
+            "fresh installations enable automatic update checks by default"
+        )
+        XCTAssertTrue(
+            UpdatePreferences.isAutomaticCheckDue(),
+            "due immediately on a fresh install before any check has run"
+        )
+
+        UpdatePreferences.automaticCheckEnabled = false
+        XCTAssertFalse(
+            UpdatePreferences.automaticCheckEnabled,
+            "explicit opt-out must persist false"
+        )
+        XCTAssertFalse(
+            UpdatePreferences.isAutomaticCheckDue(),
+            "never due while disabled, regardless of elapsed time"
+        )
     }
 
     func testAutomaticCheckDueOnlyAfterInterval() {
