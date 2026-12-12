@@ -290,6 +290,11 @@ extension AppDelegate {
 
         troubleshootingMenu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:))))
 
+        troubleshootingMenu.addItem(NSMenuItem.separator())
+        troubleshootingMenu.addItem(item(loc.s("menu.userGuide"), "book", #selector(openUserGuide(_:))))
+        troubleshootingMenu.addItem(item(loc.s("menu.supportFAQ"), "questionmark.circle", #selector(openSupportFAQ(_:))))
+        troubleshootingMenu.addItem(item(loc.s("menu.reportIssue"), "ladybug", #selector(reportIssue(_:))))
+
         troubleshootingItem.submenu = troubleshootingMenu
         menu.addItem(troubleshootingItem)
         troubleshootingMenuItem = troubleshootingItem
@@ -351,6 +356,22 @@ extension AppDelegate {
     @MainActor
     @objc private func checkForUpdates(_ sender: Any?) {
         UpdateFlow.checkManually()
+    }
+
+    @objc private func openUserGuide(_ sender: Any?) {
+        NSWorkspace.shared.open(SupportLinks.userGuideURL)
+    }
+
+    @objc private func openSupportFAQ(_ sender: Any?) {
+        NSWorkspace.shared.open(SupportLinks.supportFAQURL)
+    }
+
+    @objc private func reportIssue(_ sender: Any?) {
+        NSWorkspace.shared.open(
+            SupportLinks.bugReportURL(
+                additionalContext: loc.s("support.bugReport.diagnosticsNote")
+            )
+        )
     }
 
     /// Synchronize all preference-dependent and dynamic menu items.
