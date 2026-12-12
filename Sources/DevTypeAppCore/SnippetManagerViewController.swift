@@ -59,6 +59,10 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     /// Test seam for intercepting image duplication off the main thread without touching
     /// process-global attachment directories. Production leaves this nil.
     var duplicateImageOverride: ((String) throws -> String)?
+    /// Pairs with `duplicateImageOverride`: removes a file that override staged when a
+    /// duplication is rejected, refused or fails. Without it, compensation would look for the
+    /// staged name in the process-global attachment directory the override deliberately avoids.
+    var deleteStagedImageOverride: ((String) -> Bool)?
 
     var groupOutline = KeyCommandOutlineView()
     var groupScroll = NSScrollView()

@@ -96,7 +96,14 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
         SnippetManagerViewController.libraryOverride = store
         let controller = SnippetManagerViewController()
         defer { SnippetManagerViewController.libraryOverride = nil }
-        _ = controller.view
+        // The rejection path surfaces a stale-action warning. Hosting the view in a window makes
+        // that a document-modal sheet; without one `DevTypeAlert` falls back to `runModal`,
+        // which blocks the main thread and the expectation below can never be fulfilled.
+        let window = NSWindow(contentViewController: controller)
+        defer {
+            window.attachedSheet.map { window.endSheet($0) }
+            window.close()
+        }
 
         var stagedOffMain: [Bool] = []
         var rmwLockFreeDuringStaging: [Bool] = []
@@ -124,6 +131,9 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
                 }
             }
             return stagedName
+        }
+        controller.deleteStagedImageOverride = { stagedName in
+            (try? FileManager.default.removeItem(at: imagesDir.appendingPathComponent(stagedName))) != nil
         }
 
         let finished = expectation(description: "bulk duplicate rejected and cleaned up")

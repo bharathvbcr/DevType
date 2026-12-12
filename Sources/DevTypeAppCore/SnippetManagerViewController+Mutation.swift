@@ -144,8 +144,13 @@ extension SnippetManagerViewController {
         reloadGroups()
     }
 
-    static func deleteManagedImage(_ path: String, in store: SnippetStore) -> Bool {
+    static func deleteManagedImage(
+        _ path: String,
+        in store: SnippetStore,
+        deleteFile: ((String) -> Bool)? = nil
+    ) -> Bool {
         let result = store.deleteImageIfUnreferenced(path) { candidate in
+            if let deleteFile { return deleteFile(candidate) }
             if case .success = SnippetEditResourceAccess.live.deleteImage(candidate) { return true }
             return false
         }
@@ -357,6 +362,7 @@ extension SnippetManagerViewController {
     ) {
         let store = library
         let imageDuplicator = duplicateImageOverride
+        let stagedImageDeleter = deleteStagedImageOverride
         store.mutationQueue.async { [weak self] in
             let preflightGroups = store.loadGroups()
             guard let preflightTargets = SnippetDuplicationPlanner.validatedTargets(
@@ -391,7 +397,7 @@ extension SnippetManagerViewController {
                 }
             } catch {
                 let cleanupFailures = stagedImagePaths.reduce(into: 0) { failures, path in
-                    if !Self.deleteManagedImage(path, in: store) { failures += 1 }
+                    if !Self.deleteManagedImage(path, in: store, deleteFile: stagedImageDeleter) { failures += 1 }
                 }
                 DispatchQueue.main.async {
                     self?.presentFailedDuplication(error, cleanupFailures: cleanupFailures)
@@ -433,7 +439,7 @@ extension SnippetManagerViewController {
                 result,
                 stagedImagePaths: stagedImagePaths,
                 deleteImage: { path in
-                    Self.deleteManagedImage(path, in: store)
+                    Self.deleteManagedImage(path, in: store, deleteFile: stagedImageDeleter)
                 }
             )
             DispatchQueue.main.async {
