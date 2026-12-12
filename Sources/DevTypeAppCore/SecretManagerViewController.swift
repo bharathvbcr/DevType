@@ -319,7 +319,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     @objc private func addSecret() {
         guard let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: nil, store: store)
+        SecretEditorSheet.present(from: window, existing: nil, store: store) {
+            OnboardingChecklistStore.shared.markSecretVaultConfigured(inSetup: false)
+        }
     }
 
     @objc private func editSecret() {

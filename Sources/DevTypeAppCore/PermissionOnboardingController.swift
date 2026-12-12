@@ -30,6 +30,8 @@ final class PermissionOnboardingController: NSViewController {
     private let onFinished: (Bool) -> Void
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let aiAvailabilityProvider: () -> AIModelAvailability
+    private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private var step: Step = .welcome
 
     // Permission-facing labels are localized through LocalizationManager so the first-run
@@ -117,8 +119,41 @@ final class PermissionOnboardingController: NSViewController {
     private var selectedSandboxTrigger: String?
     private var hasPreparedDoneSandbox = false
     private var didVerifySandboxExpansion = false
+    private var didVerifyAITransform = false
+    private var didVerifyVaultSetup = false
     private var checklistObserver: NSObjectProtocol?
     private var sandboxTextObserver: NSObjectProtocol?
+    private var preferencesObserver: NSObjectProtocol?
+
+    private let optionalCapabilitiesSection = NSStackView()
+    private let optionalSectionTitleLabel = NSTextField(labelWithString: "")
+    private let aiCard = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let aiCardTitleLabel = NSTextField(labelWithString: "")
+    private let aiCardStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiCardVerifiedBadge = NSStackView()
+    private let aiCardVerifiedLabel = NSTextField(labelWithString: "")
+    private var aiTryButton: CapsuleButton?
+
+    private let vaultCard = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let vaultCardTitleLabel = NSTextField(labelWithString: "")
+    private let vaultCardStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let vaultCardVerifiedBadge = NSStackView()
+    private let vaultCardVerifiedLabel = NSTextField(labelWithString: "")
+    private let vaultBiometryToggleLabel = NSTextField(labelWithString: "")
+    private let vaultBiometrySwitch = NSSwitch()
+    private var vaultSetupButton: CapsuleButton?
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private var utilityButton: CapsuleButton?
@@ -165,10 +200,14 @@ final class PermissionOnboardingController: NSViewController {
     init(
         store: SnippetStore = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        aiAvailabilityProvider: @escaping () -> AIModelAvailability = { AITextTransformSupport.availability },
+        biometricAvailabilityProvider: @escaping () -> BiometricGate.Availability = { BiometricGate.shared.availability() },
         onFinished: @escaping (Bool) -> Void
     ) {
         self.store = store
         self.checklistStore = checklistStore
+        self.aiAvailabilityProvider = aiAvailabilityProvider
+        self.biometricAvailabilityProvider = biometricAvailabilityProvider
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
     }
@@ -179,6 +218,9 @@ final class PermissionOnboardingController: NSViewController {
         }
         if let sandboxTextObserver {
             NotificationCenter.default.removeObserver(sandboxTextObserver)
+        }
+        if let preferencesObserver {
+            NotificationCenter.default.removeObserver(preferencesObserver)
         }
     }
 
@@ -330,6 +372,8 @@ final class PermissionOnboardingController: NSViewController {
 
         // Compact inline live expansion sandbox shown on the Done step.
         setupSandboxContainer()
+        // Optional On-Device AI & Touch ID Vault cards shown below the sandbox on the Done step.
+        setupOptionalCapabilitiesSection()
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -339,6 +383,7 @@ final class PermissionOnboardingController: NSViewController {
             bodyLabel,
             verifyStatusList,
             sandboxContainer,
+            optionalCapabilitiesSection,
             statusLabel,
             anomalyBanner,
             troubleshootingSeparator,
@@ -732,6 +777,7 @@ final class PermissionOnboardingController: NSViewController {
         guard let primaryButton, let secondaryButton, let utilityButton else { return }
         let isDone = (step == .done)
         sandboxContainer.isHidden = !isDone
+        optionalCapabilitiesSection.isHidden = !isDone
         if !isDone {
             hasPreparedDoneSandbox = false
         }
@@ -944,6 +990,7 @@ final class PermissionOnboardingController: NSViewController {
             }
             prepareDoneSandboxIfNeeded()
             refreshSandboxLocalization()
+            refreshOptionalCapabilitiesCards()
             let summaryLine: String
             if snapshot.isFullyCapable && !listenTapIncomplete {
                 summaryLine = loc.s("onboarding.done.summary.allReady")
@@ -1389,6 +1436,12 @@ final class PermissionOnboardingController: NSViewController {
             if self.checklistStore.isLiveExpansionCompleted {
                 self.markSandboxVerified()
             }
+            if self.checklistStore.isAITransformCompleted {
+                self.markAICardVerified(announce: false)
+            }
+            if self.checklistStore.isSecretVaultConfigured {
+                self.markVaultCardVerified(announce: false)
+            }
         }
 
         sandboxTextObserver = NotificationCenter.default.addObserver(
@@ -1398,6 +1451,15 @@ final class PermissionOnboardingController: NSViewController {
         ) { [weak self] _ in
             self?.checkSandboxFieldForExpansion()
         }
+
+        preferencesObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.step == .done else { return }
+            self.refreshVaultCard()
+        }
     }
 
     private func prepareDoneSandboxIfNeeded() {
@@ -1406,6 +1468,12 @@ final class PermissionOnboardingController: NSViewController {
         reloadSandboxStarterChips()
         if checklistStore.isLiveExpansionCompleted {
             markSandboxVerified()
+        }
+        if checklistStore.isAITransformCompleted {
+            markAICardVerified(announce: false)
+        }
+        if checklistStore.isSecretVaultConfigured {
+            markVaultCardVerified(announce: false)
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.step == .done else { return }
@@ -1487,6 +1555,351 @@ final class PermissionOnboardingController: NSViewController {
         DevTypeAccessibility.announce(loc.s("onboarding.sandbox.verified"))
     }
 
+    // MARK: - Optional On-Device AI & Touch ID Vault Cards
+
+    private func setupOptionalCapabilitiesSection() {
+        optionalCapabilitiesSection.orientation = .vertical
+        optionalCapabilitiesSection.alignment = .width
+        optionalCapabilitiesSection.spacing = 8
+        optionalCapabilitiesSection.translatesAutoresizingMaskIntoConstraints = false
+        optionalCapabilitiesSection.isHidden = true
+
+        optionalSectionTitleLabel.font = DevTypeTheme.font(11, .semibold)
+        optionalSectionTitleLabel.textColor = DevTypeTheme.textTertiary
+        optionalSectionTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        setupAICapabilityCard()
+        setupVaultCapabilityCard()
+
+        let cardsRow = NSStackView(views: [aiCard, vaultCard])
+        cardsRow.orientation = .horizontal
+        cardsRow.alignment = .top
+        cardsRow.distribution = .fillEqually
+        cardsRow.spacing = 12
+        cardsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        optionalCapabilitiesSection.addArrangedSubview(optionalSectionTitleLabel)
+        optionalCapabilitiesSection.addArrangedSubview(cardsRow)
+
+        NSLayoutConstraint.activate([
+            aiCard.heightAnchor.constraint(equalTo: vaultCard.heightAnchor)
+        ])
+    }
+
+    private func makeCapabilityVerifiedBadge(
+        stack: NSStackView,
+        label: NSTextField
+    ) {
+        let checkImage = DevTypeTheme.tintedSymbol(
+            "checkmark.circle.fill",
+            size: 12,
+            weight: .semibold,
+            color: DevTypeTheme.statusGreen
+        ) ?? NSImage()
+        let icon = NSImageView(image: checkImage)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 12),
+            icon.heightAnchor.constraint(equalToConstant: 12)
+        ])
+
+        label.font = DevTypeTheme.font(10.5, .semibold)
+        label.textColor = DevTypeTheme.statusGreen
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 3
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(icon)
+        stack.addArrangedSubview(label)
+        stack.isHidden = true
+    }
+
+    private func setupAICapabilityCard() {
+        aiCard.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "sparkles",
+                size: 14,
+                weight: .semibold,
+                color: DevTypeTheme.accentBright
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        aiCardTitleLabel.font = DevTypeTheme.font(12.5, .semibold)
+        aiCardTitleLabel.textColor = DevTypeTheme.textPrimary
+        aiCardTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        makeCapabilityVerifiedBadge(stack: aiCardVerifiedBadge, label: aiCardVerifiedLabel)
+
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [icon, aiCardTitleLabel, headerSpacer, aiCardVerifiedBadge])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        aiCardStatusLabel.font = DevTypeTheme.font(11)
+        aiCardStatusLabel.textColor = DevTypeTheme.textSecondary
+        aiCardStatusLabel.preferredMaxLayoutWidth = 228
+        aiCardStatusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        aiCardStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let tryButton = CapsuleButton(
+            title: loc.s("onboarding.ai.action.tryTransform"),
+            style: .secondary,
+            target: self,
+            action: #selector(tryAITransformTapped)
+        )
+        tryButton.keyEquivalent = ""
+        tryButton.translatesAutoresizingMaskIntoConstraints = false
+        aiTryButton = tryButton
+
+        let flexSpacer = NSView()
+        flexSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
+        flexSpacer.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [headerRow, aiCardStatusLabel, flexSpacer, tryButton])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        aiCard.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            icon.heightAnchor.constraint(equalToConstant: 15),
+            stack.topAnchor.constraint(equalTo: aiCard.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: aiCard.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: aiCard.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: aiCard.bottomAnchor, constant: -12),
+            headerRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            aiCardStatusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+    }
+
+    private func setupVaultCapabilityCard() {
+        vaultCard.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "key.fill",
+                size: 14,
+                weight: .semibold,
+                color: DevTypeTheme.statusGreen
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        vaultCardTitleLabel.font = DevTypeTheme.font(12.5, .semibold)
+        vaultCardTitleLabel.textColor = DevTypeTheme.textPrimary
+        vaultCardTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        makeCapabilityVerifiedBadge(stack: vaultCardVerifiedBadge, label: vaultCardVerifiedLabel)
+
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [icon, vaultCardTitleLabel, headerSpacer, vaultCardVerifiedBadge])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        vaultCardStatusLabel.font = DevTypeTheme.font(11)
+        vaultCardStatusLabel.textColor = DevTypeTheme.textSecondary
+        vaultCardStatusLabel.preferredMaxLayoutWidth = 228
+        vaultCardStatusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        vaultCardStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        vaultBiometryToggleLabel.font = DevTypeTheme.font(11, .medium)
+        vaultBiometryToggleLabel.textColor = DevTypeTheme.textPrimary
+        vaultBiometryToggleLabel.lineBreakMode = .byTruncatingTail
+        vaultBiometryToggleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        vaultBiometrySwitch.controlSize = .mini
+        vaultBiometrySwitch.target = self
+        vaultBiometrySwitch.action = #selector(vaultBiometrySwitchChanged)
+        vaultBiometrySwitch.translatesAutoresizingMaskIntoConstraints = false
+
+        let toggleSpacer = NSView()
+        toggleSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let toggleRow = NSStackView(views: [vaultBiometryToggleLabel, toggleSpacer, vaultBiometrySwitch])
+        toggleRow.orientation = .horizontal
+        toggleRow.alignment = .centerY
+        toggleRow.spacing = 6
+        toggleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let setupButton = CapsuleButton(
+            title: loc.s("onboarding.vault.action.setup"),
+            style: .secondary,
+            target: self,
+            action: #selector(setupVaultTapped)
+        )
+        setupButton.keyEquivalent = ""
+        setupButton.translatesAutoresizingMaskIntoConstraints = false
+        vaultSetupButton = setupButton
+
+        let stack = NSStackView(views: [headerRow, vaultCardStatusLabel, toggleRow, setupButton])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        vaultCard.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            icon.heightAnchor.constraint(equalToConstant: 15),
+            stack.topAnchor.constraint(equalTo: vaultCard.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: vaultCard.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: vaultCard.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: vaultCard.bottomAnchor, constant: -12),
+            headerRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            vaultCardStatusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            toggleRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+    }
+
+    private func refreshOptionalCapabilitiesCards() {
+        optionalSectionTitleLabel.stringValue = loc.s("onboarding.done.optional.title")
+        refreshAICard()
+        refreshVaultCard()
+    }
+
+    private func refreshAICard() {
+        aiCardTitleLabel.stringValue = loc.s("onboarding.ai.card.title")
+        aiCardVerifiedLabel.stringValue = loc.s("onboarding.ai.card.verified")
+        aiTryButton?.title = loc.s("onboarding.ai.action.tryTransform")
+
+        switch aiAvailabilityProvider() {
+        case .available:
+            aiCardStatusLabel.stringValue = loc.s("onboarding.ai.status.ready")
+        case .unavailable(.unsupportedOS):
+            aiCardStatusLabel.stringValue = loc.s("onboarding.ai.status.localOnlyOS")
+        case .unavailable:
+            aiCardStatusLabel.stringValue = loc.s("onboarding.ai.status.localOnlyUnavailable")
+        }
+
+        if checklistStore.isAITransformCompleted {
+            markAICardVerified(announce: false)
+        }
+    }
+
+    private func refreshVaultCard() {
+        vaultCardTitleLabel.stringValue = loc.s("onboarding.vault.card.title")
+        vaultCardVerifiedLabel.stringValue = loc.s("onboarding.vault.card.verified")
+        vaultSetupButton?.title = loc.s("onboarding.vault.action.setup")
+
+        let availability = biometricAvailabilityProvider()
+        let requireBiometry = SecretPreferences.requireBiometry(availability: availability)
+        vaultBiometrySwitch.isEnabled = availability.canGate
+        vaultBiometrySwitch.state = requireBiometry ? .on : .off
+
+        let toggleTitle: String
+        switch availability {
+        case .biometry(let name):
+            toggleTitle = loc.s("onboarding.vault.toggle.biometry", name)
+            vaultCardStatusLabel.stringValue = requireBiometry
+                ? loc.s("onboarding.vault.status.biometryOn", name)
+                : loc.s("onboarding.vault.status.biometryOff", name)
+        case .passwordOnly:
+            toggleTitle = loc.s("onboarding.vault.toggle.generic")
+            vaultCardStatusLabel.stringValue = requireBiometry
+                ? loc.s("onboarding.vault.status.passwordOn")
+                : loc.s("onboarding.vault.status.passwordOff")
+        case .unavailable:
+            toggleTitle = loc.s("onboarding.vault.toggle.generic")
+            vaultCardStatusLabel.stringValue = loc.s("onboarding.vault.status.unavailable")
+        }
+
+        vaultBiometryToggleLabel.stringValue = toggleTitle
+        vaultBiometrySwitch.setAccessibilityLabel(toggleTitle)
+
+        if checklistStore.isSecretVaultConfigured {
+            markVaultCardVerified(announce: false)
+        }
+    }
+
+    @objc private func tryAITransformTapped() {
+        let trimmed = sandboxField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sample = trimmed.isEmpty ? loc.s("onboarding.ai.sampleText") : sandboxField.stringValue
+        if trimmed.isEmpty {
+            sandboxField.stringValue = sample
+        }
+        AITransformFlow.presentForSandbox(
+            input: sample,
+            loc: loc,
+            availability: aiAvailabilityProvider(),
+            onApply: { [weak self] transformed in
+                self?.handleSandboxAITransformApplied(transformed)
+            },
+            onCancel: { [weak self] in
+                self?.restoreOnboardingFocusAfterPanelDismissal()
+            }
+        )
+    }
+
+    private func handleSandboxAITransformApplied(_ transformed: String) {
+        sandboxField.stringValue = transformed
+        checklistStore.markAITransformCompleted(inSetup: true)
+        markAICardVerified(announce: true)
+        restoreOnboardingFocusAfterPanelDismissal()
+    }
+
+    private func restoreOnboardingFocusAfterPanelDismissal() {
+        guard let window = view.window else { return }
+        WindowOrdering.makeKeyAndOrderFront(window, context: "Onboarding")
+        window.makeFirstResponder(sandboxField)
+    }
+
+    private func markAICardVerified(announce: Bool) {
+        let wasVerified = didVerifyAITransform
+        didVerifyAITransform = true
+        aiCardVerifiedBadge.isHidden = false
+        aiCard.borderColorProvider = { DevTypeTheme.statusGreen.withAlphaComponent(0.55) }
+        if announce && !wasVerified {
+            DevTypeAccessibility.announce(loc.s("onboarding.ai.card.verifiedAnnouncement"))
+        }
+    }
+
+    @objc private func vaultBiometrySwitchChanged() {
+        SecretPreferences.requestRequireBiometry(vaultBiometrySwitch.state == .on) { [weak self] inForce in
+            guard let self else { return }
+            self.vaultBiometrySwitch.state = inForce ? .on : .off
+            self.refreshVaultCard()
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        }
+    }
+
+    @objc private func setupVaultTapped() {
+        guard let window = view.window else { return }
+        SecretEditorSheet.present(from: window, existing: nil, store: store) { [weak self] in
+            self?.handleVaultSecretSaved()
+        }
+    }
+
+    private func handleVaultSecretSaved() {
+        checklistStore.markSecretVaultConfigured(inSetup: true)
+        markVaultCardVerified(announce: true)
+        refreshVaultCard()
+    }
+
+    private func markVaultCardVerified(announce: Bool) {
+        let wasVerified = didVerifyVaultSetup
+        didVerifyVaultSetup = true
+        vaultCardVerifiedBadge.isHidden = false
+        vaultCard.borderColorProvider = { DevTypeTheme.statusGreen.withAlphaComponent(0.55) }
+        if announce && !wasVerified {
+            DevTypeAccessibility.announce(loc.s("onboarding.vault.card.verifiedAnnouncement"))
+        }
+    }
+
     private func presentOpenSettings(for kind: PermissionKind) {
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
@@ -1539,6 +1952,23 @@ final class PermissionOnboardingController: NSViewController {
     var troubleshootingBlockForTesting: NSView { identityBlock }
     var troubleshootingTextForTesting: String { identityLabel.stringValue }
     var isTroubleshootingExpandedForTesting: Bool { isTroubleshootingExpanded }
+    var optionalCapabilitiesSectionForTesting: NSView { optionalCapabilitiesSection }
+    var aiCardStatusTextForTesting: String { aiCardStatusLabel.stringValue }
+    var aiTryButtonForTesting: NSButton? { aiTryButton }
+    var aiVerifiedBadgeForTesting: NSView { aiCardVerifiedBadge }
+    var vaultCardStatusTextForTesting: String { vaultCardStatusLabel.stringValue }
+    var vaultSetupButtonForTesting: NSButton? { vaultSetupButton }
+    var vaultBiometrySwitchForTesting: NSSwitch { vaultBiometrySwitch }
+    var vaultVerifiedBadgeForTesting: NSView { vaultCardVerifiedBadge }
+    var sandboxFieldForTesting: NSTextField { sandboxField }
+
+    func simulateSandboxAITransformAppliedForTesting(_ transformed: String) {
+        handleSandboxAITransformApplied(transformed)
+    }
+
+    func simulateVaultSecretSavedForTesting() {
+        handleVaultSecretSaved()
+    }
 
     func setStepForTesting(_ newStep: Step) {
         step = newStep

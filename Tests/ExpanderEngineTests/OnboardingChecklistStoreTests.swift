@@ -25,12 +25,17 @@ final class OnboardingChecklistStoreTests: XCTestCase {
     }
 
     func testInitialStateIsUndismissedWithZeroCompletedMilestones() {
+        XCTAssertEqual(OnboardingChecklistStore.totalMilestoneCount, 5)
         XCTAssertTrue(store.shouldShowChecklist)
         XCTAssertFalse(store.isDismissed)
         XCTAssertFalse(store.isLiveExpansionCompleted)
         XCTAssertFalse(store.isLiveExpansionCompletedInSetup)
         XCTAssertFalse(store.isCustomSnippetCreated)
         XCTAssertFalse(store.isSearchPaletteOpened)
+        XCTAssertFalse(store.isAITransformCompleted)
+        XCTAssertFalse(store.isAITransformCompletedInSetup)
+        XCTAssertFalse(store.isSecretVaultConfigured)
+        XCTAssertFalse(store.isSecretVaultConfiguredInSetup)
         XCTAssertEqual(store.completedCount, 0)
     }
 
@@ -49,18 +54,34 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         store.markLiveExpansionCompleted(inSetup: true) // idempotent
         store.markCustomSnippetCreated()
         store.markSearchPaletteOpened()
+        store.markAITransformCompleted(inSetup: true)
+        store.markAITransformCompleted(inSetup: true) // idempotent
+        store.markSecretVaultConfigured(inSetup: true)
+        store.markSecretVaultConfigured(inSetup: true) // idempotent
         store.dismiss()
 
-        XCTAssertEqual(notifications, 4)
+        XCTAssertEqual(notifications, 6)
 
         let reloaded = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
         XCTAssertTrue(reloaded.isLiveExpansionCompleted)
         XCTAssertTrue(reloaded.isLiveExpansionCompletedInSetup)
         XCTAssertTrue(reloaded.isCustomSnippetCreated)
         XCTAssertTrue(reloaded.isSearchPaletteOpened)
+        XCTAssertTrue(reloaded.isAITransformCompleted)
+        XCTAssertTrue(reloaded.isAITransformCompletedInSetup)
+        XCTAssertTrue(reloaded.isSecretVaultConfigured)
+        XCTAssertTrue(reloaded.isSecretVaultConfiguredInSetup)
         XCTAssertEqual(reloaded.completedCount, OnboardingChecklistStore.totalMilestoneCount)
         XCTAssertTrue(reloaded.isDismissed)
         XCTAssertFalse(reloaded.shouldShowChecklist)
+
+        reloaded.reset()
+        XCTAssertEqual(reloaded.completedCount, 0)
+        XCTAssertFalse(reloaded.isAITransformCompleted)
+        XCTAssertFalse(reloaded.isAITransformCompletedInSetup)
+        XCTAssertFalse(reloaded.isSecretVaultConfigured)
+        XCTAssertFalse(reloaded.isSecretVaultConfiguredInSetup)
+        XCTAssertTrue(reloaded.shouldShowChecklist)
     }
 
     func testStarterTriggersSelectsPreferredSeededOrderAndFiltersDisabledAndSecrets() {

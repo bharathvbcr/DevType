@@ -433,6 +433,7 @@ extension AppDelegate {
 
     func presentAIPalette() {
         AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
+            OnboardingChecklistStore.shared.markAITransformCompleted(inSetup: false)
             self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
         }
     }

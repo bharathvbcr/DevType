@@ -118,6 +118,7 @@ extension AppDelegate {
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel
             ) { text, app, replacing in
+                OnboardingChecklistStore.shared.markAITransformCompleted(inSetup: false)
                 self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
             }
         }

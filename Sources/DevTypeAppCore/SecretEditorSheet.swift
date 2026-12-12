@@ -53,6 +53,7 @@ final class SecretEditorController: NSViewController {
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
+    private let onSaved: (() -> Void)?
     private let onDismiss: () -> Void
     /// Fetched at most once per editor: a second Show must not ask for Touch ID again, and
     /// clearing the field is an edit rather than a request to re-read what is stored.
@@ -66,6 +67,7 @@ final class SecretEditorController: NSViewController {
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
+         onSaved: (() -> Void)? = nil,
          onDismiss: @escaping () -> Void) {
         self.existing = existing
         self.draft = existing ?? SecretModel(title: "")
@@ -73,6 +75,7 @@ final class SecretEditorController: NSViewController {
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
+        self.onSaved = onSaved
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
@@ -347,6 +350,7 @@ final class SecretEditorController: NSViewController {
             switch outcome {
             case .committed:
                 self.clearValueFields()
+                self.onSaved?()
                 self.onDismiss()
             case .committedWithWarning:
                 self.errorLabel.stringValue = self.loc.s("editor.transaction.commitWarning.message")
@@ -384,11 +388,20 @@ final class SecretEditorController: NSViewController {
 }
 
 enum SecretEditorSheet {
-    static func present(from host: NSWindow, existing: SecretModel?, store: SnippetStore = .shared) {
+    static func present(
+        from host: NSWindow,
+        existing: SecretModel?,
+        store: SnippetStore = .shared,
+        onSaved: (() -> Void)? = nil
+    ) {
         guard host.attachedSheet == nil else { return }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
                             styleMask: [.titled], backing: .buffered, defer: false)
-        let controller = SecretEditorController(existing: existing, store: store) { [weak host, weak panel] in
+        let controller = SecretEditorController(
+            existing: existing,
+            store: store,
+            onSaved: onSaved
+        ) { [weak host, weak panel] in
             guard let panel else { return }
             host?.endSheet(panel)
             panel.close()

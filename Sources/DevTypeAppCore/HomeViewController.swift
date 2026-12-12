@@ -658,6 +658,37 @@ final class HomeViewController: NSViewController {
         (NSApp.delegate as? AppDelegate)?.toggleInlineSearch(nil)
     }
 
+    @objc private func tryAIMilestoneTapped() {
+        let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sample = trimmed.isEmpty ? loc.s("onboarding.ai.sampleText") : scratchField.stringValue
+        if trimmed.isEmpty {
+            scratchField.stringValue = sample
+        }
+        AITransformFlow.presentForSandbox(
+            input: sample,
+            loc: loc,
+            onApply: { [weak self] transformed in
+                guard let self else { return }
+                self.scratchField.stringValue = transformed
+                self.checklistStore.markAITransformCompleted(inSetup: false)
+                self.refresh()
+                self.view.window?.makeKeyAndOrderFront(nil)
+                self.view.window?.makeFirstResponder(self.scratchField)
+            }
+        )
+    }
+
+    @objc private func setupVaultMilestoneTapped() {
+        guard let window = view.window else {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
+            return
+        }
+        SecretEditorSheet.present(from: window, existing: nil, store: store) { [weak self] in
+            self?.checklistStore.markSecretVaultConfigured(inSetup: false)
+            self?.refresh()
+        }
+    }
+
     @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
         selectedStarterTrigger = sender.snippet.triggerKeyword
         for case let chip as StarterTriggerChipButton in starterChipsStack.arrangedSubviews {
@@ -890,7 +921,45 @@ final class HomeViewController: NSViewController {
             rowAction: #selector(openSearchPaletteTapped)
         )
 
-        let rows = [expansionRow, snippetRow, paletteRow]
+        let aiDone = checklistStore.isAITransformCompleted
+        let aiSubtitle = (aiDone && checklistStore.isAITransformCompletedInSetup)
+            ? loc.s("home.checklist.completedInSetup")
+            : nil
+        let aiRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.aiTransform"),
+            subtitle: aiSubtitle,
+            completed: aiDone,
+            actionButton: aiDone
+                ? nil
+                : CapsuleButton(
+                    title: loc.s("home.checklist.action.tryAI"),
+                    style: .secondary,
+                    target: self,
+                    action: #selector(tryAIMilestoneTapped)
+                ),
+            rowAction: #selector(tryAIMilestoneTapped)
+        )
+
+        let vaultDone = checklistStore.isSecretVaultConfigured
+        let vaultSubtitle = (vaultDone && checklistStore.isSecretVaultConfiguredInSetup)
+            ? loc.s("home.checklist.completedInSetup")
+            : nil
+        let vaultRow = makeChecklistRow(
+            title: loc.s("home.checklist.step.secretVault"),
+            subtitle: vaultSubtitle,
+            completed: vaultDone,
+            actionButton: vaultDone
+                ? nil
+                : CapsuleButton(
+                    title: loc.s("home.checklist.action.setupVault"),
+                    style: .secondary,
+                    target: self,
+                    action: #selector(setupVaultMilestoneTapped)
+                ),
+            rowAction: #selector(setupVaultMilestoneTapped)
+        )
+
+        let rows = [expansionRow, snippetRow, paletteRow, aiRow, vaultRow]
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 let divider = NSView()

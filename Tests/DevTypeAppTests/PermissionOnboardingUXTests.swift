@@ -182,4 +182,71 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testDoneStepShowsOptionalAIAndVaultCardsWithoutAddingSixthStep() throws {
+        XCTAssertEqual(PermissionOnboardingController.Step.allCases.count, 5)
+
+        let suiteName = "com.devtype.tests.onboardingCards.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+
+        _ = NSApplication.shared
+        let controller = PermissionOnboardingController(
+            checklistStore: checklistStore,
+            aiAvailabilityProvider: { .unavailable(.unsupportedOS) },
+            biometricAvailabilityProvider: { .biometry("Touch ID") },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+
+        // Optional cards stay hidden before the Done step.
+        controller.setStepForTesting(.verify)
+        XCTAssertTrue(controller.optionalCapabilitiesSectionForTesting.isHidden)
+
+        // Done step displays both cards with live OS/biometry status and unverified badges.
+        controller.setStepForTesting(.done)
+        let loc = LocalizationManager.shared
+        XCTAssertFalse(controller.optionalCapabilitiesSectionForTesting.isHidden)
+        XCTAssertEqual(controller.aiCardStatusTextForTesting, loc.s("onboarding.ai.status.localOnlyOS"))
+        XCTAssertTrue(controller.vaultCardStatusTextForTesting.contains("Touch ID"))
+        XCTAssertTrue(controller.vaultBiometrySwitchForTesting.isEnabled)
+        XCTAssertTrue(controller.aiVerifiedBadgeForTesting.isHidden)
+        XCTAssertTrue(controller.vaultVerifiedBadgeForTesting.isHidden)
+        XCTAssertEqual(controller.aiTryButtonForTesting?.keyEquivalent, "")
+        XCTAssertEqual(controller.vaultSetupButtonForTesting?.keyEquivalent, "")
+
+        // Applying a sandbox AI transform updates the sandbox field, verifies the AI card, and syncs inSetup.
+        controller.simulateSandboxAITransformAppliedForTesting("Polished sample text.")
+        XCTAssertEqual(controller.sandboxFieldForTesting.stringValue, "Polished sample text.")
+        XCTAssertFalse(controller.aiVerifiedBadgeForTesting.isHidden)
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+        XCTAssertTrue(checklistStore.isAITransformCompletedInSetup)
+
+        // Saving a secret verifies the Vault card and syncs inSetup.
+        controller.simulateVaultSecretSavedForTesting()
+        XCTAssertFalse(controller.vaultVerifiedBadgeForTesting.isHidden)
+        XCTAssertTrue(checklistStore.isSecretVaultConfigured)
+        XCTAssertTrue(checklistStore.isSecretVaultConfiguredInSetup)
+    }
+
+    func testDoneStepAICardShowsReadyStatusOnCompatibleMacOS26() {
+        _ = NSApplication.shared
+        let controller = PermissionOnboardingController(
+            aiAvailabilityProvider: { .available },
+            biometricAvailabilityProvider: { .unavailable },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(controller.aiCardStatusTextForTesting, loc.s("onboarding.ai.status.ready"))
+        XCTAssertEqual(controller.vaultCardStatusTextForTesting, loc.s("onboarding.vault.status.unavailable"))
+        XCTAssertFalse(controller.vaultBiometrySwitchForTesting.isEnabled)
+    }
 }

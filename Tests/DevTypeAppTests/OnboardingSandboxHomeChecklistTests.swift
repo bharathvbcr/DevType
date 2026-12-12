@@ -30,10 +30,26 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         let labels = views.compactMap { $0 as? NSTextField }.map(\.stringValue)
         XCTAssertTrue(labels.contains(loc.s("home.checklist.title")))
         XCTAssertTrue(labels.contains(loc.s("home.checklist.completedInSetup")))
-        XCTAssertTrue(labels.contains(loc.s("home.checklist.progress", 1, 3)))
+        XCTAssertTrue(labels.contains(loc.s("home.checklist.progress", 1, OnboardingChecklistStore.totalMilestoneCount)))
+        let buttonTitles = views.compactMap { $0 as? NSButton }.map(\.title)
+        XCTAssertTrue(buttonTitles.contains(loc.s("home.checklist.action.tryAI")))
+        XCTAssertTrue(buttonTitles.contains(loc.s("home.checklist.action.setupVault")))
+
+        checklistStore.markAITransformCompleted(inSetup: true)
+        checklistStore.markSecretVaultConfigured(inSetup: true)
+        controller.refresh()
+
+        let updatedViews = descendants(of: controller.view)
+        let updatedLabels = updatedViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(updatedLabels.contains(loc.s("home.checklist.progress", 3, OnboardingChecklistStore.totalMilestoneCount)))
+        let completedInSetupCount = updatedLabels.filter { $0 == loc.s("home.checklist.completedInSetup") }.count
+        XCTAssertEqual(completedInSetupCount, 3)
+        let updatedButtonTitles = updatedViews.compactMap { $0 as? NSButton }.map(\.title)
+        XCTAssertFalse(updatedButtonTitles.contains(loc.s("home.checklist.action.tryAI")))
+        XCTAssertFalse(updatedButtonTitles.contains(loc.s("home.checklist.action.setupVault")))
 
         let dismissButton = try XCTUnwrap(
-            views.compactMap { $0 as? NSButton }.first {
+            updatedViews.compactMap { $0 as? NSButton }.first {
                 $0.action == NSSelectorFromString("dismissChecklistTapped")
             }
         )
@@ -88,5 +104,18 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         )
         XCTAssertTrue(onboardingSource.contains("StarterTriggers.select(from: store.loadSnippets()"))
         XCTAssertTrue(onboardingSource.contains("ProcessIdentity.canFinishOnboarding("))
+        XCTAssertTrue(onboardingSource.contains("AITransformFlow.presentForSandbox("))
+        XCTAssertTrue(onboardingSource.contains("SecretPreferences.requestRequireBiometry("))
+        XCTAssertTrue(onboardingSource.contains("SecretEditorSheet.present("))
+
+        let aiFlowSource = try SourceTree.text("Sources/DevTypeAppCore/AITransformFlow.swift")
+        let sandboxRange = try XCTUnwrap(aiFlowSource.range(of: "static func presentForSandbox("))
+        let hotkeyGenRange = try XCTUnwrap(aiFlowSource.range(of: "private static var hotkeyReadGeneration"))
+        let sandboxBody = String(aiFlowSource[sandboxRange.lowerBound..<hotkeyGenRange.lowerBound])
+        XCTAssertFalse(
+            sandboxBody.contains("SourceAppDelivery.entryUnavailability"),
+            "Sandbox AI flow must bypass the own-process SourceAppDelivery guard"
+        )
+        XCTAssertTrue(sandboxBody.contains("AIActionPanel.present("))
     }
 }

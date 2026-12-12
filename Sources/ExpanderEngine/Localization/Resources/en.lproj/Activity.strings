@@ -155,6 +155,10 @@
 "home.checklist.action.tryNow" = "Try Now";
 "home.checklist.step.createSnippet" = "Create your first custom snippet";
 "home.checklist.step.searchPalette" = "Open the Search Palette";
+"home.checklist.step.aiTransform" = "Try an on-device AI transform";
+"home.checklist.action.tryAI" = "Try AI";
+"home.checklist.step.secretVault" = "Set up Touch ID vault";
+"home.checklist.action.setupVault" = "Set Up Vault";
 "home.recent.title" = "Recent Snippets";
 "home.recent.empty" = "No recent expansions yet. Your recently used snippets will appear here.";
 "home.top.title" = "Most Used Snippets";

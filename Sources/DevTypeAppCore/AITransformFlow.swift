@@ -117,6 +117,56 @@ enum AITransformFlow {
         }
     }
 
+    /// Sandbox path (e.g. onboarding Done step and Home): opens `AIActionPanel` and
+    /// `AIPreviewPanel` against caller-supplied sample text without checking
+    /// `SourceAppDelivery.entryUnavailability == .ownProcess` or reading a selection from
+    /// another application. Delivers the confirmed transform directly to `onApply`.
+    static func presentForSandbox(
+        input: String,
+        loc: LocalizationManager = .shared,
+        availability: AIModelAvailability = AITextTransformSupport.availability,
+        onApply: @escaping (String) -> Void,
+        onCancel: (() -> Void)? = nil
+    ) {
+        let modelUnavailable: AIModelAvailability.Reason?
+        switch availability {
+        case .available:
+            modelUnavailable = nil
+        case .unavailable(let reason):
+            guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
+                softAlert(
+                    title: loc.s("ai.alert.unavailable.title"),
+                    message: localizedAvailability(reason, loc: loc),
+                    loc: loc
+                )
+                return
+            }
+            modelUnavailable = reason
+        }
+
+        AIActionPanel.present(
+            input: input,
+            source: .accessibility,
+            loc: loc,
+            modelUnavailable: modelUnavailable,
+            onPick: { picked, _ in
+                run(
+                    input: input,
+                    kind: picked.kind,
+                    sourceApp: nil,
+                    customInstructions: picked.customInstructions,
+                    forcePreview: true,
+                    replacing: nil,
+                    loc: loc,
+                    onInject: { text, _, _ in
+                        onApply(text)
+                    }
+                )
+            },
+            onCancel: onCancel
+        )
+    }
+
     /// The hotkey press whose selection read may still act. Main-thread only.
     private static var hotkeyReadGeneration: UInt64 = 0
 

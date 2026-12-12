@@ -146,6 +146,10 @@
 "home.checklist.action.tryNow" = "지금 해보기";
 "home.checklist.step.createSnippet" = "첫 번째 사용자 스니펫 만들기";
 "home.checklist.step.searchPalette" = "검색 팔레트 열기";
+"home.checklist.step.aiTransform" = "온디바이스 AI 변환 체험하기";
+"home.checklist.action.tryAI" = "AI 체험";
+"home.checklist.step.secretVault" = "Touch ID 보관함 설정";
+"home.checklist.action.setupVault" = "보관함 설정";
 "home.recent.title" = "최근 사용한 스니펫";
 "home.recent.empty" = "최근 확장 기록이 없습니다. 최근에 사용한 스니펫이 여기에 표시됩니다.";
 "home.top.title" = "가장 많이 사용된 스니펫";

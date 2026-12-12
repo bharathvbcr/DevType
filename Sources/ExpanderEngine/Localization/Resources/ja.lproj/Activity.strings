@@ -146,6 +146,10 @@
 "home.checklist.action.tryNow" = "今すぐ試す";
 "home.checklist.step.createSnippet" = "最初のカスタムスニペットを作成";
 "home.checklist.step.searchPalette" = "検索パレットを開く";
+"home.checklist.step.aiTransform" = "オンデバイス AI 変換を試す";
+"home.checklist.action.tryAI" = "AI を試す";
+"home.checklist.step.secretVault" = "Touch ID ボールトを設定";
+"home.checklist.action.setupVault" = "ボールトを設定";
 "home.recent.title" = "最近使用したスニペット";
 "home.recent.empty" = "最近の展開はまだありません。最近使ったスニペットがここに表示されます。";
 "home.top.title" = "よく使うスニペット";
