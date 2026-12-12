@@ -215,6 +215,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         style: .title3, weight: .bold,
         color: DevTypeTheme.textPrimary
     )
+    private var historyButton: CapsuleButton?
     private var clearButton: CapsuleButton?
     private var events: [ActivityHistoryStore.ActivityEvent] = []
     private var updateObserver: NSObjectProtocol?
@@ -232,6 +233,17 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         headerLabel.stringValue = loc.s("activity.title")
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        let historyBtn = CapsuleButton(
+            title: loc.s("activity.dictationHistory"),
+            symbol: "clock",
+            style: .secondary,
+            target: self,
+            action: #selector(openDictationHistoryTapped)
+        )
+        historyBtn.translatesAutoresizingMaskIntoConstraints = false
+        historyBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        historyButton = historyBtn
+
         let clearBtn = CapsuleButton(
             title: loc.s("activity.clear"),
             symbol: "trash",
@@ -242,6 +254,11 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         clearBtn.translatesAutoresizingMaskIntoConstraints = false
         clearBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         clearButton = clearBtn
+
+        let headerButtons = NSStackView(views: [historyBtn, clearBtn])
+        headerButtons.orientation = .horizontal
+        headerButtons.spacing = 8
+        headerButtons.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -282,17 +299,17 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         emptyStateView.isHidden = true
 
         root.addSubview(headerLabel)
-        root.addSubview(clearBtn)
+        root.addSubview(headerButtons)
         root.addSubview(scroll)
         root.addSubview(emptyStateView)
 
         NSLayoutConstraint.activate([
             headerLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             headerLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: clearBtn.leadingAnchor, constant: -8),
+            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: headerButtons.leadingAnchor, constant: -8),
 
-            clearBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            clearBtn.centerYAnchor.constraint(equalTo: headerLabel.centerYAnchor),
+            headerButtons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            headerButtons.centerYAnchor.constraint(equalTo: headerLabel.centerYAnchor),
 
             scroll.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -371,6 +388,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     /// Titles and window chrome only; rows are refilled by `reload()`.
     private func applyLocalizedChrome() {
         headerLabel.stringValue = loc.s("activity.title")
+        historyButton?.title = loc.s("activity.dictationHistory")
         clearButton?.title = loc.s("activity.clear")
         tableView.setAccessibilityLabel(loc.s("activity.title"))
         if let window = view.window {
@@ -390,6 +408,11 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         emptyStateView.isHidden = !events.isEmpty
         clearButton?.isEnabled = !events.isEmpty || !health.isHealthy
         tableView.reloadData()
+    }
+
+    @MainActor
+    @objc private func openDictationHistoryTapped() {
+        DictationHistoryWindowController.show()
     }
 
     @objc private func clearTapped() {

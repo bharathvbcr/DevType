@@ -20,12 +20,15 @@ final class HotkeyManager {
     private var handlerInstalled = false
     private var builtInHotkeyIDs: [BuiltInHotkey: UInt32] = [:]
     private var builtInRegistrationStatus: [BuiltInHotkey: OSStatus] = [:]
+    private var dictationHistoryHotkeyID: UInt32?
+    private var dictationHistoryRegistrationStatus: OSStatus = noErr
     private var macroByID: [UInt32: HotkeyMacroAction] = [:]
 
     var onInlineSearch: (() -> Void)?
     var onAIPalette: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
+    var onDictationHistory: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -50,10 +53,14 @@ final class HotkeyManager {
     /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S.
     var speakSelectionShortcut: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
 
+    /// Optional shortcut persisted in `devtype.voice.historyHotkey`. Off (`nil`) by default.
+    var dictationHistoryShortcut: DevTypeShortcut? = HotkeyPreferences.dictationHistoryShortcut
+
     func registerAll() {
         installHandlerIfNeeded()
         unregisterAll()
         lastMacroRegistrationFailures.removeAll()
+        dictationHistoryRegistrationStatus = noErr
         // The kill switch unregisters everything and registers nothing — checked here, at the
         // single choke point, so a toggle mid-session takes effect on the next registerAll()
         // and a rebind while disabled still persists without silently re-enabling.
@@ -63,6 +70,13 @@ final class HotkeyManager {
         }
         for kind in BuiltInHotkey.allCases {
             register(kind)
+        }
+        if let historyShortcut = dictationHistoryShortcut {
+            let result = registerBuiltIn(historyShortcut, named: "Dictation history")
+            dictationHistoryRegistrationStatus = result.status
+            if let id = result.id {
+                dictationHistoryHotkeyID = id
+            }
         }
         for macro in macros where macro.keyCode != 0 {
             registerMacro(macro)
@@ -85,6 +99,17 @@ final class HotkeyManager {
         registerAll()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         return builtInRegistrationStatus[kind] ?? noErr
+    }
+
+    /// Rebinds or clears the optional Dictation History global shortcut and re-registers.
+    @discardableResult
+    func applyDictationHistoryShortcut(_ shortcut: DevTypeShortcut?) -> OSStatus {
+        HotkeyPreferences.dictationHistoryShortcut = shortcut
+        dictationHistoryShortcut = shortcut
+        dictationHistoryRegistrationStatus = noErr
+        registerAll()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        return dictationHistoryRegistrationStatus
     }
 
     /// §4.3: replaces the macro list, persists it, and re-registers.
@@ -205,6 +230,7 @@ final class HotkeyManager {
         for (_, ref) in refs { UnregisterEventHotKey(ref) }
         refs.removeAll()
         builtInHotkeyIDs.removeAll()
+        dictationHistoryHotkeyID = nil
         // §4.3: re-registering after an edit reuses fresh IDs; stale entries here
         // would keep firing removed macros.
         macroByID.removeAll()
@@ -295,6 +321,12 @@ final class HotkeyManager {
                 case .voiceDictation: self?.onVoiceDictation?()
                 case .speakSelection: self?.onSpeakSelection?()
                 }
+            }
+            return
+        }
+        if dictationHistoryHotkeyID == id {
+            DispatchQueue.main.async { [weak self] in
+                self?.onDictationHistory?()
             }
             return
         }

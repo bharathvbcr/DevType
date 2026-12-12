@@ -304,3 +304,5 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"menu.dictationHistory" = "받아쓰기 기록…";
+"activity.dictationHistory" = "받아쓰기 기록";

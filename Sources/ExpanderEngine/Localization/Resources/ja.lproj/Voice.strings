@@ -99,3 +99,27 @@
 "voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
 "voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
 "voice.error.synthesisFailed" = "読み上げを開始できませんでした";
+
+/* Dictation History */
+"voice.history.title" = "音声入力履歴";
+"voice.history.unknownApp" = "不明なアプリ";
+"voice.history.search.placeholder" = "音声入力やアプリを検索…";
+"voice.history.filter.label" = "ステータスで音声入力をフィルタ";
+"voice.history.filter.all" = "すべて";
+"voice.history.filter.delivered" = "配信済み";
+"voice.history.filter.undelivered" = "未配信";
+"voice.history.transcript.label" = "テキストバージョン";
+"voice.history.transcript.final" = "最終";
+"voice.history.transcript.raw" = "生データ";
+"voice.history.status.delivered" = "配信済み";
+"voice.history.status.undelivered" = "未配信";
+"voice.history.empty" = "最近の音声入力履歴はまだありません。";
+"voice.history.empty.filtered" = "検索条件またはフィルタに一致する音声入力はありません。";
+"voice.history.selectPrompt" = "音声入力を選択すると、テキストの表示、コピー、再挿入ができます。";
+"voice.history.insertPreviousApp" = "前のアプリに挿入";
+"voice.history.insertedToast" = "前のアプリに挿入しました";
+"voice.history.clearAll" = "すべての履歴を消去";
+"voice.history.clearAll.confirm.title" = "すべての音声入力履歴を消去しますか？";
+"voice.history.clearAll.confirm.message" = "ローカルストレージに保存されたすべての音声入力セッションが完全に削除されます。この操作は取り消せません。";
+"voice.history.clearAll.failed.title" = "すべての履歴を消去できませんでした";
+"voice.history.clearAll.failed.message" = "1 つ以上の保存済み音声入力セッションをディスクから削除できませんでした。";

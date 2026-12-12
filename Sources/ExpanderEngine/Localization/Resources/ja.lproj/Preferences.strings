@@ -359,3 +359,13 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
+
+/* Dictation History */
+"prefs.voice.history.card" = "音声入力履歴";
+"prefs.voice.history.hint" = "最近の音声入力はこの Mac のローカル 0700 セッションフォルダにのみ保存され、アクティビティセンターや診断ログにはコピーされません。";
+"prefs.voice.historyRetention" = "配信済み履歴の保持期間";
+"prefs.voice.historyRetention.off" = "オフ";
+"prefs.voice.historyRetention.24h" = "24 時間";
+"prefs.voice.historyRetention.7d" = "7 日間";
+"prefs.voice.history.shortcut" = "履歴を開くショートカット";
+"prefs.voice.history.open" = "音声入力履歴を開く";

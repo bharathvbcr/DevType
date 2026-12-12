@@ -35,14 +35,8 @@ final class RecoveredDictationWindowController: NSWindowController {
     private static var controllers: [String: RecoveredDictationWindowController] = [:]
 
     static func show(referenceID: String, activityEventID: UUID) {
-        if let existing = controllers[referenceID] {
-            WindowOrdering.makeKeyAndOrderFront(existing.window, context: "RecoveredDictation")
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-
         guard let session = VoiceRecoveryService.shared
-            .recoverableUndelivered()
+            .dictationHistory()
             .first(where: { $0.id.description == referenceID }) else {
             _ = ActivityHistoryStore.shared.remove(id: activityEventID)
             DevTypeAlert.info(
@@ -52,13 +46,9 @@ final class RecoveredDictationWindowController: NSWindowController {
             return
         }
 
-        let controller = RecoveredDictationWindowController(
-            session: session,
-            activityEventID: activityEventID
-        )
-        controllers[referenceID] = controller
-        WindowOrdering.makeKeyAndOrderFront(controller.window, context: "RecoveredDictation")
-        NSApp.activate(ignoringOtherApps: true)
+        MainActor.assumeIsolated {
+            DictationHistoryWindowController.show(selectingSessionID: session.id)
+        }
     }
 
     private let session: RecoverableVoiceSession

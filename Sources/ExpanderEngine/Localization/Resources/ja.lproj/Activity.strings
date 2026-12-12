@@ -304,3 +304,5 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"menu.dictationHistory" = "音声入力履歴…";
+"activity.dictationHistory" = "音声入力履歴";

@@ -313,3 +313,5 @@
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"menu.dictationHistory" = "Dictation History…";
+"activity.dictationHistory" = "Dictation History";

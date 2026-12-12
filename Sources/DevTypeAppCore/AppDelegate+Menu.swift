@@ -193,6 +193,17 @@ extension AppDelegate {
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
 
+        let historyShortcut = hotkeyManager.dictationHistoryShortcut
+        let dictationHistoryItem = item(
+            loc.s("menu.dictationHistory"),
+            "clock",
+            #selector(openDictationHistory(_:)),
+            key: historyShortcut?.menuKeyEquivalent ?? "",
+            modifiers: historyShortcut?.menuModifierFlags ?? []
+        )
+        menu.addItem(dictationHistoryItem)
+        dictationHistoryMenuItem = dictationHistoryItem
+
         let speakItem = item(
             loc.s("menu.speakSelection"),
             "speaker.wave.2",
@@ -365,6 +376,10 @@ extension AppDelegate {
 
         smartDictationMenuItem?.keyEquivalent = hotkeyManager.voiceShortcut.menuKeyEquivalent
         smartDictationMenuItem?.keyEquivalentModifierMask = hotkeyManager.voiceShortcut.menuModifierFlags
+
+        let historyShortcut = hotkeyManager.dictationHistoryShortcut
+        dictationHistoryMenuItem?.keyEquivalent = historyShortcut?.menuKeyEquivalent ?? ""
+        dictationHistoryMenuItem?.keyEquivalentModifierMask = historyShortcut?.menuModifierFlags ?? []
 
         speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut.menuKeyEquivalent
         speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut.menuModifierFlags

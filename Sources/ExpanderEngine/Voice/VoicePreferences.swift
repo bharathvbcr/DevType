@@ -20,6 +20,7 @@ public enum VoicePreferences {
     public static let localLLMTimeoutKey = "devtype.voice.localLLMTimeout"
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
     public static let voiceTracingKey = "devtype.voice.tracing"
+    public static let historyRetentionKey = "devtype.voice.historyRetention"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
     public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
@@ -33,6 +34,47 @@ public enum VoicePreferences {
     public static let speechRateKey = ttsRateKey
     public static let speechPitchKey = ttsPitchKey
     public static let speechVolumeKey = ttsVolumeKey
+
+    // MARK: - Dictation History Retention
+
+    /// Controls how long delivered dictation transcripts are retained on disk in `VoiceSessionStore`.
+    public enum HistoryRetention: String, CaseIterable, Equatable, Sendable {
+        /// Delivered sessions are pruned immediately; only undelivered recovery sessions remain.
+        case off
+        /// Retain delivered sessions for up to 24 hours.
+        case twentyFourHours
+        /// Retain delivered sessions for up to 7 days (default).
+        case sevenDays
+
+        public var maxAge: TimeInterval {
+            switch self {
+            case .off: return 0
+            case .twentyFourHours: return 24 * 60 * 60
+            case .sevenDays: return 7 * 24 * 60 * 60
+            }
+        }
+
+        public var localizationKey: String {
+            switch self {
+            case .off: return "prefs.voice.historyRetention.off"
+            case .twentyFourHours: return "prefs.voice.historyRetention.24h"
+            case .sevenDays: return "prefs.voice.historyRetention.7d"
+            }
+        }
+    }
+
+    public static var historyRetention: HistoryRetention {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: historyRetentionKey),
+                  let retention = HistoryRetention(rawValue: raw) else {
+                return .sevenDays
+            }
+            return retention
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: historyRetentionKey)
+        }
+    }
 
     // MARK: - Activation Mode
 
@@ -721,6 +763,7 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: localLLMTimeoutKey)
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
+        UserDefaults.standard.removeObject(forKey: historyRetentionKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
         UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
