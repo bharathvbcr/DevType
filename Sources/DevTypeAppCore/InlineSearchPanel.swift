@@ -331,9 +331,18 @@ final class SearchHitCellView: NSView {
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupLabel.leadingAnchor, constant: -10),
             previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupLabel.leadingAnchor, constant: -10)
         ]
+        // A label's frame extends past its alignment rect (AppKit pads text fields 2pt each
+        // side), and anchors constrain the alignment rect. Add that padding so the visible gap
+        // before the jump cap is the full 8pt rather than 6pt.
         trailingToJumpCapConstraints = [
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: jumpCap.leadingAnchor, constant: -8),
-            previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: jumpCap.leadingAnchor, constant: -8)
+            titleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: jumpCap.leadingAnchor,
+                constant: -(8 + titleLabel.alignmentRectInsets.right)
+            ),
+            previewLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: jumpCap.leadingAnchor,
+                constant: -(8 + previewLabel.alignmentRectInsets.right)
+            )
         ]
 
         NSLayoutConstraint.activate([
