@@ -300,6 +300,8 @@
 "activity.op.appleSpeech.installing" = "オンデバイス音声アセットをインストール中…";
 "activity.op.updateCheck.title" = "アップデートを確認中…";
 "activity.op.updateCheck.detail" = "リリースサーバーに接続中";
+"activity.op.updateDownload.title" = "アップデートをダウンロード中…";
+"activity.op.updateDownload.detail" = "DevType %@ を取得して検証中";
 "menu.checkForUpdates.checking" = "アップデートを確認中…";
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";

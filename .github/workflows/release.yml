@@ -81,3 +81,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
+
+      - name: Update Homebrew Cask
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ./Scripts/update-homebrew-cask.sh "${GITHUB_REF_NAME}" dist Casks/devtype.rb
+          ENCODED="$(base64 < Casks/devtype.rb | tr -d '\n')"
+          CURRENT_SHA="$(gh api "repos/${GH_REPO}/contents/Casks/devtype.rb?ref=main" --jq '.sha' 2>/dev/null || true)"
+          if [[ -n "${CURRENT_SHA}" ]]; then
+            gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" \
+              -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}" \
+              -f content="${ENCODED}" \
+              -f sha="${CURRENT_SHA}" \
+              -f branch="main"
+          else
+            gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" \
+              -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}" \
+              -f content="${ENCODED}" \
+              -f branch="main"
+          fi

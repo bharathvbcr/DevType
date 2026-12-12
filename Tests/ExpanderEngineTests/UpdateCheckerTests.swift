@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import ExpanderEngine
 
@@ -14,7 +15,8 @@ final class UpdateCheckerTests: XCTestCase {
         UpdatePreferences.automaticCheckEnabledKey,
         UpdatePreferences.lastCheckDateKey,
         UpdatePreferences.lastFoundVersionKey,
-        UpdatePreferences.skippedVersionKey
+        UpdatePreferences.skippedVersionKey,
+        UpdatePreferences.lastLaunchedVersionKey
     ]
 
     override func setUp() {
@@ -45,13 +47,15 @@ final class UpdateCheckerTests: XCTestCase {
         htmlURL: String? = "https://github.com/bharathvbcr/DevType/releases/tag/v1.3.0",
         body: String? = "Fixed things.",
         name: String? = "DevType v1.3.0",
-        publishedAt: String? = "2026-08-01T12:00:00Z"
+        publishedAt: String? = "2026-08-01T12:00:00Z",
+        assets: [[String: Any]]? = nil
     ) -> Data {
         var json: [String: Any] = ["tag_name": tag]
         if let htmlURL { json["html_url"] = htmlURL }
         if let body { json["body"] = body }
         if let name { json["name"] = name }
         if let publishedAt { json["published_at"] = publishedAt }
+        if let assets { json["assets"] = assets }
         return try! JSONSerialization.data(withJSONObject: json)
     }
 
@@ -190,13 +194,157 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertFalse(UpdatePreferences.isSkipped(AppVersion("1.3.0")!))
     }
 
+    // MARK: - Asset URL parsing & allowlisting
+
+    func testParsesAllowlistedDMGAndChecksumAssets() throws {
+        let dmgURL = "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg"
+        let shaURL = "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg.sha256"
+        let data = payload(assets: [
+            ["name": "DevType-1.3.0.dmg", "browser_download_url": dmgURL],
+            ["name": "DevType-1.3.0.dmg.sha256", "browser_download_url": shaURL],
+            ["name": "other.zip", "browser_download_url": "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/other.zip"]
+        ])
+
+        let release = try UpdateChecker.parseRelease(from: data)
+        XCTAssertEqual(release.dmgAssetURL?.absoluteString, dmgURL)
+        XCTAssertEqual(release.checksumAssetURL?.absoluteString, shaURL)
+        XCTAssertTrue(release.hasVerifiedDownloadAssets)
+    }
+
+    func testRejectsHostileOrNonCanonicalAssetURLs() throws {
+        let data = payload(assets: [
+            ["name": "DevType-1.3.0.dmg", "browser_download_url": "https://evil.example.com/DevType-1.3.0.dmg"],
+            ["name": "DevType-1.3.0.dmg.sha256", "browser_download_url": "http://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg.sha256"]
+        ])
+
+        let release = try UpdateChecker.parseRelease(from: data)
+        XCTAssertNil(release.dmgAssetURL)
+        XCTAssertNil(release.checksumAssetURL)
+        XCTAssertFalse(release.hasVerifiedDownloadAssets)
+    }
+
+    func testSanitizedAssetURLRejectsTraversalAndForeignRepos() {
+        for hostile in [
+            "https://github.com/attacker/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg",
+            "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/../v1.2.0/DevType-1.3.0.dmg",
+            "file:///tmp/DevType-1.3.0.dmg"
+        ] {
+            XCTAssertNil(
+                UpdateChecker.sanitizedAssetURL(
+                    from: hostile,
+                    tagName: "v1.3.0",
+                    assetName: "DevType-1.3.0.dmg"
+                ),
+                hostile
+            )
+        }
+        XCTAssertNil(
+            UpdateChecker.sanitizedAssetURL(
+                from: "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/../evil.dmg",
+                tagName: "v1.3.0",
+                assetName: "../evil.dmg"
+            )
+        )
+    }
+
+    // MARK: - SHA-256 verification
+
+    func testVerifyDMGAcceptsMatchingDigestAndRejectsTamperedBytes() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-sha-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let filename = "DevType-1.3.0.dmg"
+        let dmgURL = tempDir.appendingPathComponent(filename)
+        let bytes = Data("verified-devtype-dmg-contents".utf8)
+        try bytes.write(to: dmgURL)
+
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let checksumData = Data("\(digest)  \(filename)\n".utf8)
+
+        XCTAssertNoThrow(
+            try UpdateDownloader.verifyDMG(
+                at: dmgURL,
+                checksumData: checksumData,
+                expectedFilename: filename
+            )
+        )
+
+        // Tamper with a single byte and confirm verification fails.
+        try Data("tampered-devtype-dmg-contents".utf8).write(to: dmgURL)
+        XCTAssertThrowsError(
+            try UpdateDownloader.verifyDMG(
+                at: dmgURL,
+                checksumData: checksumData,
+                expectedFilename: filename
+            )
+        ) { error in
+            XCTAssertEqual(error as? UpdateDownloadError, .checksumMismatch)
+        }
+    }
+
+    func testParseExpectedSHA256RejectsMalformedOrWrongFilename() {
+        let validHex = String(repeating: "a", count: 64)
+        XCTAssertEqual(
+            try? UpdateDownloader.parseExpectedSHA256(
+                from: Data("\(validHex.uppercased())  DevType-1.3.0.dmg\n".utf8),
+                expectedFilename: "DevType-1.3.0.dmg"
+            ),
+            validHex
+        )
+        XCTAssertThrowsError(
+            try UpdateDownloader.parseExpectedSHA256(
+                from: Data("\(validHex)  DevType-1.2.0.dmg\n".utf8),
+                expectedFilename: "DevType-1.3.0.dmg"
+            )
+        ) { error in
+            XCTAssertEqual(error as? UpdateDownloadError, .invalidChecksumFile)
+        }
+        XCTAssertThrowsError(
+            try UpdateDownloader.parseExpectedSHA256(
+                from: Data("not-a-hex-digest  DevType-1.3.0.dmg\n".utf8),
+                expectedFilename: "DevType-1.3.0.dmg"
+            )
+        ) { error in
+            XCTAssertEqual(error as? UpdateDownloadError, .invalidChecksumFile)
+        }
+    }
+
+    func testAllowedDownloadHostRestrictsToGitHubHTTPS() {
+        XCTAssertTrue(UpdateDownloader.isAllowedDownloadHost(URL(string: "https://github.com/bharathvbcr/DevType/releases/download/v1.3.0/DevType-1.3.0.dmg")))
+        XCTAssertTrue(UpdateDownloader.isAllowedDownloadHost(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/123")))
+        XCTAssertFalse(UpdateDownloader.isAllowedDownloadHost(URL(string: "http://objects.githubusercontent.com/asset")))
+        XCTAssertFalse(UpdateDownloader.isAllowedDownloadHost(URL(string: "https://evil.example.com/DevType-1.3.0.dmg")))
+    }
+
     // MARK: - Automatic check policy
 
-    func testAutomaticCheckIsOffByDefault() {
-        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled,
-                       "no network request until the user opts in")
+    func testAutomaticCheckIsOnByDefaultAndStopsWhenDisabled() {
+        XCTAssertTrue(UpdatePreferences.automaticCheckEnabled,
+                      "automatic checks default to on (opt-out) on fresh installs")
+        XCTAssertTrue(UpdatePreferences.isAutomaticCheckDue(),
+                      "due on fresh installs before any check has completed")
+
+        UpdatePreferences.automaticCheckEnabled = false
+        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled)
         XCTAssertFalse(UpdatePreferences.isAutomaticCheckDue(),
-                       "never due while disabled, regardless of elapsed time")
+                       "never due once the user turns off automatic checks")
+    }
+
+    func testRecordLaunchedVersionDetectsUpgradesWithoutFalsePositiveOnFirstLaunch() {
+        XCTAssertNil(UpdatePreferences.lastLaunchedVersion)
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion(nil))
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("   "))
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.2.0"),
+                       "first recorded launch must not be treated as a version change")
+        XCTAssertEqual(UpdatePreferences.lastLaunchedVersion, "1.2.0")
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.2.0"),
+                       "relaunching the same version is not a version change")
+        XCTAssertTrue(UpdatePreferences.recordLaunchedVersion("1.3.0"),
+                      "launching a newer version must flag a version change")
+        XCTAssertEqual(UpdatePreferences.lastLaunchedVersion, "1.3.0")
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.3.0"))
     }
 
     func testAutomaticCheckDueOnlyAfterInterval() {

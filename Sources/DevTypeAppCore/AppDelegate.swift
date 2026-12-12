@@ -69,6 +69,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the wizard thrown back in their face a beat later, on top of whatever they had moved on to.
     /// The latch is per-launch: the next launch still offers Setup, as it should.
     var onboardingDismissedThisLaunch = false
+    /// True when `CFBundleShortVersionString` changed since the previous launch (e.g. after an
+    /// ad-hoc upgrade whose new CDHash invalidated Accessibility or Input Monitoring grants).
+    var launchedAfterVersionChange = false
     /// Set when the user completes onboarding via Finish & Open Home so the close observer
     /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
     var openHomeAfterOnboardingClose = false
@@ -155,9 +158,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // diagnostic report can answer for incidents older than what logd retains.
         DevLogMirror.shared.start()
 
-        // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
+        let currentShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        launchedAfterVersionChange = UpdatePreferences.recordLaunchedVersion(currentShortVersion)
+        if launchedAfterVersionChange {
+            DevTypeLog.app.notice(
+                "[App] detected version change on launch version=\(currentShortVersion ?? "nil", privacy: .public)"
+            )
+        }
+
+        // §7.5: runs once a day by default unless the user turned off automatic checks in
+        // Preferences. Reports only a genuine update — never a failure — so a launch without
+        // connectivity stays silent. Async and off the launch path.
         UpdateFlow.checkAutomaticallyIfDue()
 
         NotificationCenter.default.addObserver(

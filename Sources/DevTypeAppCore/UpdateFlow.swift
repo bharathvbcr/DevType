@@ -19,6 +19,8 @@ enum UpdateFlow {
 
     /// Guards silent background checks without publishing them to `AsyncOperationCenter`.
     private static var isAutomaticCheckInFlight = false
+    /// Active in-app verified DMG download task, cancelled when the user cancels from the HUD.
+    private static var activeDownloadTask: Task<Void, Never>?
 
     private static var loc: LocalizationManager { .shared }
 
@@ -128,10 +130,17 @@ enum UpdateFlow {
 
     private static func presentUpdateAvailable(_ release: ReleaseInfo, window: NSWindow?) {
         let currentDescription = AppVersion.current()?.rawValue ?? "—"
-        let message = loc.s("updates.available.message", currentDescription)
+        let canDownload = release.hasVerifiedDownloadAssets
+        let message = loc.s(
+            canDownload ? "updates.available.downloadMessage" : "updates.available.message",
+            currentDescription
+        )
         let releaseNotes = release.notes.isEmpty
             ? loc.s("updates.releaseNotes.empty")
             : release.notes
+        let primaryButton = loc.s(
+            canDownload ? "updates.button.downloadUpdate" : "updates.button.viewRelease"
+        )
 
         DevTypeAlert.presentScrollable(
             title: loc.s("updates.available.title", release.version.releaseCore),
@@ -140,7 +149,7 @@ enum UpdateFlow {
             scrollableText: releaseNotes,
             style: .informational,
             buttons: [
-                loc.s("updates.button.viewRelease"),
+                primaryButton,
                 loc.s("updates.button.skipVersion"),
                 loc.s("updates.button.later")
             ],
@@ -148,15 +157,90 @@ enum UpdateFlow {
         ) { index in
             switch index {
             case 0:
-                // The only "install" step DevType takes: hand the release page to the browser.
-                // `releaseURL` was constrained to https://github.com/<owner>/<repo>/… by
-                // `UpdateChecker.sanitizedReleaseURL`, so a hostile payload cannot steer this.
-                NSWorkspace.shared.open(release.releaseURL)
+                if canDownload {
+                    downloadUpdate(release, window: window)
+                } else {
+                    // `releaseURL` was constrained to https://github.com/<owner>/<repo>/… by
+                    // `UpdateChecker.sanitizedReleaseURL`, so a hostile payload cannot steer this.
+                    NSWorkspace.shared.open(release.releaseURL)
+                }
             case 1:
                 UpdatePreferences.skip(release.version)
                 DevTypeLog.updates.info("user skipped \(release.tagName, privacy: .public)")
             default:
                 break
+            }
+        }
+    }
+
+    /// Downloads the release DMG and companion `.dmg.sha256` into a temporary folder, verifies
+    /// the SHA-256 checksum via `CryptoKit`, opens the verified DMG in Finder, and presents a
+    /// "View Release" fallback alert if anything fails.
+    static func downloadUpdate(
+        _ release: ReleaseInfo,
+        window: NSWindow? = nil,
+        operationCenter: AsyncOperationCenter = .shared,
+        downloader: (@Sendable (ReleaseInfo) async throws -> URL)? = nil,
+        openURL: (@MainActor (URL) -> Void)? = nil
+    ) {
+        let open: @MainActor (URL) -> Void = openURL ?? { url in
+            NSWorkspace.shared.open(url)
+        }
+        let runDownload: @Sendable (ReleaseInfo) async throws -> URL = downloader ?? { target in
+            try await UpdateDownloader.shared.downloadAndVerify(release: target)
+        }
+
+        let opID = UUID()
+        guard operationCenter.begin(
+            id: opID,
+            kind: .updateDownload,
+            title: loc.s("activity.op.updateDownload.title"),
+            detail: loc.s("activity.op.updateDownload.detail", release.version.releaseCore),
+            progress: .indeterminate,
+            showsInFloatingHUD: true,
+            blocksPreferencesLocalization: false,
+            singleFlight: true,
+            onCancel: {
+                activeDownloadTask?.cancel()
+            }
+        ) != nil else { return }
+
+        activeDownloadTask = Task { @MainActor in
+            defer {
+                activeDownloadTask = nil
+                operationCenter.finish(id: opID)
+            }
+            do {
+                let verifiedDMGURL = try await runDownload(release)
+                guard !Task.isCancelled else { return }
+                open(verifiedDMGURL)
+                DevTypeAlert.info(
+                    title: loc.s("updates.download.ready.title"),
+                    message: loc.s("updates.download.ready.message", release.version.releaseCore),
+                    window: window
+                )
+            } catch let error as UpdateDownloadError where error == .cancelled {
+                DevTypeLog.updates.info("update download cancelled for \(release.tagName, privacy: .public)")
+            } catch is CancellationError {
+                DevTypeLog.updates.info("update download cancelled for \(release.tagName, privacy: .public)")
+            } catch {
+                let reason = (error as? UpdateDownloadError)?.userMessage
+                    ?? UpdateDownloadError.ioError.userMessage
+                DevTypeLog.updates.error(
+                    "update download failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                DevTypeAlert.confirm(
+                    title: loc.s("updates.download.failed.title"),
+                    message: loc.s("updates.download.failed.message", reason),
+                    confirmTitle: loc.s("updates.button.viewRelease"),
+                    cancelTitle: loc.s("common.cancel"),
+                    style: .warning,
+                    window: window
+                ) {
+                    MainActor.assumeIsolated {
+                        open(release.releaseURL)
+                    }
+                }
             }
         }
     }

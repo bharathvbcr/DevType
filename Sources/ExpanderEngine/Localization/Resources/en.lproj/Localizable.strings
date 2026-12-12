@@ -17,6 +17,7 @@
 "updates.checking.title" = "Checking for Updates";
 "updates.available.title" = "DevType %@ is Available";
 "updates.available.message" = "You are running %@. Opening the release page lets you download and install the update.";
+"updates.available.downloadMessage" = "You are running %@. DevType can download the disk image, verify its SHA-256 checksum, and open it in Finder.";
 "updates.releaseNotes.title" = "Release Notes";
 "updates.releaseNotes.empty" = "No release notes were provided for this release.";
 "updates.upToDate.title" = "You're Up to Date";
@@ -26,9 +27,14 @@
 "updates.failed.message" = "%@ DevType could not confirm whether a newer version exists.";
 "updates.unknownVersion.title" = "Version Unknown";
 "updates.unknownVersion.message" = "DevType could not determine which version it is running, so it cannot compare against the latest release. This is expected for `swift run` builds; packaged builds carry a stamped version.";
+"updates.button.downloadUpdate" = "Download Update";
 "updates.button.viewRelease" = "View Release";
 "updates.button.skipVersion" = "Skip This Version";
 "updates.button.later" = "Later";
+"updates.download.ready.title" = "Update Verified and Ready";
+"updates.download.ready.message" = "DevType %@ passed SHA-256 verification and has been opened in Finder. Drag DevType.app into Applications to finish updating.";
+"updates.download.failed.title" = "Update Download Failed";
+"updates.download.failed.message" = "%@ You can open the GitHub Release page to download it manually.";
 
 /* §6.1: window titles (were hardcoded at AppDelegate.swift:715/740/776). */
 "window.snippets" = "DevType — Snippets";

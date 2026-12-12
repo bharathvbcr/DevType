@@ -10,7 +10,7 @@
 "prefs.secrets.note.scope" = "이는 DevType이 값을 읽기 전에 수행하는 확인입니다. 잠금 해제된 Mac 앞에 있는 사람이 비밀을 복사하는 것은 막지만, 이미 사용자 권한으로 실행 중인 소프트웨어가 키체인을 읽는 것은 막지 못합니다.";
 "prefs.general.updates" = "업데이트";
 "prefs.general.updates.auto" = "자동으로 업데이트 확인";
-"prefs.general.updates.note" = "기본적으로 꺼져 있습니다. 켜면 DevType이 하루에 한 번 GitHub에 새 릴리스가 있는지 확인합니다. 버전, 기기, 사용 데이터는 전송하지 않으며 무엇도 자동으로 다운로드하거나 설치하지 않습니다.";
+"prefs.general.updates.note" = "기본적으로 켜져 있습니다. 켜져 있는 동안 DevType이 하루에 한 번 GitHub에 새 릴리스가 있는지 확인합니다. 버전, 기기, 사용 데이터는 전송하지 않으며 사용자 확인 없이 설치하지 않습니다.";
 "prefs.general.updates.checkNow" = "지금 확인";
 "prefs.general.updates.never" = "확인한 적 없음";
 "prefs.general.updates.lastChecked" = "마지막 확인 %@";

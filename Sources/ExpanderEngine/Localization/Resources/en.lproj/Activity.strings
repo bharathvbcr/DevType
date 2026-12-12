@@ -309,6 +309,8 @@
 "activity.op.appleSpeech.installing" = "Installing on-device speech assets…";
 "activity.op.updateCheck.title" = "Checking for Updates…";
 "activity.op.updateCheck.detail" = "Connecting to release server";
+"activity.op.updateDownload.title" = "Downloading Update…";
+"activity.op.updateDownload.detail" = "Fetching and verifying DevType %@";
 "menu.checkForUpdates.checking" = "Checking for Updates…";
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
