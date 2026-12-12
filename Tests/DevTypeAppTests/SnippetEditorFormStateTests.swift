@@ -456,4 +456,75 @@ final class SnippetEditorFormStateTests: XCTestCase {
             XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
         }
     }
+
+    func testInvalidRegexValidationMapsAllErrorsAndBlocksSubmit() {
+        let loc = self.loc
+        let errors: [(RegexTriggerValidationError, String)] = [
+            (.emptyPattern, loc.s("editor.error.regex.empty")),
+            (.patternTooLong(limit: 256), loc.s("editor.error.regex.tooLong", 256)),
+            (.nestedQuantifier, loc.s("editor.error.regex.nestedQuantifier")),
+            (.backreferenceNotAllowed, loc.s("editor.error.regex.backreference")),
+            (.lookaroundNotAllowed, loc.s("editor.error.regex.lookaround")),
+            (.nestingTooDeep(limit: 16), loc.s("editor.error.regex.nestingTooDeep", 16)),
+            (.quantifierBoundTooLarge(limit: 64), loc.s("editor.error.regex.quantifierTooLarge", 64)),
+            (.invalidSyntax, loc.s("editor.error.regex.invalidSyntax"))
+        ]
+
+        for (error, expectedMessage) in errors {
+            var state = SnippetEditorFormState()
+            let validation = SnippetEditorTriggerValidation.invalidRegex(error)
+            XCTAssertTrue(validation.isError)
+            XCTAssertFalse(validation.isValid)
+            XCTAssertEqual(validation.errorMessage(loc: loc), expectedMessage)
+
+            state.reduce(.triggerEvaluated(validation), loc: loc)
+            XCTAssertFalse(state.isSaveEnabled)
+            XCTAssertEqual(state.triggerErrorMessage(loc: loc), expectedMessage)
+        }
+    }
+
+    @MainActor
+    func testRegexChipToggleDrivesLiveValidationAndSavesIsRegexTrigger() {
+        _ = NSApplication.shared
+        let loc = self.loc
+        let savedExpectation = expectation(description: "async regex snippet save")
+        var savedSnippet: SnippetModel?
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [])],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                savedSnippet = snippet
+                return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {
+                savedExpectation.fulfill()
+            }
+        )
+        _ = controller.view
+
+        // Toggle regex on and type an unsafe ReDoS pattern -> invalidRegex(.nestedQuantifier)
+        controller.chipTapped(controller.regexChip)
+        XCTAssertTrue(controller.regexChip.isOn)
+
+        controller.triggerField.stringValue = "(a+)+"
+        controller.triggerDidChange()
+        XCTAssertEqual(controller.formState.triggerValidation, .invalidRegex(.nestedQuantifier))
+        XCTAssertFalse(controller.formState.isSaveEnabled)
+
+        // Replace with a safe Python-style named capture group -> valid and normalized on save.
+        controller.triggerField.stringValue = ":jira-(?P<id>\\d+)"
+        controller.triggerDidChange()
+        XCTAssertEqual(controller.formState.triggerValidation, .valid)
+        XCTAssertTrue(controller.formState.isSaveEnabled)
+
+        controller.replacementView.string = "https://jira.example.com/{{id}}"
+        controller.saveTapped()
+        wait(for: [savedExpectation], timeout: 2.0)
+        XCTAssertEqual(savedSnippet?.isRegexTrigger, true)
+        XCTAssertEqual(savedSnippet?.triggerKeyword, ":jira-(?<id>\\d+)")
+    }
 }

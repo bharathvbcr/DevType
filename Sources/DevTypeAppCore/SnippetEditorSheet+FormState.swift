@@ -18,6 +18,8 @@ enum SnippetEditorTriggerValidation: Equatable {
     case caseShadow(trigger: String)
     /// Shorter immediate trigger shadows one or more longer triggers.
     case prefixShadow(trigger: String, blocked: String)
+    /// Regex trigger failed static ReDoS safety checks or Swift Regex compilation.
+    case invalidRegex(RegexTriggerValidationError)
 
     var isValid: Bool {
         self == .valid
@@ -27,7 +29,7 @@ enum SnippetEditorTriggerValidation: Equatable {
         switch self {
         case .empty, .valid:
             return false
-        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow:
+        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow, .invalidRegex:
             return true
         }
     }
@@ -46,6 +48,25 @@ enum SnippetEditorTriggerValidation: Equatable {
             return loc.s("editor.error.conflict.caseShadow", trigger)
         case .prefixShadow(let trigger, let blocked):
             return loc.s("editor.error.conflict.prefixShadow", trigger, blocked)
+        case .invalidRegex(let error):
+            switch error {
+            case .emptyPattern:
+                return loc.s("editor.error.regex.empty")
+            case .patternTooLong(let limit):
+                return loc.s("editor.error.regex.tooLong", limit)
+            case .nestedQuantifier:
+                return loc.s("editor.error.regex.nestedQuantifier")
+            case .backreferenceNotAllowed:
+                return loc.s("editor.error.regex.backreference")
+            case .lookaroundNotAllowed:
+                return loc.s("editor.error.regex.lookaround")
+            case .nestingTooDeep(let limit):
+                return loc.s("editor.error.regex.nestingTooDeep", limit)
+            case .quantifierBoundTooLarge(let limit):
+                return loc.s("editor.error.regex.quantifierTooLarge", limit)
+            case .invalidSyntax:
+                return loc.s("editor.error.regex.invalidSyntax")
+            }
         }
     }
 

@@ -220,6 +220,14 @@
 "editor.error.conflict.duplicate" = "「%@」はすでに使用されています。一意のトリガーを選んでください。";
 "editor.error.conflict.caseShadow" = "大文字小文字を無視すると「%@」が既存のトリガーと重なります。トリガーを変更するか、異なる正確な大文字小文字表記を使用してください。";
 "editor.error.conflict.prefixShadow" = "「%@」が「%@」の入力完了前に実行されます。接頭辞トリガーを避けるか、単語で始まる短いトリガーで単語境界を有効にしてください。";
+"editor.error.regex.empty" = "保存するには正規表現パターンを入力してください。";
+"editor.error.regex.tooLong" = "%d 文字を超える正規表現パターンは使用できません。";
+"editor.error.regex.nestedQuantifier" = "安全でない正規表現: バックトラッキングによるフリーズを防ぐため、入れ子の量指定子はブロックされます。";
+"editor.error.regex.backreference" = "安全でない正規表現: スニペットトリガーでは後方参照を使用できません。";
+"editor.error.regex.lookaround" = "安全でない正規表現: 先読み・後読みアサーションは使用できません。";
+"editor.error.regex.nestingTooDeep" = "正規表現グループの入れ子が最大深度 %d を超えています。";
+"editor.error.regex.quantifierTooLarge" = "正規表現の繰り返し上限が最大値 %d を超えています。";
+"editor.error.regex.invalidSyntax" = "正規表現の構文が無効です。";
 "editor.transaction.imageStageFailed" = "画像を準備できませんでした。何も保存されていません。";
 "editor.transaction.secretReadFailed" = "既存のキーチェーン値を読み取れなかったため、何も変更されていません。";
 "editor.transaction.secretWriteFailed" = "キーチェーン値を保存できませんでした。ライブラリは変更されていません。";
@@ -275,6 +283,8 @@
 "editor.group.suggested.help" = "オンデバイスモデルによる提案です。オンにするとこのスニペットをそのグループへ移動し、オフにすると元のグループに戻ります。";
 "editor.caseSensitive.help" = "オンにすると、この大文字小文字のとおりに入力する必要があります。";
 "editor.propagateCase.help" = "オンにすると、トリガーを先頭だけ大文字、またはすべて大文字で入力したとき、展開結果も同じ形になります。入力欄の値とクリップボードのテキストは元の大文字小文字のままです。";
+"editor.regexTrigger" = "正規表現";
+"editor.regexTrigger.help" = "トリガーを正規表現として扱います。(?<id>\\d+) のような名前付きキャプチャグループは {{id}} で挿入できます。";
 "editor.wordBoundary.help" = "オンにすると、通常の単語トリガーはスペース・記号・Return・Tab の後だけで動作します。オフにすると最後の文字を入力した瞬間に展開されます。記号で始まるトリガーは常に即座に展開されます。";
 "editor.plainText.help" = "オンにするとプレーンテキストのまま展開します。オフにすると Markdown で書式付きテキストを作成できます。";
 "editor.markdown.bold" = "太字";

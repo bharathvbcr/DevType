@@ -176,6 +176,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Optional display label (TextExpander import). Falls back to `title` when empty.
     public var label: String
     public var triggerKeyword: String
+    /// When `true`, `triggerKeyword` is evaluated as a precompiled Swift `Regex` pattern
+    /// instead of a static literal abbreviation. Backward-compatible via `decodeIfPresent`.
+    public var isRegexTrigger: Bool
     public var replacementText: String
     public var isCaseSensitive: Bool
     /// Enhancement plan 1.4: the expansion takes the case the trigger was typed in (`sig` / `Sig` /
@@ -287,6 +290,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         title: String,
         label: String = "",
         triggerKeyword: String,
+        isRegexTrigger: Bool = false,
         replacementText: String,
         isCaseSensitive: Bool = false,
         propagateCase: Bool = false,
@@ -309,6 +313,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.title = title
         self.label = label
         self.triggerKeyword = triggerKeyword
+        self.isRegexTrigger = isSecret ? false : isRegexTrigger
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
@@ -331,6 +336,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // accepted one would put it in every copy, every listener callback, and every `Recent`
         // entry. Callers hand the value to `SecretStore` and the trigger to this.
         if isSecret {
+            self.isRegexTrigger = false
             self.replacementText = ""
             self.imagePath = ""
             self.contentFormat = nil
@@ -346,6 +352,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.title == rhs.title
             && lhs.label == rhs.label
             && lhs.triggerKeyword == rhs.triggerKeyword
+            && lhs.isRegexTrigger == rhs.isRegexTrigger
             && lhs.replacementText == rhs.replacementText
             && lhs.isCaseSensitive == rhs.isCaseSensitive
             && lhs.propagateCase == rhs.propagateCase
@@ -369,6 +376,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(title)
         hasher.combine(label)
         hasher.combine(triggerKeyword)
+        hasher.combine(isRegexTrigger)
         hasher.combine(replacementText)
         hasher.combine(isCaseSensitive)
         hasher.combine(propagateCase)
@@ -395,7 +403,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, label, triggerKeyword, replacementText
+        case id, title, label, triggerKeyword, isRegexTrigger, replacementText
         case isCaseSensitive, requireWordBoundary, delimiterModeOverride, isPlainText, contentFormat, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
@@ -420,6 +428,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(title, forKey: .title)
         try c.encode(label, forKey: .label)
         try c.encode(triggerKeyword, forKey: .triggerKeyword)
+        try c.encode(isSecret ? false : isRegexTrigger, forKey: .isRegexTrigger)
         try c.encode(isSecret ? "" : replacementText, forKey: .replacementText)
         try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
         try c.encode(propagateCase, forKey: .propagateCase)
@@ -449,6 +458,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         title = try c.decode(String.self, forKey: .title)
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         triggerKeyword = try c.decode(String.self, forKey: .triggerKeyword)
+        isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         replacementText = try c.decode(String.self, forKey: .replacementText)
         isCaseSensitive = try c.decodeIfPresent(Bool.self, forKey: .isCaseSensitive) ?? false
         propagateCase = try c.decodeIfPresent(Bool.self, forKey: .propagateCase) ?? false
@@ -473,6 +483,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // Belt and braces against a library written by a build that did not redact, or edited by
         // hand: a snippet that says it is secret never carries a value in memory either.
         if isSecret {
+            isRegexTrigger = false
             replacementText = ""
             imagePath = ""
             contentFormat = nil
@@ -500,6 +511,8 @@ public struct SnippetMatch: Equatable {
     /// `nil` for physical-Hangul matches. Used by the injection pipeline to verify — before
     /// deleting anything — that the field really holds the trigger.
     public let fieldText: String?
+    /// Named and indexed capture groups extracted from a regex trigger match (empty for literals).
+    public let regexCaptures: [String: String]
 
     public init(
         snippet: SnippetModel,
@@ -507,7 +520,8 @@ public struct SnippetMatch: Equatable {
         terminator: String = "",
         source: Source = .composed,
         eraseCount: Int? = nil,
-        fieldText: String? = nil
+        fieldText: String? = nil,
+        regexCaptures: [String: String] = [:]
     ) {
         self.snippet = snippet
         self.triggerLength = triggerLength
@@ -515,6 +529,7 @@ public struct SnippetMatch: Equatable {
         self.source = source
         self.eraseCount = eraseCount ?? triggerLength
         self.fieldText = fieldText
+        self.regexCaptures = regexCaptures
     }
 
     /// The case this expansion takes, read from the trigger as typed (`fieldText`).

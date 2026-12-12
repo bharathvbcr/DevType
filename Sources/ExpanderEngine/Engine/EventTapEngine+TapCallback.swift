@@ -562,6 +562,7 @@ extension EventTapEngine {
             erasePlan = .counted(match.eraseCount)
         }
         let matchedSnippet = match.snippet
+        let regexCaptures = match.regexCaptures
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: matchedSnippet,
@@ -572,7 +573,8 @@ extension EventTapEngine {
                 eraseCountOverride: eraseOverride,
                 erasePlan: erasePlan,
                 armedFocusPID: focusPID,
-                caseShape: match.caseShape
+                caseShape: match.caseShape,
+                regexCaptures: regexCaptures
             )
         }
         return nil // Swallow only after sync-safe planner allow

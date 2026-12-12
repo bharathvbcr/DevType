@@ -243,6 +243,7 @@ extension EventTapEngine {
         resetBuffer()
 
         let snippet = hold.payload.match.snippet
+        let regexCaptures = hold.payload.match.regexCaptures
         let focusPID = hold.focusPID
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
@@ -255,7 +256,8 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 armedFocusPID: focusPID,
                 textSuffix: suffix,
-                caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger)
+                caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger),
+                regexCaptures: regexCaptures
             )
         }
     }

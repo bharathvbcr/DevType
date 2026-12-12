@@ -221,6 +221,14 @@
 "editor.error.conflict.duplicate" = "“%@” is already in use. Choose a unique trigger.";
 "editor.error.conflict.caseShadow" = "“%@” overlaps an existing trigger when case is ignored. Change the trigger or use distinct exact-case spellings.";
 "editor.error.conflict.prefixShadow" = "“%@” fires before “%@” can finish. Avoid prefix triggers, or use a word-started shorter trigger with Word Boundary enabled.";
+"editor.error.regex.empty" = "Enter a regular expression pattern to save this snippet.";
+"editor.error.regex.tooLong" = "Regex patterns longer than %d characters are not allowed.";
+"editor.error.regex.nestedQuantifier" = "Unsafe regex: nested quantifiers are blocked to prevent backtracking freezes.";
+"editor.error.regex.backreference" = "Unsafe regex: backreferences are not allowed in snippet triggers.";
+"editor.error.regex.lookaround" = "Unsafe regex: lookahead and lookbehind assertions are not allowed.";
+"editor.error.regex.nestingTooDeep" = "Regex group nesting exceeds the maximum depth of %d.";
+"editor.error.regex.quantifierTooLarge" = "Regex repetition bound exceeds the maximum limit of %d.";
+"editor.error.regex.invalidSyntax" = "Invalid regular expression syntax.";
 "editor.transaction.imageStageFailed" = "Could not stage the image. Nothing was saved.";
 "editor.transaction.secretReadFailed" = "The existing Keychain value could not be read, so nothing was changed.";
 "editor.transaction.secretWriteFailed" = "The Keychain value could not be saved. The library was not changed.";
@@ -286,6 +294,8 @@
 "editor.group.suggested.help" = "Suggested by the on-device model. Switch it on to move this snippet to that group; switch it off to go back to the group you had.";
 "editor.caseSensitive.help" = "When on, the trigger must be typed with exactly this capitalisation.";
 "editor.propagateCase.help" = "When on, typing the trigger Capitalized or in ALL CAPS shapes the expansion the same way. Fill-in values and clipboard text keep their own case.";
+"editor.regexTrigger" = "Regex";
+"editor.regexTrigger.help" = "Treat the trigger as a regular expression. Named capture groups like (?<id>\\d+) can be inserted with {{id}}.";
 "editor.wordBoundary.help" = "When on, a bare-word trigger only fires after a space, punctuation, Return or Tab. Turn it off to expand the moment the last character is typed. Punctuation-leading triggers always fire instantly.";
 "editor.plainText.help" = "When on, expands as literal plain text. Turn off to author formatted rich text with Markdown.";
 "editor.markdown.bold" = "Bold";
