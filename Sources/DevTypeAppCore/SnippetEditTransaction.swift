@@ -470,35 +470,8 @@ enum SnippetTriggerAuthoringValidator {
         groups: [SnippetGroup],
         detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
     ) -> SnippetStore.TriggerConflict? {
-        guard detectionEnabled, candidate.isTypedTriggerExpandable else { return nil }
-
-        var probe = groups.map { group -> SnippetGroup in
-            var copy = group
-            if let excludingID {
-                copy.snippets.removeAll { $0.id == excludingID }
-            }
-            return copy
-        }
-        if probe.isEmpty { probe = [SnippetGroup(name: SnippetDocument.defaultGroupName)] }
-        probe[0].snippets.append(candidate)
-
-        func priority(_ kind: SnippetStore.TriggerConflict.Kind) -> Int {
-            switch kind {
-            case .emptyTrigger: return 0
-            case .duplicateTrigger: return 1
-            case .caseShadow: return 2
-            case .prefixShadow: return 3
-            }
-        }
-        return SnippetStore.triggerConflicts(in: probe)
-            .filter { $0.snippetIDs.contains(candidate.id) }
-            .sorted {
-                let left = priority($0.kind)
-                let right = priority($1.kind)
-                if left != right { return left < right }
-                return $0.trigger < $1.trigger
-            }
-            .first
+        guard detectionEnabled else { return nil }
+        return SnippetStore.triggerConflict(for: candidate, excludingID: excludingID, in: groups)
     }
 }
 

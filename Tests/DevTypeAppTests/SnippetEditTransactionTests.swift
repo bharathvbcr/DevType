@@ -620,6 +620,199 @@ final class SnippetEditTransactionTests: XCTestCase {
         )
     }
 
+    func testCanonicalTriggerValidationSkipsDisabledAndSecretCandidatesAndPopulatesBlockedTriggers() throws {
+        let shadower = SnippetModel(title: "Short", triggerKeyword: "`sig", replacementText: "x")
+        let otherLong = SnippetModel(title: "Other", triggerKeyword: "`signal", replacementText: "x")
+        let disabledGroup = SnippetGroup(
+            name: "Disabled",
+            enabled: false,
+            snippets: [SnippetModel(title: "Off", triggerKeyword: ":dup", replacementText: "x")]
+        )
+        let activeGroup = SnippetGroup(name: "Active", enabled: true, snippets: [shadower, otherLong])
+        let groups = [disabledGroup, activeGroup]
+
+        XCTAssertNil(
+            SnippetTriggerAuthoringValidator.conflict(
+                trigger: ":dup",
+                caseSensitive: false,
+                requireWordBoundary: true,
+                enabled: true,
+                excludingID: nil,
+                groups: groups,
+                detectionEnabled: true
+            )
+        )
+        XCTAssertNil(
+            SnippetTriggerAuthoringValidator.conflict(
+                trigger: "`sig",
+                caseSensitive: false,
+                requireWordBoundary: true,
+                enabled: false,
+                excludingID: nil,
+                groups: groups,
+                detectionEnabled: true
+            )
+        )
+        let secretCandidate = SnippetModel(
+            title: "Secret",
+            triggerKeyword: "`sig",
+            replacementText: "",
+            isSecret: true
+        )
+        XCTAssertNil(
+            SnippetTriggerAuthoringValidator.conflict(
+                for: secretCandidate,
+                excludingID: nil,
+                groups: groups,
+                detectionEnabled: true
+            )
+        )
+
+        let prefixConflict = try XCTUnwrap(
+            SnippetTriggerAuthoringValidator.conflict(
+                trigger: "`signature",
+                caseSensitive: false,
+                requireWordBoundary: true,
+                excludingID: nil,
+                groups: groups,
+                detectionEnabled: true
+            )
+        )
+        XCTAssertEqual(prefixConflict.kind, .prefixShadow)
+        XCTAssertEqual(prefixConflict.trigger, "`sig")
+        XCTAssertEqual(prefixConflict.blockedTriggers, ["`signal", "`signature"])
+        XCTAssertEqual(prefixConflict.blockedTriggerSummary, "`signal, `signature")
+    }
+
+    func testCanonicalTriggerValidationMatchesWholeLibraryAcrossRandomizedLibraries() {
+        struct SeededGenerator: RandomNumberGenerator {
+            private var state: UInt64
+            init(seed: UInt64) { self.state = seed }
+            mutating func next() -> UInt64 {
+                state &+= 0x9E3779B97F4A7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+                z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+                return z ^ (z >> 31)
+            }
+        }
+
+        func priority(_ kind: SnippetStore.TriggerConflict.Kind) -> Int {
+            switch kind {
+            case .emptyTrigger: return 0
+            case .duplicateTrigger: return 1
+            case .caseShadow: return 2
+            case .prefixShadow: return 3
+            }
+        }
+
+        func referenceConflict(
+            for candidate: SnippetModel,
+            excludingID: UUID?,
+            groups: [SnippetGroup]
+        ) -> SnippetStore.TriggerConflict? {
+            guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
+            var probe = groups.map { group -> SnippetGroup in
+                var copy = group
+                copy.snippets.removeAll { item in
+                    item.id == candidate.id || (excludingID != nil && item.id == excludingID)
+                }
+                return copy
+            }
+            if let enabledIndex = probe.firstIndex(where: \.enabled) {
+                probe[enabledIndex].snippets.append(candidate)
+            } else {
+                let name = probe.first?.name ?? SnippetDocument.defaultGroupName
+                probe.append(SnippetGroup(name: name, enabled: true, snippets: [candidate]))
+            }
+            return SnippetStore.triggerConflicts(in: probe)
+                .filter { $0.snippetIDs.contains(candidate.id) }
+                .sorted {
+                    let left = priority($0.kind)
+                    let right = priority($1.kind)
+                    if left != right { return left < right }
+                    return $0.trigger < $1.trigger
+                }
+                .first
+        }
+
+        var rng = SeededGenerator(seed: 0xA11CE_2026)
+        let pool = [
+            "", "`s", "`S", "`sig", "`Sig", "`SIG", "`signal", "`Signature",
+            ":x", ":X", ":xy", "word", "Word", "wording",
+        ]
+
+        for iteration in 0..<100 {
+            let groupCount = Int.random(in: 0...3, using: &rng)
+            var groups: [SnippetGroup] = []
+            var existingIDs: [UUID] = []
+            for g in 0..<groupCount {
+                let count = Int.random(in: 0...8, using: &rng)
+                var items: [SnippetModel] = []
+                for s in 0..<count {
+                    let isSecret = Int.random(in: 0..<10, using: &rng) == 0
+                    let item = SnippetModel(
+                        title: "G\(g)S\(s)",
+                        triggerKeyword: pool.randomElement(using: &rng)!,
+                        replacementText: isSecret ? "" : "body",
+                        isCaseSensitive: Bool.random(using: &rng),
+                        requireWordBoundary: Bool.random(using: &rng),
+                        enabled: Int.random(in: 0..<5, using: &rng) != 0,
+                        isSecret: isSecret
+                    )
+                    items.append(item)
+                    existingIDs.append(item.id)
+                }
+                groups.append(SnippetGroup(
+                    name: "Group\(g)",
+                    enabled: Int.random(in: 0..<4, using: &rng) != 0,
+                    snippets: items
+                ))
+            }
+
+            let excludingID = (Bool.random(using: &rng) && !existingIDs.isEmpty)
+                ? existingIDs.randomElement(using: &rng)
+                : nil
+            let candidate = SnippetModel(
+                id: excludingID ?? UUID(),
+                title: "Editor draft",
+                triggerKeyword: pool.randomElement(using: &rng)!,
+                replacementText: "Editor draft",
+                isCaseSensitive: Bool.random(using: &rng),
+                requireWordBoundary: Bool.random(using: &rng),
+                enabled: Int.random(in: 0..<8, using: &rng) != 0
+            )
+
+            let expected = referenceConflict(for: candidate, excludingID: excludingID, groups: groups)
+            let actual = SnippetTriggerAuthoringValidator.conflict(
+                for: candidate,
+                excludingID: excludingID,
+                groups: groups,
+                detectionEnabled: true
+            )
+
+            XCTAssertEqual(actual?.kind, expected?.kind, "kind mismatch at iteration \(iteration)")
+            XCTAssertEqual(actual?.trigger, expected?.trigger, "trigger mismatch at iteration \(iteration)")
+            XCTAssertEqual(
+                actual?.blockedTriggers,
+                expected?.blockedTriggers,
+                "blockedTriggers mismatch at iteration \(iteration)"
+            )
+            XCTAssertEqual(
+                actual.map { Set($0.snippetIDs) },
+                expected.map { Set($0.snippetIDs) },
+                "snippetIDs mismatch at iteration \(iteration)"
+            )
+            if expected?.kind == .prefixShadow {
+                XCTAssertEqual(
+                    actual?.snippetIDs.first,
+                    expected?.snippetIDs.first,
+                    "shadower ID mismatch at iteration \(iteration)"
+                )
+            }
+        }
+    }
+
     func testLibraryMutationRefusesTriggerConflictEvenWithoutHostPrevalidation() {
         let existing = snippet()
         var colliding = snippet()

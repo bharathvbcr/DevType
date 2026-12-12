@@ -322,4 +322,263 @@ extension SnippetStore {
             return l < r
         }
     }
+
+    /// Evaluates trigger conflicts for a single `candidate` against enabled, typed-trigger-expandable
+    /// snippets in `groups` without copying groups or indexing unrelated snippets.
+    ///
+    /// Preserves the exact case-folding, immediate-firing, priority (`.emptyTrigger`,
+    /// `.duplicateTrigger`, `.caseShadow`, `.prefixShadow`), and lexicographic/UUID tie-breaking
+    /// semantics of `triggerConflicts(in:)` filtered to `candidate.id`, in O(N) time.
+    ///
+    /// Like `triggerConflicts(in:)`, this is a pure detector and does not consult
+    /// `isConflictDetectionEnabled`.
+    public static func triggerConflict(
+        for candidate: SnippetModel,
+        excludingID: UUID? = nil,
+        in groups: [SnippetGroup]
+    ) -> TriggerConflict? {
+        guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
+
+        let candidateGroupName = groups.first(where: \.enabled)?.name
+            ?? groups.first?.name
+            ?? SnippetDocument.defaultGroupName
+        let candidateTrigger = candidate.triggerKeyword
+
+        if candidateTrigger.isEmpty {
+            var emptyIDs: [UUID] = []
+            var emptyGroups: [String] = []
+            for group in groups where group.enabled {
+                for snippet in group.snippets {
+                    guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+                    if let excludingID, snippet.id == excludingID { continue }
+                    guard snippet.id != candidate.id else { continue }
+                    if snippet.triggerKeyword.isEmpty {
+                        emptyIDs.append(snippet.id)
+                        emptyGroups.append(group.name)
+                    }
+                }
+            }
+            emptyIDs.append(candidate.id)
+            emptyGroups.append(candidateGroupName)
+            return TriggerConflict(
+                kind: .emptyTrigger,
+                trigger: "",
+                snippetIDs: emptyIDs,
+                groupNames: emptyGroups
+            )
+        }
+
+        struct CandidateRef {
+            let id: UUID
+            let groupName: String
+            let trigger: String
+            let lower: String
+            let caseSensitive: Bool
+        }
+
+        let candidateLower = candidateTrigger.lowercased()
+        let candidateFiresWithoutTerminator = Self.triggerFiresWithoutTerminator(
+            trigger: candidateTrigger,
+            requireWordBoundary: candidate.requireWordBoundary
+        )
+
+        var duplicateIDs: [UUID] = []
+        var duplicateGroups: [String] = []
+        var sameFoldedIDs: [UUID] = []
+        var sameFoldedGroups: [String] = []
+        var hasOppositeCaseInFolded = false
+        var shadowedByCandidate: [CandidateRef] = []
+        var bestExistingShadower: CandidateRef?
+
+        for group in groups where group.enabled {
+            for snippet in group.snippets {
+                guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+                if let excludingID, snippet.id == excludingID { continue }
+                guard snippet.id != candidate.id else { continue }
+
+                let trigger = snippet.triggerKeyword
+                guard !trigger.isEmpty else { continue }
+                let lower = trigger.lowercased()
+
+                if lower == candidateLower {
+                    sameFoldedIDs.append(snippet.id)
+                    sameFoldedGroups.append(group.name)
+                    if snippet.isCaseSensitive == candidate.isCaseSensitive {
+                        if !candidate.isCaseSensitive || trigger == candidateTrigger {
+                            duplicateIDs.append(snippet.id)
+                            duplicateGroups.append(group.name)
+                        }
+                    } else {
+                        hasOppositeCaseInFolded = true
+                    }
+                    // Equal folded keys are never strict extensions of each other.
+                    continue
+                }
+
+                // Only track prefix shadows while no higher-priority conflict has been found.
+                guard duplicateIDs.isEmpty, !hasOppositeCaseInFolded else { continue }
+
+                if candidateFiresWithoutTerminator,
+                   Self.prefixShadows(
+                       shadowerTrigger: candidateTrigger,
+                       shadowerLower: candidateLower,
+                       shadowerCaseSensitive: candidate.isCaseSensitive,
+                       victimTrigger: trigger,
+                       victimLower: lower,
+                       victimCaseSensitive: snippet.isCaseSensitive
+                   ) {
+                    shadowedByCandidate.append(CandidateRef(
+                        id: snippet.id,
+                        groupName: group.name,
+                        trigger: trigger,
+                        lower: lower,
+                        caseSensitive: snippet.isCaseSensitive
+                    ))
+                }
+
+                let existingFiresWithoutTerminator = Self.triggerFiresWithoutTerminator(
+                    trigger: trigger,
+                    requireWordBoundary: snippet.requireWordBoundary
+                )
+                if existingFiresWithoutTerminator,
+                   Self.prefixShadows(
+                       shadowerTrigger: trigger,
+                       shadowerLower: lower,
+                       shadowerCaseSensitive: snippet.isCaseSensitive,
+                       victimTrigger: candidateTrigger,
+                       victimLower: candidateLower,
+                       victimCaseSensitive: candidate.isCaseSensitive
+                   ) {
+                    let isBetter: Bool
+                    if let current = bestExistingShadower {
+                        if trigger != current.trigger {
+                            isBetter = trigger < current.trigger
+                        } else {
+                            isBetter = snippet.id.uuidString < current.id.uuidString
+                        }
+                    } else {
+                        isBetter = true
+                    }
+                    if isBetter {
+                        bestExistingShadower = CandidateRef(
+                            id: snippet.id,
+                            groupName: group.name,
+                            trigger: trigger,
+                            lower: lower,
+                            caseSensitive: snippet.isCaseSensitive
+                        )
+                    }
+                }
+            }
+        }
+
+        if !duplicateIDs.isEmpty {
+            duplicateIDs.append(candidate.id)
+            duplicateGroups.append(candidateGroupName)
+            return TriggerConflict(
+                kind: .duplicateTrigger,
+                trigger: candidate.isCaseSensitive ? candidateTrigger : candidateLower,
+                snippetIDs: duplicateIDs,
+                groupNames: duplicateGroups
+            )
+        }
+
+        if hasOppositeCaseInFolded {
+            sameFoldedIDs.append(candidate.id)
+            sameFoldedGroups.append(candidateGroupName)
+            return TriggerConflict(
+                kind: .caseShadow,
+                trigger: candidateLower,
+                snippetIDs: sameFoldedIDs,
+                groupNames: sameFoldedGroups
+            )
+        }
+
+        let candidateShadowsOthers = !shadowedByCandidate.isEmpty
+        let useCandidateAsShadower: Bool
+        if let existing = bestExistingShadower, candidateShadowsOthers {
+            if candidateTrigger != existing.trigger {
+                useCandidateAsShadower = candidateTrigger < existing.trigger
+            } else {
+                useCandidateAsShadower = candidate.id.uuidString < existing.id.uuidString
+            }
+        } else {
+            useCandidateAsShadower = candidateShadowsOthers
+        }
+
+        if useCandidateAsShadower {
+            let ordered = shadowedByCandidate.sorted { $0.trigger < $1.trigger }
+            return TriggerConflict(
+                kind: .prefixShadow,
+                trigger: candidateTrigger,
+                snippetIDs: [candidate.id] + ordered.map(\.id),
+                groupNames: [candidateGroupName] + ordered.map(\.groupName),
+                blockedTriggers: ordered.map(\.trigger)
+            )
+        }
+
+        if let shadower = bestExistingShadower {
+            var blocked: [(id: UUID, groupName: String, trigger: String)] = []
+            for group in groups where group.enabled {
+                for snippet in group.snippets {
+                    guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+                    if let excludingID, snippet.id == excludingID { continue }
+                    guard snippet.id != candidate.id, snippet.id != shadower.id else { continue }
+                    let trigger = snippet.triggerKeyword
+                    guard !trigger.isEmpty else { continue }
+                    let lower = trigger.lowercased()
+                    if Self.prefixShadows(
+                        shadowerTrigger: shadower.trigger,
+                        shadowerLower: shadower.lower,
+                        shadowerCaseSensitive: shadower.caseSensitive,
+                        victimTrigger: trigger,
+                        victimLower: lower,
+                        victimCaseSensitive: snippet.isCaseSensitive
+                    ) {
+                        blocked.append((id: snippet.id, groupName: group.name, trigger: trigger))
+                    }
+                }
+            }
+            blocked.append((id: candidate.id, groupName: candidateGroupName, trigger: candidateTrigger))
+            let ordered = blocked.sorted { $0.trigger < $1.trigger }
+            return TriggerConflict(
+                kind: .prefixShadow,
+                trigger: shadower.trigger,
+                snippetIDs: [shadower.id] + ordered.map(\.id),
+                groupNames: [shadower.groupName] + ordered.map(\.groupName),
+                blockedTriggers: ordered.map(\.trigger)
+            )
+        }
+
+        return nil
+    }
+
+    private static func triggerFiresWithoutTerminator(
+        trigger: String,
+        requireWordBoundary: Bool
+    ) -> Bool {
+        let punctuationStarted = trigger.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
+        return punctuationStarted || !requireWordBoundary
+    }
+
+    private static func prefixShadows(
+        shadowerTrigger: String,
+        shadowerLower: String,
+        shadowerCaseSensitive: Bool,
+        victimTrigger: String,
+        victimLower: String,
+        victimCaseSensitive: Bool
+    ) -> Bool {
+        if shadowerCaseSensitive {
+            let victimVerbatim = victimCaseSensitive ? victimTrigger : victimLower
+            if victimVerbatim != shadowerTrigger && victimVerbatim.hasPrefix(shadowerTrigger) {
+                return true
+            }
+            return !victimCaseSensitive
+                && victimLower != shadowerLower
+                && victimLower.hasPrefix(shadowerLower)
+        } else {
+            return victimLower != shadowerLower && victimLower.hasPrefix(shadowerLower)
+        }
+    }
 }
