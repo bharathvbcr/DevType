@@ -195,5 +195,40 @@ final class SnippetManagerFilterFingerprintTests: XCTestCase {
         _ = SnippetManagerFilter.matchingIDs(in: groups, query: "hello")
         XCTAssertGreaterThan(SnippetSearch.fingerprintCountForTesting, 0, "Control: no revision falls back to hashing")
     }
+
+    /// Revisions are per-store counters: two libraries at the same revision must not answer
+    /// each other's searches from the process-wide index cache.
+    func testTwoLibrariesAtTheSameRevisionDoNotShareTheSearchIndex() throws {
+        SnippetSearch.invalidateIndexCache()
+        defer { SnippetSearch.invalidateIndexCache() }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SnippetManagerFilterIdentity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let firstStore = SnippetStore(fileURL: dir.appendingPathComponent("first.json"))
+        let secondStore = SnippetStore(fileURL: dir.appendingPathComponent("second.json"))
+        let firstID = SnippetManagerFilter.searchIdentity(for: firstStore)
+        XCTAssertEqual(firstID, SnippetManagerFilter.searchIdentity(for: firstStore), "stable per library")
+        XCTAssertNotEqual(firstID, SnippetManagerFilter.searchIdentity(for: secondStore))
+        XCTAssertNotEqual(firstID, firstStore.searchCacheIdentity, "must not alias the store's unfiltered stamp")
+
+        let firstBeta = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "one")
+        let secondBeta = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "two")
+        let first = [SnippetGroup(name: "G", snippets: [firstBeta])]
+        let second = [SnippetGroup(name: "G", snippets: [secondBeta])]
+
+        XCTAssertEqual(
+            SnippetManagerFilter.matchingIDs(in: first, query: "Beta", revision: 1, libraryID: firstID),
+            [firstBeta.id]
+        )
+        XCTAssertEqual(
+            SnippetManagerFilter.matchingIDs(
+                in: second, query: "Beta", revision: 1,
+                libraryID: SnippetManagerFilter.searchIdentity(for: secondStore)
+            ),
+            [secondBeta.id],
+            "the second library was answered from the first library's index"
+        )
+    }
 }
 #endif

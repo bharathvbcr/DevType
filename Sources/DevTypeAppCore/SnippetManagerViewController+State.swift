@@ -264,7 +264,12 @@ extension SnippetManagerViewController {
         }
 
         if !filter.isEmpty {
-            let matchingIDs = SnippetManagerFilter.matchingIDs(in: groups, query: filter, revision: groupsRevision)
+            let matchingIDs = SnippetManagerFilter.matchingIDs(
+                in: groups,
+                query: filter,
+                revision: groupsRevision,
+                libraryID: SnippetManagerFilter.searchIdentity(for: library)
+            )
             filtered = filtered.filter { matchingIDs.contains($0.id) }
         }
         // Selection survives the reload: refining a search after selecting rows for a bulk
