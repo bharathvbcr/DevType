@@ -8,7 +8,7 @@ enum VoiceRecoveryInsertPreflight: Equatable, Sendable {
     case secureInputActive
 
     static func evaluate(
-        canUseAX: Bool = PermissionProbe.shared.canUseAX(),
+        canUseAX: Bool = PermissionProbe().canUseAX(),
         isSecureInputActive: Bool = SecureInputMonitor.shared.checkLockStatus().isLocked
     ) -> VoiceRecoveryInsertPreflight {
         if !canUseAX { return .accessibilityDenied }
