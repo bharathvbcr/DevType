@@ -97,7 +97,13 @@ public final class AXContextChecker {
         "com.sublimetext.",
         "com.panic.Nova",
         "org.rstudio.",
-        "com.rstudio."
+        "com.rstudio.",
+        // Waylode (formerly GitPulse): agent terminals are xterm.js in a WKWebView, whose input
+        // textarea is labelled "Terminal input", next to ordinary text fields (task editor, prompt
+        // composer). The prefix also covers the Labs build, `dev.vbcr.waylode.labs`.
+        "dev.vbcr.waylode",
+        "dev.vbcr.gitpulse",
+        "com.gitpulse.desktop"
     ]
 
     /// §8.3: the settle-and-retry policy, shared with `EraseExecutor`.
