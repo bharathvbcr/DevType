@@ -22,7 +22,8 @@
 //   • `MacroRandom.value(spec:)`       — `1-100`, `hex:8`, `a|b|c`
 //   • `MacroCounterSpec.parse`         — `name`, `name:+5`
 //   • `TextCaseTransform.named`        — upper / lower / title / sentence
-//   • `HIDKeyPoster.keyCode(forTrailingKeyName:)` — enter, return, tab, escape, space
+//   • `HIDKeyPoster.keyCode(forTrailingKeyName:)` — enter, return, tab, escape, space,
+//     left, right, up, down, backspace, delete, forwarddelete
 //   • `DynamicTemplateEngine` regexes  — {{date:…}}, {{time}}, {{clipboard}},
 //     {{calc:…}}, {{uuid[:spec]}}, {{random[:spec]}}, {{counter[:spec]}},
 //     {{upper:…}} / {{lower:…}} / {{title:…}} / {{sentence:…}}, {{cursor}}
@@ -573,7 +574,7 @@ enum PaletteMacroTable {
                 nameKey: "editor.macro.keyTab",
                 detailKey: "macro.key.detail",
                 template: "%key:tab%",
-                keywords: "key tab next field"
+                keywords: "key tab trailing after expansion"
             ),
             MacroDescriptor(
                 id: "key.escape",

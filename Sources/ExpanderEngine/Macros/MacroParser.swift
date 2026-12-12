@@ -74,6 +74,8 @@ public struct RenderResult: Equatable {
     /// Key names (e.g. "enter") to press after inserting the text.
     public var trailingKeys: [String]
     public var failure: MacroRenderFailure? = nil
+    /// True when any `%key:` token appeared before trailing position (preceding text or cursor).
+    public var hasInlineKey: Bool = false
 }
 
 public enum MacroParser {
@@ -477,6 +479,27 @@ public enum MacroParser {
         }
     }
 
+    /// Returns `true` when any `.key` token precedes content-producing tokens in `tokens`.
+    /// Keys appearing only at the end of the token stream (followed at most by other `.key`
+    /// tokens or closing structural markers) are considered trailing and return `false`.
+    public static func hasInlineKey(in tokens: [MacroToken]) -> Bool {
+        var sawKey = false
+        for token in tokens {
+            switch token {
+            case .key:
+                sawKey = true
+            case .text(let s) where s.isEmpty:
+                break
+            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+                 .cursor, .date, .uuid, .random, .counter:
+                if sawKey { return true }
+            case .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
+                break
+            }
+        }
+        return false
+    }
+
     // MARK: - Rendering
 
     public static func render(
@@ -506,19 +529,22 @@ public enum MacroParser {
             document.text.count - (document.text as NSString).substring(to: $0).count
         } ?? 0
         return RenderResult(text: document.failure == nil ? document.text : "", cursorOffsetFromEnd: offset,
-                            trailingKeys: prepared.trailingKeys, failure: document.failure)
+                            trailingKeys: prepared.trailingKeys, failure: document.failure,
+                            hasInlineKey: prepared.hasInlineKey)
     }
 
     static func renderDocument(
         tokens: [MacroToken], fillValues: [Int: String], clipboard: String, now: Date,
         environment: MacroEnvironment
-    ) -> (document: MacroDocument, trailingKeys: [String]) {
+    ) -> (document: MacroDocument, trailingKeys: [String], hasInlineKey: Bool) {
         var out = MacroDocument()
         guard tokens.count <= MacroDocument.maximumOperations else {
             out.failure = .workLimit
-            return (out, [])
+            return (out, [], false)
         }
         var trailingKeys: [String] = []
+        var sawKey = false
+        var hasInlineKey = false
         var fieldID = 0
         var skipDepth = 0
         var activePartStack: [(fieldID: Int, start: Int)] = []
@@ -559,6 +585,7 @@ public enum MacroParser {
                 }
                 continue
             }
+            let lengthBefore = out.length
             switch token {
             case .text(let s):
                 out.append(s)
@@ -574,7 +601,9 @@ public enum MacroParser {
                 out.append(clipboard, literal: true)
             case .key(let k):
                 trailingKeys.append(k)
+                sawKey = true
             case .cursor:
+                if sawKey { hasInlineKey = true }
                 out.cursor()
             case .date(let format):
                 // Named presets (us, full, iso, …), raw DateFormatter patterns, and `:+1d`
@@ -601,11 +630,14 @@ public enum MacroParser {
             case .fillPartStart, .fillPartEnd:
                 break
             }
+            if sawKey, out.length > lengthBefore {
+                hasInlineKey = true
+            }
         }
 
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
-        return (out, trailingKeys)
+        return (out, trailingKeys, hasInlineKey)
     }
 }
