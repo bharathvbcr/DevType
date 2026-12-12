@@ -85,3 +85,8 @@
 "voice.recovery.savedAt" = "%@に保存";
 "voice.recovery.insertFailed" = "復元した音声入力をここに挿入できませんでした";
 "voice.ai.popover.subtitle" = "以下のエラー詳細を確認してください";
+"voice.hud.mode.hold" = "長押し";
+"voice.hud.mode.handsFree" = "ハンズフリー";
+"voice.hud.lock" = "ロック";
+"voice.hud.lock.tooltip" = "キーを離しても録音を続けられるハンズフリーモードに切り替えます";
+"voice.hud.escHint" = "Esc";

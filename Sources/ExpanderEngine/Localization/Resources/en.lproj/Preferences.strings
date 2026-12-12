@@ -315,8 +315,16 @@
 "prefs.voice.proofreadBeforeInsert" = "Proofread with Apple Intelligence before inserting";
 "prefs.voice.soundFeedback" = "Play sound cue on start and finish";
 "prefs.voice.hotkey.card" = "Dictation Shortcut";
-"prefs.voice.hotkey.hint" = "Global push-to-talk hotkey. Hold or toggle to dictate text directly into any focused app.";
+"prefs.voice.hotkey.hint" = "Hold a single modifier key or shortcut to talk, or tap quickly for hands-free dictation.";
 "prefs.voice.hotkey.reset" = "Reset to Default";
+"prefs.voice.activationMode" = "Activation Mode";
+"prefs.voice.activationMode.holdToTalk" = "Hold to Talk";
+"prefs.voice.activationMode.toggle" = "Toggle";
+"prefs.voice.activationMode.hybrid" = "Hybrid";
+"prefs.voice.triggerKey" = "Trigger Key";
+"prefs.voice.hotkey.escHint" = "Press Esc at any time while recording or transcribing to cancel without inserting text.";
+"prefs.voice.hotkey.fnTip" = "Tip: If macOS opens Emoji or Dictation on Fn, set System Settings → Keyboard → Press 🌐 key to Do Nothing.";
+"prefs.voice.hotkey.eventTapInactive" = "Keyboard monitoring is paused — modifier push-to-talk requires Accessibility permission. Standard shortcut chords still toggle dictation.";
 "prefs.voice.dict.card" = "Custom Vocabulary & Jargon";
 "prefs.voice.dict.hint" = "Map spoken phrases to exact custom spelling, brand names, or code symbols.";
 "prefs.voice.dict.spokenPlaceholder" = "Spoken phrase (e.g. dev type)";

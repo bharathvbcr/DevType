@@ -26,6 +26,7 @@ final class HotkeyManager {
     var onAIPalette: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
+    var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
     /// §4.2: `RegisterEventHotKey` failure used to be logged and dropped, so a
@@ -186,7 +187,16 @@ final class HotkeyManager {
     private func register(_ kind: BuiltInHotkey) {
         // §4.2: inline search was `kVK_ANSI_Slash` + `cmdKey`, hardcoded. Now read from
         // `HotkeyPreferences` so the Preferences recorder can rebind it.
-        let result = registerBuiltIn(shortcut(for: kind), named: kind.logName)
+        let binding = shortcut(for: kind)
+        if kind == .voiceDictation && binding.isModifierOnly {
+            // Single-modifier voice triggers are handled by `EventTapEngine`, not Carbon.
+            builtInRegistrationStatus[kind] = noErr
+            DevTypeLog.app.info(
+                "[Hotkey] \(kind.logName, privacy: .public) delegated to EventTap modifier trigger (\(binding.displayString, privacy: .public))"
+            )
+            return
+        }
+        let result = registerBuiltIn(binding, named: kind.logName)
         builtInRegistrationStatus[kind] = result.status
         if let id = result.id { builtInHotkeyIDs[kind] = id }
     }
@@ -202,10 +212,16 @@ final class HotkeyManager {
 
     private func installHandlerIfNeeded() {
         guard !handlerInstalled else { return }
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+        var eventTypes = [
+            EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyPressed)
+            ),
+            EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyReleased)
+            )
+        ]
         // Ownership invariant: the refcon is `passUnretained`, which is safe ONLY because
         // AppDelegate owns this manager for the process lifetime (see AppDelegate) — Carbon
         // dispatch never retains it. If ownership ever moves, switch to `passRetained` plus a
@@ -229,11 +245,15 @@ final class HotkeyManager {
                     &hotKeyID
                 )
                 let manager = Unmanaged<HotkeyManager>.fromOpaque(refcon).takeUnretainedValue()
-                HotkeyManager.fire(manager)(id: hotKeyID.id)
+                if GetEventKind(event) == UInt32(kEventHotKeyReleased) {
+                    HotkeyManager.fireReleased(manager)(id: hotKeyID.id)
+                } else {
+                    HotkeyManager.fire(manager)(id: hotKeyID.id)
+                }
                 return noErr
             },
-            1,
-            &eventType,
+            eventTypes.count,
+            &eventTypes,
             refcon,
             nil
         )
@@ -284,6 +304,14 @@ final class HotkeyManager {
                 case .insertText: self?.onInsertText?(macro.argument)
                 case .openURL: self?.onOpenURL?(macro.argument)
                 }
+            }
+        }
+    }
+
+    private func fireReleased(id: UInt32) {
+        if builtInHotkeyIDs[.voiceDictation] == id {
+            DispatchQueue.main.async { [weak self] in
+                self?.onVoiceDictationReleased?()
             }
         }
     }

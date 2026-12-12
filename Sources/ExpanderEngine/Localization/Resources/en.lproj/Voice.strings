@@ -85,3 +85,8 @@
 "voice.recovery.savedAt" = "Saved %@";
 "voice.recovery.insertFailed" = "Could not insert the recovered dictation here";
 "voice.ai.popover.subtitle" = "Review the error details below";
+"voice.hud.mode.hold" = "Hold";
+"voice.hud.mode.handsFree" = "Hands-Free";
+"voice.hud.lock" = "Lock";
+"voice.hud.lock.tooltip" = "Lock into hands-free mode so you can release the key";
+"voice.hud.escHint" = "Esc";

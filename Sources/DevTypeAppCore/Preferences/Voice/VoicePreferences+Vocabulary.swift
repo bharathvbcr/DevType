@@ -5,6 +5,8 @@ import ExpanderEngine
 
 extension VoicePreferencesViewController {
 
+    private static let voiceQuickPickKeys: [VoiceModifierKey] = [.fn, .rightOption, .rightCommand]
+
     func makeVoicePerAppToneCard() -> GlassCardView {
         let card = makeCard(title: loc.s("prefs.voice.perAppTone.card"), symbol: "slider.horizontal.3")
         let hint = DevTypeTheme.makeLabel(
@@ -79,7 +81,27 @@ extension VoicePreferencesViewController {
         )
         hotkeyHint.translatesAutoresizingMaskIntoConstraints = false
 
-        let recorder = ShortcutRecorderView(shortcut: HotkeyPreferences.voiceShortcut)
+        // Activation Mode segmented control (Hold to Talk / Toggle / Hybrid)
+        let modes = VoicePreferences.ActivationMode.allCases
+        voiceActivationModeControl.segmentCount = modes.count
+        voiceActivationModeControl.segmentStyle = .rounded
+        voiceActivationModeControl.trackingMode = .selectOne
+        for (index, mode) in modes.enumerated() {
+            voiceActivationModeControl.setLabel(activationModeTitle(for: mode), forSegment: index)
+        }
+        voiceActivationModeControl.target = self
+        voiceActivationModeControl.action = #selector(voiceActivationModeChanged)
+        voiceActivationModeControl.setAccessibilityLabel(loc.s("prefs.voice.activationMode"))
+        let activationModeRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.activationMode"),
+            control: voiceActivationModeControl
+        )
+
+        // Trigger Key recorder + Reset button
+        let recorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.voiceShortcut,
+            allowsModifierOnly: true
+        )
         recorder.onChange = { [weak self] shortcut in
             self?.applyVoiceShortcut(shortcut)
         }
@@ -92,13 +114,111 @@ extension VoicePreferencesViewController {
             target: self,
             action: #selector(resetVoiceShortcut)
         )
-        let recorderRow = NSStackView(views: [recorder, resetButton])
-        recorderRow.orientation = .horizontal
-        recorderRow.spacing = 10
-        recorderRow.translatesAutoresizingMaskIntoConstraints = false
+        let triggerControls = NSStackView(views: [recorder, resetButton])
+        triggerControls.orientation = .horizontal
+        triggerControls.spacing = 8
+        triggerControls.translatesAutoresizingMaskIntoConstraints = false
 
-        stackInCard(hotkeyCard, views: [hotkeyHint, recorderRow])
+        let triggerKeyRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.triggerKey"),
+            control: triggerControls
+        )
+
+        // Quick-pick modifier chips (Fn, Right Option, Right Command)
+        voiceQuickPickButtons.removeAll()
+        var chipViews: [NSView] = []
+        for key in Self.voiceQuickPickKeys {
+            let chip = CapsuleButton(
+                title: key.displayName,
+                style: .secondary,
+                target: self,
+                action: #selector(voiceQuickPickSelected(_:))
+            )
+            chip.identifier = NSUserInterfaceItemIdentifier(key.rawValue)
+            chip.font = DevTypeTheme.font(11.5, .medium)
+            voiceQuickPickButtons[key] = chip
+            chipViews.append(chip)
+        }
+        let quickPickRow = NSStackView(views: chipViews)
+        quickPickRow.orientation = .horizontal
+        quickPickRow.spacing = 6
+        quickPickRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // Esc cancel info line
+        let escHintLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.hotkey.escHint"),
+            font: DevTypeTheme.font(10.5),
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        escHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        // Contextual Fn tip (shown only when Fn is selected)
+        voiceFnTipLabel.stringValue = loc.s("prefs.voice.hotkey.fnTip")
+        voiceFnTipLabel.translatesAutoresizingMaskIntoConstraints = false
+        voiceFnTipLabel.isHidden = true
+
+        // EventTap inactive fallback banner (shown only when EventTap is not running)
+        voiceEventTapBanner.stringValue = loc.s("prefs.voice.hotkey.eventTapInactive")
+        voiceEventTapBanner.translatesAutoresizingMaskIntoConstraints = false
+        voiceEventTapBanner.isHidden = true
+
+        stackInCard(hotkeyCard, views: [
+            hotkeyHint,
+            activationModeRow,
+            triggerKeyRow,
+            quickPickRow,
+            escHintLabel,
+            voiceFnTipLabel,
+            voiceEventTapBanner
+        ])
+        refreshVoiceTriggerControls()
         return hotkeyCard
+    }
+
+    private func activationModeTitle(for mode: VoicePreferences.ActivationMode) -> String {
+        switch mode {
+        case .holdToTalk: return loc.s("prefs.voice.activationMode.holdToTalk")
+        case .toggle: return loc.s("prefs.voice.activationMode.toggle")
+        case .hybrid: return loc.s("prefs.voice.activationMode.hybrid")
+        }
+    }
+
+    func refreshVoiceTriggerControls() {
+        let modes = VoicePreferences.ActivationMode.allCases
+        if let index = modes.firstIndex(of: VoicePreferences.activationMode) {
+            voiceActivationModeControl.selectedSegment = index
+        }
+        let activeModifier = HotkeyPreferences.voiceShortcut.modifierOnly
+        for (key, button) in voiceQuickPickButtons {
+            button.style = (activeModifier == key) ? .primary : .secondary
+        }
+        voiceFnTipLabel.isHidden = activeModifier != .fn
+        voiceEventTapBanner.isHidden = EventTapEngine.shared.isTapRunning
+    }
+
+    @objc private func voiceActivationModeChanged() {
+        let modes = VoicePreferences.ActivationMode.allCases
+        let idx = voiceActivationModeControl.selectedSegment
+        guard modes.indices.contains(idx) else { return }
+        VoicePreferences.activationMode = modes[idx]
+        syncVoiceEventTapTrigger()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        refreshVoiceTriggerControls()
+    }
+
+    @objc private func voiceQuickPickSelected(_ sender: CapsuleButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let key = VoiceModifierKey(rawValue: raw) else { return }
+        applyVoiceShortcut(.modifierOnly(key))
+    }
+
+    private func syncVoiceEventTapTrigger() {
+        EventTapEngine.shared.configureVoiceTrigger(
+            modifier: HotkeyPreferences.voiceShortcut.modifierOnly,
+            activationMode: VoicePreferences.activationMode,
+            shortcutsDisabled: HotkeyPreferences.shortcutsDisabled
+        )
     }
 
     func makeVoiceDictionaryCard() -> GlassCardView {
@@ -306,7 +426,10 @@ extension VoicePreferencesViewController {
     private func applyVoiceShortcut(_ shortcut: DevTypeShortcut?) {
         HotkeyBindingApply.commit(
             shortcut, kind: .voiceDictation, manager: hotkeyManager
-        ) { [weak self] in self?.reload() }
+        ) { [weak self] in
+            self?.syncVoiceEventTapTrigger()
+            self?.reload()
+        }
     }
 
     @objc private func resetVoiceShortcut() {
@@ -316,6 +439,7 @@ extension VoicePreferencesViewController {
         } else {
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         }
+        syncVoiceEventTapTrigger()
         reload()
     }
 

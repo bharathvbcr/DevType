@@ -184,6 +184,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.updateDynamicMenuItems()
+            self?.syncVoiceEventTapConfiguration()
         }
 
         // §5.2: Differentiate Without Color / Reduce Motion / Reduce Transparency

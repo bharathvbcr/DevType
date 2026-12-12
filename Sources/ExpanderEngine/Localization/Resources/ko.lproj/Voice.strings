@@ -85,3 +85,8 @@
 "voice.recovery.savedAt" = "%@에 저장됨";
 "voice.recovery.insertFailed" = "복구된 받아쓰기를 여기에 삽입할 수 없습니다";
 "voice.ai.popover.subtitle" = "아래의 오류 세부 정보를 확인하세요";
+"voice.hud.mode.hold" = "길게 누르기";
+"voice.hud.mode.handsFree" = "핸즈프리";
+"voice.hud.lock" = "고정";
+"voice.hud.lock.tooltip" = "키를 놓아도 계속 녹음되도록 핸즈프리 모드로 전환";
+"voice.hud.escHint" = "Esc";

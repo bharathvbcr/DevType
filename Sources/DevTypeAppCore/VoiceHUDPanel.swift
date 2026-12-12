@@ -11,8 +11,8 @@ public enum VoiceHUDActionKind: Equatable, Sendable {
 
 /// State of the floating Voice HUD.
 public enum VoiceHUDState: Equatable, Sendable {
-    case listening(modelName: String)
-    case streaming(transcript: String, modelName: String)
+    case listening(modelName: String, mode: DictationMode = .handsFree)
+    case streaming(transcript: String, modelName: String, mode: DictationMode = .handsFree)
     case transcribing(modelName: String)
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
     case error(message: String, action: VoiceHUDActionKind? = nil)
@@ -31,6 +31,7 @@ public final class VoiceHUDPanel: NSPanel {
     private let fluidWaveView = FluidWaveVisualizerView()
     private let micImageView: NSImageView
     private let stateLabel: NSTextField
+    private let modeBadgeView: PillBadgeView
     private let timerLabel: NSTextField
     private let transcriptLabel: NSTextField
     private let clipboardWriter: (String) -> Bool
@@ -42,6 +43,7 @@ public final class VoiceHUDPanel: NSPanel {
     /// Non-nil only while the HUD represents a terminal state eligible for auto-dismiss.
     private var terminalDismissDelay: TimeInterval?
     private var currentModelName: String = "Apple Speech"
+    public private(set) var currentDictationMode: DictationMode = .handsFree
     private var pendingTargetSize: CGSize?
     private var pendingMeasureText: String?
     private var isResizeScheduled = false
@@ -55,6 +57,8 @@ public final class VoiceHUDPanel: NSPanel {
     private var recordingTimer: DispatchSourceTimer?
     private var elapsedSeconds = 0
 
+    private var lockBtn: NSButton!
+    private var escHintBadge: NSView!
     private var pinBtn: NSButton!
     private var compactBtn: NSButton!
     private var copyBtn: NSButton!
@@ -63,7 +67,7 @@ public final class VoiceHUDPanel: NSPanel {
     private var activeAction: VoiceHUDActionKind?
     private var recoveryPopoverController: VoiceRecoveryPopoverController?
 
-    private static let baseWidth: CGFloat = 340
+    private static let baseWidth: CGFloat = 380
     private static let baseHeight: CGFloat = 68
     private static let maxWidth: CGFloat = 520
     private static let maxHeight: CGFloat = 188
@@ -84,6 +88,14 @@ public final class VoiceHUDPanel: NSPanel {
         )
         self.stateLabel.maximumNumberOfLines = 1
         self.stateLabel.cell?.lineBreakMode = .byTruncatingTail
+
+        self.modeBadgeView = PillBadgeView(
+            text: loc.s("voice.hud.mode.handsFree"),
+            tint: DevTypeTheme.statusGreen,
+            showsDot: false,
+            font: DevTypeTheme.font(9.5, .semibold)
+        )
+        self.modeBadgeView.isHidden = true
 
         self.timerLabel = DevTypeTheme.makeLabel(
             "0:00",
@@ -158,6 +170,12 @@ public final class VoiceHUDPanel: NSPanel {
         spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
         // Action Buttons
+        lockBtn = makeLockButton(title: loc.s("voice.hud.lock"), tooltip: loc.s("voice.hud.lock.tooltip"))
+        lockBtn.isHidden = true
+
+        escHintBadge = makeEscHintBadge(text: loc.s("voice.hud.escHint"))
+        escHintBadge.isHidden = true
+
         pinBtn = makeHeaderButton(symbol: "pin", action: #selector(togglePin))
         pinBtn.toolTip = loc.s("voice.hud.pin")
         pinBtn.setAccessibilityLabel(loc.s("voice.hud.pin"))
@@ -171,7 +189,7 @@ public final class VoiceHUDPanel: NSPanel {
         copyBtn.setAccessibilityLabel(loc.s("voice.hud.copy"))
         copyBtn.isEnabled = false
 
-        cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording))
+        cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording), size: 22)
         cancelBtn.toolTip = loc.s("voice.hud.cancel")
         cancelBtn.setAccessibilityLabel(loc.s("voice.hud.cancel"))
 
@@ -184,10 +202,13 @@ public final class VoiceHUDPanel: NSPanel {
 
         headerStack.addArrangedSubview(micImageView)
         headerStack.addArrangedSubview(stateLabel)
+        headerStack.addArrangedSubview(modeBadgeView)
         headerStack.addArrangedSubview(timerLabel)
         headerStack.addArrangedSubview(spacer)
         headerStack.addArrangedSubview(fluidWaveView)
         headerStack.addArrangedSubview(recoverBtn)
+        headerStack.addArrangedSubview(lockBtn)
+        headerStack.addArrangedSubview(escHintBadge)
         headerStack.addArrangedSubview(copyBtn)
         headerStack.addArrangedSubview(compactBtn)
         headerStack.addArrangedSubview(pinBtn)
@@ -213,15 +234,77 @@ public final class VoiceHUDPanel: NSPanel {
         ])
     }
 
-    private func makeHeaderButton(symbol: String, action: Selector) -> NSButton {
-        let btn = NSButton(image: DevTypeTheme.tintedSymbol(symbol, size: 10.5, weight: .medium, color: DevTypeTheme.textSecondary) ?? NSImage(), target: self, action: action)
+    private func makeHeaderButton(symbol: String, action: Selector, size: CGFloat = 16) -> NSButton {
+        let iconSize: CGFloat = size >= 22 ? 11 : 10.5
+        let btn = NSButton(
+            image: DevTypeTheme.tintedSymbol(symbol, size: iconSize, weight: .medium, color: DevTypeTheme.textSecondary) ?? NSImage(),
+            target: self,
+            action: action
+        )
         btn.isBordered = false
         btn.bezelStyle = .regularSquare
         btn.setAccessibilityRole(.button)
         btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        if size >= 22 {
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = size / 2
+            btn.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.06).cgColor
+        }
+        btn.widthAnchor.constraint(equalToConstant: size).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: size).isActive = true
         return btn
+    }
+
+    private func makeLockButton(title: String, tooltip: String) -> NSButton {
+        let btn = NSButton(title: title, target: self, action: #selector(lockHandsFree))
+        btn.isBordered = false
+        btn.wantsLayer = true
+        btn.font = DevTypeTheme.font(10, .semibold)
+        btn.contentTintColor = DevTypeTheme.accent
+        btn.image = DevTypeTheme.tintedSymbol("lock.open", size: 9.5, weight: .semibold, color: DevTypeTheme.accent)
+        btn.imagePosition = .imageLeading
+        btn.layer?.cornerRadius = 9
+        btn.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.14).cgColor
+        btn.layer?.borderWidth = 0.75
+        btn.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
+        btn.toolTip = tooltip
+        btn.setAccessibilityRole(.button)
+        btn.setAccessibilityLabel(title)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.setContentHuggingPriority(.required, for: .horizontal)
+        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        btn.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        return btn
+    }
+
+    private func makeEscHintBadge(text: String) -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.layer?.cornerRadius = 4
+        container.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.07).cgColor
+        container.layer?.borderWidth = 0.75
+        container.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        container.setAccessibilityElement(false)
+
+        let label = DevTypeTheme.makeLabel(
+            text,
+            font: DevTypeTheme.mono(9.5, .medium),
+            color: DevTypeTheme.textTertiary
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setAccessibilityElement(false)
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 5),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -5),
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 1.5),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -1.5)
+        ])
+        container.setContentHuggingPriority(.required, for: .horizontal)
+        container.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return container
     }
 
     // MARK: - Actions
@@ -268,6 +351,10 @@ public final class VoiceHUDPanel: NSPanel {
         } else {
             ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
         }
+    }
+
+    @objc private func lockHandsFree() {
+        VoiceDictationController.shared.lockInHandsFree()
     }
 
     @objc private func cancelRecording() {
@@ -345,6 +432,34 @@ public final class VoiceHUDPanel: NSPanel {
 
     // MARK: - Public State Controls
 
+    /// Updates the displayed dictation mode badge and Lock control in place (e.g., when locking
+    /// a Hold capture into Hands-Free mode).
+    public func updateDictationMode(_ mode: DictationMode) {
+        currentDictationMode = mode
+        applyModePresentation(isCaptureActive: !modeBadgeView.isHidden)
+    }
+
+    private func applyModePresentation(isCaptureActive: Bool, showEscHint: Bool? = nil) {
+        let loc = LocalizationManager.shared
+        if isCaptureActive {
+            modeBadgeView.isHidden = false
+            switch currentDictationMode {
+            case .hold:
+                modeBadgeView.update(text: loc.s("voice.hud.mode.hold"), tint: DevTypeTheme.accent)
+                lockBtn.isHidden = false
+            case .handsFree:
+                modeBadgeView.update(text: loc.s("voice.hud.mode.handsFree"), tint: DevTypeTheme.statusGreen)
+                lockBtn.isHidden = true
+            }
+        } else {
+            modeBadgeView.isHidden = true
+            lockBtn.isHidden = true
+        }
+        if let showEscHint {
+            escHintBadge.isHidden = !showEscHint
+        }
+    }
+
     /// Updates the HUD state and positions it on screen.
     public func updateState(_ state: VoiceHUDState) {
         cancelAutoDismiss()
@@ -352,11 +467,13 @@ public final class VoiceHUDPanel: NSPanel {
         let loc = LocalizationManager.shared
 
         switch state {
-        case .listening(let modelName):
+        case .listening(let modelName, let mode):
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             canonicalTranscript = ""
             currentModelName = modelName
+            currentDictationMode = mode
+            applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
@@ -368,11 +485,13 @@ public final class VoiceHUDPanel: NSPanel {
             updateAccessibility(status: stateLabel.stringValue, transcript: transcriptLabel.stringValue)
             showOnScreen()
 
-        case .streaming(let transcript, let modelName):
+        case .streaming(let transcript, let modelName, let mode):
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             canonicalTranscript = transcript
             currentModelName = modelName
+            currentDictationMode = mode
+            applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
@@ -388,6 +507,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             currentModelName = modelName
+            applyModePresentation(isCaptureActive: false, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
             fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = true
@@ -402,6 +522,7 @@ public final class VoiceHUDPanel: NSPanel {
             configureHeaderAction(nil, localization: loc)
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
+            applyModePresentation(isCaptureActive: false, showEscHint: false)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.inserted"), color: DevTypeTheme.statusGreen)
             if let diffSegments, diffSegments.contains(where: { $0.isCut }) {
@@ -443,6 +564,7 @@ public final class VoiceHUDPanel: NSPanel {
             terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration(
                 isRecoverable: action != nil
             )
+            applyModePresentation(isCaptureActive: false, showEscHint: false)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
             transcriptLabel.stringValue = message
@@ -495,7 +617,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     /// Updates the streaming transcript in real time, expanding the liquid blob elastically.
     public func updateStreamingTranscript(_ text: String) {
-        updateState(.streaming(transcript: text, modelName: currentModelName))
+        updateState(.streaming(transcript: text, modelName: currentModelName, mode: currentDictationMode))
     }
 
     /// Updates the live audio power level for fluid waveform and liquid blob ripple visualization.
@@ -696,10 +818,18 @@ public final class VoiceHUDPanel: NSPanel {
         recoverBtn.isHidden = true
         canonicalTranscript = ""
         copyBtn.isEnabled = false
+        applyModePresentation(isCaptureActive: false, showEscHint: false)
         stopTimer()
         pauseAnimation()
         orderOut(nil)
     }
+
+    // MARK: - Internal test hooks
+
+    var modeBadgeViewForTesting: NSView { modeBadgeView }
+    var lockButtonForTesting: NSButton { lockBtn }
+    var escHintBadgeForTesting: NSView { escHintBadge }
+    var cancelButtonForTesting: NSButton { cancelBtn }
 }
 
 /// Compact amber pill button rendered inside the Voice HUD header for Recover / Details triggers.

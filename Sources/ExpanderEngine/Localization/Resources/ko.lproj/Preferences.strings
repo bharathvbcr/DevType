@@ -311,8 +311,16 @@
 "prefs.voice.proofreadBeforeInsert" = "삽입 전에 Apple Intelligence로 교정";
 "prefs.voice.soundFeedback" = "시작 및 종료 시 효과음 재생";
 "prefs.voice.hotkey.card" = "받아쓰기 단축키";
-"prefs.voice.hotkey.hint" = "어느 앱에서나 텍스트를 바로 입력할 수 있는 글로벌 단축키입니다.";
+"prefs.voice.hotkey.hint" = "단일 보조 키 또는 단축키를 길게 눌러 말하거나 짧게 탭하여 핸즈프리 받아쓰기를 시작하세요.";
 "prefs.voice.hotkey.reset" = "기본값으로 재설정";
+"prefs.voice.activationMode" = "활성화 모드";
+"prefs.voice.activationMode.holdToTalk" = "누르고 말하기";
+"prefs.voice.activationMode.toggle" = "토글";
+"prefs.voice.activationMode.hybrid" = "하이브리드";
+"prefs.voice.triggerKey" = "트리거 키";
+"prefs.voice.hotkey.escHint" = "녹음 또는 변환 중에 Esc 키를 누르면 텍스트를 입력하지 않고 즉시 취소됩니다.";
+"prefs.voice.hotkey.fnTip" = "팁: Fn 키에서 macOS 이모티콘이나 받아쓰기가 열리면 시스템 설정 → 키보드 → 🌐 키 누르기 동작을 '동작 안 함'으로 설정하세요.";
+"prefs.voice.hotkey.eventTapInactive" = "키보드 모니터링이 일시 중지됨 — 보조 키 누르고 말하기에는 손쉬운 사용 권한이 필요합니다. 일반 단축키 토글은 계속 작동합니다.";
 "prefs.voice.dict.card" = "사용자 맞춤 단어 사전";
 "prefs.voice.dict.hint" = "음성 발음을 특정 단어, 브랜드명 또는 기호로 자동 변환합니다.";
 "prefs.voice.dict.spokenPlaceholder" = "발음할 문구 (예: 데브타입)";

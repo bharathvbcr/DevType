@@ -121,6 +121,13 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
+        // Voice modifier push-to-talk: any real key press aborts a pending modifier-only arm.
+        // Runs off-main and never touches AppKit. Bare Escape cancellation of an active voice
+        // session is handled below by `onEscapeKey` (PR #100), not here.
+        if !isSynthetic {
+            handleVoiceOtherKeyDown()
+        }
+
         // §2.4: one lock acquisition for all gate flags instead of separate locks.
         lock.lock()
         let expanding = _isExpanding
