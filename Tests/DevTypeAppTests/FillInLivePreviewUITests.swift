@@ -11,7 +11,9 @@ final class FillInLivePreviewUITests: XCTestCase {
     func testSplitPanelUses740WidthAndUpdatesLivePreviewOnFieldEdits() throws {
         _ = NSApplication.shared
 
-        let template = "Hi %filltext:name=Name:default=Ada% (%fillpopup:name=Role:default=Dev:Dev:PM%)%fillpart:name=Note:default=yes% — %fillarea:name=Notes:default=Hello%%fillpartend%"
+        // Grammar (MacroParser): `default=` is the last clause, and `%%` inside a macro body is an
+        // escaped percent, so a macro cannot be directly followed by another `%` token.
+        let template = "Hi %filltext:name=Name:default=Ada% (%fillpopup:name=Role:Dev:PM:default=Dev%)%fillpart:name=Note:default=yes% — %fillarea:name=Notes:default=Hello%.%fillpartend%"
         let context = MacroRenderContext(clipboardText: "")
         let probe = MacroRenderer.expand(content: template, context: context)
         XCTAssertTrue(probe.needsFillIn)
@@ -37,13 +39,13 @@ final class FillInLivePreviewUITests: XCTestCase {
         let views = descendants(of: try XCTUnwrap(panel.contentView))
         // The preview NSTextView is the non-editable text view in the right pane.
         let previewView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first { !$0.isEditable })
-        XCTAssertEqual(previewView.string, "Hi Ada (Dev) — Hello")
+        XCTAssertEqual(previewView.string, "Hi Ada (Dev) — Hello.")
 
         // Edit the single-line text field and notify its delegate
         let nameField = try XCTUnwrap(views.compactMap { $0 as? GlassTextField }.first)
         nameField.stringValue = "Grace"
         nameField.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: nameField))
-        XCTAssertEqual(previewView.string, "Hi Grace (Dev) — Hello")
+        XCTAssertEqual(previewView.string, "Hi Grace (Dev) — Hello.")
 
         // Change the popup selection and trigger its action
         let popup = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }.first)
@@ -51,7 +53,7 @@ final class FillInLivePreviewUITests: XCTestCase {
         if let target = popup.target, let action = popup.action {
             _ = target.perform(action, with: popup)
         }
-        XCTAssertEqual(previewView.string, "Hi Grace (PM) — Hello")
+        XCTAssertEqual(previewView.string, "Hi Grace (PM) — Hello.")
 
         // Toggle the optional part switch off and trigger its action
         let toggle = try XCTUnwrap(views.compactMap { $0 as? NSSwitch }.first)
@@ -104,7 +106,7 @@ final class FillInLivePreviewUITests: XCTestCase {
         controller.popupDefaultField.stringValue = "High"
         controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.popupOptionsView))
         controller.saveButton.performClick(nil)
-        XCTAssertEqual(savedTokens.last, "%fillpopup:name=Priority:default=High:Low:High%")
+        XCTAssertEqual(savedTokens.last, "%fillpopup:name=Priority:Low:High:default=High%")
 
         // 4. Optional section with invalid content disables Save and shows warning
         controller.kindControl.selectedSegment = 3

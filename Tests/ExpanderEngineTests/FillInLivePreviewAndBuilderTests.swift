@@ -57,22 +57,34 @@ final class FillInLivePreviewAndBuilderTests: XCTestCase {
 
     func testPreviewReusesTriggerCaseShapeAndReturnsAccurateFieldRanges() {
         let context = MacroRenderContext(clipboardText: "")
-        let template = "hello %filltext:name=Name:default=world% — %fillpopup:name=Tier:default=pro:free:pro%%fillpart:name=Note:default=yes% (see %fillarea:name=Body:default=details%)%fillpartend%"
+        // Grammar (MacroParser): `default=` is the last clause, and `%%` inside a macro body is an
+        // escaped percent, so adjacent macros need a separator between them.
+        let template = "hello %filltext:name=Name:default=world% — %fillpopup:name=Tier:free:pro:default=pro% %fillpart:name=Note:default=yes%(see %fillarea:name=Body:default=details%)%fillpartend%"
+        let values: [Int: String] = [0: "alice", 1: "pro", 2: "yes", 3: "line 1\nline 2"]
 
         let preview = MacroRenderer.preview(
             content: template,
-            fillValues: [0: "alice", 1: "pro", 2: "yes", 3: "line 1\nline 2"],
+            fillValues: values,
             context: context,
             caseShape: .allUpper
         )
         XCTAssertNil(preview.failure)
-        XCTAssertEqual(preview.text, "HELLO ALICE — PRO (SEE LINE 1\nLINE 2)")
+        // The trigger's case shapes template text only; typed fill-in values stay as entered,
+        // exactly as the real expansion renders them.
+        XCTAssertEqual(preview.text, "HELLO alice — pro (SEE line 1\nline 2)")
+        let expanded = MacroRenderer.expand(
+            content: template,
+            fillValues: values,
+            context: context,
+            caseShape: .allUpper
+        )
+        XCTAssertEqual(preview.text, expanded.text)
 
         let nsText = preview.text as NSString
-        XCTAssertEqual(preview.fieldRanges[0]?.map { nsText.substring(with: $0) }, ["ALICE"])
-        XCTAssertEqual(preview.fieldRanges[1]?.map { nsText.substring(with: $0) }, ["PRO"])
-        XCTAssertEqual(preview.fieldRanges[2]?.map { nsText.substring(with: $0) }, [" (SEE LINE 1\nLINE 2)"])
-        XCTAssertEqual(preview.fieldRanges[3]?.map { nsText.substring(with: $0) }, ["LINE 1\nLINE 2"])
+        XCTAssertEqual(preview.fieldRanges[0]?.map { nsText.substring(with: $0) }, ["alice"])
+        XCTAssertEqual(preview.fieldRanges[1]?.map { nsText.substring(with: $0) }, ["pro"])
+        XCTAssertEqual(preview.fieldRanges[2]?.map { nsText.substring(with: $0) }, ["(SEE line 1\nline 2)"])
+        XCTAssertEqual(preview.fieldRanges[3]?.map { nsText.substring(with: $0) }, ["line 1\nline 2"])
     }
 
     func testPreviewOmitsFieldRangeWhenOptionalPartIsDisabled() {
