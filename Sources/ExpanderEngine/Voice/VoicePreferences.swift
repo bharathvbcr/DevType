@@ -26,10 +26,13 @@ public enum VoicePreferences {
     public static let ttsRateKey = "devtype.voice.tts.rate"
     public static let ttsPitchKey = "devtype.voice.tts.pitch"
     public static let ttsVolumeKey = "devtype.voice.tts.volume"
-    public static let speechVoiceIdentifierKey = "devtype.voice.speechVoiceIdentifier"
-    public static let speechRateKey = "devtype.voice.speechRate"
-    public static let speechPitchKey = "devtype.voice.speechPitch"
-    public static let speechVolumeKey = "devtype.voice.speechVolume"
+    /// The Speech Output card's keys are the playback actor's `tts.*` keys: one voice, one rate,
+    /// one pitch and one volume, so what Preferences shows is what `SpeechSynthesisCoordinator`
+    /// speaks with. The ranges and defaults below match `speechSynthesis*` exactly.
+    public static let speechVoiceIdentifierKey = ttsVoiceIdentifierKey
+    public static let speechRateKey = ttsRateKey
+    public static let speechPitchKey = ttsPitchKey
+    public static let speechVolumeKey = ttsVolumeKey
 
     // MARK: - Activation Mode
 

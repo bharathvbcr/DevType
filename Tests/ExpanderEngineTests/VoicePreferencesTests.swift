@@ -287,4 +287,27 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertNil(synth.resolveVoiceIdentifier("  ", in: voices))
         XCTAssertNil(synth.resolveVoiceIdentifier(nil, in: voices))
     }
+
+    /// The Speech Output card (#78) and the AVSpeechSynthesizer playback actor (#91) configure the
+    /// same voice: a value chosen in Preferences must be the one playback reads, and resetting the
+    /// card must reset playback.
+    func testSpeechOutputCardAndSynthesisPlaybackShareOneSetOfPreferences() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        VoicePreferences.speechRate = 0.62
+        VoicePreferences.speechPitch = 1.4
+        VoicePreferences.speechVolume = 0.3
+
+        XCTAssertEqual(VoicePreferences.speechSynthesisVoiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(VoicePreferences.speechSynthesisRate, 0.62, accuracy: 0.0001)
+        XCTAssertEqual(VoicePreferences.speechSynthesisPitch, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(VoicePreferences.speechSynthesisVolume, 0.3, accuracy: 0.0001)
+
+        VoicePreferences.resetSpeechOutputDefaults()
+
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechSynthesisRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
+        XCTAssertEqual(VoicePreferences.speechSynthesisPitch, VoicePreferences.defaultSpeechSynthesisPitch, accuracy: 0.0001)
+        XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
+        XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
+    }
 }
