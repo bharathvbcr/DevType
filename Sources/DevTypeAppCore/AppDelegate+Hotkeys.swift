@@ -223,7 +223,7 @@ extension AppDelegate {
             return
         }
         let generation = speechSelectionGeneration
-        SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+        readSpeechSelection { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
             switch outcome {
             case .selection(let resolved):

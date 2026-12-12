@@ -81,11 +81,27 @@ public extension SpeechSynthesizing {
 public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private let lock = NSLock()
+    private let voiceCandidatesProvider: () -> [SynthesisVoiceCandidate]
+    private let privacyRoute: PrivacyRoute
     private var speaking = false
     private var activeUtteranceID: ObjectIdentifier?
     private var stateHandler: ((Bool) -> Void)?
 
     public override init() {
+        self.voiceCandidatesProvider = {
+            AVSpeechSynthesisVoice.speechVoices().map(SynthesisVoiceCandidate.init(voice:))
+        }
+        self.privacyRoute = .onDeviceOnly
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    init(
+        voiceCandidatesProvider: @escaping () -> [SynthesisVoiceCandidate],
+        privacyRoute: PrivacyRoute = .onDeviceOnly
+    ) {
+        self.voiceCandidatesProvider = voiceCandidatesProvider
+        self.privacyRoute = privacyRoute
         super.init()
         synthesizer.delegate = self
     }
@@ -110,24 +126,27 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
     }
 
     public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .map { voice in
-                SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
-                )
+        OnDeviceVoiceFilter.admittedVoices(
+            from: voiceCandidatesProvider(),
+            privacyRoute: privacyRoute
+        )
+        .map { candidate in
+            SpeechVoiceDescriptor(
+                identifier: candidate.identifier,
+                name: candidate.name,
+                language: candidate.language
+            )
+        }
+        .sorted { lhs, rhs in
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
             }
-            .sorted { lhs, rhs in
-                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameOrder != .orderedSame {
-                    return nameOrder == .orderedAscending
-                }
-                if lhs.language != rhs.language {
-                    return lhs.language < rhs.language
-                }
-                return lhs.identifier < rhs.identifier
+            if lhs.language != rhs.language {
+                return lhs.language < rhs.language
             }
+            return lhs.identifier < rhs.identifier
+        }
     }
 
     @discardableResult
@@ -135,13 +154,24 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if let voiceID = configuration.voiceIdentifier,
-           let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-            utterance.voice = voice
-        } else {
-            utterance.voice = nil
+        let resolvedVoice: SynthesisVoiceCandidate
+        switch OnDeviceVoiceFilter.resolveVoice(
+            preferredIdentifier: configuration.voiceIdentifier,
+            candidates: voiceCandidatesProvider(),
+            privacyRoute: privacyRoute
+        ) {
+        case .success(let candidate):
+            resolvedVoice = candidate
+        case .failure:
+            return false
         }
+
+        guard let voice = AVSpeechSynthesisVoice(identifier: resolvedVoice.identifier) else {
+            return false
+        }
+
+        let utterance = AVSpeechUtterance(string: trimmed)
+        utterance.voice = voice
         utterance.rate = VoicePreferences.clampSpeechRate(configuration.rate)
         utterance.pitchMultiplier = VoicePreferences.clampSpeechPitch(configuration.pitch)
         utterance.volume = VoicePreferences.clampSpeechVolume(configuration.volume)
