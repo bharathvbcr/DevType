@@ -19,6 +19,8 @@ public enum VoicePreferences {
     public static let localLLMModelKey = "devtype.voice.localLLMModel"
     public static let localLLMTimeoutKey = "devtype.voice.localLLMTimeout"
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
+    public static let whisperModelKey = "devtype.voice.whisperModel"
+    public static let dictationLanguageKey = "devtype.voice.dictationLanguage"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
@@ -245,6 +247,42 @@ public enum VoicePreferences {
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: transcriptionEngineKey)
+        }
+    }
+
+    // MARK: - Whisper Model Selection
+
+    /// Selected GGML model identifier for the embedded Whisper runtime.
+    public static var whisperModel: String {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: whisperModelKey),
+                  WhisperModelCatalog.descriptor(for: raw) != nil else {
+                return WhisperServerSetup.defaultModel
+            }
+            return raw
+        }
+        set {
+            guard WhisperModelCatalog.descriptor(for: newValue) != nil else {
+                UserDefaults.standard.set(WhisperServerSetup.defaultModel, forKey: whisperModelKey)
+                return
+            }
+            UserDefaults.standard.set(newValue, forKey: whisperModelKey)
+        }
+    }
+
+    // MARK: - Dictation Language
+
+    /// User-selected dictation language (`auto`, `system`, or an explicit locale identifier).
+    public static var dictationLanguage: DictationLanguage {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: dictationLanguageKey),
+                  let language = DictationLanguage(rawValue: raw) else {
+                return .system
+            }
+            return language
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: dictationLanguageKey)
         }
     }
 
@@ -720,6 +758,8 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: localLLMModelKey)
         UserDefaults.standard.removeObject(forKey: localLLMTimeoutKey)
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
+        UserDefaults.standard.removeObject(forKey: whisperModelKey)
+        UserDefaults.standard.removeObject(forKey: dictationLanguageKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)

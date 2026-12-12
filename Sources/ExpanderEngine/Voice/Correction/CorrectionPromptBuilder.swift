@@ -24,7 +24,8 @@ public enum CorrectionPromptBuilder {
     public static func systemPrompt(
         policy: CorrectionPolicy,
         protectedSpans: [ProtectedSpan] = [],
-        locale: Locale? = nil
+        locale: Locale? = nil,
+        dictationLanguage: DictationLanguage = .system
     ) -> String {
         var lines: [String] = [
             "You clean up raw speech-to-text transcripts.",
@@ -39,8 +40,22 @@ public enum CorrectionPromptBuilder {
             lines.append(styleLine(for: policy.tone))
         }
 
-        if let locale, !locale.identifier.isEmpty {
-            lines.append("Preserve the transcript's language and writing system for locale \(locale.identifier). Do not translate it.")
+        switch dictationLanguage {
+        case .auto:
+            if let locale, !locale.identifier.isEmpty {
+                lines.append("Preserve the transcript's language and writing system for locale \(locale.identifier). Do not translate it.")
+            } else {
+                lines.append("Preserve the spoken language and writing system of the transcript. Do not translate it.")
+            }
+        case .system:
+            if let locale, !locale.identifier.isEmpty {
+                lines.append("Preserve the transcript's language and writing system for locale \(locale.identifier). Do not translate it.")
+            }
+        case .locale(let identifier):
+            let effectiveIdentifier = identifier.isEmpty ? (locale?.identifier ?? "") : identifier
+            if !effectiveIdentifier.isEmpty {
+                lines.append("Preserve the transcript's language and writing system for locale \(effectiveIdentifier). Do not translate it.")
+            }
         }
 
         if !protectedSpans.isEmpty {

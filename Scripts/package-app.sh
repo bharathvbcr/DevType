@@ -487,20 +487,40 @@ else
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
 
+  # Embed dynamic frameworks produced by SwiftPM binary targets (e.g. whisper.framework)
+  # so the packaged .app launches without relying on .build/ rpaths.
+  FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
+  WHISPER_FW_SRC="${PRODUCT_DIR}/whisper.framework"
+  if [[ -d "${WHISPER_FW_SRC}" ]]; then
+    mkdir -p "${FRAMEWORKS_DIR}"
+    rm -rf "${FRAMEWORKS_DIR}/whisper.framework"
+    cp -R "${WHISPER_FW_SRC}" "${FRAMEWORKS_DIR}/whisper.framework"
+    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
+    fi
+  fi
+
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"
 
-  # Sign with stable bundle ID (no --deep; sign the bundle itself).
+  # Sign with stable bundle ID (no --deep; sign nested frameworks first, then the bundle).
   # Only runs when SPM binary or identity support changed (or prior signature invalid).
   # §7.5: notarization requires the Hardened Runtime. It is OFF by default so local
   # dev signing behaviour is unchanged, and ON automatically for a Developer ID
   # identity (the only identity that can be notarized) or when forced explicitly.
   CODESIGN_EXTRA=(--entitlements "${ENTITLEMENTS}")
+  FRAMEWORK_CODESIGN_EXTRA=()
   if [[ "${HARDENED}" == "1" ]]; then
     CODESIGN_EXTRA+=(--options runtime --timestamp)
+    FRAMEWORK_CODESIGN_EXTRA+=(--options runtime --timestamp)
     echo "    signing: ${SIGN_MODE} (${SIGN_ARG}) [hardened runtime]"
   else
     echo "    signing: ${SIGN_MODE} (${SIGN_ARG})"
+  fi
+  if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
+    codesign --force --sign "${SIGN_ARG}" \
+      ${FRAMEWORK_CODESIGN_EXTRA[@]+"${FRAMEWORK_CODESIGN_EXTRA[@]}"} \
+      "${FRAMEWORKS_DIR}/whisper.framework" >/dev/null
   fi
   # bash 3.2 (system /bin/bash) treats "${empty[@]}" as unbound under `set -u`, so the
   # default non-hardened path would abort here. The `+` expansion drops to nothing instead.

@@ -705,6 +705,26 @@ public extension WhisperServerController {
         return .success(destination)
     }
 
+    /// Deletes a catalog model file from disk if present. Rejects unknown model identifiers so
+    /// arbitrary filesystem paths cannot be targeted.
+    @discardableResult
+    public func deleteModel(
+        _ model: String,
+        modelDirectory: URL? = nil
+    ) throws -> Bool {
+        guard artifactProvider(model) != nil else {
+            throw DownloadFailure.unsupportedModel
+        }
+        let directory = modelDirectory ?? self.modelDirectory
+        let fileURL = directory.appendingPathComponent(WhisperServerSetup.modelFilename(model))
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return false
+        }
+        try FileManager.default.removeItem(at: fileURL)
+        DevTypeLog.voice.info("[Voice] deleted whisper model \(model)")
+        return true
+    }
+
     private static func verifyDownloadedModel(
         fileAt url: URL,
         artifact: WhisperModelDownloadPolicy.Artifact
@@ -776,13 +796,9 @@ enum WhisperModelDownloadPolicy {
         case changedDuringVerification
     }
 
-    private static let artifacts: [String: Artifact] = [
-        WhisperServerSetup.defaultModel: Artifact(
-            sourceURL: WhisperServerSetup.modelDownloadURL(WhisperServerSetup.defaultModel),
-            byteCount: 147_964_211,
-            sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
-        ),
-    ]
+    private static let artifacts: [String: Artifact] = Dictionary(
+        uniqueKeysWithValues: WhisperModelCatalog.models.map { ($0.id, $0.artifact) }
+    )
 
     static func artifact(for model: String) -> Artifact? {
         guard isSafeModelIdentifier(model),

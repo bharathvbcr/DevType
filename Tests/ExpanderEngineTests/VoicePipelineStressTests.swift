@@ -633,8 +633,8 @@ final class VoicePipelineStressTests: XCTestCase {
             engine: .whisperLocal
         )
 
-        XCTAssertEqual(snapshot.speechProvider.id, VoiceSessionSnapshotFactory.ProviderID.whisperServer)
-        XCTAssertEqual(snapshot.privacyRoute, .localNetworkOnly)
+        XCTAssertEqual(snapshot.speechProvider.id, VoiceSessionSnapshotFactory.ProviderID.whisperInProcess)
+        XCTAssertEqual(snapshot.privacyRoute, .onDeviceOnly)
     }
 
     /// Verbatim mode must disable every rewriting permission, whatever the tone.

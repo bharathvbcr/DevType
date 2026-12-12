@@ -176,10 +176,14 @@ extension VoicePreferencesViewController {
                 : (loc.s("prefs.voice.speechModels.status.needsConsent"), DevTypeTheme.statusOrange, nil)
 
         case .whisperLocal:
-            let state = WhisperReadinessPresentation.resolve(
-                setupState: whisperReadinessState,
-                isManagedByApp: WhisperServerController.shared.isManagedByApp,
-                hasLocalModel: whisperModelStatus?.isVerified == true
+            let selectedModelID = VoicePreferences.whisperModel
+            let hasFileOnDisk = FileManager.default.fileExists(
+                atPath: WhisperModelCatalog.fileURL(for: selectedModelID).path
+            )
+            let state = WhisperModelManagerPresentation.resolve(
+                modelStatus: whisperModelStatus,
+                isDownloading: operationCenter.isRunning(.whisperModelDownload),
+                hasFileOnDisk: hasFileOnDisk
             )
             let color: NSColor
             switch state.tintRole {
@@ -187,14 +191,8 @@ extension VoicePreferencesViewController {
             case .ready: color = DevTypeTheme.statusGreen
             case .attention: color = DevTypeTheme.statusOrange
             }
-            let detail = state.detailState.map {
-                WhisperServerSetup.pendingCommands(
-                    for: $0,
-                    modelStatus: whisperModelStatus,
-                    endpoint: VoicePreferences.whisperEndpoint
-                )
-            }
-            return (loc.s(state.statusKey), color, detail)
+            let detail = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
+            return (loc.s(state.engineStatusKey), color, detail)
 
         case .localLLM:
             let state = LocalAIReadinessDisplayState.resolve(

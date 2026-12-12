@@ -202,3 +202,91 @@ struct WhisperReadinessPresentation: Equatable {
         }
     }
 }
+
+/// Pure projection for the embedded Whisper Model Manager UI and engine inventory row.
+struct WhisperModelManagerPresentation: Equatable {
+    enum TintRole: Equatable { case checking, ready, attention }
+
+    let engineStatusKey: String
+    let tintRole: TintRole
+    let modelStatusKey: String
+    let isDownloadButtonHidden: Bool
+    let isDownloadButtonEnabled: Bool
+    let downloadButtonTitleKey: String?
+    let isDeleteButtonHidden: Bool
+    let isDeleteButtonEnabled: Bool
+    let isModelPopupEnabled: Bool
+
+    static func resolve(
+        modelStatus: WhisperModelStatus?,
+        isDownloading: Bool,
+        hasFileOnDisk: Bool
+    ) -> WhisperModelManagerPresentation {
+        if isDownloading {
+            return WhisperModelManagerPresentation(
+                engineStatusKey: "prefs.voice.whisper.downloading",
+                tintRole: .checking,
+                modelStatusKey: "prefs.voice.whisper.downloading",
+                isDownloadButtonHidden: false,
+                isDownloadButtonEnabled: true,
+                downloadButtonTitleKey: "common.cancel",
+                isDeleteButtonHidden: !hasFileOnDisk,
+                isDeleteButtonEnabled: false,
+                isModelPopupEnabled: false
+            )
+        }
+
+        guard let modelStatus else {
+            return WhisperModelManagerPresentation(
+                engineStatusKey: "status.checking",
+                tintRole: .checking,
+                modelStatusKey: "status.checking",
+                isDownloadButtonHidden: true,
+                isDownloadButtonEnabled: false,
+                downloadButtonTitleKey: nil,
+                isDeleteButtonHidden: true,
+                isDeleteButtonEnabled: false,
+                isModelPopupEnabled: true
+            )
+        }
+
+        switch modelStatus {
+        case .verified:
+            return WhisperModelManagerPresentation(
+                engineStatusKey: "prefs.voice.speechModels.status.ready",
+                tintRole: .ready,
+                modelStatusKey: "prefs.voice.whisper.modelStatus.installed",
+                isDownloadButtonHidden: true,
+                isDownloadButtonEnabled: false,
+                downloadButtonTitleKey: nil,
+                isDeleteButtonHidden: false,
+                isDeleteButtonEnabled: true,
+                isModelPopupEnabled: true
+            )
+        case .missing, .unsupportedModel:
+            return WhisperModelManagerPresentation(
+                engineStatusKey: "prefs.voice.speechModels.status.needsModel",
+                tintRole: .attention,
+                modelStatusKey: "prefs.voice.whisper.modelStatus.notDownloaded",
+                isDownloadButtonHidden: false,
+                isDownloadButtonEnabled: true,
+                downloadButtonTitleKey: "prefs.voice.whisper.download",
+                isDeleteButtonHidden: true,
+                isDeleteButtonEnabled: false,
+                isModelPopupEnabled: true
+            )
+        case .digestMismatch, .wrongSize, .changedDuringVerification, .unreadable:
+            return WhisperModelManagerPresentation(
+                engineStatusKey: "prefs.voice.speechModels.status.modelCorrupt",
+                tintRole: .attention,
+                modelStatusKey: "prefs.voice.whisper.modelStatus.corrupt",
+                isDownloadButtonHidden: false,
+                isDownloadButtonEnabled: true,
+                downloadButtonTitleKey: "prefs.voice.whisper.redownload",
+                isDeleteButtonHidden: !hasFileOnDisk,
+                isDeleteButtonEnabled: hasFileOnDisk,
+                isModelPopupEnabled: true
+            )
+        }
+    }
+}

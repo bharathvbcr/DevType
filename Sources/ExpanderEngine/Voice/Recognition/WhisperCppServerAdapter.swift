@@ -170,8 +170,11 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
                     // and the decode below would fail on a perfectly good transcription.
                     field("response_format", "json")
                     field("temperature", "0.0")
-                    if !request.locale.identifier.isEmpty {
-                        field("language", String(request.locale.identifier.prefix(2)))
+                    let languageCode = request.dictationLanguage.whisperLanguageCode(
+                        systemLocale: request.locale
+                    )
+                    if !languageCode.isEmpty {
+                        field("language", languageCode)
                     }
                     if let prompt = Self.vocabularyPrompt(from: request.vocabulary.terms) {
                         field("prompt", prompt)

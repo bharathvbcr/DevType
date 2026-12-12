@@ -375,12 +375,16 @@ private enum SystemAppleSpeechAnalyzerRuntime {
 public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Sendable {
     public let descriptor: SpeechProviderDescriptor
 
-    private let locale: Locale
+    private let localeOverride: Locale?
     private let authorizationStatus: @Sendable () -> SpeechAuthorization.Status
     private let runtime: AppleSpeechAnalyzerRuntime
     private let sessions = AppleSpeechAnalyzerSessions()
 
-    public convenience init(locale: Locale = Locale.current) {
+    private var effectiveProbeLocale: Locale {
+        localeOverride ?? VoicePreferences.dictationLanguage.resolvedLocale()
+    }
+
+    public convenience init(locale: Locale? = nil) {
         self.init(
             locale: locale,
             authorizationStatus: { SpeechAuthorization.status() },
@@ -389,11 +393,11 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
     }
 
     init(
-        locale: Locale,
+        locale: Locale?,
         authorizationStatus: @escaping @Sendable () -> SpeechAuthorization.Status,
         runtime: AppleSpeechAnalyzerRuntime
     ) {
-        self.locale = locale
+        self.localeOverride = locale
         self.authorizationStatus = authorizationStatus
         self.runtime = runtime
         self.descriptor = SpeechProviderDescriptor(
@@ -444,7 +448,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
         guard authorizationStatus() == .authorized else {
             return .requiresPermission(.speechRecognition)
         }
-        return readiness(for: await runtime.currentAssetState(locale))
+        return readiness(for: await runtime.currentAssetState(effectiveProbeLocale))
     }
 
     /// Explicit, cancellable model installation for a user-initiated setup action.

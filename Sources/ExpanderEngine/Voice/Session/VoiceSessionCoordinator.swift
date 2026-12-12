@@ -771,6 +771,7 @@ public actor VoiceSessionCoordinator {
     ) -> LiveRecognitionFailureDisposition {
         switch finalSpeechProviderID {
         case VoiceSessionSnapshotFactory.ProviderID.gemini,
+             VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
              VoiceSessionSnapshotFactory.ProviderID.whisperServer,
              VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer:
             return .disableOptionalPreview
@@ -1019,6 +1020,7 @@ public actor VoiceSessionCoordinator {
                         generation: generation,
                         audio: audio,
                         locale: Locale(identifier: snapshot.localeIdentifier),
+                        dictationLanguage: snapshot.dictationLanguage,
                         vocabulary: snapshot.vocabularySnapshot,
                         tone: snapshot.toneCategory,
                         verbatim: snapshot.correctionPolicy.tone == .exact,
@@ -1114,6 +1116,7 @@ public actor VoiceSessionCoordinator {
                         corrector: corrector,
                         policy: snapshot.correctionPolicy,
                         vocabulary: snapshot.vocabularySnapshot,
+                        dictationLanguage: snapshot.dictationLanguage,
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
                         privacyRoute: snapshot.privacyRoute,
                         sessionID: snapshot.sessionID,
