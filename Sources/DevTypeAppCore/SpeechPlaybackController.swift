@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 /// Minimal playback interface connecting speech trigger surfaces (global hotkey, Command Palette,
@@ -12,18 +11,34 @@ protocol SpeechPlaybackControlling: AnyObject {
     func removeStateObserver(_ token: UUID)
 }
 
-/// Default AppKit speech playback controller backed by `NSSpeechSynthesizer`.
-final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpeechSynthesizerDelegate {
+/// Unified AppKit speech playback controller delegating to `VoiceSpeechController` and
+/// `SpeechSynthesisCoordinator` so every trigger surface shares `VoiceAudioArbitrator`
+/// half-duplex leases and Core Audio output route recovery.
+final class SpeechPlaybackController: SpeechPlaybackControlling {
     static let shared = SpeechPlaybackController()
 
-    private let synthesizer: NSSpeechSynthesizer
+    private let speechController: VoiceSpeechController
+    private var speechObserverToken: UUID?
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
     private(set) var isSpeaking = false
 
-    override init() {
-        self.synthesizer = NSSpeechSynthesizer()
-        super.init()
-        self.synthesizer.delegate = self
+    init(speechController: VoiceSpeechController = .shared) {
+        self.speechController = speechController
+        self.speechObserverToken = speechController.addSpeakingStateObserver { [weak self] speaking in
+            if Thread.isMainThread {
+                self?.setSpeaking(speaking)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.setSpeaking(speaking)
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let speechObserverToken {
+            speechController.removeSpeakingStateObserver(speechObserverToken)
+        }
     }
 
     func speak(_ text: String) {
@@ -59,32 +74,15 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
         stateObservers.removeValue(forKey: token)
     }
 
-    // MARK: - NSSpeechSynthesizerDelegate
-
-    func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
-        if Thread.isMainThread {
-            setSpeaking(false)
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.setSpeaking(false)
-            }
-        }
-    }
-
     // MARK: - Main-thread helpers
 
     private func startSpeakingOnMain(_ text: String) {
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking()
-        }
-        let started = synthesizer.startSpeaking(text)
-        setSpeaking(started)
+        setSpeaking(true)
+        speechController.speak(text)
     }
 
     private func stopSpeakingOnMain() {
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking()
-        }
+        speechController.stop()
         setSpeaking(false)
     }
 

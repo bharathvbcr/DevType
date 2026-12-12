@@ -35,17 +35,28 @@ public protocol OutputRouteChangeObserving: Actor {
 /// Centralized half-duplex arbitrator between microphone capture and in-app audio output.
 ///
 /// Enforces three invariants:
-/// 1. In-app feedback cues and future speech playback never overlap an active microphone tap.
+/// 1. In-app feedback cues and speech synthesis playback never overlap an active microphone tap.
 /// 2. Start cues either complete (with a bounded settling window < 250 ms) before the capture
 ///    lease is granted, or are suppressed when input and output share a slow-start wireless
 ///    transport (for example Bluetooth or AirPlay) to avoid profile flapping.
 /// 3. Real-time system default output hot-swaps are observed through `OutputDeviceInspector`
-///    and forwarded to the active capture session so paired route changes coalesce cleanly.
+///    and forwarded to active capture sessions and active speech output leases.
 public actor VoiceAudioArbitrator {
     public static let shared = VoiceAudioArbitrator()
 
     /// Opaque ownership token for an active microphone capture lease.
     public struct CaptureLease: Sendable, Equatable {
+        public let id: UUID
+        public let generation: SessionGeneration
+
+        public init(id: UUID = UUID(), generation: SessionGeneration) {
+            self.id = id
+            self.generation = generation
+        }
+    }
+
+    /// Opaque ownership token for an active speech synthesis output lease.
+    public struct OutputLease: Sendable, Equatable {
         public let id: UUID
         public let generation: SessionGeneration
 
@@ -69,6 +80,10 @@ public actor VoiceAudioArbitrator {
 
     private var activeCaptureLease: CaptureLease?
     private var activeOutputRouteChangeHandler: (@Sendable (AudioDeviceRoute) async -> Void)?
+    private var activeOutputLease: OutputLease?
+    private var activeOutputPreemptHandler: (@Sendable () async -> Void)?
+    private var activeOutputLeaseRouteChangeHandler: (@Sendable (AudioDeviceRoute) async -> Void)?
+    private var preemptedOutputLeaseID: UUID?
     private var activeOutputCount: Int = 0
     private var captureWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     private var outputWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
@@ -204,6 +219,94 @@ public actor VoiceAudioArbitrator {
         }
     }
 
+    // MARK: - Output Lease
+
+    /// True while a speech synthesis output session currently holds the half-duplex output lease.
+    public var isOutputLeaseActive: Bool {
+        activeOutputLease != nil
+    }
+
+    /// The generation currently holding the speech output lease, if any.
+    public var currentOutputGeneration: SessionGeneration? {
+        activeOutputLease?.generation
+    }
+
+    /// Acquires exclusive half-duplex output ownership for `generation`.
+    ///
+    /// If microphone capture currently holds the lease, this call defers until capture releases
+    /// or the task is cancelled (`CancellationError`). If another output lease is active while
+    /// capture is idle, the prior output lease is preempted and awaited before granting the new lease.
+    public func acquireOutputLease(
+        for generation: SessionGeneration,
+        onPreempt: (@Sendable () async -> Void)? = nil,
+        onOutputRouteChange: (@Sendable (AudioDeviceRoute) async -> Void)? = nil
+    ) async throws -> OutputLease {
+        ensureOutputObservationStarted()
+        try await waitUntilOutputLeaseAvailable(requester: "output", generation: generation)
+        try Task.checkCancellation()
+
+        let lease = OutputLease(generation: generation)
+        activeOutputLease = lease
+        activeOutputPreemptHandler = onPreempt
+        activeOutputLeaseRouteChangeHandler = onOutputRouteChange
+        preemptedOutputLeaseID = nil
+        return lease
+    }
+
+    /// Releases `lease` if it is still the active output lease and wakes any waiting capture
+    /// or output requests.
+    public func releaseOutputLease(_ lease: OutputLease) {
+        guard activeOutputLease == lease else { return }
+        clearActiveOutputLease()
+        wakeWaiters()
+    }
+
+    /// Releases the active output lease if it belongs to `generation`.
+    public func releaseOutputLease(for generation: SessionGeneration) {
+        guard let active = activeOutputLease, active.generation == generation else { return }
+        clearActiveOutputLease()
+        wakeWaiters()
+    }
+
+    /// Preempts any active speech output lease and waits until it releases.
+    /// Safe to call when no output lease is active (returns immediately).
+    public func preemptActiveOutput(reason: String = "dictation") async {
+        while let existing = activeOutputLease {
+            if Task.isCancelled { return }
+            if preemptedOutputLeaseID != existing.id {
+                preemptedOutputLeaseID = existing.id
+                let handler = activeOutputPreemptHandler
+                diagnosticsRecorder.record(
+                    "audio.outputPreempted",
+                    note: "requester=\(reason) outputGeneration=\(existing.generation.rawValue)"
+                )
+                if let handler {
+                    await handler()
+                }
+                continue
+            }
+            let waiterID = UUID()
+            let released = await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    if Task.isCancelled {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    if activeOutputLease == nil {
+                        continuation.resume(returning: true)
+                        return
+                    }
+                    captureWaiters.append((waiterID, continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
+            }
+            if !released {
+                return
+            }
+        }
+    }
+
     // MARK: - In-App Audio Output
 
     /// Plays an in-app sound cue once microphone capture does not hold the lease.
@@ -264,12 +367,17 @@ public actor VoiceAudioArbitrator {
         let previous = lastObservedOutputRoute
         lastObservedOutputRoute = route
         let isCapturing = activeCaptureLease != nil
+        let isOutputting = activeOutputLease != nil
         diagnosticsRecorder.record(
             "audio.outputRouteChanged",
-            note: "from=\(previous?.transportLabel ?? "none") to=\(route.transportLabel) device=\(route.deviceID.map(String.init) ?? "none") capturing=\(isCapturing)"
+            note: "from=\(previous?.transportLabel ?? "none") to=\(route.transportLabel) device=\(route.deviceID.map(String.init) ?? "none") capturing=\(isCapturing) outputting=\(isOutputting)"
         )
-        guard isCapturing, let handler = activeOutputRouteChangeHandler else { return }
-        await handler(route)
+        if isCapturing, let handler = activeOutputRouteChangeHandler {
+            await handler(route)
+        }
+        if isOutputting, let outputHandler = activeOutputLeaseRouteChangeHandler {
+            await outputHandler(route)
+        }
     }
 
     // MARK: - Internal Synchronization
@@ -306,16 +414,35 @@ public actor VoiceAudioArbitrator {
         }
     }
 
+    private func clearActiveOutputLease() {
+        activeOutputLease = nil
+        activeOutputPreemptHandler = nil
+        activeOutputLeaseRouteChangeHandler = nil
+        preemptedOutputLeaseID = nil
+    }
+
     private func waitUntilChannelFree(
         requester: String,
         generation: SessionGeneration
     ) async throws {
-        while activeCaptureLease != nil || activeOutputCount > 0 {
+        while activeCaptureLease != nil || activeOutputCount > 0 || activeOutputLease != nil {
             try Task.checkCancellation()
+            if let existingOutput = activeOutputLease, preemptedOutputLeaseID != existingOutput.id {
+                preemptedOutputLeaseID = existingOutput.id
+                let preemptHandler = activeOutputPreemptHandler
+                diagnosticsRecorder.record(
+                    "audio.outputPreempted",
+                    note: "requester=\(requester) generation=\(generation.rawValue) outputGeneration=\(existingOutput.generation.rawValue)"
+                )
+                if let preemptHandler {
+                    await preemptHandler()
+                }
+                continue
+            }
             let waiterID = UUID()
             diagnosticsRecorder.record(
                 "audio.leaseWait",
-                note: "requester=\(requester) generation=\(generation.rawValue) holder=\(activeCaptureLease?.generation.rawValue ?? 0) outputActive=\(activeOutputCount > 0)"
+                note: "requester=\(requester) generation=\(generation.rawValue) holder=\(activeCaptureLease?.generation.rawValue ?? 0) outputActive=\(activeOutputCount > 0 || activeOutputLease != nil)"
             )
             let granted = await withTaskCancellationHandler {
                 await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -323,11 +450,57 @@ public actor VoiceAudioArbitrator {
                         continuation.resume(returning: false)
                         return
                     }
-                    if activeCaptureLease == nil && activeOutputCount == 0 {
+                    if activeCaptureLease == nil && activeOutputCount == 0 && activeOutputLease == nil {
                         continuation.resume(returning: true)
                         return
                     }
                     captureWaiters.append((waiterID, continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
+            }
+            if !granted || Task.isCancelled {
+                throw CancellationError()
+            }
+        }
+    }
+
+    private func waitUntilOutputLeaseAvailable(
+        requester: String,
+        generation: SessionGeneration
+    ) async throws {
+        while activeCaptureLease != nil || activeOutputLease != nil {
+            try Task.checkCancellation()
+            if activeCaptureLease == nil,
+               let existingOutput = activeOutputLease,
+               preemptedOutputLeaseID != existingOutput.id {
+                preemptedOutputLeaseID = existingOutput.id
+                let preemptHandler = activeOutputPreemptHandler
+                diagnosticsRecorder.record(
+                    "audio.outputPreempted",
+                    note: "requester=\(requester) generation=\(generation.rawValue) outputGeneration=\(existingOutput.generation.rawValue)"
+                )
+                if let preemptHandler {
+                    await preemptHandler()
+                }
+                continue
+            }
+            let waiterID = UUID()
+            diagnosticsRecorder.record(
+                "audio.leaseWait",
+                note: "requester=\(requester) generation=\(generation.rawValue) holder=\(activeCaptureLease?.generation.rawValue ?? 0) outputHolder=\(activeOutputLease?.generation.rawValue ?? 0)"
+            )
+            let granted = await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    if Task.isCancelled {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    if activeCaptureLease == nil && activeOutputLease == nil {
+                        continuation.resume(returning: true)
+                        return
+                    }
+                    outputWaiters.append((waiterID, continuation))
                 }
             } onCancel: {
                 Task { await self.cancelWaiter(id: waiterID) }
@@ -380,17 +553,17 @@ public actor VoiceAudioArbitrator {
     }
 
     private func wakeWaiters() {
-        if activeCaptureLease == nil {
-            let outputs = outputWaiters
-            outputWaiters.removeAll()
-            for waiter in outputs {
-                waiter.continuation.resume(returning: true)
-            }
-        }
-        if activeCaptureLease == nil && activeOutputCount == 0 {
+        if activeCaptureLease == nil && activeOutputCount == 0 && activeOutputLease == nil {
             let captures = captureWaiters
             captureWaiters.removeAll()
             for waiter in captures {
+                waiter.continuation.resume(returning: true)
+            }
+        }
+        if activeCaptureLease == nil && activeOutputLease == nil {
+            let outputs = outputWaiters
+            outputWaiters.removeAll()
+            for waiter in outputs {
                 waiter.continuation.resume(returning: true)
             }
         }

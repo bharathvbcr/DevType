@@ -254,21 +254,16 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
-    private let speechHandoff: @Sendable () async -> Void
+    private let audioArbitrator: VoiceAudioArbitrator
 
-    private convenience init() {
-        self.init(speechHandoff: {
-            await VoiceSpeechController.shared.stopForDictationHandoff()
-        })
+    init(audioArbitrator: VoiceAudioArbitrator = .shared) {
+        self.audioArbitrator = audioArbitrator
     }
 
-    init(speechHandoff: @escaping @Sendable () async -> Void) {
-        self.speechHandoff = speechHandoff
-    }
-
-    /// Stops any active speech synthesis before dictation captures the microphone.
-    func performSpeechHandoff() async {
-        await speechHandoff()
+    /// Preempts any active speech output lease via `VoiceAudioArbitrator` before dictation
+    /// captures the microphone.
+    func preemptActiveSpeechForDictation() async {
+        await audioArbitrator.preemptActiveOutput(reason: "dictation")
     }
 
     // MARK: - Testing
@@ -376,8 +371,8 @@ public final class VoiceDictationController: @unchecked Sendable {
                 lastRetryableAICommand = nil
             }
             Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
-            let handoff = speechHandoff
-            Task { await handoff() }
+            let arbitrator = audioArbitrator
+            Task { await arbitrator.preemptActiveOutput(reason: "dictation.toggle") }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
             startDictation(
                 attempt: attempt,
@@ -405,6 +400,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        let arbitrator = audioArbitrator
+        Task { await arbitrator.preemptActiveOutput(reason: "dictation.hold") }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -442,6 +439,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        let arbitrator = audioArbitrator
+        Task { await arbitrator.preemptActiveOutput(reason: "dictation.handsFree") }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -926,9 +925,10 @@ public final class VoiceDictationController: @unchecked Sendable {
 
         do {
             let effectiveMode = lock.withLock { activeDictationMode }
-            // Single active audio owner: stop any speech synthesis before opening the microphone
-            // so spoken output cannot leak into the dictation transcript.
-            await speechHandoff()
+            // Single active audio owner: preempt any active speech output lease via
+            // `VoiceAudioArbitrator` before opening the microphone so spoken output cannot
+            // leak into the dictation transcript.
+            await audioArbitrator.preemptActiveOutput(reason: "dictation.start")
             guard lock.withLock({ lifecycle.mayEnterCoordinator(attempt: attempt) }) else {
                 clearCoordinatorStartTask(attempt: attempt)
                 return

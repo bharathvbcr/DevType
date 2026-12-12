@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 
 /// Descriptor for an installed local macOS speech synthesis voice.
@@ -77,27 +76,55 @@ public extension SpeechSynthesizing {
     }
 }
 
-/// Strictly on-device speech synthesis service backed by `AVSpeechSynthesizer` (macOS 14+).
-public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
+/// Strictly on-device speech synthesis service routing previews through `SpeechSynthesisCoordinator`
+/// so preferences voice previews inherit half-duplex `VoiceAudioArbitrator` leases, Core Audio
+/// output route recovery, and content-free diagnostics.
+public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendable {
+    private let coordinator: SpeechSynthesisCoordinator
+    private let voicesProvider: @Sendable () -> [SpeechVoiceDescriptor]
     private let lock = NSLock()
     private var speaking = false
-    private var activeUtteranceID: ObjectIdentifier?
+    private var requestID: UInt64 = 0
+    private var activeGeneration: SessionGeneration?
+    private var activeTask: Task<Void, Never>?
     private var stateHandler: ((Bool) -> Void)?
+    private var observerToken: UUID?
 
-    public override init() {
-        super.init()
-        synthesizer.delegate = self
+    public init(
+        coordinator: SpeechSynthesisCoordinator = .shared,
+        voicesProvider: @escaping @Sendable () -> [SpeechVoiceDescriptor] = {
+            AVSpeechOutputService.defaultAvailableVoices()
+        }
+    ) {
+        self.coordinator = coordinator
+        self.voicesProvider = voicesProvider
     }
 
     deinit {
-        lock.withLock {
+        let (task, token, wasSpeaking) = lock.withLock { () -> (Task<Void, Never>?, UUID?, Bool) in
+            let currentTask = activeTask
+            let currentToken = observerToken
+            let previouslySpeaking = speaking
+            activeTask = nil
+            observerToken = nil
             stateHandler = nil
-            activeUtteranceID = nil
+            activeGeneration = nil
             speaking = false
+            return (currentTask, currentToken, previouslySpeaking)
         }
-        synthesizer.delegate = nil
-        synthesizer.stopSpeaking(at: .immediate)
+        task?.cancel()
+        if let token {
+            let coordinator = self.coordinator
+            Task {
+                await coordinator.removeStateObserver(token)
+            }
+        }
+        if wasSpeaking {
+            let coordinator = self.coordinator
+            Task {
+                await coordinator.stop()
+            }
+        }
     }
 
     public var isSpeaking: Bool {
@@ -110,7 +137,102 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
     }
 
     public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
+        voicesProvider()
+    }
+
+    @discardableResult
+    public func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let (previousTask, currentRequestID, handler) = lock.withLock { () -> (Task<Void, Never>?, UInt64, ((Bool) -> Void)?) in
+            let oldTask = activeTask
+            requestID &+= 1
+            activeGeneration = nil
+            speaking = true
+            return (oldTask, requestID, stateHandler)
+        }
+        previousTask?.cancel()
+        notifyStateChanged(true, handler: handler)
+
+        let rate = VoicePreferences.clampSpeechRate(configuration.rate)
+        let pitch = VoicePreferences.clampSpeechPitch(configuration.pitch)
+        let volume = VoicePreferences.clampSpeechVolume(configuration.volume)
+        let voiceIdentifier = configuration.voiceIdentifier
+
+        let task = Task { [weak self, coordinator] in
+            guard let self else { return }
+            await self.ensureObserverRegistered()
+            do {
+                let generation = try await coordinator.speak(
+                    trimmed,
+                    voiceIdentifier: voiceIdentifier,
+                    rate: rate,
+                    pitchMultiplier: pitch,
+                    volume: volume,
+                    privacyRoute: .onDeviceOnly
+                )
+                let coordinatorState = await coordinator.currentState
+                let endedHandler = self.lock.withLock { () -> ((Bool) -> Void)? in
+                    guard self.requestID == currentRequestID, self.speaking else { return nil }
+                    if coordinatorState.isActive && coordinatorState.generation == generation {
+                        self.activeGeneration = generation
+                        return nil
+                    }
+                    self.activeGeneration = nil
+                    self.speaking = false
+                    return self.stateHandler
+                }
+                if let endedHandler {
+                    self.notifyStateChanged(false, handler: endedHandler)
+                }
+            } catch {
+                let failedHandler = self.lock.withLock { () -> ((Bool) -> Void)? in
+                    guard self.requestID == currentRequestID, self.speaking else { return nil }
+                    self.activeGeneration = nil
+                    self.speaking = false
+                    return self.stateHandler
+                }
+                if let failedHandler {
+                    self.notifyStateChanged(false, handler: failedHandler)
+                }
+            }
+        }
+
+        lock.withLock {
+            if requestID == currentRequestID {
+                activeTask = task
+            } else {
+                task.cancel()
+            }
+        }
+        return true
+    }
+
+    public func stop() {
+        let (task, wasSpeaking, handler) = lock.withLock { () -> (Task<Void, Never>?, Bool, ((Bool) -> Void)?) in
+            let currentTask = activeTask
+            let previouslySpeaking = speaking
+            requestID &+= 1
+            activeTask = nil
+            activeGeneration = nil
+            speaking = false
+            return (currentTask, previouslySpeaking, stateHandler)
+        }
+        task?.cancel()
+        let coordinator = self.coordinator
+        Task {
+            await coordinator.stop()
+        }
+        if wasSpeaking {
+            notifyStateChanged(false, handler: handler)
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private static func defaultAvailableVoices() -> [SpeechVoiceDescriptor] {
+        OnDeviceVoiceFilter.systemVoices(privacyRoute: .onDeviceOnly)
             .map { voice in
                 SpeechVoiceDescriptor(
                     identifier: voice.identifier,
@@ -130,76 +252,43 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
             }
     }
 
-    @discardableResult
-    public func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if let voiceID = configuration.voiceIdentifier,
-           let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-            utterance.voice = voice
-        } else {
-            utterance.voice = nil
+    private func ensureObserverRegistered() async {
+        let alreadyRegistered = lock.withLock { observerToken != nil }
+        guard !alreadyRegistered else { return }
+        let token = await coordinator.addStateObserver { [weak self] state, _ in
+            self?.handleCoordinatorState(state)
         }
-        utterance.rate = VoicePreferences.clampSpeechRate(configuration.rate)
-        utterance.pitchMultiplier = VoicePreferences.clampSpeechPitch(configuration.pitch)
-        utterance.volume = VoicePreferences.clampSpeechVolume(configuration.volume)
-
-        let (needsStop, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let wasActive = speaking || activeUtteranceID != nil
-            activeUtteranceID = ObjectIdentifier(utterance)
-            speaking = true
-            return (wasActive, stateHandler)
+        let duplicate = lock.withLock { () -> UUID? in
+            if observerToken == nil {
+                observerToken = token
+                return nil
+            }
+            return token
         }
-
-        if needsStop {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        synthesizer.speak(utterance)
-        notifyStateChanged(true, handler: handler)
-        return true
-    }
-
-    public func stop() {
-        let (wasSpeaking, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            let previouslySpeaking = speaking
-            activeUtteranceID = nil
-            speaking = false
-            return (previouslySpeaking, stateHandler)
-        }
-        synthesizer.stopSpeaking(at: .immediate)
-        if wasSpeaking {
-            notifyStateChanged(false, handler: handler)
+        if let duplicate {
+            await coordinator.removeStateObserver(duplicate)
         }
     }
 
-    // MARK: - AVSpeechSynthesizerDelegate
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didFinish utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        didCancel utterance: AVSpeechUtterance
-    ) {
-        completeUtterance(utterance)
-    }
-
-    private func completeUtterance(_ utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
-        let (didEndActive, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-            guard activeUtteranceID == utteranceID else { return (false, nil) }
-            activeUtteranceID = nil
-            speaking = false
-            return (true, stateHandler)
+    private func handleCoordinatorState(_ state: SpeechSynthesisState) {
+        let handlerToNotify: ((Bool) -> Void)? = lock.withLock {
+            guard speaking, let trackedGeneration = activeGeneration else { return nil }
+            switch state {
+            case .idle:
+                activeGeneration = nil
+                speaking = false
+                return stateHandler
+            case .speaking(let gen, _), .paused(let gen, _), .preparing(let gen), .stopping(let gen):
+                if gen != trackedGeneration {
+                    // Track route-recovery generation updates while keeping active status,
+                    // or end if another surface superseded this preview.
+                    activeGeneration = gen
+                }
+                return nil
+            }
         }
-        if didEndActive {
-            notifyStateChanged(false, handler: handler)
+        if let handlerToNotify {
+            notifyStateChanged(false, handler: handlerToNotify)
         }
     }
 
