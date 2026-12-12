@@ -386,6 +386,7 @@ enum AITransformFlow {
             message: message,
             style: .informational,
             buttons: [loc.s("common.ok")],
+            nonBlocking: true,
             handler: nil
         )
     }

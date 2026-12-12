@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ExpanderEngine
 
 /// A bounded `NSAlert` variant for remote or otherwise unbounded text.
@@ -259,6 +260,7 @@ enum DevTypeAlert {
         buttons: [String],
         destructiveFirstButton: Bool = false,
         window: NSWindow? = nil,
+        nonBlocking: Bool = false,
         handler: ((Int) -> Void)? = nil
     ) {
         #if DEBUG
@@ -267,11 +269,23 @@ enum DevTypeAlert {
             return
         }
         #endif
+        let titles = buttons.isEmpty ? [LocalizationManager.shared.s("common.ok")] : buttons
+        if window == nil, nonBlocking {
+            DevTypeNonModalAlert.present(
+                title: title,
+                message: message,
+                style: style,
+                buttons: titles,
+                destructiveFirstButton: destructiveFirstButton,
+                handler: handler
+            )
+            return
+        }
+
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = style
-        let titles = buttons.isEmpty ? [LocalizationManager.shared.s("common.ok")] : buttons
         for buttonTitle in titles {
             alert.addButton(withTitle: buttonTitle)
         }
@@ -322,6 +336,261 @@ enum DevTypeAlert {
             buttons: buttons
         )
         presentation.present(window: window, handler: handler)
+    }
+}
+
+// MARK: - Non-modal floating alert
+
+/// Borderless keyable panel for `DevTypeAlert.present(..., nonBlocking: true)`.
+///
+/// Routes Escape and Return cleanly without running `NSAlert.runModal()`, so transient
+/// hotkey and selection errors display their full multi-line recovery text without blocking
+/// `NSApplication`.
+private final class NonModalAlertPanel: NSPanel {
+    var onEscape: (() -> Void)?
+    var onReturn: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if Int(event.keyCode) == kVK_Escape || event.charactersIgnoringModifiers == "\u{1b}" {
+                onEscape?()
+                return true
+            }
+            if flags.isEmpty,
+               Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter {
+                if let focused = firstResponder as? NSButton, focused.isEnabled {
+                    focused.performClick(nil)
+                } else {
+                    onReturn?()
+                }
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// Retains and presents a non-modal floating `NSPanel` for `DevTypeAlert.present(..., nonBlocking: true)`
+/// until the user dismisses it via a button, Return, Escape, or window close.
+final class DevTypeNonModalAlert: NSObject, NSWindowDelegate {
+    private static let panelWidth: CGFloat = 420
+    private static let minPanelHeight: CGFloat = 140
+    private(set) static var activeAlerts: [DevTypeNonModalAlert] = []
+
+    let panel: NSPanel
+    private let buttonCount: Int
+    private let handler: ((Int) -> Void)?
+    private var defaultButton: NSButton?
+    private var dismissed = false
+
+    static func present(
+        title: String,
+        message: String,
+        style: NSAlert.Style,
+        buttons: [String],
+        destructiveFirstButton: Bool,
+        handler: ((Int) -> Void)?
+    ) {
+        let controller = DevTypeNonModalAlert(
+            title: title,
+            message: message,
+            style: style,
+            buttons: buttons,
+            destructiveFirstButton: destructiveFirstButton,
+            handler: handler
+        )
+        controller.show(title: title, message: message)
+    }
+
+    static func closeAllForTesting() {
+        let open = activeAlerts
+        for alert in open {
+            alert.dismiss(index: -1)
+        }
+    }
+
+    private init(
+        title: String,
+        message: String,
+        style: NSAlert.Style,
+        buttons: [String],
+        destructiveFirstButton: Bool,
+        handler: ((Int) -> Void)?
+    ) {
+        let alertPanel = NonModalAlertPanel(
+            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.minPanelHeight),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        DevTypeTheme.styleFloatingPanel(alertPanel)
+        alertPanel.becomesKeyOnlyIfNeeded = false
+        alertPanel.setAccessibilityTitle(title)
+
+        self.panel = alertPanel
+        self.buttonCount = buttons.count
+        self.handler = handler
+        super.init()
+
+        alertPanel.delegate = self
+        alertPanel.onEscape = { [weak self] in
+            guard let self else { return }
+            self.dismiss(index: self.buttonCount == 1 ? 0 : -1)
+        }
+        alertPanel.onReturn = { [weak self] in
+            guard let self else { return }
+            self.dismiss(index: 0)
+        }
+
+        let tint: NSColor
+        let symbol: String
+        switch style {
+        case .critical:
+            tint = .systemRed
+            symbol = "exclamationmark.triangle.fill"
+        case .warning:
+            tint = DevTypeTheme.statusOrange
+            symbol = "exclamationmark.triangle.fill"
+        default:
+            tint = DevTypeTheme.accent
+            symbol = "info.circle.fill"
+        }
+
+        let glass = GlassContainerView(
+            cornerRadius: DevTypeTheme.Radius.panel,
+            tint: tint.withAlphaComponent(0.10),
+            material: .popover
+        )
+        glass.frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.minPanelHeight)
+        let root = glass.contentView
+
+        let badge = IconBadgeView(symbol: symbol, tint: tint, size: 32, pointSize: 14)
+
+        let textMaxWidth = Self.panelWidth - 18 - 32 - 12 - 18
+        let titleLabel = DevTypeTheme.makeLabel(
+            title,
+            font: DevTypeTheme.font(14, .bold),
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.preferredMaxLayoutWidth = textMaxWidth
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let messageLabel = DevTypeTheme.makeLabel(
+            message,
+            font: DevTypeTheme.font(12.5),
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.maximumNumberOfLines = 0
+        messageLabel.lineBreakMode = .byWordWrapping
+        messageLabel.preferredMaxLayoutWidth = textMaxWidth
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textStack = NSStackView(views: [titleLabel, messageLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 6
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        var actionButtons: [NSButton] = []
+        for (index, buttonTitle) in buttons.enumerated().reversed() {
+            let buttonStyle: CapsuleButton.Style
+            if index == 0 {
+                buttonStyle = destructiveFirstButton ? .destructive : .primary
+            } else {
+                buttonStyle = .secondary
+            }
+            let button = CapsuleButton(
+                title: buttonTitle,
+                style: buttonStyle,
+                target: self,
+                action: #selector(buttonTapped(_:))
+            )
+            button.tag = index
+            if index == 0 {
+                button.keyEquivalent = "\r"
+                defaultButton = button
+            }
+            actionButtons.append(button)
+        }
+
+        let buttonStack = NSStackView(views: actionButtons)
+        buttonStack.orientation = .horizontal
+        buttonStack.alignment = .centerY
+        buttonStack.spacing = 8
+        buttonStack.translatesAutoresizingMaskIntoConstraints = false
+
+        root.addSubview(badge)
+        root.addSubview(textStack)
+        root.addSubview(buttonStack)
+
+        NSLayoutConstraint.activate([
+            badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+
+            textStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            textStack.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+
+            buttonStack.topAnchor.constraint(greaterThanOrEqualTo: textStack.bottomAnchor, constant: 16),
+            buttonStack.topAnchor.constraint(greaterThanOrEqualTo: badge.bottomAnchor, constant: 16),
+            buttonStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            buttonStack.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 18),
+            buttonStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+
+            glass.widthAnchor.constraint(lessThanOrEqualToConstant: Self.panelWidth)
+        ])
+
+        alertPanel.contentView = glass
+        glass.layoutSubtreeIfNeeded()
+        let fittedHeight = ceil(max(Self.minPanelHeight, glass.fittingSize.height))
+        alertPanel.setContentSize(NSSize(width: Self.panelWidth, height: fittedHeight))
+    }
+
+    private func show(title: String, message: String) {
+        Self.activeAlerts.append(self)
+        FloatingPanelChrome.positionNearTop(panel)
+        NSApp.activate(ignoringOtherApps: true)
+        WindowOrdering.makeKeyAndOrderFront(panel, context: "NonModalAlert")
+        if let defaultButton {
+            panel.initialFirstResponder = defaultButton
+            panel.makeFirstResponder(defaultButton)
+        }
+        FloatingPanelChrome.animateIn(panel)
+        let announcement = [title, message]
+            .filter { !$0.isEmpty }
+            .joined(separator: ". ")
+        DevTypeAccessibility.announce(announcement, priority: .high)
+    }
+
+    @objc private func buttonTapped(_ sender: NSButton) {
+        dismiss(index: sender.tag)
+    }
+
+    func dismiss(index: Int) {
+        guard !dismissed else { return }
+        dismissed = true
+        panel.delegate = nil
+        panel.close()
+        Self.activeAlerts.removeAll { $0 === self }
+        handler?(index)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        dismiss(index: -1)
     }
 }
 
