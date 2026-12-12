@@ -375,12 +375,18 @@ private enum SystemAppleSpeechAnalyzerRuntime {
 public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Sendable {
     public let descriptor: SpeechProviderDescriptor
 
-    private let locale: Locale
+    private let localeOverride: Locale?
     private let authorizationStatus: @Sendable () -> SpeechAuthorization.Status
     private let runtime: AppleSpeechAnalyzerRuntime
     private let sessions = AppleSpeechAnalyzerSessions()
 
-    public convenience init(locale: Locale = Locale.current) {
+    private var probeLocale: Locale {
+        DictationLanguage.appleSpeechLocale(
+            for: localeOverride ?? VoicePreferences.dictationLanguage.appleSpeechLocale()
+        )
+    }
+
+    public convenience init(locale: Locale? = nil) {
         self.init(
             locale: locale,
             authorizationStatus: { SpeechAuthorization.status() },
@@ -389,11 +395,11 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
     }
 
     init(
-        locale: Locale,
+        locale: Locale?,
         authorizationStatus: @escaping @Sendable () -> SpeechAuthorization.Status,
         runtime: AppleSpeechAnalyzerRuntime
     ) {
-        self.locale = locale
+        self.localeOverride = locale
         self.authorizationStatus = authorizationStatus
         self.runtime = runtime
         self.descriptor = SpeechProviderDescriptor(
@@ -444,7 +450,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
         guard authorizationStatus() == .authorized else {
             return .requiresPermission(.speechRecognition)
         }
-        return readiness(for: await runtime.currentAssetState(locale))
+        return readiness(for: await runtime.currentAssetState(probeLocale))
     }
 
     /// Explicit, cancellable model installation for a user-initiated setup action.
@@ -454,7 +460,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
     /// silently start a model download.
     @discardableResult
     public func installAssets(
-        for locale: Locale = Locale.current,
+        for locale: Locale = VoicePreferences.dictationLanguage.appleSpeechLocale(),
         deadline: Date
     ) async throws -> ProviderReadiness {
         guard runtime.isPlatformSupported() else {
@@ -464,6 +470,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
             throw failure(code: .requestTimeout, retryClass: .afterUserAction)
         }
 
+        let effectiveLocale = DictationLanguage.appleSpeechLocale(for: locale)
         let timeout = failure(code: .requestTimeout, retryClass: .afterUserAction)
         let finalState: AppleSpeechAnalyzerRuntime.AssetState
         do {
@@ -471,7 +478,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
                 deadline: deadline,
                 timeoutError: timeout
             ) { [runtime] in
-                let before = await runtime.currentAssetState(locale)
+                let before = await runtime.currentAssetState(effectiveLocale)
                 switch before {
                 case .installed:
                     return before
@@ -480,9 +487,9 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
                 case .unavailable:
                     throw AppleSpeechAnalyzerRuntime.RuntimeError.unavailable
                 case .downloadable, .downloading:
-                    try await runtime.installAssets(locale)
+                    try await runtime.installAssets(effectiveLocale)
                     try Task.checkCancellation()
-                    return await runtime.currentAssetState(locale)
+                    return await runtime.currentAssetState(effectiveLocale)
                 }
             }
         } catch is CancellationError {
@@ -504,9 +511,21 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
             // divergent copy that reports the wrong code. The Gemini, Whisper and legacy Apple
             // adapters carry no such guard either.
             let token = UUID()
+            let effectiveLocale = DictationLanguage.appleSpeechLocale(for: request.locale)
+            let effectiveRequest = SpeechRequest(
+                sessionID: request.sessionID,
+                generation: request.generation,
+                audio: request.audio,
+                locale: effectiveLocale,
+                vocabulary: request.vocabulary,
+                tone: request.tone,
+                verbatim: request.verbatim,
+                deadline: request.deadline,
+                privacyRoute: request.privacyRoute
+            )
             let accumulator = AppleSpeechAnalyzerAccumulator(
                 idPrefix: "\(request.sessionID.description)-\(request.generation.rawValue)",
-                locale: request.locale
+                locale: effectiveLocale
             )
             let handle = AppleSpeechAnalyzerSessionHandle(
                 token: token,
@@ -544,7 +563,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
                         )
                     }
 
-                    let currentAssets = await runtime.currentAssetState(request.locale)
+                    let currentAssets = await runtime.currentAssetState(effectiveLocale)
                     try Task.checkCancellation()
                     guard currentAssets == .installed else {
                         throw self.failure(for: currentAssets)
@@ -560,7 +579,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
                         )
                     }
 
-                    try await runtime.transcribe(request) { result in
+                    try await runtime.transcribe(effectiveRequest) { result in
                         if let segment = accumulator.ingest(result) {
                             handle.yield(.segment(segment))
                         }
@@ -571,7 +590,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
                         throw overflow
                     }
                     try self.finishRecognizedEvidence(
-                        request: request,
+                        request: effectiveRequest,
                         accumulator: accumulator,
                         handle: handle,
                         startedAt: handle.startedAt
@@ -590,7 +609,7 @@ public final class AppleSpeechAnalyzerAdapter: SpeechRecognizer, @unchecked Send
                         )
                         do {
                             try self.finishRecognizedEvidence(
-                                request: request,
+                                request: effectiveRequest,
                                 accumulator: accumulator,
                                 handle: handle,
                                 startedAt: handle.startedAt

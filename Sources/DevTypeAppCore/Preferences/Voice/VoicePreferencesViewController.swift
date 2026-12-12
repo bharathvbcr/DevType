@@ -15,6 +15,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     let voiceModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceEngines = TranscriptionEngine.allCases
+    let voiceLanguagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceLiveDeliveryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceTracingSwitch = NSSwitch()
@@ -29,6 +30,19 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     weak var appleSpeechAssetRow: NSView?
     let whisperServerButton = NSButton()
     let whisperModelButton = NSButton()
+    let whisperModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let whisperHelperStatusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
+    let whisperLanguageWarningLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
     lazy var whisperProgressRow = AsyncProgressRowView(
         operationCenter: operationCenter,
         kind: .whisperModelDownload,
@@ -302,6 +316,16 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
         }
         refreshLocalLLMModelsPopup()
+
+        let currentLanguage = VoicePreferences.dictationLanguage
+        if let index = DictationLanguage.allCases.firstIndex(of: currentLanguage) {
+            voiceLanguagePopup.selectItem(at: index)
+        }
+
+        let currentWhisperModel = VoicePreferences.whisperModel
+        if let index = WhisperModelCatalog.models.firstIndex(where: { $0.id == currentWhisperModel }) {
+            whisperModelPopup.selectItem(at: index)
+        }
 
         let currentTone = VoicePreferences.tone
         if let index = DictationTone.allCases.firstIndex(of: currentTone) {

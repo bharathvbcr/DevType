@@ -8,6 +8,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=package-signing-contract.sh
+source "${ROOT}/Scripts/package-signing-contract.sh"
 
 if [[ "$#" -ne 1 ]]; then
   echo "usage: $0 <App.app>" >&2
@@ -63,4 +65,13 @@ done
 "${ROOT}/Scripts/verify-release-capabilities.sh" "${APP}"
 
 codesign --verify --strict --verbose=2 "${APP}"
+
+APP_HARDENED=0
+if devtype_bundle_hardened_runtime_matches "${APP}" 1; then
+  APP_HARDENED=1
+fi
+devtype_verify_whisper_helper "${APP}" "${DEVTYPE_REQUIRE_WHISPER_HELPER:-0}" "${APP_HARDENED}"
+if [[ -f "${APP}/Contents/Helpers/whisper-server" ]]; then
+  echo "  Bundled Whisper helper: Contents/Helpers/whisper-server (verified)"
+fi
 echo "ok: ${APP} passed bundle verification"

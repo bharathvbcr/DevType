@@ -45,7 +45,39 @@ extension VoicePreferencesViewController {
             whisperServerButton.topAnchor.constraint(equalTo: whisperRow.topAnchor, constant: 2),
             whisperServerButton.bottomAnchor.constraint(equalTo: whisperRow.bottomAnchor, constant: -2)
         ])
-        let container = NSStackView(views: [whisperRow, whisperProgressRow])
+        whisperModelPopup.translatesAutoresizingMaskIntoConstraints = false
+        whisperModelPopup.controlSize = .small
+        whisperModelPopup.removeAllItems()
+        for model in WhisperModelCatalog.models {
+            let title = loc.s(
+                "prefs.voice.whisper.modelOptionFormat",
+                loc.s(model.localizationKey),
+                model.approximateSizeLabel
+            )
+            whisperModelPopup.addItem(withTitle: title)
+            whisperModelPopup.lastItem?.representedObject = model.id
+        }
+        whisperModelPopup.target = self
+        whisperModelPopup.action = #selector(whisperModelPopupChanged(_:))
+        whisperModelPopup.setAccessibilityLabel(loc.s("prefs.voice.whisper.model"))
+
+        let whisperModelRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.whisper.model"),
+            control: whisperModelPopup,
+            font: DevTypeTheme.font(.caption, .medium)
+        )
+
+        whisperHelperStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        whisperLanguageWarningLabel.translatesAutoresizingMaskIntoConstraints = false
+        whisperLanguageWarningLabel.isHidden = true
+
+        let container = NSStackView(views: [
+            whisperRow,
+            whisperModelRow,
+            whisperHelperStatusLabel,
+            whisperLanguageWarningLabel,
+            whisperProgressRow
+        ])
         container.orientation = .vertical
         container.alignment = .leading
         container.spacing = 8
@@ -60,6 +92,9 @@ extension VoicePreferencesViewController {
             container.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
             container.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
             whisperRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperModelRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperHelperStatusLabel.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperLanguageWarningLabel.widthAnchor.constraint(equalTo: container.widthAnchor),
             whisperProgressRow.widthAnchor.constraint(equalTo: container.widthAnchor)
         ])
         return wrapper
@@ -70,6 +105,7 @@ extension VoicePreferencesViewController {
     /// (start one).
     func refreshWhisperReadiness() {
         let endpoint = VoicePreferences.whisperEndpoint
+        let selectedModel = VoicePreferences.whisperModel
         let request = whisperReadinessRefresh.begin(endpoint: endpoint)
         whisperReadinessTask?.cancel()
         whisperReadinessState = nil
@@ -78,7 +114,7 @@ extension VoicePreferencesViewController {
 
         whisperReadinessTask = Task { [weak self] in
             async let state = WhisperServerSetup.detect(endpoint: endpoint)
-            async let modelStatus = WhisperServerSetup.inspectModel()
+            async let modelStatus = WhisperServerSetup.inspectModel(selectedModel)
             let (resolvedState, resolvedModelStatus) = await (state, modelStatus)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
@@ -86,7 +122,8 @@ extension VoicePreferencesViewController {
                       self.whisperReadinessRefresh.claim(
                           request,
                           currentEndpoint: VoicePreferences.whisperEndpoint
-                      ) else { return }
+                      ),
+                      VoicePreferences.whisperModel == selectedModel else { return }
                 self.whisperReadinessState = resolvedState
                 self.whisperModelStatus = resolvedModelStatus
                 self.whisperReadinessTask = nil
@@ -103,6 +140,10 @@ extension VoicePreferencesViewController {
     }
 
     func applyWhisperReadinessPresentation() {
+        let selectedModel = VoicePreferences.whisperModel
+        let selectedDescriptor = WhisperModelCatalog.descriptor(for: selectedModel)
+        let isBundledApp = WhisperServerSetup.isRunningFromAppBundle()
+        let isBundledHelper = WhisperServerSetup.isUsingBundledBinary()
         let presentation = WhisperReadinessPresentation.resolve(
             setupState: whisperReadinessState,
             isManagedByApp: WhisperServerController.shared.isManagedByApp,
@@ -121,8 +162,10 @@ extension VoicePreferencesViewController {
         let detail = presentation.detailState.map {
             WhisperServerSetup.pendingCommands(
                 for: $0,
+                model: selectedModel,
                 modelStatus: whisperModelStatus,
-                endpoint: VoicePreferences.whisperEndpoint
+                endpoint: VoicePreferences.whisperEndpoint,
+                isBundledApp: isBundledApp
             )
         }
         let statusText = loc.s(presentation.statusKey)
@@ -132,10 +175,16 @@ extension VoicePreferencesViewController {
         voiceEngineStatusLabels[.whisperLocal]?.setAccessibilityLabel(statusText)
         whisperServerButton.title = loc.s(controls.serverButtonTitleKey)
         whisperServerButton.isEnabled = controls.isServerButtonEnabled
+        whisperModelPopup.isEnabled = effectiveWhisperAction == nil
         whisperModelButton.isHidden = controls.isModelButtonHidden
         whisperModelButton.isEnabled = controls.isModelButtonEnabled
         if let modelButtonTitleKey = controls.modelButtonTitleKey {
-            whisperModelButton.title = loc.s(modelButtonTitleKey)
+            if modelButtonTitleKey == "prefs.voice.whisper.getModel",
+               let sizeLabel = selectedDescriptor?.approximateSizeLabel {
+                whisperModelButton.title = loc.s("prefs.voice.whisper.getModelFormat", sizeLabel)
+            } else {
+                whisperModelButton.title = loc.s(modelButtonTitleKey)
+            }
         } else if effectiveWhisperAction == .modelDownload {
             if let fraction = operationCenter.operation(ofKind: .whisperModelDownload)?.progress.clampedFraction,
                fraction > 0 {
@@ -144,11 +193,42 @@ extension VoicePreferencesViewController {
                 whisperModelButton.title = loc.s("prefs.voice.whisper.downloading")
             }
         }
+
+        if isBundledHelper {
+            whisperHelperStatusLabel.stringValue = loc.s("prefs.voice.whisper.helper.bundled")
+        } else if WhisperServerSetup.installedBinaryPath() != nil {
+            whisperHelperStatusLabel.stringValue = loc.s("prefs.voice.whisper.helper.external")
+        } else if isBundledApp {
+            whisperHelperStatusLabel.stringValue = loc.s("prefs.voice.whisper.helper.missingBundled")
+        } else {
+            whisperHelperStatusLabel.stringValue = loc.s("prefs.voice.whisper.helper.missingDev")
+        }
+
+        let showMultilingualWarning = WhisperModelCatalog.requiresMultilingualWarning(
+            model: selectedModel,
+            language: VoicePreferences.dictationLanguage
+        )
+        whisperLanguageWarningLabel.isHidden = !showMultilingualWarning
+        whisperLanguageWarningLabel.stringValue = showMultilingualWarning
+            ? loc.s("prefs.voice.whisper.englishOnlyWarning")
+            : ""
+    }
+
+    @objc private func whisperModelPopupChanged(_ sender: NSPopUpButton) {
+        guard let modelID = sender.selectedItem?.representedObject as? String,
+              WhisperModelCatalog.descriptor(for: modelID) != nil else { return }
+        VoicePreferences.whisperModel = modelID
+        let controller = WhisperServerController.shared
+        if controller.isManagedByApp, controller.activeModel != modelID {
+            controller.stop()
+        }
+        refreshWhisperReadiness()
     }
 
     @objc private func downloadWhisperModel() {
         guard effectiveWhisperAction == nil else { return }
         _ = operationCenter.startWhisperModelDownload(
+            model: VoicePreferences.whisperModel,
             controller: .shared,
             loc: loc
         )
@@ -178,8 +258,9 @@ extension VoicePreferencesViewController {
         guard let request = whisperActionLifecycle.begin(.serverStart) else { return }
         applyWhisperReadinessPresentation()
 
+        let selectedModel = VoicePreferences.whisperModel
         whisperServerStartTask = Task { @MainActor [weak self] in
-            let result = await controller.start()
+            let result = await controller.start(model: selectedModel)
             guard !Task.isCancelled,
                   let self,
                   self.whisperActionLifecycle.claimCompletion(request) else { return }
@@ -191,7 +272,7 @@ extension VoicePreferencesViewController {
             case .failure(let failure):
                 DevTypeAlert.warn(
                     title: self.loc.s("prefs.voice.whisper.failed"),
-                    message: failure.userMessage,
+                    message: failure.userMessage(isBundledApp: WhisperServerSetup.isRunningFromAppBundle()),
                     window: self.view.window
                 )
             }

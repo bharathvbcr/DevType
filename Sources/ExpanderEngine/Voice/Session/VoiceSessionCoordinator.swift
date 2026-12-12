@@ -698,7 +698,7 @@ public actor VoiceSessionCoordinator {
         }
 
         let stream = LiveSpeechStream(
-            locale: Locale(identifier: snapshot.localeIdentifier),
+            locale: DictationLanguage.appleSpeechLocale(for: Locale(identifier: snapshot.localeIdentifier)),
             contextualStrings: snapshot.vocabularySnapshot.terms,
             onSegment: { [weak self] segment in
                 Task { [weak self] in

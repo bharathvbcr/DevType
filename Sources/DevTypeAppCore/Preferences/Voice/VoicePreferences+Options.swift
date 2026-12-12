@@ -9,6 +9,22 @@ extension VoicePreferencesViewController {
         // 2. Smart Dictation Options Card
         let optionsCard = makeCard(title: loc.s("prefs.voice.options.card"), symbol: "sparkles")
 
+        voiceLanguagePopup.translatesAutoresizingMaskIntoConstraints = false
+        voiceLanguagePopup.removeAllItems()
+        for language in DictationLanguage.allCases {
+            voiceLanguagePopup.addItem(withTitle: loc.s(language.localizationKey))
+            voiceLanguagePopup.lastItem?.representedObject = language.rawValue
+        }
+        voiceLanguagePopup.target = self
+        voiceLanguagePopup.action = #selector(voiceLanguagePopupChanged(_:))
+        voiceLanguagePopup.setAccessibilityLabel(loc.s("prefs.voice.language"))
+
+        let languageRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.language"),
+            control: voiceLanguagePopup,
+            font: DevTypeTheme.font(.footnote, .semibold)
+        )
+
         voiceTonePopup.translatesAutoresizingMaskIntoConstraints = false
         voiceTonePopup.removeAllItems()
         for tone in DictationTone.allCases {
@@ -76,10 +92,18 @@ extension VoicePreferencesViewController {
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
-            toneRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow, autoPunctuateRow,
+            languageRow, toneRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow, autoPunctuateRow,
             proofreadRow, soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
         ])
         return optionsCard
+    }
+
+    @objc private func voiceLanguagePopupChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let language = DictationLanguage(rawValue: raw) else { return }
+        VoicePreferences.dictationLanguage = language
+        refreshAppleSpeechReadiness()
+        applyWhisperReadinessPresentation()
     }
 
     @objc private func voiceProofreadChanged() {

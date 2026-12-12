@@ -76,6 +76,8 @@ public final class WhisperServerController: @unchecked Sendable {
     private var process: Process?
     /// Inference URL for `process`. Cleared in every assignment that drops that ownership.
     private var boundInferenceURL: URL?
+    /// Model identifier loaded by `process`. Cleared whenever ownership is dropped.
+    private var runningModel: String?
     private var outputLog = ""
     private var isStarting = false
     private var isDownloadingModel = false
@@ -122,6 +124,14 @@ public final class WhisperServerController: @unchecked Sendable {
         lock.withLock { process?.isRunning == true }
     }
 
+    /// The model identifier currently served by the managed child process, if running.
+    public var activeModel: String? {
+        lock.withLock {
+            guard process?.isRunning == true else { return nil }
+            return runningModel
+        }
+    }
+
     /// Where to send inference for the child this controller spawned.
     ///
     /// Nil unless that child is still running, so a saved `localhost` or `[::1]` endpoint
@@ -144,7 +154,7 @@ public final class WhisperServerController: @unchecked Sendable {
     /// Launches the server and waits until it answers, or fails with a reason the user can
     /// act on.
     public func start(
-        model: String = WhisperServerSetup.defaultModel,
+        model: String = VoicePreferences.whisperModel,
         endpoint: URL = VoicePreferences.whisperEndpoint
     ) async -> Result<Void, StartFailure> {
         guard LocalEndpointSecurity.isValid(endpoint) else {
@@ -168,6 +178,7 @@ public final class WhisperServerController: @unchecked Sendable {
             }
             self.process = nil
             self.boundInferenceURL = nil
+            self.runningModel = nil
             outputLog = ""
             isStarting = true
             return .admitted
@@ -271,6 +282,7 @@ public final class WhisperServerController: @unchecked Sendable {
         lock.withLock {
             self.process = process
             self.boundInferenceURL = inferenceURL
+            self.runningModel = model
         }
         guard !Task.isCancelled else {
             stopManagedProcess(process)
@@ -402,6 +414,7 @@ public final class WhisperServerController: @unchecked Sendable {
                 guard process === expected else { return }
                 process = nil
                 boundInferenceURL = nil
+                runningModel = nil
             }
         } else {
             clearProcess(ifMatching: expected)
@@ -480,6 +493,7 @@ public final class WhisperServerController: @unchecked Sendable {
             }
             process = nil
             boundInferenceURL = nil
+            runningModel = nil
         }
     }
 
@@ -498,13 +512,22 @@ public final class WhisperServerController: @unchecked Sendable {
 public extension WhisperServerController.StartFailure {
     /// What the user should do about it.
     var userMessage: String {
+        userMessage(isBundledApp: WhisperServerSetup.isRunningFromAppBundle())
+    }
+
+    /// Actionable recovery message tailored to whether DevType is running from a packaged `.app`
+    /// bundle (which ships its own signed `whisper-server` helper) or an unbundled developer build.
+    func userMessage(isBundledApp: Bool) -> String {
         switch self {
         case .invalidEndpoint:
             return "Use a loopback endpoint: localhost, 127.0.0.1, or [::1]."
         case .notInstalled:
+            if isBundledApp {
+                return "The bundled whisper-server helper is missing or damaged. Reinstall DevType from the official release, or install whisper-cpp via Homebrew as a fallback."
+            }
             return "whisper.cpp is not installed. Run: brew install whisper-cpp"
         case .unsupportedModel(let model):
-            return "The \(model) model has no verified manifest. Choose the verified base.en model."
+            return "The \(model) model has no verified manifest. Choose a verified model in Voice preferences."
         case .modelMissing(let path):
             return "No model at \(path). Download one from Voice preferences first."
         case .modelUnreadable(let path):
@@ -572,7 +595,7 @@ public extension WhisperServerController {
     /// interrupted download cannot leave a truncated file that the server would later fail
     /// to load with a confusing error.
     func downloadModel(
-        _ model: String = WhisperServerSetup.defaultModel,
+        _ model: String = VoicePreferences.whisperModel,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async -> Result<URL, DownloadFailure> {
         guard !Task.isCancelled else {
@@ -776,13 +799,18 @@ enum WhisperModelDownloadPolicy {
         case changedDuringVerification
     }
 
-    private static let artifacts: [String: Artifact] = [
-        WhisperServerSetup.defaultModel: Artifact(
-            sourceURL: WhisperServerSetup.modelDownloadURL(WhisperServerSetup.defaultModel),
-            byteCount: 147_964_211,
-            sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
-        ),
-    ]
+    private static let artifacts: [String: Artifact] = Dictionary(
+        uniqueKeysWithValues: WhisperModelCatalog.models.map { model in
+            (
+                model.id,
+                Artifact(
+                    sourceURL: model.sourceURL,
+                    byteCount: model.byteCount,
+                    sha256: model.sha256
+                )
+            )
+        }
+    )
 
     static func artifact(for model: String) -> Artifact? {
         guard isSafeModelIdentifier(model),

@@ -227,7 +227,40 @@ final class WhisperCppServerAdapterTests: XCTestCase {
         return url
     }
 
-    private func makeRequest(audioURL: URL) -> SpeechRequest {
+    func testLanguageFormFieldRoutesExplicitLocaleAndAutoDetect() async throws {
+        let audioURL = try makeAudioFile(sampleCount: 100)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+        let capturedBodies = LockedDataBox()
+        let endpoint = URL(string: "http://127.0.0.1:8080/inference")!
+        let adapter = WhisperCppServerAdapter(
+            endpointURL: endpoint,
+            transport: { request, _ in
+                if let body = request.httpBody {
+                    capturedBodies.append(body)
+                }
+                let response = HTTPURLResponse(
+                    url: endpoint,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (Data("{\"text\":\"ok\"}".utf8), response)
+            }
+        )
+
+        for locale in [Locale(identifier: "ja-JP"), Locale(identifier: "auto")] {
+            for try await _ in adapter.transcribe(makeRequest(audioURL: audioURL, locale: locale)) {}
+        }
+
+        let bodies = capturedBodies.values
+        XCTAssertEqual(bodies.count, 2)
+        let jaBody = String(decoding: bodies[0], as: UTF8.self)
+        let autoBody = String(decoding: bodies[1], as: UTF8.self)
+        XCTAssertTrue(jaBody.contains("name=\"language\"\r\n\r\nja\r\n"), "Expected ISO code 'ja'")
+        XCTAssertTrue(autoBody.contains("name=\"language\"\r\n\r\nauto\r\n"), "Expected 'auto'")
+    }
+
+    private func makeRequest(audioURL: URL, locale: Locale = Locale.current) -> SpeechRequest {
         SpeechRequest(
             sessionID: VoiceSessionID(),
             generation: SessionGeneration(rawValue: 1),
@@ -242,10 +275,19 @@ final class WhisperCppServerAdapterTests: XCTestCase {
                 sha256Hex: "redacted",
                 gapCount: 0
             ),
+            locale: locale,
             deadline: Date().addingTimeInterval(10),
             privacyRoute: .localNetworkOnly
         )
     }
+}
+
+private final class LockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Data] = []
+
+    var values: [Data] { lock.withLock { storage } }
+    func append(_ data: Data) { lock.withLock { storage.append(data) } }
 }
 
 private final class LockedInt: @unchecked Sendable {

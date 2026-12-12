@@ -128,3 +128,40 @@ devtype_bundle_hardened_runtime_matches() {
       ;;
   esac
 }
+
+devtype_whisper_helper_path() {
+  printf '%s/Contents/Helpers/whisper-server\n' "$1"
+}
+
+# Verifies a bundled Contents/Helpers/whisper-server Mach-O binary when present,
+# or fails closed when required=1 and the helper is absent.
+devtype_verify_whisper_helper() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local helper
+  helper="$(devtype_whisper_helper_path "${app}")"
+
+  if [[ ! -e "${helper}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} is missing required bundled helper Contents/Helpers/whisper-server" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${helper}" || ! -f "${helper}" || ! -x "${helper}" ]]; then
+    echo "error: bundled helper ${helper} must be a regular executable file" >&2
+    return 1
+  fi
+  if ! codesign --verify --strict "${helper}" >/dev/null 2>&1; then
+    echo "error: bundled helper ${helper} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${helper}" "${hardened}"; then
+      echo "error: bundled helper ${helper} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
+  return 0
+}

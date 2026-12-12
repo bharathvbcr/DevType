@@ -26,14 +26,21 @@ fi
 APP_BUNDLE=".build/DevType.app"
 CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
+HELPERS_DIR="${CONTENTS}/Helpers"
 RESOURCES_DIR="${CONTENTS}/Resources"
 BUNDLE_ID="com.devtype.app"
+WHISPER_HELPER_BUNDLE_ID="${BUNDLE_ID}.whisper-server"
 PLIST_SRC="${ROOT}/Resources/Info.plist"
 # Sidecar: sha256 of the SPM binary last successfully packaged (not the signed Mach-O inside the .app).
 SOURCE_HASH_STAMP="${APP_BUNDLE}.source-sha256"
 # Sidecar: canonical semantic hash of the entitlement plist last successfully embedded. It is
 # deliberately independent from the binary stamp because entitlement-only edits must re-sign.
 ENTITLEMENTS_HASH_STAMP="${APP_BUNDLE}.entitlements-sha256"
+# Sidecar: sha256 of the source whisper-server helper binary last packaged into Contents/Helpers.
+WHISPER_HELPER_HASH_STAMP="${APP_BUNDLE}.whisper-helper-sha256"
+WHISPER_HELPER_SRC="${DEVTYPE_WHISPER_HELPER_BIN:-${ROOT}/.build/whisper-helper/whisper-server}"
+WHISPER_HELPER_DST="${HELPERS_DIR}/whisper-server"
+REQUIRE_WHISPER_HELPER="${DEVTYPE_REQUIRE_WHISPER_HELPER:-0}"
 STALE_APP="${ROOT}/build/DevType.app"
 STALE_SUFFIX="${ROOT}/build/DevType.app.stale"
 
@@ -326,14 +333,37 @@ done
 
 NEW_SOURCE_HASH="$(sha256_file "${BINARY}")"
 NEW_ENTITLEMENTS_HASH="$(devtype_entitlements_hash "${ENTITLEMENTS}")"
+NEW_WHISPER_HELPER_HASH=""
+if [[ -x "${WHISPER_HELPER_SRC}" ]]; then
+  NEW_WHISPER_HELPER_HASH="$(sha256_file "${WHISPER_HELPER_SRC}")"
+elif [[ "${REQUIRE_WHISPER_HELPER}" == "1" ]]; then
+  echo "error: DEVTYPE_REQUIRE_WHISPER_HELPER=1 but whisper-server helper not found at ${WHISPER_HELPER_SRC} (run ./Scripts/build-whisper-server.sh)" >&2
+  exit 1
+fi
 OLD_SOURCE_HASH=""
 if [[ -f "${SOURCE_HASH_STAMP}" ]]; then
   OLD_SOURCE_HASH="$(tr -d '[:space:]' < "${SOURCE_HASH_STAMP}")"
+fi
+OLD_WHISPER_HELPER_HASH=""
+if [[ -f "${WHISPER_HELPER_HASH_STAMP}" ]]; then
+  OLD_WHISPER_HELPER_HASH="$(tr -d '[:space:]' < "${WHISPER_HELPER_HASH_STAMP}")"
 fi
 
 BINARY_UNCHANGED=0
 if [[ -n "${OLD_SOURCE_HASH}" && "${NEW_SOURCE_HASH}" == "${OLD_SOURCE_HASH}" ]]; then
   BINARY_UNCHANGED=1
+fi
+
+WHISPER_HELPER_UNCHANGED=0
+if [[ -n "${NEW_WHISPER_HELPER_HASH}" ]]; then
+  if [[ "${OLD_WHISPER_HELPER_HASH}" == "${NEW_WHISPER_HELPER_HASH}" ]] \
+     && devtype_verify_whisper_helper "${APP_BUNDLE}" 1 "${HARDENED}" >/dev/null 2>&1; then
+    WHISPER_HELPER_UNCHANGED=1
+  fi
+else
+  if [[ -z "${OLD_WHISPER_HELPER_HASH}" && ! -e "${WHISPER_HELPER_DST}" ]]; then
+    WHISPER_HELPER_UNCHANGED=1
+  fi
 fi
 
 ENTITLEMENTS_CURRENT=0
@@ -403,6 +433,9 @@ if [[ ! -f "${CONTENTS}/PkgInfo" ]]; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 if ! localized_info_resources_match; then
+  IDENTITY_SUPPORT_UNCHANGED=0
+fi
+if [[ "${WHISPER_HELPER_UNCHANGED}" -ne 1 ]]; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 
@@ -487,8 +520,28 @@ else
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
 
+  # Stage or clean the bundled whisper-server helper binary.
+  if [[ -n "${NEW_WHISPER_HELPER_HASH}" ]]; then
+    mkdir -p "${HELPERS_DIR}"
+    cp "${WHISPER_HELPER_SRC}" "${WHISPER_HELPER_DST}"
+    chmod +x "${WHISPER_HELPER_DST}"
+  else
+    rm -f "${WHISPER_HELPER_DST}"
+    rmdir "${HELPERS_DIR}" 2>/dev/null || true
+  fi
+
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"
+
+  # Sign nested helper inside-out before sealing the outer .app bundle (no --deep).
+  if [[ -f "${WHISPER_HELPER_DST}" ]]; then
+    HELPER_CODESIGN_EXTRA=()
+    if [[ "${HARDENED}" == "1" ]]; then
+      HELPER_CODESIGN_EXTRA+=(--options runtime --timestamp)
+    fi
+    codesign --force --sign "${SIGN_ARG}" --identifier "${WHISPER_HELPER_BUNDLE_ID}" \
+      ${HELPER_CODESIGN_EXTRA[@]+"${HELPER_CODESIGN_EXTRA[@]}"} "${WHISPER_HELPER_DST}" >/dev/null
+  fi
 
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
   # Only runs when SPM binary or identity support changed (or prior signature invalid).
@@ -592,11 +645,19 @@ if ! devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
   echo "error: packaged Hardened Runtime state does not match effective policy ${HARDENED}" >&2
   exit 1
 fi
+if ! devtype_verify_whisper_helper "${APP_BUNDLE}" "${REQUIRE_WHISPER_HELPER}" "${HARDENED}"; then
+  exit 1
+fi
 
-# Record both successful-package inputs only after signature, entitlement, and runtime checks pass.
+# Record successful-package inputs only after signature, entitlement, helper, and runtime checks pass.
 # (Cannot compare MacOS/DevType sha256 to SPM — codesign rewrites the Mach-O signature blob.)
 printf '%s\n' "${NEW_SOURCE_HASH}" > "${SOURCE_HASH_STAMP}"
 printf '%s\n' "${NEW_ENTITLEMENTS_HASH}" > "${ENTITLEMENTS_HASH_STAMP}"
+if [[ -n "${NEW_WHISPER_HELPER_HASH}" ]]; then
+  printf '%s\n' "${NEW_WHISPER_HELPER_HASH}" > "${WHISPER_HELPER_HASH_STAMP}"
+else
+  rm -f "${WHISPER_HELPER_HASH_STAMP}"
+fi
 
 CDHASH="$(awk -F= '/^CDHash=/{print $2; exit}' <<<"${SIGNED_INFO}")"
 # The designated requirement is what TCC stores; print it so a CDHash-pinned bundle
