@@ -286,4 +286,58 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             }
         }
     }
+
+    func testVoicePopupFiltersOutThirdPartyVoicesAndResetsLegacyThirdPartyPreference() {
+        UserDefaults.standard.set(
+            "com.thirdparty.CloudVoice",
+            forKey: VoicePreferences.ttsVoiceIdentifierKey
+        )
+
+        let mock = MockSpeechSynthesizer(voices: [
+            SpeechVoiceDescriptor(identifier: "com.apple.voice.en-US.Samantha", name: "Samantha", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.thirdparty.CloudVoice", name: "CloudVoice", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.apple.", name: "Malformed", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.apple.voice.ja-JP.Kyoko", name: "Kyoko", language: "ja-JP")
+        ])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let popupIdentifiers = controller.voiceSpeechVoicePopup.itemArray.compactMap {
+            $0.representedObject as? String
+        }
+        XCTAssertEqual(
+            popupIdentifiers,
+            ["com.apple.voice.en-US.Samantha", "com.apple.voice.ja-JP.Kyoko"]
+        )
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertNil(controller.voiceSpeechVoicePopup.selectedItem?.representedObject)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances[0].configuration.voiceIdentifier)
+    }
+
+    func testVoicePopupChangedRejectsNonPermittedIdentifierAndResetsToSystemDefault() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.en-US.Samantha")
+
+        // Simulate a stale or injected non-permitted menu item.
+        controller.voiceSpeechVoicePopup.addItem(withTitle: "CloudVoice")
+        controller.voiceSpeechVoicePopup.lastItem?.representedObject = "com.thirdparty.CloudVoice"
+        controller.voiceSpeechVoicePopup.selectItem(at: controller.voiceSpeechVoicePopup.numberOfItems - 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+    }
 }

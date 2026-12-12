@@ -63,13 +63,15 @@ public protocol SpeechSynthesizing: AnyObject {
 }
 
 public extension SpeechSynthesizing {
-    /// Returns `identifier` if it is present in `voices`; otherwise returns `nil` (System Default).
+    /// Returns `identifier` if it is permitted by `OnDeviceVoiceFilter` and present in `voices`;
+    /// otherwise returns `nil` (System Default).
     func resolveVoiceIdentifier(
         _ identifier: String?,
         in voices: [SpeechVoiceDescriptor]
     ) -> String? {
         guard let raw = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
+              OnDeviceVoiceFilter.isPermittedIdentifier(raw, privacyRoute: .onDeviceOnly),
               voices.contains(where: { $0.identifier == raw }) else {
             return nil
         }
@@ -79,15 +81,39 @@ public extension SpeechSynthesizing {
 
 /// Strictly on-device speech synthesis service backed by `AVSpeechSynthesizer` (macOS 14+).
 public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
+    private let synthesizer: AVSpeechSynthesizer?
+    private let candidateVoicesProvider: () -> [SynthesisVoiceCandidate]
+    private let preferredLanguageProvider: () -> String
+    private let customSpeakHandler: ((String, SynthesisVoiceCandidate, SpeechOutputConfiguration) -> Bool)?
+    private let customStopHandler: (() -> Void)?
     private let lock = NSLock()
     private var speaking = false
     private var activeUtteranceID: ObjectIdentifier?
     private var stateHandler: ((Bool) -> Void)?
 
     public override init() {
+        let synthesizer = AVSpeechSynthesizer()
+        self.synthesizer = synthesizer
+        self.candidateVoicesProvider = { OnDeviceVoiceFilter.systemVoices(privacyRoute: .onDeviceOnly) }
+        self.preferredLanguageProvider = { Locale.current.identifier }
+        self.customSpeakHandler = nil
+        self.customStopHandler = nil
         super.init()
         synthesizer.delegate = self
+    }
+
+    init(
+        candidateVoicesProvider: @escaping () -> [SynthesisVoiceCandidate],
+        preferredLanguageProvider: @escaping () -> String = { "en-US" },
+        speakHandler: ((String, SynthesisVoiceCandidate, SpeechOutputConfiguration) -> Bool)? = nil,
+        stopHandler: (() -> Void)? = nil
+    ) {
+        self.synthesizer = nil
+        self.candidateVoicesProvider = candidateVoicesProvider
+        self.preferredLanguageProvider = preferredLanguageProvider
+        self.customSpeakHandler = speakHandler
+        self.customStopHandler = stopHandler
+        super.init()
     }
 
     deinit {
@@ -96,8 +122,8 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
             activeUtteranceID = nil
             speaking = false
         }
-        synthesizer.delegate = nil
-        synthesizer.stopSpeaking(at: .immediate)
+        synthesizer?.delegate = nil
+        synthesizer?.stopSpeaking(at: .immediate)
     }
 
     public var isSpeaking: Bool {
@@ -110,24 +136,27 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
     }
 
     public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .map { voice in
-                SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
-                )
+        OnDeviceVoiceFilter.admittedVoices(
+            from: candidateVoicesProvider(),
+            privacyRoute: .onDeviceOnly
+        )
+        .map { voice in
+            SpeechVoiceDescriptor(
+                identifier: voice.identifier,
+                name: voice.name,
+                language: voice.language
+            )
+        }
+        .sorted { lhs, rhs in
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
             }
-            .sorted { lhs, rhs in
-                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameOrder != .orderedSame {
-                    return nameOrder == .orderedAscending
-                }
-                if lhs.language != rhs.language {
-                    return lhs.language < rhs.language
-                }
-                return lhs.identifier < rhs.identifier
+            if lhs.language != rhs.language {
+                return lhs.language < rhs.language
             }
+            return lhs.identifier < rhs.identifier
+        }
     }
 
     @discardableResult
@@ -135,13 +164,45 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        let utterance = AVSpeechUtterance(string: trimmed)
-        if let voiceID = configuration.voiceIdentifier,
-           let voice = AVSpeechSynthesisVoice(identifier: voiceID) {
-            utterance.voice = voice
-        } else {
-            utterance.voice = nil
+        let resolvedVoice: SynthesisVoiceCandidate
+        switch OnDeviceVoiceFilter.resolveVoice(
+            preferredIdentifier: configuration.voiceIdentifier,
+            candidates: candidateVoicesProvider(),
+            preferredLanguage: preferredLanguageProvider(),
+            privacyRoute: .onDeviceOnly
+        ) {
+        case .success(let voice):
+            resolvedVoice = voice
+        case .failure:
+            return false
         }
+
+        if let customSpeakHandler {
+            let (needsStop, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+                let wasActive = speaking || activeUtteranceID != nil
+                speaking = true
+                return (wasActive, stateHandler)
+            }
+            if needsStop {
+                customStopHandler?()
+            }
+            guard customSpeakHandler(trimmed, resolvedVoice, configuration) else {
+                lock.withLock {
+                    speaking = false
+                }
+                return false
+            }
+            notifyStateChanged(true, handler: handler)
+            return true
+        }
+
+        guard let synthesizer,
+              let voice = AVSpeechSynthesisVoice(identifier: resolvedVoice.identifier) else {
+            return false
+        }
+
+        let utterance = AVSpeechUtterance(string: trimmed)
+        utterance.voice = voice
         utterance.rate = VoicePreferences.clampSpeechRate(configuration.rate)
         utterance.pitchMultiplier = VoicePreferences.clampSpeechPitch(configuration.pitch)
         utterance.volume = VoicePreferences.clampSpeechVolume(configuration.volume)
@@ -168,7 +229,8 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
             speaking = false
             return (previouslySpeaking, stateHandler)
         }
-        synthesizer.stopSpeaking(at: .immediate)
+        synthesizer?.stopSpeaking(at: .immediate)
+        customStopHandler?()
         if wasSpeaking {
             notifyStateChanged(false, handler: handler)
         }
