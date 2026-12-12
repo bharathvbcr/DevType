@@ -366,9 +366,27 @@
 "manager.moreActions" = "その他";
 "manager.bulk.actions" = "操作";
 "manager.bulk.prefixSuffix.title" = "トリガーにプレフィックス/サフィックスを追加";
+"manager.bulk.prefixSuffix.subtitle" = "適用前に、選択したスニペットのトリガーがどのように変更されるかプレビューできます。";
 "manager.bulk.prefixSuffix.prefix" = "プレフィックス（例: : または ;）:";
+"manager.bulk.prefixSuffix.prefixLabel" = "プレフィックス";
+"manager.bulk.prefixSuffix.prefixPlaceholder" = "例: : または ;";
 "manager.bulk.prefixSuffix.suffix" = "サフィックス:";
+"manager.bulk.prefixSuffix.suffixLabel" = "サフィックス";
+"manager.bulk.prefixSuffix.suffixPlaceholder" = "例: ; または _";
+"manager.bulk.prefixSuffix.skipEmpty" = "トリガーがないスニペットをスキップ";
+"manager.bulk.prefixSuffix.skipEmpty.count" = "トリガーがないスニペットをスキップ（%d件選択中）";
+"manager.bulk.prefixSuffix.previewTitle" = "ライブプレビュー（%1$d件変更、%2$d件スキップ）";
+"manager.bulk.prefixSuffix.previewTitle.noSkip" = "ライブプレビュー（%d件変更）";
+"manager.bulk.prefixSuffix.skipped" = "トリガーなし · スキップ";
+"manager.bulk.prefixSuffix.noTrigger" = "トリガーなし";
 "manager.bulk.prefixSuffix.apply" = "%d個のスニペットに適用";
+"manager.bulk.prefixSuffix.apply.other" = "%d個のスニペットに適用";
+"manager.bulk.prefixSuffix.applyDisabled" = "適用";
+"manager.bulk.prefixSuffix.ax.prefix" = "トリガーのプレフィックス";
+"manager.bulk.prefixSuffix.ax.suffix" = "トリガーのサフィックス";
+"manager.bulk.prefixSuffix.ax.preview" = "トリガー変更のプレビュー";
+"manager.bulk.delete.confirm.title.other" = "%d個のスニペットを削除しますか？";
+"manager.bulk.delete.confirm.message.other" = "選択した%d個のスニペットは、取り消さない限り完全に削除されます。";
 
 /* Conflict Resolution */
 "conflict.resolver.title" = "トリガーの競合を解決";

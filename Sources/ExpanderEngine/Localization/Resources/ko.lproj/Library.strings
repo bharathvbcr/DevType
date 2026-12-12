@@ -366,9 +366,27 @@
 "manager.moreActions" = "더 보기";
 "manager.bulk.actions" = "작업";
 "manager.bulk.prefixSuffix.title" = "트리거에 접두사 / 접미사 추가";
+"manager.bulk.prefixSuffix.subtitle" = "적용하기 전에 선택한 스니펫의 트리거가 어떻게 변경되는지 미리 확인하세요.";
 "manager.bulk.prefixSuffix.prefix" = "접두사 (예: : 또는 ;):";
+"manager.bulk.prefixSuffix.prefixLabel" = "접두사";
+"manager.bulk.prefixSuffix.prefixPlaceholder" = "예: : 또는 ;";
 "manager.bulk.prefixSuffix.suffix" = "접미사:";
+"manager.bulk.prefixSuffix.suffixLabel" = "접미사";
+"manager.bulk.prefixSuffix.suffixPlaceholder" = "예: ; 또는 _";
+"manager.bulk.prefixSuffix.skipEmpty" = "트리거가 없는 스니펫 건너뛰기";
+"manager.bulk.prefixSuffix.skipEmpty.count" = "트리거가 없는 스니펫 건너뛰기 (%d개 선택됨)";
+"manager.bulk.prefixSuffix.previewTitle" = "실시간 미리보기 (%1$d개 변경, %2$d개 건너뜀)";
+"manager.bulk.prefixSuffix.previewTitle.noSkip" = "실시간 미리보기 (%d개 변경)";
+"manager.bulk.prefixSuffix.skipped" = "트리거 없음 · 건너뜀";
+"manager.bulk.prefixSuffix.noTrigger" = "트리거 없음";
 "manager.bulk.prefixSuffix.apply" = "%d개 스니펫에 적용";
+"manager.bulk.prefixSuffix.apply.other" = "%d개 스니펫에 적용";
+"manager.bulk.prefixSuffix.applyDisabled" = "적용";
+"manager.bulk.prefixSuffix.ax.prefix" = "트리거 접두사";
+"manager.bulk.prefixSuffix.ax.suffix" = "트리거 접미사";
+"manager.bulk.prefixSuffix.ax.preview" = "트리거 변경 미리보기";
+"manager.bulk.delete.confirm.title.other" = "%d개의 스니펫을 삭제할까요?";
+"manager.bulk.delete.confirm.message.other" = "선택한 %d개의 스니펫은 실행 취소하지 않는 한 영구적으로 삭제됩니다.";
 
 /* Conflict Resolution */
 "conflict.resolver.title" = "트리거 충돌 해결";

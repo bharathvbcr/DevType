@@ -383,9 +383,30 @@
 "manager.moreActions" = "More";
 "manager.bulk.actions" = "Actions";
 "manager.bulk.prefixSuffix.title" = "Add Prefix / Suffix to Triggers";
+"manager.bulk.prefixSuffix.subtitle" = "Preview how selected snippet triggers will change before applying.";
 "manager.bulk.prefixSuffix.prefix" = "Prefix (e.g. : or ;):";
+"manager.bulk.prefixSuffix.prefixLabel" = "Prefix";
+"manager.bulk.prefixSuffix.prefixPlaceholder" = "e.g. : or ;";
 "manager.bulk.prefixSuffix.suffix" = "Suffix:";
+"manager.bulk.prefixSuffix.suffixLabel" = "Suffix";
+"manager.bulk.prefixSuffix.suffixPlaceholder" = "e.g. ; or _";
+"manager.bulk.prefixSuffix.skipEmpty" = "Skip snippets without a trigger";
+"manager.bulk.prefixSuffix.skipEmpty.count" = "Skip snippets without a trigger (%d selected)";
+"manager.bulk.prefixSuffix.previewTitle" = "Live Preview (%1$d will change, %2$d skipped)";
+"manager.bulk.prefixSuffix.previewTitle.noSkip" = "Live Preview (%d will change)";
+"manager.bulk.prefixSuffix.skipped" = "No trigger · Skipped";
+"manager.bulk.prefixSuffix.noTrigger" = "No trigger";
 "manager.bulk.prefixSuffix.apply" = "Apply to %d Snippets";
+"manager.bulk.prefixSuffix.apply.one" = "Apply to %d Snippet";
+"manager.bulk.prefixSuffix.apply.other" = "Apply to %d Snippets";
+"manager.bulk.prefixSuffix.applyDisabled" = "Apply";
+"manager.bulk.prefixSuffix.ax.prefix" = "Trigger prefix";
+"manager.bulk.prefixSuffix.ax.suffix" = "Trigger suffix";
+"manager.bulk.prefixSuffix.ax.preview" = "Trigger changes preview";
+"manager.bulk.delete.confirm.title.one" = "Delete %d Snippet?";
+"manager.bulk.delete.confirm.title.other" = "Delete %d Snippets?";
+"manager.bulk.delete.confirm.message.one" = "%d selected snippet will be permanently removed unless undone.";
+"manager.bulk.delete.confirm.message.other" = "%d selected snippets will be permanently removed unless undone.";
 
 /* Conflict Resolution */
 "conflict.resolver.title" = "Resolve Trigger Conflicts";
