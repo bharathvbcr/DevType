@@ -136,8 +136,10 @@ enum AIActionPanel {
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIActionPanel")
 
         #if canImport(FoundationModels)
-        // No point warming a session for a panel that is about to offer only local work.
-        if #available(macOS 26.0, *), modelUnavailable == nil {
+        // No point warming a session for a panel that is about to offer only local work
+        // or route to the local HTTP LLM fallback.
+        if #available(macOS 26.0, *), modelUnavailable == nil,
+           case .available = AITextTransformSupport.availability {
             Task { await AITextTransformer.shared.prewarm(kind: .proofread) }
         }
         #endif

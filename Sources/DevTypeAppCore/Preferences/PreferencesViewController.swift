@@ -68,6 +68,9 @@ final class PreferencesViewController: NSViewController {
             self?.snippets.reload()
             self?.stats.reload()
         }
+        ai.onOpenVoicePreferences = { [weak self] in
+            self?.select(.voice)
+        }
     }
 
     /// Re-point at the live manager. Called by `PreferencesWindowController.show`

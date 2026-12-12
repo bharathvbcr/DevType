@@ -128,6 +128,11 @@
 "prefs.ai.enable" = "オンデバイス AI 変換を有効にする";
 "prefs.ai.privacy" = "有効にすると、入力型 AI トリガー用に最前面アプリの選択テキストを監視できます。テキストはこの Mac 内に留まり、クラウド API には送信されません。既定はオフです。";
 "prefs.ai.availability" = "モデルの状態: %@";
+"prefs.ai.availability.localFallback" = "ローカル LLM フォールバックを使用中";
+"prefs.ai.localLLMFallback" = "ローカル LLM フォールバックを使用";
+"prefs.ai.localLLMFallback.hint" = "Apple Intelligence が利用できない場合（macOS 14–25 など）、音声環境設定で構成されたループバックの Ollama または OpenAI 互換サーバーで AI 変換を実行します。リクエストはこの Mac 内に留まります。既定はオフです。";
+"prefs.ai.localLLMFallback.endpointSummary" = "共有の音声エンドポイント: %@ · モデル: %@";
+"prefs.ai.localLLMFallback.configureVoice" = "音声設定で構成…";
 "prefs.ai.unsupported.hint" = "オンデバイス AI 変換には Apple Intelligence 対応の macOS 26 以降が必要です。";
 "prefs.ai.hotkey" = "AI パレットのショートカット";
 "prefs.ai.hotkey.hint" = "現在の選択の上に AI アクションパレットを開きます。既定は ⌘⌥A です。";

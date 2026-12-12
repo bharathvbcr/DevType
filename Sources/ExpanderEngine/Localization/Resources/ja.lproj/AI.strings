@@ -10,6 +10,7 @@
 "ai.availability.deviceNotEligible" = "この Mac は Apple Intelligence に対応していません";
 "ai.availability.notEnabled" = "システム設定で Apple Intelligence をオンにしてください";
 "ai.availability.modelNotReady" = "オンデバイスモデルをダウンロード中か、まだ準備できていません";
+"ai.availability.localLLMUnreachable" = "ローカル LLM サーバーに接続できません。ループバックサーバーを起動するか、環境設定 → 音声を確認してください。";
 "ai.alert.disabled.title" = "AI はオフです";
 "ai.alert.disabled.message" = "環境設定 → AI でオンデバイス AI 変換をオンにしてください。";
 "ai.alert.unavailable.title" = "AI を利用できません";

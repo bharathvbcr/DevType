@@ -34,19 +34,27 @@ enum AITransformFlow {
         // Refuse only when nothing at all would be offered; an empty picker is worse than
         // the alert it replaced.
         let modelUnavailable: AIModelAvailability.Reason?
+        let shouldProbeLocalFallback: Bool
         switch AITextTransformSupport.availability {
         case .available:
             modelUnavailable = nil
+            shouldProbeLocalFallback = false
         case .unavailable(let reason):
-            guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
+            if AIPreferences.useLocalLLMFallback {
+                modelUnavailable = nil
+                shouldProbeLocalFallback = true
+            } else {
+                guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
+                    softAlert(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: localizedAvailability(reason, loc: loc),
+                        loc: loc
+                    )
+                    return
+                }
+                modelUnavailable = reason
+                shouldProbeLocalFallback = false
             }
-            modelUnavailable = reason
         }
 
         // Before the selection read, and long before the model: `AIActionPanel` captures whatever
@@ -95,32 +103,48 @@ enum AITransformFlow {
                 return
             }
 
-            AIActionPanel.present(
-                input: selection.text,
-                source: selection.source,
-                loc: loc,
-                modelUnavailable: modelUnavailable
-            ) { picked, sourceApp in
-                // `picked.customInstructions` is the whole contract of a `.custom` pick — the
-                // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
-                // argument was hard-coded `nil`) ran the model on nothing.
-                run(
+            let presentPanel: (AIModelAvailability.Reason?) -> Void = { resolvedUnavailable in
+                guard generation == hotkeyReadGeneration else { return }
+                AIActionPanel.present(
                     input: selection.text,
-                    kind: picked.kind,
-                    sourceApp: sourceApp,
-                    customInstructions: picked.customInstructions,
-                    forcePreview: picked.requiresPreview,
-                    replacing: selection.replacement,
+                    source: selection.source,
                     loc: loc,
-                    checklistStore: checklistStore,
-                    onInject: onInject
-                )
+                    modelUnavailable: resolvedUnavailable
+                ) { picked, sourceApp in
+                    // `picked.customInstructions` is the whole contract of a `.custom` pick — the
+                    // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
+                    // argument was hard-coded `nil`) ran the model on nothing.
+                    run(
+                        input: selection.text,
+                        kind: picked.kind,
+                        sourceApp: sourceApp,
+                        customInstructions: picked.customInstructions,
+                        forcePreview: picked.requiresPreview,
+                        replacing: selection.replacement,
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        onInject: onInject
+                    )
+                }
+            }
+
+            if shouldProbeLocalFallback {
+                Task { @MainActor in
+                    let readiness = await LocalHTTPTransformFallback.shared.probe()
+                    let resolvedUnavailable: AIModelAvailability.Reason? = readiness.isReady
+                        ? nil
+                        : .localLLMUnreachable
+                    presentPanel(resolvedUnavailable)
+                }
+            } else {
+                presentPanel(modelUnavailable)
             }
         }
     }
 
     /// The hotkey press whose selection read may still act. Main-thread only.
     private static var hotkeyReadGeneration: UInt64 = 0
+    private static var sandboxProbeGeneration: UInt64 = 0
 
     /// Typed / engine path: always preview in phase 1 (no headless direct-replace).
     /// `restoreOnCancel` is the erased trigger text — re-injected via `erasePlan: .empty` if
@@ -174,40 +198,65 @@ enum AITransformFlow {
         guard !trimmed.isEmpty else { return }
 
         let modelUnavailable: AIModelAvailability.Reason?
+        let shouldProbeLocalFallback: Bool
         switch AITextTransformSupport.availability {
         case .available:
             modelUnavailable = nil
+            shouldProbeLocalFallback = false
         case .unavailable(let reason):
-            guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
+            if AIPreferences.useLocalLLMFallback {
+                modelUnavailable = nil
+                shouldProbeLocalFallback = true
+            } else {
+                guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
+                    softAlert(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: localizedAvailability(reason, loc: loc),
+                        loc: loc
+                    )
+                    return
+                }
+                modelUnavailable = reason
+                shouldProbeLocalFallback = false
             }
-            modelUnavailable = reason
         }
 
-        AIActionPanel.present(
-            input: input,
-            source: .live,
-            loc: loc,
-            modelUnavailable: modelUnavailable
-        ) { picked, _ in
-            run(
+        sandboxProbeGeneration &+= 1
+        let generation = sandboxProbeGeneration
+        let presentPanel: (AIModelAvailability.Reason?) -> Void = { resolvedUnavailable in
+            guard generation == sandboxProbeGeneration else { return }
+            AIActionPanel.present(
                 input: input,
-                kind: picked.kind,
-                sourceApp: nil,
-                customInstructions: picked.customInstructions,
-                forcePreview: true,
-                replacing: nil,
+                source: .live,
                 loc: loc,
-                checklistStore: checklistStore,
-                onInject: { text, _, _ in
-                    onComplete(text)
-                }
-            )
+                modelUnavailable: resolvedUnavailable
+            ) { picked, _ in
+                run(
+                    input: input,
+                    kind: picked.kind,
+                    sourceApp: nil,
+                    customInstructions: picked.customInstructions,
+                    forcePreview: true,
+                    replacing: nil,
+                    loc: loc,
+                    checklistStore: checklistStore,
+                    onInject: { text, _, _ in
+                        onComplete(text)
+                    }
+                )
+            }
+        }
+
+        if shouldProbeLocalFallback {
+            Task { @MainActor in
+                let readiness = await LocalHTTPTransformFallback.shared.probe()
+                let resolvedUnavailable: AIModelAvailability.Reason? = readiness.isReady
+                    ? nil
+                    : .localLLMUnreachable
+                presentPanel(resolvedUnavailable)
+            }
+        } else {
+            presentPanel(modelUnavailable)
         }
     }
 
@@ -305,7 +354,7 @@ enum AITransformFlow {
         }
 
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), case .available = AITextTransformSupport.availability {
             runDirectAsync(
                 input: input,
                 kind: kind,
@@ -328,10 +377,38 @@ enum AITransformFlow {
         }
         #endif
 
+        if AIPreferences.useLocalLLMFallback {
+            runDirectAsync(
+                input: input,
+                kind: kind,
+                sourceApp: sourceApp,
+                suspension: suspension,
+                loc: loc,
+                operationCenter: .shared,
+                startTransform: { completion in
+                    LocalHTTPTransformFallback.shared.transform(
+                        kind: kind,
+                        input: input,
+                        customInstructions: customInstructions,
+                        completionQueue: .main,
+                        completion: completion
+                    )
+                },
+                onInject: onInject
+            )
+            return
+        }
+
         suspension.release()
+        let unavailableReason: AIModelAvailability.Reason
+        if case .unavailable(let reason) = AITextTransformSupport.availability {
+            unavailableReason = reason
+        } else {
+            unavailableReason = .unsupportedOS
+        }
         softAlert(
             title: loc.s("ai.alert.unavailable.title"),
-            message: localizedAvailability(.unsupportedOS, loc: loc),
+            message: localizedAvailability(unavailableReason, loc: loc),
             loc: loc
         )
     }

@@ -884,6 +884,8 @@ public enum DiagnosticReport {
                 availability = "unavailable — appleIntelligenceNotEnabled"
             case .modelNotReady:
                 availability = "unavailable — modelNotReady (assets still downloading)"
+            case .localLLMUnreachable:
+                availability = "unavailable — localLLMUnreachable (local loopback server unreachable)"
             }
         }
         let iso = ISO8601DateFormatter()

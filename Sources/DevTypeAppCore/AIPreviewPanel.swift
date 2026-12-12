@@ -1204,7 +1204,7 @@ private final class AIPreviewController: NSViewController {
             return
         }
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), case .available = AITextTransformSupport.availability {
             discardHandle = AITextTransformer.shared.transformStreaming(
                 kind: kind,
                 input: input,
@@ -1217,7 +1217,24 @@ private final class AIPreviewController: NSViewController {
             return
         }
         #endif
-        applyCompletion(.failure(.unavailable(.unsupportedOS)), generation: generation)
+        if AIPreferences.useLocalLLMFallback {
+            discardHandle = LocalHTTPTransformFallback.shared.transform(
+                kind: kind,
+                input: input,
+                customInstructions: customInstructions,
+                after: superseded,
+                completionQueue: .main,
+                completion: publishCompletion
+            )
+            return
+        }
+        let unavailableReason: AIModelAvailability.Reason
+        if case .unavailable(let reason) = AITextTransformSupport.availability {
+            unavailableReason = reason
+        } else {
+            unavailableReason = .unsupportedOS
+        }
+        applyCompletion(.failure(.unavailable(unavailableReason)), generation: generation)
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:

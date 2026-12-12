@@ -52,6 +52,16 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertFalse(AIPreferences.isSemanticRoutingEnabled)
     }
 
+    func testAIPreferencesLocalLLMFallback() {
+        let original = AIPreferences.useLocalLLMFallback
+        defer { AIPreferences.useLocalLLMFallback = original }
+
+        AIPreferences.useLocalLLMFallback = true
+        XCTAssertTrue(AIPreferences.useLocalLLMFallback)
+        AIPreferences.useLocalLLMFallback = false
+        XCTAssertFalse(AIPreferences.useLocalLLMFallback)
+    }
+
     func testLocalizationKeys() {
         let avail: AIModelAvailability = .available
         XCTAssertEqual(avail.localizationKey, "ai.availability.available")
@@ -60,6 +70,7 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertEqual(AIModelAvailability.unavailable(.deviceNotEligible).localizationKey, "ai.availability.deviceNotEligible")
         XCTAssertEqual(AIModelAvailability.unavailable(.appleIntelligenceNotEnabled).localizationKey, "ai.availability.notEnabled")
         XCTAssertEqual(AIModelAvailability.unavailable(.modelNotReady).localizationKey, "ai.availability.modelNotReady")
+        XCTAssertEqual(AIModelAvailability.unavailable(.localLLMUnreachable).localizationKey, "ai.availability.localLLMUnreachable")
 
         let errs: [AITransformError] = [
             .unavailable(.unsupportedOS), .busy, .concurrentRequests, .emptyInput,

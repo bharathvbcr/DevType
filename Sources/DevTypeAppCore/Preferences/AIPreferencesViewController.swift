@@ -52,7 +52,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private let showExperimentalLappi: Bool
 
     weak var hotkeyManager: HotkeyManager?
+    var onOpenVoicePreferences: (() -> Void)?
     private let aiEnabledSwitch = NSSwitch()
+    private let aiLocalLLMFallbackSwitch = NSSwitch()
     private let aiRemoveMarkdownSwitch = NSSwitch()
     private let aiTagSuggestionsSwitch = NSSwitch()
     private let aiSemanticRoutingSwitch = NSSwitch()
@@ -61,6 +63,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private let aiAvailabilityLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private let localLLMSummaryLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
@@ -80,7 +88,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
 
     init(
-        featureAvailable: Bool = AITextTransformSupport.isRunningOnCompatibleOS,
+        featureAvailable: Bool = true,
         showExperimentalLappi: Bool = AIPreferencesViewController.shouldShowExperimentalLappi()
     ) {
         self.featureAvailable = featureAvailable
@@ -156,7 +164,38 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         privacyNote.translatesAutoresizingMaskIntoConstraints = false
         aiAvailabilityLabel.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(enableCard, views: [disclaimerPill, enableRow, privacyNote, aiAvailabilityLabel])
+        let localFallbackDivider = DevTypeTheme.makeHairline()
+        let localFallbackRow = makeToggleRow(
+            title: loc.s("prefs.ai.localLLMFallback"),
+            toggle: aiLocalLLMFallbackSwitch,
+            action: #selector(aiLocalLLMFallbackChanged)
+        )
+        let localFallbackHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.localLLMFallback.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        localFallbackHint.translatesAutoresizingMaskIntoConstraints = false
+        localLLMSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        let configureVoiceButton = CapsuleButton(
+            title: loc.s("prefs.ai.localLLMFallback.configureVoice"),
+            symbol: "slider.horizontal.3",
+            style: .secondary,
+            target: self,
+            action: #selector(openVoiceLocalLLMSettings)
+        )
+        stackInCard(enableCard, views: [
+            disclaimerPill,
+            enableRow,
+            privacyNote,
+            aiAvailabilityLabel,
+            localFallbackDivider,
+            localFallbackRow,
+            localFallbackHint,
+            localLLMSummaryLabel,
+            configureVoiceButton
+        ])
 
         // Palette hotkey
         let hotkeyCard = makeCard(title: loc.s("prefs.ai.hotkey"), symbol: "keyboard")
@@ -394,6 +433,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     override func reload() {
         guard isViewLoaded else { return }
         aiEnabledSwitch.state = AIPreferences.isEnabled ? .on : .off
+        aiLocalLLMFallbackSwitch.state = AIPreferences.useLocalLLMFallback ? .on : .off
         aiRemoveMarkdownSwitch.state = AIPreferences.removesMarkdown ? .on : .off
         aiTagSuggestionsSwitch.state = SnippetTagSuggester.isEnabled ? .on : .off
         aiSemanticRoutingSwitch.state = AIPreferences.isSemanticRoutingEnabled ? .on : .off
@@ -403,16 +443,33 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         }
         // One read per reload: each `availability` call constructs a SystemLanguageModel.
         let availability = AITextTransformSupport.availability
-        aiAvailabilityLabel.stringValue = loc.s(
-            "prefs.ai.availability",
-            loc.s(availability.localizationKey)
-        )
         switch availability {
         case .available:
+            aiAvailabilityLabel.stringValue = loc.s(
+                "prefs.ai.availability",
+                loc.s(availability.localizationKey)
+            )
             aiAvailabilityLabel.textColor = DevTypeTheme.statusGreen
         case .unavailable:
-            aiAvailabilityLabel.textColor = DevTypeTheme.statusOrange
+            if AIPreferences.useLocalLLMFallback {
+                aiAvailabilityLabel.stringValue = loc.s(
+                    "prefs.ai.availability",
+                    loc.s("prefs.ai.availability.localFallback")
+                )
+                aiAvailabilityLabel.textColor = DevTypeTheme.accent
+            } else {
+                aiAvailabilityLabel.stringValue = loc.s(
+                    "prefs.ai.availability",
+                    loc.s(availability.localizationKey)
+                )
+                aiAvailabilityLabel.textColor = DevTypeTheme.statusOrange
+            }
         }
+        localLLMSummaryLabel.stringValue = loc.s(
+            "prefs.ai.localLLMFallback.endpointSummary",
+            VoicePreferences.localLLMEndpoint.absoluteString,
+            VoicePreferences.localLLMModel
+        )
         aiPaletteRecorder?.setShortcut(HotkeyPreferences.aiPaletteShortcut)
         for (kind, popup) in aiOutputModePopups {
             let mode = AIPreferences.outputMode(for: kind)
@@ -472,6 +529,15 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     @objc private func aiEnabledChanged() {
         AIPreferences.isEnabled = aiEnabledSwitch.state == .on
         reload()
+    }
+
+    @objc private func aiLocalLLMFallbackChanged() {
+        AIPreferences.useLocalLLMFallback = aiLocalLLMFallbackSwitch.state == .on
+        reload()
+    }
+
+    @objc private func openVoiceLocalLLMSettings() {
+        onOpenVoicePreferences?()
     }
 
     @objc private func aiRemoveMarkdownChanged() {

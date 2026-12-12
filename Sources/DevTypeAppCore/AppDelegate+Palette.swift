@@ -155,11 +155,13 @@ extension AppDelegate {
             case .available:
                 break
             case .unavailable(let reason):
-                DevTypeAlert.info(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: AITransformFlow.localizedAvailability(reason, loc: loc)
-                )
-                return
+                if !AIPreferences.useLocalLLMFallback {
+                    DevTypeAlert.info(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: AITransformFlow.localizedAvailability(reason, loc: loc)
+                    )
+                    return
+                }
             }
         }
 
