@@ -14,42 +14,75 @@ final class KeyablePanel: NSPanel {
     override var canBecomeMain: Bool { takesMainWindowStatus }
 }
 
-/// A borderless keyable panel for forms that mix single-line controls with multi-line
-/// `NSTextView` editors.
+/// A borderless keyable panel for modal forms and palettes backed by `ModalSheetKeyboardPolicy`.
 ///
-/// Return/Enter routing is resolved at the panel so view order does not matter:
-/// - `⌘Return` / `⌘Enter` invokes `submitHandler` from any focused control.
-/// - Plain `Return` / `Enter` inside a focused multi-line `NSTextView` (not a field editor,
-///   editable, and with no active IME composition) inserts a newline before a default
-///   button's `"\r"` key equivalent can swallow it.
-/// - Single-line fields (field editors) keep their `Return` → submit path.
+/// Return/Enter, Escape, inline-action fields, and IME marked-text gating are resolved
+/// centrally through `keyboardPolicy` so view order does not matter.
 class FormKeyablePanel: NSPanel {
     /// Set immediately after construction, before the panel is ordered front.
     var takesMainWindowStatus = true
 
-    /// Wired by the controller so `⌘Return` submits even while a multi-line editor holds focus.
+    /// Declarative keyboard, IME, and Escape policy for this panel.
+    var keyboardPolicy: ModalSheetKeyboardPolicy = .form
+
+    /// Wired by the controller so `⌘Return` (or plain Return in `.palette` mode) submits.
     var submitHandler: (() -> Void)?
+
+    /// Wired by the controller so Escape dismisses the panel when no inline edit or IME
+    /// composition is active.
+    var cancelHandler: (() -> Void)?
+
+    /// Wired by controllers with inline editors so Escape cancels inline editing first.
+    var inlineCancelHandler: (() -> Bool)?
+
+    private var inlineActionControls: [WeakModalActionControl] = []
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { takesMainWindowStatus }
 
+    /// Registers a control (such as an inline add-entry text field) whose plain Return runs
+    /// its own target/action instead of triggering the sheet's default button.
+    func registerInlineReturnAction(for control: NSControl) {
+        inlineActionControls.removeAll { $0.control == nil }
+        guard !inlineActionControls.contains(where: { $0.control === control }) else { return }
+        inlineActionControls.append(WeakModalActionControl(control))
+    }
+
+    private func makeHandlers() -> ModalSheetKeyboardHandlers {
+        ModalSheetKeyboardHandlers(
+            submit: submitHandler,
+            cancel: cancelHandler,
+            cancelInlineEdit: inlineCancelHandler,
+            inlineReturnAction: { [weak self] control in
+                guard let self else { return false }
+                self.inlineActionControls.removeAll { $0.control == nil }
+                guard self.inlineActionControls.contains(where: { $0.control === control }) else {
+                    return false
+                }
+                if let action = control.action {
+                    control.sendAction(action, to: control.target)
+                }
+                return true
+            }
+        )
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76 {
-            let significant = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if significant == .command, let submitHandler {
-                submitHandler()
-                return true
-            }
-            if significant.isEmpty,
-               let textView = firstResponder as? NSTextView,
-               !textView.isFieldEditor,
-               textView.isEditable,
-               !textView.hasMarkedText() {
-                textView.insertNewline(nil)
-                return true
-            }
+        switch keyboardPolicy.resolveKeyEquivalent(event, in: self, handlers: makeHandlers()) {
+        case .handled:
+            return true
+        case .deferToTextInput:
+            return false
+        case .passthrough:
+            return super.performKeyEquivalent(with: event)
         }
-        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if keyboardPolicy.resolveCancelOperation(in: self, handlers: makeHandlers()) {
+            return
+        }
+        super.cancelOperation(sender)
     }
 }
 
