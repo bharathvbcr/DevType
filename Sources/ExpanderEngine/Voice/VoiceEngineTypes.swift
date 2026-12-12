@@ -36,8 +36,8 @@ public enum TranscriptionEngine: String, Sendable, Codable, CaseIterable, Identi
     /// Apple's newest ready on-device recognizer, with legacy Apple Speech as a compatibility
     /// fallback, plus deterministic cleanup. On-device and free.
     case appleSpeech = "apple_speech"
-    /// A local `whisper.cpp` server on loopback. Higher accuracy than Apple Speech, fully
-    /// offline, but requires the user to run the server themselves.
+    /// On-device `whisper.cpp` embedded runtime. Higher accuracy than Apple Speech, fully
+    /// offline, with curated downloadable GGML models and zero external server setup.
     case whisperLocal = "whisper_local"
 
     public var id: String { rawValue }
@@ -202,5 +202,140 @@ public enum ToneCategory: String, CaseIterable, Sendable, Codable {
         default:
             return .neutral
         }
+    }
+}
+
+// MARK: - Dictation Language Selection
+
+/// User-selected dictation language shared across Whisper, Apple Speech, Gemini, and post-correction.
+public enum DictationLanguage: RawRepresentable, Codable, Equatable, Hashable, Identifiable, Sendable {
+    /// Automatically detect the spoken language (passes `"auto"` to Whisper; lets Gemini preserve spoken language).
+    case auto
+    /// Follow the current macOS system locale.
+    case system
+    /// Explicit BCP-47 / ISO-639-1 language identifier (e.g. `"en"`, `"ja"`, `"ko"`).
+    case locale(String)
+
+    public init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        switch trimmed.lowercased() {
+        case "auto":
+            self = .auto
+        case "system":
+            self = .system
+        default:
+            self = .locale(trimmed)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .auto:
+            return "auto"
+        case .system:
+            return "system"
+        case .locale(let identifier):
+            return identifier
+        }
+    }
+
+    public var id: String { rawValue }
+
+    /// Curated options shown in the Voice Preferences dictation language picker.
+    public static let curatedOptions: [DictationLanguage] = [
+        .auto,
+        .system,
+        .locale("en"),
+        .locale("ja"),
+        .locale("ko"),
+        .locale("es"),
+        .locale("fr"),
+        .locale("de"),
+        .locale("zh"),
+        .locale("pt"),
+        .locale("it"),
+        .locale("ru")
+    ]
+
+    /// Localization key for non-locale modes (`auto` and `system`), or `nil` for explicit locales.
+    public var localizationKey: String? {
+        switch self {
+        case .auto:
+            return "prefs.voice.language.auto"
+        case .system:
+            return "prefs.voice.language.system"
+        case .locale:
+            return nil
+        }
+    }
+
+    /// Resolves to a concrete `Locale` for APIs that require one (such as Apple Speech).
+    public func resolvedLocale(systemLocale: Locale = .current) -> Locale {
+        switch self {
+        case .auto, .system:
+            return systemLocale
+        case .locale(let identifier):
+            return Locale(identifier: identifier)
+        }
+    }
+
+    /// Resolves to the Whisper `language` parameter (`"auto"` or ISO-639-1 code such as `"en"`, `"ja"`).
+    public func whisperLanguageCode(systemLocale: Locale = .current) -> String {
+        switch self {
+        case .auto:
+            return "auto"
+        case .system:
+            return Self.iso639LanguageCode(from: systemLocale) ?? "auto"
+        case .locale(let identifier):
+            return Self.iso639LanguageCode(from: Locale(identifier: identifier)) ?? "auto"
+        }
+    }
+
+    /// Human-readable English language name for LLM steering/correction prompts, or `nil` when `.auto`.
+    public func promptLanguageInstructionName(systemLocale: Locale = .current) -> String? {
+        switch self {
+        case .auto:
+            return nil
+        case .system:
+            guard let code = Self.iso639LanguageCode(from: systemLocale) else { return nil }
+            let englishLocale = Locale(identifier: "en")
+            return englishLocale.localizedString(forLanguageCode: code) ?? code
+        case .locale(let identifier):
+            let englishLocale = Locale(identifier: "en")
+            let locale = Locale(identifier: identifier)
+            if let code = Self.iso639LanguageCode(from: locale),
+               let name = englishLocale.localizedString(forLanguageCode: code) {
+                return name
+            }
+            return englishLocale.localizedString(forIdentifier: identifier) ?? identifier
+        }
+    }
+
+    /// Localized display label for an explicit locale option.
+    public func localizedLocaleDisplayName(in displayLocale: Locale = .current) -> String {
+        switch self {
+        case .auto:
+            return "Auto-detect"
+        case .system:
+            return "System Default"
+        case .locale(let identifier):
+            if let name = displayLocale.localizedString(forIdentifier: identifier), !name.isEmpty {
+                return name
+            }
+            return identifier
+        }
+    }
+
+    private static func iso639LanguageCode(from locale: Locale) -> String? {
+        if let code = locale.language.languageCode?.identifier.lowercased(), !code.isEmpty {
+            return code
+        }
+        let firstComponent = locale.identifier
+            .split(whereSeparator: { $0 == "_" || $0 == "-" })
+            .first
+            .map { String($0).lowercased() }
+        guard let firstComponent, !firstComponent.isEmpty else { return nil }
+        return firstComponent
     }
 }

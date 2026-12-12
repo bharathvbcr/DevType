@@ -11,7 +11,103 @@ public enum WhisperAudioPayload {
     /// 16 kHz mono Int16 uses 32,000 bytes/second, so this permits roughly 35 minutes while
     /// preventing an unbounded hands-free capture from being materialized in process memory.
     public static let maximumWAVBytes = 64 * 1024 * 1024
+    /// 16 kHz mono Float32 sample budget (~35 minutes) matching `maximumWAVBytes`.
+    public static let maximumPCM16kFloatSamples = 16_000 * 60 * 35
     private static let wavHeaderBytes = 44
+
+    /// Reads `url` and returns normalized 16 kHz mono 32-bit float PCM samples suitable for
+    /// passing directly to `whisper_full`.
+    public static func pcmFloat32_16kMono(
+        from url: URL,
+        maximumSamples: Int = maximumPCM16kFloatSamples
+    ) throws -> [Float] {
+        guard maximumSamples > 0 else {
+            throw oversizedPayloadFailure()
+        }
+        let file = try AVAudioFile(forReading: url)
+
+        guard let target = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 16000,
+            channels: 1,
+            interleaved: false
+        ) else {
+            throw VoiceFailure(
+                stage: .recognition,
+                code: .audioEncodingFailed,
+                redactedDetail: "Could not construct the 16 kHz mono Float32 target format"
+            )
+        }
+
+        guard let converter = AVAudioConverter(from: file.processingFormat, to: target) else {
+            throw VoiceFailure(
+                stage: .recognition,
+                code: .audioEncodingFailed,
+                redactedDetail: "No conversion path from the capture format to 16 kHz mono Float32"
+            )
+        }
+
+        var samples: [Float] = []
+        let sourceFrames = AVAudioFrameCount(4096)
+        var reachedEnd = false
+
+        while !reachedEnd {
+            guard let output = AVAudioPCMBuffer(
+                pcmFormat: target,
+                frameCapacity: AVAudioFrameCount(
+                    Double(sourceFrames) * target.sampleRate / file.processingFormat.sampleRate + 1024
+                )
+            ) else { break }
+
+            var conversionError: NSError?
+            let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
+                guard !reachedEnd,
+                      let input = AVAudioPCMBuffer(
+                        pcmFormat: file.processingFormat,
+                        frameCapacity: sourceFrames
+                      ) else {
+                    inputStatus.pointee = .endOfStream
+                    return nil
+                }
+                do {
+                    try file.read(into: input, frameCount: sourceFrames)
+                } catch {
+                    inputStatus.pointee = .endOfStream
+                    return nil
+                }
+                if input.frameLength == 0 {
+                    reachedEnd = true
+                    inputStatus.pointee = .endOfStream
+                    return nil
+                }
+                inputStatus.pointee = .haveData
+                return input
+            }
+
+            if let conversionError {
+                throw VoiceFailure(
+                    stage: .recognition,
+                    code: .audioEncodingFailed,
+                    redactedDetail: conversionError.localizedDescription
+                )
+            }
+
+            if output.frameLength > 0, let channel = output.floatChannelData {
+                let count = Int(output.frameLength)
+                guard samples.count <= maximumSamples,
+                      count <= maximumSamples - samples.count else {
+                    throw oversizedPayloadFailure()
+                }
+                samples.append(contentsOf: UnsafeBufferPointer(start: channel[0], count: count))
+            }
+
+            if status == .endOfStream || (status == .inputRanDry && output.frameLength == 0) {
+                break
+            }
+        }
+
+        return samples
+    }
 
     /// Reads `url` and returns 16 kHz mono 16-bit PCM WAV bytes.
     public static func wav16kMono(

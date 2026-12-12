@@ -304,6 +304,7 @@
 "activity.op.ai.running" = "Running %@…";
 "activity.op.whisper.title" = "Local Whisper model";
 "activity.op.whisper.downloading" = "Downloading…";
+"activity.op.whisper.downloadingModel" = "Downloading %@…";
 "activity.op.whisper.progress" = "Downloading… %d%%";
 "activity.op.appleSpeech.title" = "Apple Speech model";
 "activity.op.appleSpeech.installing" = "Installing on-device speech assets…";

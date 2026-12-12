@@ -51,12 +51,14 @@ public actor SpeechProviderRegistry {
     public init() {
         let legacy = LegacyAppleSpeechAdapter()
         let analyzer = AppleSpeechAnalyzerAdapter()
-        let whisper = WhisperCppServerAdapter()
+        let whisperInProcess = InProcessWhisperAdapter()
+        let whisperServer = WhisperCppServerAdapter()
         let gemini = GeminiSpeechAdapter()
 
         providers[legacy.descriptor.id] = legacy
         providers[analyzer.descriptor.id] = analyzer
-        providers[whisper.descriptor.id] = whisper
+        providers[whisperInProcess.descriptor.id] = whisperInProcess
+        providers[whisperServer.descriptor.id] = whisperServer
         providers[gemini.descriptor.id] = gemini
     }
 

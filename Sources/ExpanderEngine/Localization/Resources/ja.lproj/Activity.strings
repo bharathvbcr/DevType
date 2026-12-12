@@ -295,6 +295,7 @@
 "activity.op.ai.running" = "%@を実行中…";
 "activity.op.whisper.title" = "ローカルWhisperモデル";
 "activity.op.whisper.downloading" = "ダウンロード中…";
+"activity.op.whisper.downloadingModel" = "%@ をダウンロード中…";
 "activity.op.whisper.progress" = "ダウンロード中… %d%%";
 "activity.op.appleSpeech.title" = "Apple音声モデル";
 "activity.op.appleSpeech.installing" = "オンデバイス音声アセットをインストール中…";

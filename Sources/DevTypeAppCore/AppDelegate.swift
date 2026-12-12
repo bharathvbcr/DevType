@@ -258,8 +258,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         voiceLifecycleObserver = nil
         VoiceDictationController.shared.cancelForTermination()
 
-        // A server DevType spawned must not outlive it.
+        // A server DevType spawned must not outlive it, and any resident Whisper context is released.
         WhisperServerController.shared.stopIfManaged()
+        Task { await WhisperRuntimeActor.shared.unloadModel() }
         speechController.stop()
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives

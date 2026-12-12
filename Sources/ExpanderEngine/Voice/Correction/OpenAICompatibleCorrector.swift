@@ -112,7 +112,8 @@ public final class OpenAICompatibleCorrector: LocalHTTPCorrector, @unchecked Sen
         let systemInstruction = CorrectionPromptBuilder.systemPrompt(
             policy: request.policy,
             protectedSpans: request.protectedSpans,
-            locale: request.locale
+            locale: request.locale,
+            dictationLanguage: request.dictationLanguage
         )
         let body: [String: Any] = [
             "model": model,
