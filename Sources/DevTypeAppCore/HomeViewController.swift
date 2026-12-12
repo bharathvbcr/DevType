@@ -89,7 +89,7 @@ final class HomeViewController: NSViewController {
             (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
         },
         aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
-            AITextTransformSupport.availability
+            AITransformRouter.availability()
         },
         biometricAvailabilityProvider: @escaping () -> BiometricGate.Availability = {
             BiometricGate.shared.availability()

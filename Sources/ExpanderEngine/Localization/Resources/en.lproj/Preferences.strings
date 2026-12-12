@@ -363,3 +363,35 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "Speak Selection";
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
+
+/* Embedded Local LLM & AI Backends */
+"prefs.ai.pill.onDevice" = "100% On-Device";
+"prefs.ai.backend" = "Inference Backend";
+"prefs.ai.backend.embedded" = "Embedded Local LLM (On-Device)";
+"prefs.ai.backend.appleFoundationModels" = "Apple Foundation Models (macOS 26+)";
+"prefs.ai.backend.localHTTP" = "Local HTTP Server (Ollama / OpenAI-Compatible)";
+"prefs.ai.idleUnload" = "Unload Model After Idle";
+"prefs.ai.idleUnload.1m" = "1 minute";
+"prefs.ai.idleUnload.5m" = "5 minutes";
+"prefs.ai.idleUnload.15m" = "15 minutes";
+"prefs.ai.idleUnload.30m" = "30 minutes";
+"prefs.ai.idleUnload.never" = "Never";
+"prefs.ai.models.title" = "Local Models";
+"prefs.ai.models.hint" = "Downloaded weights are SHA-256 verified and stored in Application Support. Inference runs 100% on-device with no external server.";
+"prefs.ai.models.recommended" = "Recommended";
+"prefs.ai.models.status.notDownloaded" = "Not downloaded";
+"prefs.ai.models.status.downloading" = "Downloading %d%%";
+"prefs.ai.models.status.verifying" = "Verifying SHA-256…";
+"prefs.ai.models.status.installed" = "Installed";
+"prefs.ai.models.status.active" = "Installed · Active";
+"prefs.ai.models.status.failed" = "Failed: %@";
+"prefs.ai.models.action.download" = "Download";
+"prefs.ai.models.action.cancel" = "Cancel";
+"prefs.ai.models.action.use" = "Use Model";
+"prefs.ai.models.action.delete" = "Delete";
+"prefs.ai.localHTTP.hint" = "Connect to a loopback-only Ollama or OpenAI-compatible server on this Mac (localhost, 127.0.0.1, or ::1).";
+"prefs.ai.localHTTP.endpoint" = "Endpoint URL";
+"prefs.ai.localHTTP.model" = "Model Name";
+"prefs.ai.localHTTP.save" = "Save Endpoint";
+"prefs.ai.localHTTP.saved" = "Loopback endpoint saved.";
+"prefs.ai.localHTTP.invalidEndpoint" = "Endpoint must be a valid loopback URL (localhost, 127.0.0.1, or ::1).";

@@ -102,11 +102,11 @@ public final class AITransformDiscardHandle: @unchecked Sendable {
     /// and applied on attach instead of being lost.
     private var cancelRequested = false
 
-    fileprivate init(once: AITransformOnceCompletion) {
+    init(once: AITransformOnceCompletion) {
         self.once = once
     }
 
-    fileprivate func attach(_ task: Task<Void, Never>) {
+    func attach(_ task: Task<Void, Never>) {
         let cancelNow: Bool = lock.withLock {
             self.task = task
             return cancelRequested
@@ -152,7 +152,7 @@ public final class AITransformDiscardHandle: @unchecked Sendable {
 }
 
 /// Ensures a transform completion handler runs at most once, on a chosen queue.
-fileprivate final class AITransformOnceCompletion: @unchecked Sendable {
+final class AITransformOnceCompletion: @unchecked Sendable {
     private let lock = UnfairLock()
     private let queue: DispatchQueue
     private var handler: (@Sendable (Result<String, AITransformError>) -> Void)?

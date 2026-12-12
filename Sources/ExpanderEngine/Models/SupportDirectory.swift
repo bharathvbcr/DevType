@@ -45,6 +45,12 @@ public enum SupportDirectory {
         devType.appendingPathComponent("VoiceSessions", isDirectory: true)
     }
 
+    /// `~/Library/Application Support/DevType/LocalModels`: downloaded and checksum-verified
+    /// quantized local LLM model weights (GGUF) for the embedded inference runtime.
+    public static var localModels: URL {
+        devType.appendingPathComponent("LocalModels", isDirectory: true)
+    }
+
     /// A file directly inside `devType`.
     public static func file(_ name: String) -> URL {
         devType.appendingPathComponent(name)

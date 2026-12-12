@@ -34,7 +34,7 @@ enum AITransformFlow {
         // Refuse only when nothing at all would be offered; an empty picker is worse than
         // the alert it replaced.
         let modelUnavailable: AIModelAvailability.Reason?
-        switch AITextTransformSupport.availability {
+        switch AITransformRouter.availability() {
         case .available:
             modelUnavailable = nil
         case .unavailable(let reason):
@@ -174,7 +174,7 @@ enum AITransformFlow {
         guard !trimmed.isEmpty else { return }
 
         let modelUnavailable: AIModelAvailability.Reason?
-        switch AITextTransformSupport.availability {
+        switch AITransformRouter.availability() {
         case .available:
             modelUnavailable = nil
         case .unavailable(let reason):
@@ -304,35 +304,23 @@ enum AITransformFlow {
             return
         }
 
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            runDirectAsync(
-                input: input,
-                kind: kind,
-                sourceApp: sourceApp,
-                suspension: suspension,
-                loc: loc,
-                operationCenter: .shared,
-                startTransform: { completion in
-                    AITextTransformer.shared.transform(
-                        kind: kind,
-                        input: input,
-                        customInstructions: customInstructions,
-                        completionQueue: .main,
-                        completion: completion
-                    )
-                },
-                onInject: onInject
-            )
-            return
-        }
-        #endif
-
-        suspension.release()
-        softAlert(
-            title: loc.s("ai.alert.unavailable.title"),
-            message: localizedAvailability(.unsupportedOS, loc: loc),
-            loc: loc
+        runDirectAsync(
+            input: input,
+            kind: kind,
+            sourceApp: sourceApp,
+            suspension: suspension,
+            loc: loc,
+            operationCenter: .shared,
+            startTransform: { completion in
+                AITransformRouter.shared.transform(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    completionQueue: .main,
+                    completion: completion
+                )
+            },
+            onInject: onInject
         )
     }
 

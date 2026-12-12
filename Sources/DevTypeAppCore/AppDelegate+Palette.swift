@@ -151,7 +151,7 @@ extension AppDelegate {
         // The master AI switch above still does: this action lives on the AI surface, and
         // a user who turned that surface off should not find one of its rows still firing.
         if kind.requiresModel {
-            switch AITextTransformSupport.availability {
+            switch AITransformRouter.availability() {
             case .available:
                 break
             case .unavailable(let reason):
