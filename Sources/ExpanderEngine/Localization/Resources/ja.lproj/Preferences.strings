@@ -40,6 +40,10 @@
 "prefs.general.mutedApps.hint" = "これらのアプリでは展開が実行されません。項目を選んで削除を押すと解除できます。";
 "prefs.general.mutedApps.empty" = "ミュート中のアプリはありません。";
 "prefs.general.muteFrontmost" = "最前面のアプリをミュート";
+"prefs.general.mutedApps.bundleID" = "バンドル ID（例: com.apple.TextEdit）";
+"prefs.general.muteRecent" = "%@ をミュート";
+"applist.noRecentApp" = "最近のアプリなし";
+"applist.error.selfExcluded" = "DevType はこのリストに追加できません。";
 "prefs.snippets.libraryPath" = "ライブラリ: %@";
 "prefs.snippets.library.note" = "iCloud や Dropbox のフォルダにライブラリを置くと、複数の Mac で共有できます。移動前に必ずコピーが保存されます。";
 "prefs.snippets.library.move" = "ライブラリを移動…";
@@ -160,6 +164,7 @@
 "prefs.ai.allowlist.empty" = "すべてのアプリを許可（リストは空）。";
 "prefs.ai.allowlist.bundleID" = "バンドル ID（例: com.apple.TextEdit）";
 "prefs.ai.allowlist.addFrontmost" = "最前面のアプリを許可";
+"prefs.ai.allowlist.allowRecent" = "%@ を許可";
 "prefs.tab.voice" = "音声";
 "prefs.voice.permission.card" = "音声の権限とプライバシー";
 "prefs.voice.permission.hint" = "マイク権限で音声を録音します。Apple Speech、ローカル AI、ローカル Whisper はこの Mac で処理し、Gemini は同意後に録音音声を Google へ送信します。";

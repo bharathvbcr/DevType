@@ -67,6 +67,7 @@ extension EventTapEngine {
     }
 
     func installAppSwitchObserver() {
+        LastExternalAppTracker.shared.start()
         guard appSwitchObserver == nil else { return }
         appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,

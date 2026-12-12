@@ -75,14 +75,9 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private var outputModesDisclosureButton: CapsuleButton?
     private let outputModesListContainer = PreferenceRowView()
     private(set) var isOutputModesExpanded = false
-    private let aiAllowlistTable = NSTableView()
-    private let aiAllowlistEmptyLabel = DevTypeTheme.makeLabel(
-        "",
-        font: DevTypeTheme.font(11.5),
-        color: DevTypeTheme.textTertiary
-    )
-    let aiAllowlistField = NSTextField()
-    private var aiAllowlist: [String] = []
+    let allowlistEditor: AppListEditorView
+
+    var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
 
     init(
         featureAvailable: Bool = AITextTransformSupport.isRunningOnCompatibleOS,
@@ -90,7 +85,38 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     ) {
         self.featureAvailable = featureAvailable
         self.showExperimentalLappi = showExperimentalLappi
+        allowlistEditor = Self.makeAllowlistEditor()
         super.init()
+        allowlistEditor.onAdd = { [weak self] bundleIDs in
+            for bundleID in bundleIDs {
+                AIPreferences.addTypedPathApp(bundleID)
+            }
+            self?.reload()
+        }
+        allowlistEditor.onRemove = { [weak self] bundleIDs in
+            AIPreferences.removeTypedPathApps(bundleIDs)
+            self?.reload()
+        }
+    }
+
+    private static func makeAllowlistEditor() -> AppListEditorView {
+        let loc = LocalizationManager.shared
+        return AppListEditorView(
+            configuration: AppListEditorConfiguration(
+                columnIdentifier: "aiAllow",
+                tableAccessibilityLabel: loc.s("prefs.ai.allowlist"),
+                emptyMessage: loc.s("prefs.ai.allowlist.empty"),
+                bundleIDPlaceholder: loc.s("prefs.ai.allowlist.bundleID"),
+                quickActionSymbol: "plus.app",
+                quickActionTitleFormat: { loc.s("prefs.ai.allowlist.allowRecent", $0) },
+                noRecentAppTitle: loc.s("applist.noRecentApp"),
+                chooseAppTitle: loc.s("appscope.chooseApp"),
+                addTitle: loc.s("common.add"),
+                removeTitle: loc.s("common.remove"),
+                duplicateMessage: loc.s("appscope.bundleID.duplicate"),
+                selfExcludedMessage: loc.s("applist.error.selfExcluded")
+            )
+        )
     }
 
     override func build(into stack: NSStackView) {
@@ -353,56 +379,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         allowHint.translatesAutoresizingMaskIntoConstraints = false
 
-        let allowlistArea = makeTableArea(
-            table: aiAllowlistTable,
-            accessibilityLabel: loc.s("prefs.ai.allowlist"),
-            columnIdentifier: "aiAllow",
-            emptyLabel: aiAllowlistEmptyLabel,
-            allowsMultipleSelection: true
-        )
-
-        aiAllowlistField.translatesAutoresizingMaskIntoConstraints = false
-        aiAllowlistField.placeholderString = loc.s("prefs.ai.allowlist.bundleID")
-        aiAllowlistField.font = DevTypeTheme.font(12)
-        aiAllowlistField.setAccessibilityLabel(loc.s("prefs.ai.allowlist.bundleID"))
-        aiAllowlistField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-
-        let addFrontmostButton = CapsuleButton(
-            title: loc.s("prefs.ai.allowlist.addFrontmost"),
-            symbol: "plus.app",
-            style: .secondary,
-            target: self,
-            action: #selector(aiAllowlistAddFrontmost)
-        )
-        let addAllowlistButton = CapsuleButton(
-            title: loc.s("common.add"),
-            symbol: "plus",
-            style: .primary,
-            target: self,
-            action: #selector(aiAllowlistAddTyped)
-        )
-        let removeAllowlistButton = CapsuleButton(
-            title: loc.s("common.remove"),
-            symbol: "trash",
-            style: .destructive,
-            target: self,
-            action: #selector(aiAllowlistRemove)
-        )
-        bindRemovalButton(removeAllowlistButton, to: aiAllowlistTable)
-        let allowButtons = NSStackView(views: [
-            addFrontmostButton,
-            addAllowlistButton,
-            removeAllowlistButton
-        ])
-        allowButtons.orientation = .horizontal
-        allowButtons.spacing = 8
-        allowButtons.translatesAutoresizingMaskIntoConstraints = false
-
-        let editorRow = NSStackView(views: [aiAllowlistField])
-        editorRow.orientation = .horizontal
-        editorRow.translatesAutoresizingMaskIntoConstraints = false
-
-        stackInCard(allowCard, views: [allowHint, allowlistArea, editorRow, allowButtons])
+        stackInCard(allowCard, views: [allowHint, allowlistEditor])
 
         let cards = [enableCard, hotkeyCard, behaviorCard, modesCard, allowCard]
         for card in cards {
@@ -440,13 +417,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             popup.selectItem(at: index)
         }
         refreshOutputModesSummary()
-        aiAllowlist = AIPreferences.typedPathAllowlist
-        aiAllowlistTable.reloadData()
-        aiAllowlistEmptyLabel.stringValue = aiAllowlist.isEmpty
-            ? loc.s("prefs.ai.allowlist.empty")
-            : ""
-        aiAllowlistEmptyLabel.isHidden = !aiAllowlist.isEmpty
-        refreshRemovalButton(for: aiAllowlistTable)
+        allowlistEditor.setItems(AIPreferences.typedPathAllowlist)
+        allowlistEditor.refreshQuickAction()
     }
 
     override var refreshesOnSelect: Bool { true }
@@ -544,46 +516,5 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     @objc private func resetAIPaletteShortcut() {
         HotkeyPreferences.resetAIPaletteShortcut()
         applyAIPaletteShortcut(.aiPaletteDefault)
-    }
-
-    @objc private func aiAllowlistAddFrontmost() {
-        guard let bundleID = AXContextChecker.shared.frontmostApplicationBundleIdentifier(),
-              !bundleID.isEmpty else {
-            DevTypeAlert.warn(
-                title: loc.s("alert.muteFrontmost.failed.title"),
-                message: loc.s("alert.muteFrontmost.failed.message"),
-                window: view.window
-            )
-            return
-        }
-        AIPreferences.addTypedPathApp(bundleID)
-        reload()
-    }
-
-    @objc private func aiAllowlistAddTyped() {
-        let bundleID = aiAllowlistField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !bundleID.isEmpty else { return }
-        AIPreferences.addTypedPathApp(bundleID)
-        aiAllowlistField.stringValue = ""
-        reload()
-    }
-
-    @objc private func aiAllowlistRemove() {
-        let selected = aiAllowlistTable.selectedRowIndexes
-        guard !selected.isEmpty else { return }
-        let ids = selected.compactMap { aiAllowlist.indices.contains($0) ? aiAllowlist[$0] : nil }
-        AIPreferences.removeTypedPathApps(ids)
-        reload()
-    }
-
-    // MARK: Allowlist
-
-    override func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView === aiAllowlistTable ? aiAllowlist.count : 0
-    }
-
-    override func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard tableView === aiAllowlistTable, aiAllowlist.indices.contains(row) else { return nil }
-        return makeRowLabel(in: tableView, column: tableColumn, text: aiAllowlist[row])
     }
 }

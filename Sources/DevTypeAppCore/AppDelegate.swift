@@ -133,6 +133,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         wireSecureClipboardPasteHint()
         presentLibraryHealthIfNeeded()
         startSecureInputMonitoring()
+        LastExternalAppTracker.shared.start()
         syncSelectionMonitorWithAIPreferences()
         wireTapHealth()
         // §9.1: start mirroring the unified log into process memory immediately, so the
@@ -252,6 +253,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // and leave the snippet there in place of the user's clipboard.
         PasteboardBroker.shared.restorePendingClipboardForTermination()
         SnippetStore.shared.flushUsageStats()
+        LastExternalAppTracker.shared.stop()
         EventTapEngine.shared.shutdownTapThread()
         if let accessibilityObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)

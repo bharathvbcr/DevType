@@ -86,6 +86,7 @@ enum PreferencesTab: Int, CaseIterable {
 struct PreferencesLocalizationState: Equatable {
     let selectedTab: PreferencesTab
     let macroArgument: String
+    let mutedAppsBundleID: String
     let aiAllowlistBundleID: String
     let voiceDictionarySpoken: String
     let voiceDictionaryReplacement: String
@@ -94,6 +95,32 @@ struct PreferencesLocalizationState: Equatable {
     let localLLMEndpoint: String
     let localLLMModel: String
     let scrollOrigins: [PreferencesTab: NSPoint]
+
+    init(
+        selectedTab: PreferencesTab,
+        macroArgument: String,
+        mutedAppsBundleID: String = "",
+        aiAllowlistBundleID: String,
+        voiceDictionarySpoken: String,
+        voiceDictionaryReplacement: String,
+        voiceTriggerPhrase: String,
+        geminiAPIKey: String,
+        localLLMEndpoint: String,
+        localLLMModel: String,
+        scrollOrigins: [PreferencesTab: NSPoint]
+    ) {
+        self.selectedTab = selectedTab
+        self.macroArgument = macroArgument
+        self.mutedAppsBundleID = mutedAppsBundleID
+        self.aiAllowlistBundleID = aiAllowlistBundleID
+        self.voiceDictionarySpoken = voiceDictionarySpoken
+        self.voiceDictionaryReplacement = voiceDictionaryReplacement
+        self.voiceTriggerPhrase = voiceTriggerPhrase
+        self.geminiAPIKey = geminiAPIKey
+        self.localLLMEndpoint = localLLMEndpoint
+        self.localLLMModel = localLLMModel
+        self.scrollOrigins = scrollOrigins
+    }
 }
 
 /// One policy owns whether a language change can replace the current Preferences controller.
