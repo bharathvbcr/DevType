@@ -670,7 +670,8 @@ final class DurableVoiceCaptureAdversarialTests: XCTestCase {
         let inputStart = try XCTUnwrap(source.range(of: "try input.start(into: pool)"))
         let drainStart = try XCTUnwrap(source.range(of: "drain.start()", range: inputStart.upperBound..<source.endIndex))
         XCTAssertLessThan(inputStart.lowerBound, drainStart.lowerBound)
-        XCTAssertTrue(source.contains("private static let drainJoinTimeout: TimeInterval = 2"))
+        // PR #101 made the bound public so quit-time cancellation reuses it; the value is the contract.
+        XCTAssertEqual(DurableVoiceCapture.drainJoinTimeout, 2)
         XCTAssertTrue(source.contains("stopAndJoin(timeout: Self.drainJoinTimeout)"))
     }
 
