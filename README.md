@@ -33,7 +33,7 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
 5. Open **Preferences → Hotkeys** to review the palette, AI, and voice shortcuts.
 
-The repository's release workflow permits ad-hoc signed, unnotarized builds. Read the notes for the artifact you download; signing and Gatekeeper approval are different checks. See [installation help](docs/USER_GUIDE.md#installation).
+Official releases are signed with a Developer ID Application certificate, notarized by Apple, and verified with Sparkle 2 EdDSA signatures. DevType checks the signed update feed once a day and installs verified updates in place with one click while preserving your macOS permissions. You can disable automatic checks at any time in **Preferences → General** and still check manually from the menu bar or Preferences. See [installation help](docs/USER_GUIDE.md#installation).
 
 ## Requirements
 
@@ -59,7 +59,7 @@ These shortcuts are configurable in **Preferences → Hotkeys**. Menu commands a
 
 ## Privacy, with the boundaries explained
 
-Trigger matching and deterministic text tools run locally. Apple Foundation Models actions use the on-device system model. DevType has no analytics or automatic update installation.
+Trigger matching and deterministic text tools run locally. Apple Foundation Models actions use the on-device system model. DevType has no analytics or telemetry; Sparkle system profile reporting is disabled (`SUSendProfileInfo = false`). Automatic signed update checks run once a day by default over HTTPS and can be turned off in **Preferences → General**; updates are installed only when you confirm.
 
 Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive audio or transcript text over loopback; model setup downloads assets; update checks contact GitHub; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
 

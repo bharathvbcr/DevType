@@ -85,15 +85,12 @@ public enum UpdateCheckError: Error, Equatable, Sendable {
     }
 }
 
-/// Checks GitHub Releases for a newer DevType, and reports what it finds.
+/// Parses GitHub Releases metadata for a newer DevType release.
 ///
-/// **It never downloads or installs anything.** The outcome is information; acting on it is a
-/// button that opens the release page in the user's browser. That is deliberate rather than a
-/// missing feature: `.github/workflows/release.yml` publishes with `DEVTYPE_SKIP_NOTARIZE=1`, so
-/// CI-built DMGs are signed but not notarized, and a silently auto-installed non-notarized bundle
-/// is exactly what Gatekeeper is built to stop. Handing the user the release page keeps the
-/// install on the path macOS actually trusts. Swapping in an in-place updater is a separate
-/// change that has to enable notarization in CI first.
+/// In-app signed downloads and installations are handled by Sparkle 2 (`SparkleUpdaterController`
+/// in `DevTypeAppCore`) using the EdDSA-signed `appcast.xml` published by notarized CI releases.
+/// This lightweight actor remains available for direct GitHub Releases metadata queries and
+/// release-tag validation in `ExpanderEngine`.
 ///
 /// Privacy: an ephemeral session with no cookie, cache, or credential storage; a static
 /// `User-Agent` carrying no version, machine, or install identifier; no request body; and

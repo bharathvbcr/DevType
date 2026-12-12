@@ -32,12 +32,20 @@
     <string>0.1.7</string>
     <key>CFBundleVersion</key>
     <string>2</string>
-    <!-- §7.5: update checking is DevType's own (Sources/ExpanderEngine/Updates/), not Sparkle.
-         The former SUFeedURL/SUEnableInstallerLauncherService pair is gone: Sparkle was never
-         embedded, so those keys configured a framework that does not exist, and the URL pointed
-         at `github.com/bharath/DevType` — an account that is not this project's (`bharathvbcr`).
-         UpdateChecker asks the GitHub Releases API directly, only when the user opts in, and
-         opens the release page rather than installing anything. -->
+    <!-- §7.5: Sparkle 2 in-app updates backed by an EdDSA-signed HTTPS appcast.
+         Automatic checks are enabled by default (opt-out in Preferences -> General) on a
+         daily schedule. System profile telemetry is explicitly disabled. Scripts/package-app.sh
+         stamps SUPublicEDKey from DEVTYPE_SPARKLE_PUBLIC_ED_KEY when provided at build time. -->
+    <key>SUFeedURL</key>
+    <string>https://github.com/bharathvbcr/DevType/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string></string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUSendProfileInfo</key>
+    <false/>
 
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>

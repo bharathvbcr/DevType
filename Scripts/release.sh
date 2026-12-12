@@ -23,10 +23,13 @@
 #     DEVTYPE_ALLOW_UNTRUSTED_RELEASE=1 ./Scripts/release.sh   # explicit untrusted publication
 #
 # Env:
-#   DEVTYPE_SIGN_IDENTITY  Developer ID Application: Name (TEAMID)   [required unless skipping]
-#   DEVTYPE_NOTARY_PROFILE notarytool keychain profile name          [default DevTypeNotary]
-#   DEVTYPE_SKIP_NOTARIZE  1 to skip notarize/staple
-#   DEVTYPE_RELEASE_TAG    exact vMAJOR.MINOR.PATCH tag being published
+#   DEVTYPE_SIGN_IDENTITY        Developer ID Application: Name (TEAMID) [required unless skipping]
+#   DEVTYPE_NOTARY_PROFILE       notarytool keychain profile name        [default DevTypeNotary]
+#   DEVTYPE_SPARKLE_PRIVATE_KEY  base64 Sparkle EdDSA private key        [required unless skipping]
+#   DEVTYPE_SPARKLE_PRIVATE_KEY_FILE path to Sparkle EdDSA private key   [alternative to inline key]
+#   DEVTYPE_SPARKLE_SIGN_UPDATE  path to Sparkle sign_update binary      [auto-detected in .build]
+#   DEVTYPE_SKIP_NOTARIZE        1 to skip notarize/staple/appcast
+#   DEVTYPE_RELEASE_TAG          exact vMAJOR.MINOR.PATCH tag being published
 #   DEVTYPE_ALLOW_UNTRUSTED_RELEASE 1 to explicitly publish a tagged unnotarized build
 set -euo pipefail
 
@@ -110,7 +113,7 @@ codesign --verify --strict --deep --verbose=2 "${APP_BUNDLE}" \
   || die "codesign verification failed"
 
 mkdir -p "${DIST}"
-rm -f "${DIST}"/DevType-*.dmg "${DIST}"/DevType-*.dmg.sha256 "${DIST}"/DevType-*.zip
+rm -f "${DIST}"/DevType-*.dmg "${DIST}"/DevType-*.dmg.sha256 "${DIST}"/DevType-*.zip "${DIST}/appcast.xml"
 STAGE="${DIST}/DevType-${VERSION}"
 rm -rf "${STAGE}" && mkdir -p "${STAGE}"
 cp -R "${APP_BUNDLE}" "${STAGE}/DevType.app"
@@ -151,9 +154,76 @@ if [[ "${SKIP_NOTARIZE}" != "1" ]]; then
   xcrun notarytool submit "${DMG}" --keychain-profile "${NOTARY_PROFILE}" --wait \
     || die "DMG notarization failed"
   xcrun stapler staple "${DMG}" || die "DMG stapler failed"
+  xcrun stapler validate "${DMG}" || die "DMG staple validation failed"
 fi
 
-# --- 5. Verify like an end user --------------------------------------------
+# --- 5. Sparkle EdDSA signature & appcast.xml ------------------------------
+APPCAST="${DIST}/appcast.xml"
+resolve_sign_update() {
+  if [[ -n "${DEVTYPE_SPARKLE_SIGN_UPDATE:-}" ]]; then
+    [[ -x "${DEVTYPE_SPARKLE_SIGN_UPDATE}" ]] || die "DEVTYPE_SPARKLE_SIGN_UPDATE is not executable: ${DEVTYPE_SPARKLE_SIGN_UPDATE}"
+    printf '%s\n' "${DEVTYPE_SPARKLE_SIGN_UPDATE}"
+    return 0
+  fi
+  local candidate
+  candidate="$(find "${ROOT}/.build/artifacts" -path '*Sparkle*/bin/sign_update' -type f -perm +111 2>/dev/null | sort | tail -n 1 || true)"
+  if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+    printf '%s\n' "${candidate}"
+    return 0
+  fi
+  if command -v sign_update >/dev/null 2>&1; then
+    command -v sign_update
+    return 0
+  fi
+  return 1
+}
+
+if [[ "${SKIP_NOTARIZE}" != "1" ]]; then
+  echo "==> signing release archive with Sparkle EdDSA key and generating appcast.xml"
+  SIGN_UPDATE_BIN="$(resolve_sign_update)" \
+    || die "Sparkle sign_update tool not found; build with SwiftPM Sparkle dependency or set DEVTYPE_SPARKLE_SIGN_UPDATE"
+
+  SIGN_OUTPUT=""
+  if [[ -n "${DEVTYPE_SPARKLE_PRIVATE_KEY_FILE:-}" ]]; then
+    [[ -f "${DEVTYPE_SPARKLE_PRIVATE_KEY_FILE}" ]] \
+      || die "DEVTYPE_SPARKLE_PRIVATE_KEY_FILE not found: ${DEVTYPE_SPARKLE_PRIVATE_KEY_FILE}"
+    SIGN_OUTPUT="$("${SIGN_UPDATE_BIN}" --ed-key-file "${DEVTYPE_SPARKLE_PRIVATE_KEY_FILE}" "${DMG}")" \
+      || die "Sparkle EdDSA signing failed"
+  elif [[ -n "${DEVTYPE_SPARKLE_PRIVATE_KEY:-}" ]]; then
+    SIGN_OUTPUT="$(printf '%s' "${DEVTYPE_SPARKLE_PRIVATE_KEY}" | "${SIGN_UPDATE_BIN}" --ed-key-file - "${DMG}")" \
+      || die "Sparkle EdDSA signing failed"
+  else
+    die "notarized release requires DEVTYPE_SPARKLE_PRIVATE_KEY or DEVTYPE_SPARKLE_PRIVATE_KEY_FILE for EdDSA appcast signing"
+  fi
+
+  ED_SIGNATURE="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<<"${SIGN_OUTPUT}")"
+  [[ -n "${ED_SIGNATURE}" ]] || die "could not parse sparkle:edSignature from sign_update output"
+
+  BUILD_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_BUNDLE}/Contents/Info.plist")"
+  MIN_SYSTEM_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "${APP_BUNDLE}/Contents/Info.plist" 2>/dev/null || echo 14.0)"
+  FEED_URL="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "${APP_BUNDLE}/Contents/Info.plist" 2>/dev/null || true)"
+  RELEASE_NOTES="${ROOT}/docs/releases/v${VERSION}.md"
+  [[ -s "${RELEASE_NOTES}" ]] || die "missing or empty release notes: ${RELEASE_NOTES}"
+
+  APPCAST_ARGS=(
+    --version "${VERSION}"
+    --build-version "${BUILD_VERSION}"
+    --min-system-version "${MIN_SYSTEM_VERSION}"
+    --dmg "${DMG}"
+    --signature "${ED_SIGNATURE}"
+    --notes "${RELEASE_NOTES}"
+    --repo "${GH_REPO:-bharathvbcr/DevType}"
+    --output "${APPCAST}"
+  )
+  if [[ -n "${FEED_URL}" ]]; then
+    APPCAST_ARGS+=(--feed-url "${FEED_URL}")
+  fi
+  python3 "${ROOT}/Scripts/generate-appcast.py" "${APPCAST_ARGS[@]}" \
+    || die "appcast.xml generation failed"
+  [[ -s "${APPCAST}" ]] || die "generated appcast.xml is missing or empty: ${APPCAST}"
+fi
+
+# --- 6. Verify like an end user --------------------------------------------
 echo "==> final verification"
 [[ -s "${DMG}" ]] || die "DMG is missing or empty: ${DMG}"
 hdiutil imageinfo "${DMG}" >/dev/null || die "DMG image verification failed: ${DMG}"
@@ -175,6 +245,9 @@ cat "${CHECKSUM}"
 echo
 echo "Done: ${DMG}"
 echo "Checksum: ${CHECKSUM}"
+if [[ -s "${APPCAST}" ]]; then
+  echo "Appcast: ${APPCAST}"
+fi
 if [[ "${SKIP_NOTARIZE}" == "1" ]]; then
   echo "NOTE: unnotarized. Gatekeeper will block this on other machines."
 fi

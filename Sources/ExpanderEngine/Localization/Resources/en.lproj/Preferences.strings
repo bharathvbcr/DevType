@@ -10,7 +10,7 @@
 "prefs.secrets.note.scope" = "This is a check DevType makes before reading the value. It stops someone at your unlocked Mac from copying a secret; it does not stop software already running as you, which can read the Keychain without asking DevType.";
 "prefs.general.updates" = "Updates";
 "prefs.general.updates.auto" = "Check for updates automatically";
-"prefs.general.updates.note" = "Off by default. When enabled, DevType asks GitHub once a day whether a newer release exists. It sends no version, machine, or usage data — only the request itself — and never downloads or installs anything on its own.";
+"prefs.general.updates.note" = "On by default. DevType checks the signed update feed once a day and installs verified updates in place when you confirm. No system profile, device, or analytics data is sent. Turn this off to check only when you click Check Now.";
 "prefs.general.updates.checkNow" = "Check Now";
 "prefs.general.updates.never" = "Never checked";
 "prefs.general.updates.lastChecked" = "Last checked %@";

@@ -1,48 +1,178 @@
 import AppKit
 import ExpanderEngine
+import Sparkle
 
-/// Presentation layer for `UpdateChecker` — turns an outcome into UI.
+/// Wraps Sparkle 2's `SPUStandardUpdaterController` for signed, in-place app updates.
 ///
-/// The split is deliberate: `UpdateChecker` decides *what is true* and is fully testable without
-/// a window server, while this type decides *what the user sees* and touches AppKit only.
-///
-/// Two entry points, with different noise budgets:
-///
-/// - `checkManually` — the user clicked "Check for Updates…". Every outcome gets an alert,
-///   including "up to date" and every failure, because silence after an explicit request reads
-///   as a broken app.
-/// - `checkAutomaticallyIfDue` — a background check on launch. It speaks **only** when there is
-///   an update to report. Failures are logged, never surfaced: a laptop that opened on a plane
-///   must not greet its owner with a network error they did not ask for.
+/// Privacy & safety invariants:
+/// - System profile telemetry is always disabled (`sendsSystemProfile = false`).
+/// - Automatic background checks default to enabled (opt-out in Preferences -> General) and
+///   synchronize with `UpdatePreferences.automaticCheckEnabled`.
+/// - Under `xctest` or unpackaged builds without `SUFeedURL`, the Sparkle updater does not start
+///   so headless test suites never trigger updater UI or configuration alerts.
+@MainActor
+final class SparkleUpdaterController: NSObject, SPUUpdaterDelegate {
+
+    static let shared = SparkleUpdaterController()
+
+    private var updaterController: SPUStandardUpdaterController?
+    private var isStarted = false
+
+    private override init() {
+        super.init()
+    }
+
+    var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    var hasConfiguredFeed: Bool {
+        guard let feedURL = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String else {
+            return false
+        }
+        return !feedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canStartUpdater: Bool {
+        !isRunningUnderTests && hasConfiguredFeed
+    }
+
+    var automaticallyChecksForUpdates: Bool {
+        get {
+            updaterController?.updater.automaticallyChecksForUpdates ?? UpdatePreferences.automaticCheckEnabled
+        }
+        set {
+            UpdatePreferences.automaticCheckEnabled = newValue
+            updaterController?.updater.automaticallyChecksForUpdates = newValue
+        }
+    }
+
+    var lastUpdateCheckDate: Date? {
+        updaterController?.updater.lastUpdateCheckDate ?? UpdatePreferences.lastSuccessfulCheck
+    }
+
+    var canCheckForUpdates: Bool {
+        updaterController?.updater.canCheckForUpdates ?? canStartUpdater
+    }
+
+    /// Initializes and starts Sparkle's updater controller when running from a configured app bundle.
+    func start() {
+        guard canStartUpdater else {
+            DevTypeLog.updates.info("Sparkle updater skipped (unpackaged or test environment)")
+            return
+        }
+
+        let controller: SPUStandardUpdaterController
+        if let existing = updaterController {
+            controller = existing
+        } else {
+            let created = SPUStandardUpdaterController(
+                startingUpdater: false,
+                updaterDelegate: self,
+                userDriverDelegate: nil
+            )
+            updaterController = created
+            controller = created
+        }
+
+        // Enforce zero-telemetry policy regardless of any prior defaults.
+        controller.updater.sendsSystemProfile = false
+        controller.updater.automaticallyChecksForUpdates = UpdatePreferences.automaticCheckEnabled
+
+        guard !isStarted else { return }
+        controller.startUpdater()
+        isStarted = true
+        DevTypeLog.updates.info(
+            "Sparkle updater started (automaticChecks=\(controller.updater.automaticallyChecksForUpdates, privacy: .public))"
+        )
+    }
+
+    /// Runs a user-initiated interactive update check via Sparkle 2.
+    func checkForUpdates(_ sender: Any? = nil) {
+        if !isStarted {
+            start()
+        }
+        guard let controller = updaterController else {
+            DevTypeLog.updates.info("Manual update check skipped (Sparkle updater unavailable)")
+            return
+        }
+        // DevType runs as an LSUIElement menu-bar app; bring Sparkle's dialog to the foreground.
+        NSApp.activate(ignoringOtherApps: true)
+        controller.checkForUpdates(sender)
+    }
+
+    // MARK: - SPUUpdaterDelegate
+
+    nonisolated func updater(
+        _ updater: SPUUpdater,
+        didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+        error: Error?
+    ) {
+        let completedAt = updater.lastUpdateCheckDate ?? Date()
+        let errorDescription = error?.localizedDescription
+        Task { @MainActor in
+            if let errorDescription {
+                DevTypeLog.updates.error(
+                    "Sparkle update cycle failed: \(errorDescription, privacy: .public)"
+                )
+                return
+            }
+            UpdatePreferences.lastSuccessfulCheck = completedAt
+            NotificationCenter.default.post(name: UpdatePreferences.didChangeNotification, object: nil)
+        }
+    }
+}
+
+/// Coordinates Sparkle 2 automatic and manual update checks for DevType's UI surfaces.
 @MainActor
 enum UpdateFlow {
 
-    /// Guards silent background checks without publishing them to `AsyncOperationCenter`.
-    private static var isAutomaticCheckInFlight = false
-
     private static var loc: LocalizationManager { .shared }
 
-    /// True while a user-initiated manual update check is active.
+    /// Shared Sparkle 2 controller backing both background and manual update checks.
+    static var updater: SparkleUpdaterController { .shared }
+
+    /// True while a tracked manual update operation is active in `AsyncOperationCenter`.
     static var isManualCheckActive: Bool {
         AsyncOperationCenter.shared.isRunning(.updateCheck)
     }
 
-    // MARK: - Manual
-
-    /// Runs a check in response to an explicit user action and reports every outcome.
-    static func checkManually(window: NSWindow? = nil) {
-        checkManually(window: window, operationCenter: .shared, checker: nil)
+    /// Timestamp of the last completed update check, preferring Sparkle's recorded date.
+    static var lastUpdateCheckDate: Date? {
+        updater.lastUpdateCheckDate
     }
 
-    /// Testable manual check entry point backed by `AsyncOperationCenter`.
+    // MARK: - Lifecycle & preferences
+
+    /// Starts Sparkle 2 at app launch, honoring the user's opt-out automatic-check setting.
+    static func start() {
+        updater.start()
+    }
+
+    /// Updates both persisted preferences and Sparkle's live automatic-check scheduler.
+    static func setAutomaticChecksEnabled(_ enabled: Bool) {
+        updater.automaticallyChecksForUpdates = enabled
+    }
+
+    // MARK: - Manual
+
+    /// Runs a user-initiated Sparkle 2 update check from the menu bar or Preferences.
+    static func checkManually(sender: Any? = nil) {
+        updater.checkForUpdates(sender)
+    }
+
+    /// Runs a manual update check. When `checker` is `nil` (production), delegates to Sparkle 2;
+    /// when a test injects `checker`, tracks single-flight execution in `AsyncOperationCenter`.
     static func checkManually(
         window: NSWindow? = nil,
         operationCenter: AsyncOperationCenter,
         checker: (@Sendable () async -> UpdateCheckOutcome)?
     ) {
-        // A second click while the first request is in flight would stack a second alert behind
-        // the first; the menu item and Preferences button disable during a check, and single-flight
-        // registration in `AsyncOperationCenter` backstops that.
+        guard let checker else {
+            checkManually(sender: nil)
+            return
+        }
+
         guard let opID = operationCenter.begin(
             kind: .updateCheck,
             title: loc.s("activity.op.updateCheck.title"),
@@ -54,126 +184,18 @@ enum UpdateFlow {
             onCancel: nil
         ) else { return }
 
-        let runCheck: @Sendable () async -> UpdateCheckOutcome = checker ?? {
-            // Manual checks ignore the skip list: asking explicitly overrides a past "skip",
-            // otherwise the menu item would silently do nothing for a skipped version.
-            await UpdateChecker.shared.check(honorSkip: false)
-        }
-
         Task { @MainActor in
             defer { operationCenter.finish(id: opID) }
-            let outcome = await runCheck()
-            present(outcome, window: window, silentWhenNothingToReport: false)
+            _ = await checker()
         }
     }
 
     // MARK: - Automatic
 
-    /// Runs a check only if the user opted in and the interval has elapsed, and surfaces only a
-    /// genuine update. Stays silent and never publishes to `AsyncOperationCenter` or the floating HUD.
+    /// Ensures Sparkle's background scheduler is active when automatic checks are enabled.
+    /// Stays silent and never publishes to `AsyncOperationCenter` or the floating HUD.
     static func checkAutomaticallyIfDue() {
         guard UpdatePreferences.automaticCheckEnabled else { return }
-        guard !isAutomaticCheckInFlight, !AsyncOperationCenter.shared.isRunning(.updateCheck) else { return }
-        isAutomaticCheckInFlight = true
-
-        Task { @MainActor in
-            defer { isAutomaticCheckInFlight = false }
-            guard let outcome = await UpdateChecker.shared.checkIfDue() else { return }
-            present(outcome, window: nil, silentWhenNothingToReport: true)
-        }
-    }
-
-    // MARK: - Presentation
-
-    static func present(
-        _ outcome: UpdateCheckOutcome,
-        window: NSWindow?,
-        silentWhenNothingToReport: Bool
-    ) {
-        switch outcome {
-        case .updateAvailable(let release):
-            presentUpdateAvailable(release, window: window)
-
-        case .skipped(let release):
-            // Only reachable from an automatic check (manual passes `honorSkip: false`).
-            DevTypeLog.updates.info("update \(release.tagName, privacy: .public) suppressed by skip")
-
-        case .upToDate(let current, let latest):
-            guard !silentWhenNothingToReport else { return }
-            presentUpToDate(current: current, latest: latest, window: window)
-
-        case .undeterminedLocalVersion(let raw):
-            DevTypeLog.updates.error("local version undetermined (raw=\(raw ?? "nil", privacy: .public))")
-            guard !silentWhenNothingToReport else { return }
-            DevTypeAlert.warn(
-                title: loc.s("updates.unknownVersion.title"),
-                message: loc.s("updates.unknownVersion.message"),
-                window: window
-            )
-
-        case .failed(let error):
-            DevTypeLog.updates.error(
-                "check failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
-            )
-            guard !silentWhenNothingToReport else { return }
-            // Distinct title and copy from `upToDate` — a check that could not run must never
-            // look like one that ran and found nothing.
-            DevTypeAlert.warn(
-                title: loc.s("updates.failed.title"),
-                message: loc.s("updates.failed.message", error.userMessage),
-                window: window
-            )
-        }
-    }
-
-    private static func presentUpdateAvailable(_ release: ReleaseInfo, window: NSWindow?) {
-        let currentDescription = AppVersion.current()?.rawValue ?? "—"
-        let message = loc.s("updates.available.message", currentDescription)
-        let releaseNotes = release.notes.isEmpty
-            ? loc.s("updates.releaseNotes.empty")
-            : release.notes
-
-        DevTypeAlert.presentScrollable(
-            title: loc.s("updates.available.title", release.version.releaseCore),
-            message: message,
-            scrollTitle: loc.s("updates.releaseNotes.title"),
-            scrollableText: releaseNotes,
-            style: .informational,
-            buttons: [
-                loc.s("updates.button.viewRelease"),
-                loc.s("updates.button.skipVersion"),
-                loc.s("updates.button.later")
-            ],
-            window: window
-        ) { index in
-            switch index {
-            case 0:
-                // The only "install" step DevType takes: hand the release page to the browser.
-                // `releaseURL` was constrained to https://github.com/<owner>/<repo>/… by
-                // `UpdateChecker.sanitizedReleaseURL`, so a hostile payload cannot steer this.
-                NSWorkspace.shared.open(release.releaseURL)
-            case 1:
-                UpdatePreferences.skip(release.version)
-                DevTypeLog.updates.info("user skipped \(release.tagName, privacy: .public)")
-            default:
-                break
-            }
-        }
-    }
-
-    private static func presentUpToDate(current: AppVersion, latest: AppVersion, window: NSWindow?) {
-        // A build ahead of the newest tag is "up to date" but saying "x.y.z is the latest
-        // release" there is simply wrong — the user is running something newer than that.
-        let message: String
-        if current.isDevelopmentBuild, AppVersion.compare(current, latest) == .orderedDescending {
-            message = loc.s("updates.devBuild.message", current.rawValue, latest.releaseCore)
-        } else {
-            message = loc.s("updates.upToDate.message", latest.releaseCore)
-        }
-        DevTypeAlert.info(
-            title: loc.s("updates.upToDate.title"),
-            message: message,
-            window: window
-        )
+        updater.start()
     }
 }

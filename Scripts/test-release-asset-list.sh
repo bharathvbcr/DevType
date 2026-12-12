@@ -30,7 +30,7 @@ expect_ok() {
     FAIL=$((FAIL + 1))
     return
   fi
-  [[ "${out}" == "verified published asset inventory: ${expected}, ${expected}.sha256" ]] || {
+  [[ "${out}" == "verified published asset inventory: ${expected}, ${expected}.sha256, appcast.xml" ]] || {
     echo "FAIL: ${label} — unexpected output: ${out}" >&2
     FAIL=$((FAIL + 1))
     return
@@ -39,19 +39,20 @@ expect_ok() {
 }
 
 expect_fail "empty release rejected" "DevType-0.1.2.dmg" ""
-expect_ok "DMG then checksum accepted" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n'
-expect_ok "checksum then DMG accepted" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg.sha256\nDevType-0.1.2.dmg\n'
-expect_fail "single DMG without checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\n'
-expect_fail "single checksum without DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg.sha256\n'
-expect_fail "duplicate DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg\n'
-expect_fail "duplicate checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg.sha256\nDevType-0.1.2.dmg.sha256\n'
-expect_fail "wrong-version DMG with checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.1.dmg\nDevType-0.1.2.dmg.sha256\n'
-expect_fail "right DMG with wrong-version checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.1.dmg.sha256\n'
-expect_fail "stale DMG beside expected pair rejected" "DevType-0.1.2.dmg" $'DevType-0.1.1.dmg\nDevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n'
-expect_fail "unexpected side asset beside DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nchecksums.txt\n'
-expect_fail "unexpected side asset beside expected pair rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nchecksums.txt\n'
-expect_fail "blank asset name beside expected pair rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n\n'
-expect_fail "malformed expected name rejected" "DevType-0.1.2-rc1.dmg" $'DevType-0.1.2-rc1.dmg\nDevType-0.1.2-rc1.dmg.sha256\n'
+expect_ok "DMG, checksum, appcast accepted" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nappcast.xml\n'
+expect_ok "reversed order accepted" "DevType-0.1.2.dmg" $'appcast.xml\nDevType-0.1.2.dmg.sha256\nDevType-0.1.2.dmg\n'
+expect_fail "DMG and checksum without appcast rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n'
+expect_fail "single DMG without checksum or appcast rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\n'
+expect_fail "single checksum without DMG or appcast rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg.sha256\n'
+expect_fail "duplicate DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg\nappcast.xml\n'
+expect_fail "duplicate checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg.sha256\nDevType-0.1.2.dmg.sha256\nappcast.xml\n'
+expect_fail "wrong-version DMG with checksum and appcast rejected" "DevType-0.1.2.dmg" $'DevType-0.1.1.dmg\nDevType-0.1.2.dmg.sha256\nappcast.xml\n'
+expect_fail "right DMG with wrong-version checksum rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.1.dmg.sha256\nappcast.xml\n'
+expect_fail "stale DMG beside expected trio rejected" "DevType-0.1.2.dmg" $'DevType-0.1.1.dmg\nDevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nappcast.xml\n'
+expect_fail "unexpected side asset beside DMG rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nchecksums.txt\nappcast.xml\n'
+expect_fail "unexpected side asset beside expected trio rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nappcast.xml\nchecksums.txt\n'
+expect_fail "blank asset name beside expected trio rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nappcast.xml\n\n'
+expect_fail "malformed expected name rejected" "DevType-0.1.2-rc1.dmg" $'DevType-0.1.2-rc1.dmg\nDevType-0.1.2-rc1.dmg.sha256\nappcast.xml\n'
 
 echo "release-asset-list tests: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

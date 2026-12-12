@@ -26,7 +26,8 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
+        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0")
     ],
     targets: [
         .target(
@@ -65,7 +66,11 @@ let package = Package(
         // executableTarget cannot be imported by a test target.
         .target(
             name: "DevTypeAppCore",
-            dependencies: ["ExpanderEngine", "DevTypeSafety"],
+            dependencies: [
+                "ExpanderEngine",
+                "DevTypeSafety",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ServiceManagement")

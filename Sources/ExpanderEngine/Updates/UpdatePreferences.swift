@@ -1,12 +1,11 @@
 import Foundation
 
-/// Persistence for the update checker (`devtype.updates.*`).
+/// Persistence for update check preferences (`devtype.updates.*`).
 ///
-/// **Automatic checking defaults to off.** DevType's posture is that no network request is made
-/// unless the user asked for it, so `automaticCheckEnabled` follows the same shape as
-/// `AIPreferences.isEnabled`: `UserDefaults.bool` is `false` when unset, and nothing contacts
-/// GitHub until the user turns it on in Preferences. A manual "Check for Updates…" from the menu
-/// is an explicit request and runs regardless of this flag.
+/// **Automatic checking defaults to on (opt-out).** DevType checks the signed Sparkle appcast
+/// once a day with system profile telemetry disabled (`SUSendProfileInfo = false`), and users
+/// can disable background checks in Preferences → General at any time. A manual "Check for
+/// Updates…" from the menu or Preferences runs regardless of this flag.
 public enum UpdatePreferences {
 
     /// Posted after a successful check's timestamp and latest-version fields are both durable.
@@ -28,9 +27,15 @@ public enum UpdatePreferences {
 
     // MARK: - Master enable
 
-    /// Whether DevType may check for updates on its own. Off unless the user opts in.
+    /// Whether DevType checks for updates automatically in the background. Enabled by default
+    /// (opt-out in Preferences → General).
     public static var automaticCheckEnabled: Bool {
-        get { defaults.bool(forKey: automaticCheckEnabledKey) }
+        get {
+            guard defaults.object(forKey: automaticCheckEnabledKey) != nil else {
+                return true
+            }
+            return defaults.bool(forKey: automaticCheckEnabledKey)
+        }
         set { defaults.set(newValue, forKey: automaticCheckEnabledKey) }
     }
 
