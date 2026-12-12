@@ -282,6 +282,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "ai.preview.diff.added",
             "ai.preview.diff.original",
             "ai.preview.diff.transformed",
+            "ai.preview.diff.accessibilityLabel",
             "ai.preview.diff.announced.unified",
             "ai.preview.diff.announced.split",
             "ai.preview.announce.showingDiff",

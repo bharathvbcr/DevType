@@ -136,6 +136,7 @@
 "ai.preview.diff.added" = "追加";
 "ai.preview.diff.original" = "元のテキスト";
 "ai.preview.diff.transformed" = "変換後";
+"ai.preview.diff.accessibilityLabel" = "インライン差分";
 "ai.preview.diff.announced.unified" = "統合差分を表示中";
 "ai.preview.diff.announced.split" = "左右分割差分を表示中";
 "ai.preview.replaceAndCopy" = "置換してコピー";

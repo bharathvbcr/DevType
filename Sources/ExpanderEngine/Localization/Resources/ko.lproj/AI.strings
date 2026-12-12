@@ -136,6 +136,7 @@
 "ai.preview.diff.added" = "추가됨";
 "ai.preview.diff.original" = "원본";
 "ai.preview.diff.transformed" = "변환됨";
+"ai.preview.diff.accessibilityLabel" = "인라인 차이";
 "ai.preview.diff.announced.unified" = "통합 비교 표시 중";
 "ai.preview.diff.announced.split" = "나란히 비교 표시 중";
 "ai.preview.replaceAndCopy" = "대체 및 복사";

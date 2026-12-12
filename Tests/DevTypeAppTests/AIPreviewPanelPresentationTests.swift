@@ -504,4 +504,119 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
             AIPreviewPanel.close()
         }
     }
+
+    private func diffFixture() throws -> (
+        panel: NSPanel,
+        content: NSView,
+        diffButton: NSButton,
+        modeControl: NSSegmentedControl,
+        copied: () -> [String]
+    ) {
+        var copies: [String] = []
+        AIPreviewPanel.present(
+            input: "# Heading\n\n**bold** body",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            clipboardWriter: { text in copies.append(text); return true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") }
+        )
+        let panel = try openPanel()
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let modeControl = try XCTUnwrap(
+            descendants(of: content).compactMap { $0 as? NSSegmentedControl }.first
+        )
+        return (panel, content, try button(action: "diffTapped", in: panel), modeControl, { copies })
+    }
+
+    private func visibleTextViews(in content: NSView) -> [NSTextView] {
+        descendants(of: content).compactMap { $0 as? NSTextView }.filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func selectMode(_ segment: Int, on control: NSSegmentedControl, in content: NSView) {
+        control.selectedSegment = segment
+        control.sendAction(control.action, to: control.target)
+        content.layoutSubtreeIfNeeded()
+    }
+
+    /// Unified diff mode must not keep calling the view "Transformed text" while it shows
+    /// removals and insertions (ported from closed #117); leaving diff mode restores it.
+    func testResultViewAccessibilityLabelFollowsDiffMode() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let fixture = try diffFixture()
+        let resultView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
+        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.result"))
+
+        fixture.diffButton.performClick(nil)
+        fixture.content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+
+        selectMode(1, on: fixture.modeControl, in: fixture.content)
+        selectMode(0, on: fixture.modeControl, in: fixture.content)
+        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+
+        fixture.diffButton.performClick(nil)
+        fixture.content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.result"))
+    }
+
+    /// Switching diff modes hides the text view that may hold focus; focus must land on the
+    /// pane that is now on screen, never stay parked in a hidden view.
+    func testSwitchingDiffModesMovesFocusToAVisiblePane() throws {
+        LocalizationManager.shared.language = .en
+        let fixture = try diffFixture()
+        let unifiedView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
+        fixture.diffButton.performClick(nil)
+        fixture.content.layoutSubtreeIfNeeded()
+        fixture.panel.makeFirstResponder(unifiedView)
+
+        selectMode(1, on: fixture.modeControl, in: fixture.content)
+        let splitResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertFalse(splitResponder.isHiddenOrHasHiddenAncestor, "focus left in the hidden unified view")
+        XCTAssertTrue(visibleTextViews(in: fixture.content).contains { $0 === splitResponder })
+
+        selectMode(0, on: fixture.modeControl, in: fixture.content)
+        let unifiedResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertTrue(unifiedResponder === unifiedView, "focus left in a hidden side-by-side pane")
+    }
+
+    /// In side-by-side mode ⌘C reads the focused pane's selection: a selection left in the
+    /// other pane must not stop ⌘C from copying the whole result.
+    func testCommandCInSideBySideModeReadsTheFocusedPaneSelection() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let fixture = try diffFixture()
+        fixture.diffButton.performClick(nil)
+        fixture.content.layoutSubtreeIfNeeded()
+        selectMode(1, on: fixture.modeControl, in: fixture.content)
+
+        let panes = visibleTextViews(in: fixture.content)
+        let original = try XCTUnwrap(panes.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.original") })
+        let transformed = try XCTUnwrap(panes.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.transformed") })
+
+        func commandC() throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: fixture.panel.windowNumber, context: nil, characters: "c",
+                charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        original.setSelectedRange(NSRange(location: 0, length: 3))
+        transformed.setSelectedRange(NSRange(location: 0, length: 0))
+        fixture.panel.makeFirstResponder(transformed)
+        try commandC()
+        XCTAssertEqual(
+            fixture.copied(),
+            ["Heading\n\nbold body"],
+            "the focused pane has no selection, so ⌘C copies the whole result"
+        )
+
+        transformed.setSelectedRange(NSRange(location: 0, length: 3))
+        try commandC()
+        XCTAssertEqual(fixture.copied().count, 1, "a selection in the focused pane goes to the text system's copy")
+    }
 }

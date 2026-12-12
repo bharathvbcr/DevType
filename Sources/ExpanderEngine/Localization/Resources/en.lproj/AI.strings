@@ -136,6 +136,7 @@
 "ai.preview.diff.added" = "Added";
 "ai.preview.diff.original" = "Original";
 "ai.preview.diff.transformed" = "Transformed";
+"ai.preview.diff.accessibilityLabel" = "Inline diff";
 "ai.preview.diff.announced.unified" = "Showing Unified Diff";
 "ai.preview.diff.announced.split" = "Showing Side by Side Diff";
 "ai.preview.replaceAndCopy" = "Replace & Copy";

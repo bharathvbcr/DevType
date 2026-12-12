@@ -1152,6 +1152,7 @@ private final class AIPreviewController: NSViewController {
         partialCoalescer.cancel()
         resultText = ""
         showingDiff = false
+        updateResultAccessibilityLabel()
         diffToolbar.isHidden = true
         splitContainer.isHidden = true
         scrollViewTopToToolbarConstraint.isActive = false
@@ -1268,6 +1269,7 @@ private final class AIPreviewController: NSViewController {
         }
         resultText = partial
         showingDiff = false
+        updateResultAccessibilityLabel()
         textView.scrollToEndOfDocument(nil)
         updateDeltas(for: partial)
     }
@@ -1296,6 +1298,7 @@ private final class AIPreviewController: NSViewController {
         case .success(let text):
             resultText = text
             showingDiff = false
+            updateResultAccessibilityLabel()
             diffToolbar.isHidden = true
             splitContainer.isHidden = true
             scrollViewTopToToolbarConstraint.isActive = false
@@ -1316,6 +1319,7 @@ private final class AIPreviewController: NSViewController {
                 setPlainResultText("")
                 scrollView.isHidden = true
                 showingDiff = false
+                updateResultAccessibilityLabel()
                 diffToolbar.isHidden = true
                 splitContainer.isHidden = true
                 scrollViewTopToToolbarConstraint.isActive = false
@@ -1616,6 +1620,7 @@ private final class AIPreviewController: NSViewController {
     }
 
     private func updateDiffViewState(resetScroll: Bool) {
+        let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
         if showingDiff {
             diffButton.title = loc.s("ai.preview.result")
             diffModeControl.selectedSegment = diffMode.rawValue
@@ -1641,6 +1646,8 @@ private final class AIPreviewController: NSViewController {
             scrollView.isHidden = resultText.isEmpty
             setPlainResultText(resultText)
         }
+        updateResultAccessibilityLabel()
+        restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
     }
 
     private func renderActiveDiffContent(resetScroll: Bool) {
@@ -1666,12 +1673,49 @@ private final class AIPreviewController: NSViewController {
         }
     }
 
+    /// Whether ⌘C should copy a selection rather than the whole result. In side-by-side mode
+    /// that is the selection of the pane that has focus — the one the text system's copy
+    /// would read — not any pane's: a stale selection left in the other pane must not turn
+    /// ⌘C into a copy of nothing.
     private var hasActiveTextSelection: Bool {
         if showingDiff && diffMode == .split {
-            return originalTextView.selectedRange().length > 0
-                || transformedTextView.selectedRange().length > 0
+            let responder = view.window?.firstResponder
+            if responder === originalTextView {
+                return originalTextView.selectedRange().length > 0
+            }
+            if responder === transformedTextView {
+                return transformedTextView.selectedRange().length > 0
+            }
+            return false
         }
         return textView.selectedRange().length > 0
+    }
+
+    private func isResultPane(_ responder: NSResponder?) -> Bool {
+        responder === textView || responder === originalTextView || responder === transformedTextView
+    }
+
+    /// When a mode switch hides the text view that held focus, AppKit hands focus to the next
+    /// key view (often a toolbar button). Return it to the pane now on screen so a keyboard
+    /// user reading the result stays in the result.
+    private func restoreResultPaneFocus(hadFocus: Bool) {
+        guard hadFocus, let window = view.window else { return }
+        if let current = window.firstResponder as? NSView,
+           isResultPane(current), !current.isHiddenOrHasHiddenAncestor {
+            return
+        }
+        let visiblePane = (showingDiff && diffMode == .split) ? transformedTextView : textView
+        guard !visiblePane.isHiddenOrHasHiddenAncestor else { return }
+        window.makeFirstResponder(visiblePane)
+    }
+
+    /// The single result view reads "Transformed text" while it shows the result and names
+    /// itself as the inline diff while it shows the unified diff (ported from #117).
+    private func updateResultAccessibilityLabel() {
+        let showsInlineDiff = showingDiff && diffMode == .unified
+        textView.setAccessibilityLabel(
+            loc.s(showsInlineDiff ? "ai.preview.diff.accessibilityLabel" : "ai.preview.result")
+        )
     }
 
     private func announceDiffMode() {
