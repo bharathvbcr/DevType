@@ -81,14 +81,18 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
     func makeDraggingItem() -> NSDraggingItem {
         let item = NSDraggingItem(pasteboardWriter: bundleURL as NSURL)
         let dragImage = iconImageView.image ?? NSApplication.shared.applicationIconImage
-        let iconFrame = iconImageView.superview != nil
+        let centeredIconFrame = NSRect(
+            x: (bounds.width - Self.iconSize) / 2,
+            y: (bounds.height - Self.iconSize) / 2,
+            width: Self.iconSize,
+            height: Self.iconSize
+        )
+        let convertedIconFrame = iconImageView.superview != nil
             ? convert(iconImageView.bounds, from: iconImageView)
-            : NSRect(
-                x: (bounds.width - Self.iconSize) / 2,
-                y: (bounds.height - Self.iconSize) / 2,
-                width: Self.iconSize,
-                height: Self.iconSize
-            )
+            : centeredIconFrame
+        // AppKit raises NSRangeException for a zero-size dragging frame, which is what the
+        // converted icon bounds are before the tile has been laid out.
+        let iconFrame = convertedIconFrame.isEmpty ? centeredIconFrame : convertedIconFrame
         item.setDraggingFrame(iconFrame, contents: dragImage)
         return item
     }
