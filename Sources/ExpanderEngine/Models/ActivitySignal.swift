@@ -169,19 +169,42 @@ public enum ActivitySignal: Codable, Equatable, Sendable {
             let titleKey: String
             let detailsKey: String
             let action: ActivityHistoryStore.EventAction
+            let referenceID: String?
+            let deduplicationKey: String
             switch diagnostic.outcome {
             case .failed:
-                titleKey = "activity.voice.failed.title"
-                detailsKey = "activity.voice.failed.details"
-                action = .openVoicePreferences
+                if diagnostic.code == .failure(.targetLeaseExpired),
+                   let sessionID = diagnostic.sessionID {
+                    titleKey = "activity.recovery.activityTitle"
+                    detailsKey = "activity.voice.failed.details"
+                    action = .reviewRecoveredVoice
+                    referenceID = sessionID.description
+                    deduplicationKey = "voice-recovery-\(sessionID.description)"
+                } else {
+                    titleKey = "activity.voice.failed.title"
+                    detailsKey = "activity.voice.failed.details"
+                    action = .openVoicePreferences
+                    referenceID = nil
+                    deduplicationKey = "voice-terminal-\(diagnostic.outcome.rawValue)-"
+                        + "\(diagnostic.stage.rawValue)-\(diagnostic.code.rawValue)-"
+                        + "\(diagnostic.provider.rawValue)-\(diagnostic.locality.rawValue)"
+                }
             case .cancelled:
                 titleKey = "activity.voice.cancelled.title"
                 detailsKey = "activity.voice.cancelled.details"
                 action = .none
+                referenceID = nil
+                deduplicationKey = "voice-terminal-\(diagnostic.outcome.rawValue)-"
+                    + "\(diagnostic.stage.rawValue)-\(diagnostic.code.rawValue)-"
+                    + "\(diagnostic.provider.rawValue)-\(diagnostic.locality.rawValue)"
             case .superseded:
                 titleKey = "activity.voice.superseded.title"
                 detailsKey = "activity.voice.superseded.details"
                 action = .none
+                referenceID = nil
+                deduplicationKey = "voice-terminal-\(diagnostic.outcome.rawValue)-"
+                    + "\(diagnostic.stage.rawValue)-\(diagnostic.code.rawValue)-"
+                    + "\(diagnostic.provider.rawValue)-\(diagnostic.locality.rawValue)"
             }
             let base = loc.s(detailsKey, diagnostic.stage.rawValue, diagnostic.code.rawValue)
             let typedContext = "stage=\(diagnostic.stage.rawValue) "
@@ -194,9 +217,8 @@ public enum ActivitySignal: Codable, Equatable, Sendable {
                 title: loc.s(titleKey),
                 details: "\(base) [\(typedContext)]",
                 action: action,
-                deduplicationKey: "voice-terminal-\(diagnostic.outcome.rawValue)-"
-                    + "\(diagnostic.stage.rawValue)-\(diagnostic.code.rawValue)-"
-                    + "\(diagnostic.provider.rawValue)-\(diagnostic.locality.rawValue)"
+                deduplicationKey: deduplicationKey,
+                referenceID: referenceID
             )
 
         case .voiceRecovery(let sessionID, let characterCount, let recordedAt):

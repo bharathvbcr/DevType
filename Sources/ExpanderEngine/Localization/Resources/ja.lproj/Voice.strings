@@ -75,3 +75,13 @@
 "voice.hud.cancel" = "音声入力をキャンセル";
 "voice.hud.compact" = "コンパクトモード";
 "voice.hud.expand" = "HUD を展開";
+"voice.hud.recover" = "復元";
+"voice.hud.details" = "詳細";
+
+/* Voice Recovery Popover */
+"voice.recovery.insertHere" = "ここに挿入";
+"voice.recovery.discard" = "破棄";
+"voice.recovery.characters" = "%d文字";
+"voice.recovery.savedAt" = "%@に保存";
+"voice.recovery.insertFailed" = "復元した音声入力をここに挿入できませんでした";
+"voice.ai.popover.subtitle" = "以下のエラー詳細を確認してください";

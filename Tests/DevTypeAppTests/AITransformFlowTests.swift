@@ -145,17 +145,37 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertFalse(message.contains("ai.error."), "raw key rendered: \(message)")
     }
 
-    /// The voice HUD shows the specific line only for a system deferral; everything else
-    /// keeps its short generic failure.
-    func testVoiceHUDNamesASystemDeferralAndKeepsTheGenericLineOtherwise() {
+    /// Spoken AI failures map all actionable errors through `AITransformFlow.localizedError(_:loc:)`
+    /// and classify transient errors as retryable for the recovery popover.
+    func testVoiceHUDMapsActionableAIErrorsAndClassifiesRetryableCases() {
         let loc = LocalizationManager.shared
-        XCTAssertEqual(
-            VoiceDictationController.aiFailureMessage(.deferredBySystem, loc: loc),
-            AITransformFlow.localizedError(.deferredBySystem, loc: loc)
-        )
-        for other: AITransformError in [.rateLimited, .guardrailViolation, .unknown("x"), .busy] {
-            XCTAssertEqual(VoiceDictationController.aiFailureMessage(other, loc: loc), loc.s("voice.ai.failed"))
+        let actionable: [AITransformError] = [
+            .deferredBySystem,
+            .rateLimited,
+            .guardrailViolation,
+            .busy,
+            .concurrentRequests,
+            .inputTooLarge(estimatedTokens: 200, contextSize: 100),
+            .unknown("x")
+        ]
+        for error in actionable {
+            XCTAssertEqual(
+                VoiceDictationController.aiFailureMessage(error, loc: loc),
+                AITransformFlow.localizedError(error, loc: loc)
+            )
         }
+        XCTAssertEqual(
+            VoiceDictationController.aiFailureMessage(.discarded, loc: loc),
+            loc.s("voice.ai.failed")
+        )
+
+        XCTAssertTrue(VoiceDictationController.isRetryableAIError(.rateLimited))
+        XCTAssertTrue(VoiceDictationController.isRetryableAIError(.deferredBySystem))
+        XCTAssertTrue(VoiceDictationController.isRetryableAIError(.busy))
+        XCTAssertTrue(VoiceDictationController.isRetryableAIError(.concurrentRequests))
+        XCTAssertFalse(VoiceDictationController.isRetryableAIError(.guardrailViolation))
+        XCTAssertFalse(VoiceDictationController.isRetryableAIError(.emptyInput))
+        XCTAssertFalse(VoiceDictationController.isRetryableAIError(.unavailable(.unsupportedOS)))
     }
 
     func testRunUsesLocalTransformOnDirectMode() {

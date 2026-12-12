@@ -1,0 +1,524 @@
+import AppKit
+import ExpanderEngine
+
+/// Preflight gate run before re-inserting a recovered dictation into the active application.
+enum VoiceRecoveryInsertPreflight: Equatable, Sendable {
+    case allowed
+    case accessibilityDenied
+    case secureInputActive
+
+    static func evaluate(
+        canUseAX: Bool = PermissionProbe.shared.canUseAX(),
+        isSecureInputActive: Bool = SecureInputMonitor.shared.checkLockStatus().isLocked
+    ) -> VoiceRecoveryInsertPreflight {
+        if !canUseAX { return .accessibilityDenied }
+        if isSecureInputActive { return .secureInputActive }
+        return .allowed
+    }
+
+    func refusalMessage(localization loc: LocalizationManager = .shared) -> String? {
+        switch self {
+        case .allowed: return nil
+        case .accessibilityDenied: return loc.s("voice.error.accessibilityDenied")
+        case .secureInputActive: return loc.s("voice.error.secureInput")
+        }
+    }
+}
+
+/// Content rendered inside the anchored recovery popover.
+enum VoiceRecoveryPopoverContent {
+    case recoveredTranscript(session: RecoverableVoiceSession, text: String)
+    case aiFailure(title: String, message: String, canRetry: Bool)
+}
+
+/// Anchored `NSPopover` controller for inspecting and recovering an undelivered dictation
+/// or reviewing and retrying a spoken AI command failure without expanding the compact Voice HUD.
+@MainActor
+final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
+    private let popover = NSPopover()
+    private let clipboardWriter: (String) -> Bool
+    private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
+    private let onInsertAction: (@MainActor (RecoverableVoiceSession, String) -> Void)?
+    private let onDiscardAction: (@MainActor (RecoverableVoiceSession) -> Bool)?
+    private let onRetryAction: (@MainActor () -> Void)?
+    private let onDidClose: (@MainActor () -> Void)?
+
+    private var contentViewController: VoiceRecoveryPopoverViewController?
+    private var capturedTargetApp: NSRunningApplication?
+
+    var isShown: Bool { popover.isShown }
+
+    init(
+        clipboardWriter: @escaping (String) -> Bool = {
+            PasteboardBroker.shared.writeUserClipboardString($0)
+        },
+        preflightEvaluator: @escaping () -> VoiceRecoveryInsertPreflight = {
+            VoiceRecoveryInsertPreflight.evaluate()
+        },
+        onInsert: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil,
+        onDiscard: (@MainActor (RecoverableVoiceSession) -> Bool)? = nil,
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDidClose: (@MainActor () -> Void)? = nil
+    ) {
+        self.clipboardWriter = clipboardWriter
+        self.preflightEvaluator = preflightEvaluator
+        self.onInsertAction = onInsert
+        self.onDiscardAction = onDiscard
+        self.onRetryAction = onRetry
+        self.onDidClose = onDidClose
+        super.init()
+        popover.delegate = self
+        popover.behavior = .semitransient
+    }
+
+    func show(
+        content: VoiceRecoveryPopoverContent,
+        relativeTo positioningView: NSView,
+        preferredEdge: NSRectEdge = .maxY
+    ) {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            capturedTargetApp = frontmost
+        }
+
+        let vc = VoiceRecoveryPopoverViewController(
+            content: content,
+            onCopy: { [weak self] text in
+                self?.handleCopy(text)
+            },
+            onInsert: { [weak self] session, text in
+                self?.handleInsert(session: session, text: text)
+            },
+            onDiscard: { [weak self] session in
+                self?.handleDiscard(session: session)
+            },
+            onRetry: { [weak self] in
+                self?.handleRetry()
+            },
+            onClose: { [weak self] in
+                self?.close()
+            }
+        )
+        contentViewController = vc
+        popover.contentViewController = vc
+        popover.animates = !DevTypeAccessibility.reduceMotion
+        popover.show(relativeTo: positioningView.bounds, of: positioningView, preferredEdge: preferredEdge)
+    }
+
+    func close() {
+        guard popover.isShown else { return }
+        popover.performClose(nil)
+    }
+
+    // MARK: - NSPopoverDelegate
+
+    func popoverDidClose(_ notification: Notification) {
+        contentViewController = nil
+        onDidClose?()
+    }
+
+    // MARK: - Actions
+
+    private func handleCopy(_ text: String) {
+        let loc = LocalizationManager.shared
+        if clipboardWriter(text) {
+            ToastPanel.show(loc.s("activity.recovery.copied"), symbol: "doc.on.doc.fill")
+            contentViewController?.flashCopiedFeedback()
+        } else {
+            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+        }
+    }
+
+    private func handleDiscard(session: RecoverableVoiceSession) {
+        let loc = LocalizationManager.shared
+        let discarded: Bool
+        if let onDiscardAction {
+            discarded = onDiscardAction(session)
+        } else {
+            discarded = VoiceRecoveryService.shared.discard(session)
+            if discarded {
+                Self.removeActivityEvents(for: session.id)
+            }
+        }
+        guard discarded else {
+            ToastPanel.show(loc.s("activity.recovery.deleteFailed.title"), symbol: "xmark.circle.fill", preempt: true)
+            return
+        }
+        close()
+        VoiceHUDPanel.shared.hide()
+    }
+
+    private func handleInsert(session: RecoverableVoiceSession, text: String) {
+        let preflight = preflightEvaluator()
+        if let refusal = preflight.refusalMessage() {
+            ToastPanel.show(refusal, symbol: "exclamationmark.triangle.fill", preempt: true)
+            return
+        }
+
+        if let onInsertAction {
+            close()
+            onInsertAction(session, text)
+            return
+        }
+
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let targetApp: NSRunningApplication? = {
+            if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                return frontmost
+            }
+            return capturedTargetApp
+        }()
+
+        close()
+        VoiceHUDPanel.shared.hide()
+
+        if let targetApp, targetApp.processIdentifier != NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            targetApp.activate()
+        }
+
+        let lease = TargetLease(
+            bundleIdentifier: targetApp?.bundleIdentifier,
+            processIdentifier: targetApp?.processIdentifier ?? 0
+        )
+
+        Task { @MainActor in
+            VoiceInsertionService.shared.beginSession(targetLease: lease)
+            let receipt = await VoiceInsertionService.shared.deliver(
+                text: text,
+                targetLease: lease,
+                sessionID: session.id,
+                generation: session.snapshot.generation
+            )
+            switch receipt.evidenceQuality {
+            case .verifiedDirectAX, .settledUnverifiedPaste, .clipboardOnly:
+                do {
+                    try VoiceSessionStore.shared.saveDeliveryReceipt(receipt, for: session.id)
+                } catch {
+                    DevTypeLog.store.error(
+                        "[Voice] could not persist recovery delivery receipt \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    )
+                }
+                Self.removeActivityEvents(for: session.id)
+                VoiceHUDPanel.shared.updateState(.success(text: text))
+            case .targetMismatch, .secureInputRefused, .permissionDenied, .timedOut, .cancelled, .failed:
+                let loc = LocalizationManager.shared
+                VoiceHUDPanel.shared.updateState(
+                    .error(
+                        message: loc.s("voice.recovery.insertFailed"),
+                        action: .recoverTranscript(
+                            sessionID: session.id,
+                            characterCount: text.count,
+                            recordedAt: session.snapshot.createdAt
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    private func handleRetry() {
+        close()
+        if let onRetryAction {
+            onRetryAction()
+        } else {
+            VoiceDictationController.shared.retryLastAITransform()
+        }
+    }
+
+    private static func removeActivityEvents(for sessionID: VoiceSessionID) {
+        let reference = sessionID.description
+        for event in ActivityHistoryStore.shared.recentEvents() where event.referenceID == reference {
+            _ = ActivityHistoryStore.shared.remove(id: event.id)
+        }
+    }
+}
+
+// MARK: - Popover View Controller
+
+@MainActor
+final class VoiceRecoveryPopoverViewController: NSViewController {
+    private let content: VoiceRecoveryPopoverContent
+    private let onCopy: (String) -> Void
+    private let onInsert: (RecoverableVoiceSession, String) -> Void
+    private let onDiscard: (RecoverableVoiceSession) -> Void
+    private let onRetry: () -> Void
+    private let onClose: () -> Void
+
+    private var copyButton: CapsuleButton?
+    private var copiedFeedbackTask: Task<Void, Never>?
+
+    init(
+        content: VoiceRecoveryPopoverContent,
+        onCopy: @escaping (String) -> Void,
+        onInsert: @escaping (RecoverableVoiceSession, String) -> Void,
+        onDiscard: @escaping (RecoverableVoiceSession) -> Void,
+        onRetry: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.content = content
+        self.onCopy = onCopy
+        self.onInsert = onInsert
+        self.onDiscard = onDiscard
+        self.onRetry = onRetry
+        self.onClose = onClose
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        copiedFeedbackTask?.cancel()
+        copiedFeedbackTask = nil
+    }
+
+    override func loadView() {
+        let loc = LocalizationManager.shared
+        let root = RecoveryPopoverContainerView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleText: String
+        let subtitleText: String
+        let bodyText: String
+        let bodyAccessibilityLabel: String
+
+        switch content {
+        case .recoveredTranscript(let session, let text):
+            titleText = loc.s("activity.recovery.title")
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: loc.effectiveLanguageCode())
+            formatter.dateStyle = .none
+            formatter.timeStyle = .short
+            let timeString = formatter.string(from: session.snapshot.createdAt)
+            let charString = loc.s("voice.recovery.characters", text.count)
+            let savedString = loc.s("voice.recovery.savedAt", timeString)
+            subtitleText = "\(charString) · \(savedString)"
+            bodyText = text
+            bodyAccessibilityLabel = loc.s("activity.recovery.transcript")
+
+        case .aiFailure(let title, let message, _):
+            titleText = title
+            subtitleText = loc.s("voice.ai.popover.subtitle")
+            bodyText = message
+            bodyAccessibilityLabel = title
+        }
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            titleText,
+            font: DevTypeTheme.font(15, .semibold),
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let subtitleLabel = DevTypeTheme.makeLabel(
+            subtitleText,
+            font: DevTypeTheme.font(11.5, .regular),
+            color: DevTypeTheme.textSecondary
+        )
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerStack = NSStackView(views: [titleLabel, subtitleLabel])
+        headerStack.orientation = .vertical
+        headerStack.alignment = .leading
+        headerStack.spacing = 2
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let textView = NSTextView()
+        textView.string = bodyText
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.font = DevTypeTheme.font(13, .regular)
+        textView.textColor = DevTypeTheme.textPrimary
+        textView.backgroundColor = .clear
+        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(
+            width: 364,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.textContainer?.widthTracksTextView = true
+        textView.setAccessibilityLabel(bodyAccessibilityLabel)
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.documentView = textView
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = DevTypeTheme.Radius.control
+        scroll.layer?.borderWidth = 1
+        root.insetBoxView = scroll
+
+        let footerStack = NSStackView()
+        footerStack.orientation = .horizontal
+        footerStack.alignment = .centerY
+        footerStack.spacing = 8
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+
+        switch content {
+        case .recoveredTranscript:
+            let discardBtn = CapsuleButton(
+                title: loc.s("voice.recovery.discard"),
+                style: .secondary,
+                target: self,
+                action: #selector(discardTapped)
+            )
+            discardBtn.controlSize = .small
+
+            let copyBtn = CapsuleButton(
+                title: loc.s("common.copy"),
+                style: .secondary,
+                target: self,
+                action: #selector(copyTapped)
+            )
+            copyBtn.controlSize = .small
+            self.copyButton = copyBtn
+
+            let insertBtn = CapsuleButton(
+                title: loc.s("voice.recovery.insertHere"),
+                style: .primary,
+                target: self,
+                action: #selector(insertTapped)
+            )
+            insertBtn.controlSize = .small
+            insertBtn.keyEquivalent = "\r"
+
+            footerStack.addArrangedSubview(discardBtn)
+            footerStack.addArrangedSubview(spacer)
+            footerStack.addArrangedSubview(copyBtn)
+            footerStack.addArrangedSubview(insertBtn)
+
+        case .aiFailure(_, _, let canRetry):
+            let closeBtn = CapsuleButton(
+                title: loc.s("common.close"),
+                style: .secondary,
+                target: self,
+                action: #selector(closeTapped)
+            )
+            closeBtn.controlSize = .small
+            closeBtn.keyEquivalent = "\u{1b}"
+            footerStack.addArrangedSubview(closeBtn)
+            footerStack.addArrangedSubview(spacer)
+
+            if canRetry {
+                let retryBtn = CapsuleButton(
+                    title: loc.s("common.retry"),
+                    style: .primary,
+                    target: self,
+                    action: #selector(retryTapped)
+                )
+                retryBtn.controlSize = .small
+                retryBtn.keyEquivalent = "\r"
+                footerStack.addArrangedSubview(retryBtn)
+            }
+        }
+
+        root.addSubview(headerStack)
+        root.addSubview(scroll)
+        root.addSubview(footerStack)
+
+        let scrollHeight: CGFloat = {
+            switch content {
+            case .recoveredTranscript(_, let text):
+                return text.count > 180 ? 140 : 96
+            case .aiFailure:
+                return 84
+            }
+        }()
+
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 400),
+
+            headerStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            headerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            headerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+            scroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            scroll.heightAnchor.constraint(equalToConstant: scrollHeight),
+
+            footerStack.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 14),
+            footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            footerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
+        ])
+
+        root.refreshAppearanceColors()
+        self.view = root
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onClose()
+    }
+
+    func flashCopiedFeedback() {
+        guard let copyButton else { return }
+        copiedFeedbackTask?.cancel()
+        let loc = LocalizationManager.shared
+        copyButton.title = loc.s("voice.hud.copied")
+        let defaultTitle = loc.s("common.copy")
+        copiedFeedbackTask = Task { @MainActor [weak copyButton] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            copyButton?.title = defaultTitle
+        }
+    }
+
+    @objc private func copyTapped() {
+        if case .recoveredTranscript(_, let text) = content {
+            onCopy(text)
+        }
+    }
+
+    @objc private func insertTapped() {
+        if case .recoveredTranscript(let session, let text) = content {
+            onInsert(session, text)
+        }
+    }
+
+    @objc private func discardTapped() {
+        if case .recoveredTranscript(let session, _) = content {
+            onDiscard(session)
+        }
+    }
+
+    @objc private func retryTapped() {
+        onRetry()
+    }
+
+    @objc private func closeTapped() {
+        onClose()
+    }
+}
+
+/// Root container view that refreshes dynamic layer colors across Light Aqua, Dark Aqua,
+/// and Increase Contrast appearance transitions.
+private final class RecoveryPopoverContainerView: NSView {
+    weak var insetBoxView: NSView?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearanceColors()
+    }
+
+    func refreshAppearanceColors() {
+        insetBoxView?.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
+        insetBoxView?.layer?.borderColor = DevTypeTheme.hairline.cgColor
+    }
+}

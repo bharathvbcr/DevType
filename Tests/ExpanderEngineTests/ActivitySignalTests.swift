@@ -262,4 +262,53 @@ final class ActivitySignalTests: XCTestCase {
 
         XCTAssertEqual(published, [.aiFailed])
     }
+
+    func testRecoverableTargetLeaseExpiredTerminalRoutesToReviewAndDeduplicatesWithVoiceRecovery() throws {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("activity.json")
+        let store = ActivityHistoryStore(fileURL: url)
+
+        let sessionID = VoiceSessionID(
+            rawValue: UUID(uuidString: "52C6450D-8443-4F26-9958-1F97538C3B9D")!
+        )
+        let recordedAt = Date(timeIntervalSince1970: 1_700_000_500)
+        let diagnostic = VoiceTerminalDiagnostic.deliveryFailure(
+            code: .targetLeaseExpired,
+            recoverability: .userActionRequired,
+            sessionID: sessionID,
+            characterCount: 88,
+            recordedAt: recordedAt
+        )
+
+        let terminalDescriptor = ActivitySignal.voiceTerminal(diagnostic).descriptor(localization: loc)
+        XCTAssertEqual(terminalDescriptor.category, .voice)
+        XCTAssertEqual(terminalDescriptor.action, .reviewRecoveredVoice)
+        XCTAssertEqual(terminalDescriptor.referenceID, sessionID.description)
+        XCTAssertEqual(terminalDescriptor.deduplicationKey, "voice-recovery-\(sessionID.description)")
+
+        // Publishing both voiceTerminal and voiceRecovery for the same session collapses into one row.
+        XCTAssertEqual(store.record(.voiceTerminal(diagnostic), localization: loc), .persisted)
+        XCTAssertEqual(
+            store.record(
+                .voiceRecovery(sessionID: sessionID, characterCount: 88, recordedAt: recordedAt),
+                localization: loc
+            ),
+            .persisted
+        )
+        let events = store.recentEvents()
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.action, .reviewRecoveredVoice)
+        XCTAssertEqual(events.first?.referenceID, sessionID.description)
+
+        // Legacy targetLeaseExpired diagnostic without a sessionID continues routing to Voice Preferences.
+        let legacyDiagnostic = VoiceTerminalDiagnostic.deliveryFailure(
+            code: .targetLeaseExpired,
+            recoverability: .userActionRequired
+        )
+        let legacyDescriptor = ActivitySignal.voiceTerminal(legacyDiagnostic).descriptor(localization: loc)
+        XCTAssertEqual(legacyDescriptor.action, .openVoicePreferences)
+        XCTAssertNil(legacyDescriptor.referenceID)
+    }
 }

@@ -72,6 +72,10 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
     public let provider: Provider
     public let locality: Locality
     public let recoverability: Recoverability
+    /// Opaque session identifier for recoverable delivery failures (never raw transcript text).
+    public let sessionID: VoiceSessionID?
+    /// Character count of the retained transcript when a recoverable delivery failure occurs.
+    public let characterCount: Int?
 
     public init(
         id: UUID = UUID(),
@@ -81,7 +85,9 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
         stage: FailureStage,
         provider: Provider,
         locality: Locality,
-        recoverability: Recoverability
+        recoverability: Recoverability,
+        sessionID: VoiceSessionID? = nil,
+        characterCount: Int? = nil
     ) {
         self.id = id
         self.recordedAt = recordedAt
@@ -91,6 +97,8 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
         self.provider = provider
         self.locality = locality
         self.recoverability = recoverability
+        self.sessionID = sessionID
+        self.characterCount = characterCount.map { max(0, $0) }
     }
 
     public init(
@@ -151,6 +159,8 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
     public static func deliveryFailure(
         code: FailureCode,
         recoverability: Recoverability,
+        sessionID: VoiceSessionID? = nil,
+        characterCount: Int? = nil,
         recordedAt: Date = Date()
     ) -> VoiceTerminalDiagnostic {
         VoiceTerminalDiagnostic(
@@ -160,7 +170,9 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
             stage: .delivery,
             provider: .textDelivery,
             locality: .onDevice,
-            recoverability: recoverability
+            recoverability: recoverability,
+            sessionID: sessionID,
+            characterCount: characterCount
         )
     }
 
