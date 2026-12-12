@@ -311,17 +311,19 @@ public final class VoiceDictationController: @unchecked Sendable {
     public func performLaunchRecovery() {
         DispatchQueue.global(qos: .utility).async {
             let service = VoiceRecoveryService.shared
-            // Activity history can expose at most this many actionable rows. Prune first using the
-            // same cap, then surface every retained undelivered session; keeping 50 artifacts but
-            // only 25 references made the older half permanently unreachable.
-            let removed = service.prune(keepingAtMost: ActivityHistoryStore.maxEvents)
-            let pending = service.recoverableUndelivered().map { session in
-                RecoveredVoiceActivityMetadata(
-                    sessionID: session.id,
-                    timestamp: session.snapshot.createdAt,
-                    characterCount: VoiceRecoveryService.recoveredText(session).count
-                )
-            }
+            // Prune according to independent audio retention, transcript retention, session cap,
+            // and disk-size cap preferences. Activity Center still surfaces at most `maxEvents`
+            // undelivered recovery rows so recent activity stays compact.
+            let pruneReport = service.pruneWithPreferences()
+            let pending = service.recoverableUndelivered()
+                .prefix(ActivityHistoryStore.maxEvents)
+                .map { session in
+                    RecoveredVoiceActivityMetadata(
+                        sessionID: session.id,
+                        timestamp: session.snapshot.createdAt,
+                        characterCount: VoiceRecoveryService.recoveredText(session).count
+                    )
+                }
 
             // LocalizationManager owns mutable language state and UI observers expect activity
             // notifications on main. Build the content-free rows there, then persist them in one
@@ -340,9 +342,12 @@ public final class VoiceDictationController: @unchecked Sendable {
                 let result = ActivityHistoryStore.shared.recordBatch(events)
                 let surfaced = result == .persisted ? events.count : 0
                 let unsurfaced = events.count - surfaced
-                if removed > 0 || surfaced > 0 || unsurfaced > 0 {
+                if pruneReport.removedSessions > 0
+                    || pruneReport.removedAudioFiles > 0
+                    || surfaced > 0
+                    || unsurfaced > 0 {
                     DevTypeLog.app.info(
-                        "[Voice] launch recovery: surfaced=\(surfaced) unsurfaced=\(unsurfaced) pruned=\(removed)"
+                        "[Voice] launch recovery: surfaced=\(surfaced) unsurfaced=\(unsurfaced) prunedSessions=\(pruneReport.removedSessions) prunedAudio=\(pruneReport.removedAudioFiles)"
                     )
                 }
             }
@@ -375,7 +380,11 @@ public final class VoiceDictationController: @unchecked Sendable {
                 pendingRecoverableMetadata = nil
                 lastRetryableAICommand = nil
             }
-            Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
+            Task { @MainActor in
+                VoiceHUDPanel.shared.closeRecoveryPopover()
+                DictationHistoryWindowController.stopActivePlayback()
+                NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
+            }
             let handoff = speechHandoff
             Task { await handoff() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
@@ -405,6 +414,10 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        Task { @MainActor in
+            DictationHistoryWindowController.stopActivePlayback()
+            NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
+        }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -442,6 +455,10 @@ public final class VoiceDictationController: @unchecked Sendable {
         guard let attempt else { return }
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        Task { @MainActor in
+            DictationHistoryWindowController.stopActivePlayback()
+            NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
+        }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,

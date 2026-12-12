@@ -122,3 +122,4 @@
 "ai.palette.saveSelection" = "選択範囲をスニペットとして保存";
 "palette.snippet.duplicated.toast" = "「%@」を複製しました";
 "palette.snippet.deleted.toast" = "「%@」を削除しました";
+"menu.dictationHistory" = "ディクテーション履歴…";

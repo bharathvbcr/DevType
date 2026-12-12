@@ -252,7 +252,14 @@ public enum VoiceSessionSnapshotFactory {
     /// the validator enforces. Verbatim mode maps to `.exact`, which disables every
     /// rewriting permission — the transcript is delivered as recognized.
     public static func correctionPolicy(tone: ToneCategory) -> CorrectionPolicy {
-        if VoicePreferences.isVerbatimModeEnabled || VoicePreferences.tone == .verbatim {
+        correctionPolicy(
+            tone: tone,
+            verbatim: VoicePreferences.isVerbatimModeEnabled || VoicePreferences.tone == .verbatim
+        )
+    }
+
+    static func correctionPolicy(tone: ToneCategory, verbatim: Bool) -> CorrectionPolicy {
+        if verbatim {
             return CorrectionPolicy(
                 tone: .exact,
                 allowDisfluencyRemoval: false,
@@ -270,6 +277,73 @@ public enum VoiceSessionSnapshotFactory {
             allowSpokenPunctuation: VoicePreferences.isAutoPunctuateEnabled,
             allowNumberFormatting: VoicePreferences.isAutoPunctuateEnabled,
             preserveProtectedSpans: true
+        )
+    }
+
+    struct RetranscriptionPlan: Sendable {
+        let speechProviderID: String
+        let correctionProviderID: String
+        let correctionFallbackProviderIDs: [String]
+        let privacyRoute: PrivacyRoute
+        let toneCategory: ToneCategory
+        let correctionPolicy: CorrectionPolicy
+    }
+
+    static func retranscriptionPlan(
+        for session: RecoverableVoiceSession,
+        engine: TranscriptionEngine?,
+        tone: DictationTone?
+    ) -> RetranscriptionPlan {
+        let route: PrivacyRoute
+        let speechProviderID: String
+        let correctionProviderID: String
+        let correctionFallbackProviderIDs: [String]
+
+        if let engine {
+            route = privacyRoute(for: engine)
+            speechProviderID = speechProvider(for: engine, route: route).id
+            let correctionPlan = correctionProviderPlan(for: engine, route: route)
+            correctionProviderID = correctionPlan.preferred.id
+            correctionFallbackProviderIDs = correctionPlan.fallbackIDs
+        } else {
+            route = session.snapshot.privacyRoute
+            speechProviderID = session.snapshot.speechProvider.id
+            correctionProviderID = session.snapshot.correctionProvider.id
+            correctionFallbackProviderIDs = session.snapshot.correctionFallbackProviderIDs
+        }
+
+        let toneCategory: ToneCategory
+        let policy: CorrectionPolicy
+        if let tone {
+            switch tone {
+            case .natural:
+                toneCategory = ToneCategory.category(forBundleID: session.snapshot.targetLease.bundleIdentifier)
+                policy = correctionPolicy(tone: toneCategory, verbatim: false)
+            case .email:
+                toneCategory = .email
+                policy = correctionPolicy(tone: .email, verbatim: false)
+            case .chat:
+                toneCategory = .personalChat
+                policy = correctionPolicy(tone: .personalChat, verbatim: false)
+            case .code:
+                toneCategory = .code
+                policy = correctionPolicy(tone: .code, verbatim: false)
+            case .verbatim:
+                toneCategory = .neutral
+                policy = correctionPolicy(tone: .neutral, verbatim: true)
+            }
+        } else {
+            toneCategory = session.snapshot.toneCategory
+            policy = session.snapshot.correctionPolicy
+        }
+
+        return RetranscriptionPlan(
+            speechProviderID: speechProviderID,
+            correctionProviderID: correctionProviderID,
+            correctionFallbackProviderIDs: correctionFallbackProviderIDs,
+            privacyRoute: route,
+            toneCategory: toneCategory,
+            correctionPolicy: policy
         )
     }
 

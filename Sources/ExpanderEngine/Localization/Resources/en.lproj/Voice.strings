@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
 "voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
 "voice.error.synthesisFailed" = "Could not start Read Aloud";
+
+/* Dictation History Browser */
+"voice.history.title" = "Dictation History";
+"voice.history.searchPlaceholder" = "Search transcripts, apps, or engines…";
+"voice.history.list.ax" = "Dictation sessions";
+"voice.history.empty" = "No dictation sessions yet";
+"voice.history.noMatches" = "No matching sessions";
+"voice.history.selectPrompt" = "Select a dictation session to inspect, play back audio, or re-transcribe.";
+"voice.history.status.delivered" = "Delivered";
+"voice.history.status.undelivered" = "Undelivered";
+"voice.history.play" = "Play";
+"voice.history.pause" = "Pause";
+"voice.history.scrubber" = "Audio playback position";
+"voice.history.noAudio" = "Audio expired or removed";
+"voice.history.audioOnlyPreview" = "(Audio recording only)";
+"voice.history.noTranscript" = "No transcript saved for this session.";
+"voice.history.engine" = "Speech engine";
+"voice.history.retranscribe" = "Re-transcribe";
+"voice.history.retranscribe.running" = "Re-transcribing…";
+"voice.history.retranscribe.done" = "Updated with %@";
+"voice.history.retranscribe.failed" = "Re-transcription failed. Check engine availability and try again.";
+"voice.history.retranscribe.consentRequired" = "Cloud audio consent is required to re-transcribe with this engine.";
+"voice.history.deleteAudio" = "Delete Audio";
+"voice.history.deleteAudio.title" = "Delete Audio Recording?";
+"voice.history.deleteAudio.message" = "This permanently removes the saved audio recording while keeping the transcript.";
+"voice.history.deleteAudioFailed.title" = "Could Not Delete Audio";
+"voice.history.deleteAudioFailed.message" = "The audio recording could not be removed from disk.";
+"voice.history.deleteSession" = "Delete Session";

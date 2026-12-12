@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
 "voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
 "voice.error.synthesisFailed" = "読み上げを開始できませんでした";
+
+/* Dictation History Browser */
+"voice.history.title" = "ディクテーション履歴";
+"voice.history.searchPlaceholder" = "文字起こし、アプリ、エンジンを検索…";
+"voice.history.list.ax" = "ディクテーションセッション";
+"voice.history.empty" = "ディクテーションセッションはまだありません";
+"voice.history.noMatches" = "一致するセッションがありません";
+"voice.history.selectPrompt" = "セッションを選択して確認、音声再生、または再文字起こしを行います。";
+"voice.history.status.delivered" = "挿入済み";
+"voice.history.status.undelivered" = "未挿入";
+"voice.history.play" = "再生";
+"voice.history.pause" = "一時停止";
+"voice.history.scrubber" = "音声の再生位置";
+"voice.history.noAudio" = "音声の保持期限切れ、または削除済み";
+"voice.history.audioOnlyPreview" = "（音声録音のみ）";
+"voice.history.noTranscript" = "このセッションには文字起こしが保存されていません。";
+"voice.history.engine" = "音声認識エンジン";
+"voice.history.retranscribe" = "再文字起こし";
+"voice.history.retranscribe.running" = "再文字起こし中…";
+"voice.history.retranscribe.done" = "%@ で更新しました";
+"voice.history.retranscribe.failed" = "再文字起こしに失敗しました。エンジンの利用状況を確認して再試行してください。";
+"voice.history.retranscribe.consentRequired" = "このエンジンで再文字起こしするにはクラウド音声送信への同意が必要です。";
+"voice.history.deleteAudio" = "音声を削除";
+"voice.history.deleteAudio.title" = "音声録音を削除しますか？";
+"voice.history.deleteAudio.message" = "保存された音声録音は完全に削除されますが、文字起こしは残ります。";
+"voice.history.deleteAudioFailed.title" = "音声を削除できませんでした";
+"voice.history.deleteAudioFailed.message" = "ディスクから音声録音を削除できませんでした。";
+"voice.history.deleteSession" = "セッションを削除";

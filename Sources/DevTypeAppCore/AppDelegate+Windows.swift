@@ -67,6 +67,11 @@ extension AppDelegate {
         ActivityCenterViewController.show()
     }
 
+    @MainActor
+    @objc func openDictationHistory(_ sender: Any?) {
+        DictationHistoryWindowController.show()
+    }
+
     /// Menu-bar "Diagnostics…": same window as Recovery, pre-selected on the
     /// Diagnostics tab so the OSLog dump is one click from the menu bar.
     @objc func openDiagnostics(_ sender: Any?) {

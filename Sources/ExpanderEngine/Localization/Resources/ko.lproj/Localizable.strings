@@ -124,3 +124,4 @@
 "ai.palette.saveSelection" = "선택 영역을 스니펫으로 저장";
 "palette.snippet.duplicated.toast" = "“%@” 복제됨";
 "palette.snippet.deleted.toast" = "“%@” 삭제됨";
+"menu.dictationHistory" = "받아쓰기 기록…";

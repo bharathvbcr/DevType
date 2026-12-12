@@ -359,3 +359,21 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
+
+/* Voice History & Storage */
+"prefs.voice.history.card" = "ディクテーション履歴とストレージ";
+"prefs.voice.history.audioRetention" = "音声録音の保持期間";
+"prefs.voice.history.transcriptRetention" = "文字起こしの保持期間";
+"prefs.voice.history.diskCap" = "ストレージ上限";
+"prefs.voice.history.hint" = "期限切れの音声ファイルは自動的に削除され、文字起こしは独自の保持期間が終わるまで検索可能なまま残ります。容量上限に達すると古い音声録音から先に削除されます。";
+"prefs.voice.history.open" = "ディクテーション履歴を開く…";
+"prefs.voice.history.retention.1h" = "1 時間";
+"prefs.voice.history.retention.24h" = "24 時間";
+"prefs.voice.history.retention.3d" = "3 日間";
+"prefs.voice.history.retention.7d" = "7 日間";
+"prefs.voice.history.retention.30d" = "30 日間";
+"prefs.voice.history.retention.90d" = "90 日間";
+"prefs.voice.history.diskCap.100mb" = "100 MB";
+"prefs.voice.history.diskCap.250mb" = "250 MB";
+"prefs.voice.history.diskCap.500mb" = "500 MB";
+"prefs.voice.history.diskCap.1gb" = "1 GB";
