@@ -344,13 +344,13 @@ extension AppDelegate {
         return menu
     }
 
-    /// §7.5 — explicit user request; reports every outcome, including failures.
+    /// §7.5 — explicit user request handled by Sparkle 2 (`SPUStandardUpdaterController`).
     ///
     /// `@MainActor` because `UpdateFlow` is main-actor isolated: menu actions already arrive on
     /// the main thread, and stating it lets the compiler prove it rather than assuming it.
     @MainActor
     @objc private func checkForUpdates(_ sender: Any?) {
-        UpdateFlow.checkManually()
+        UpdateFlow.checkManually(sender: sender)
     }
 
     /// Synchronize all preference-dependent and dynamic menu items.

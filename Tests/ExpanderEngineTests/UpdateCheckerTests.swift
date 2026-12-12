@@ -192,9 +192,14 @@ final class UpdateCheckerTests: XCTestCase {
 
     // MARK: - Automatic check policy
 
-    func testAutomaticCheckIsOffByDefault() {
-        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled,
-                       "no network request until the user opts in")
+    func testAutomaticCheckIsEnabledByDefaultWithOptOut() {
+        XCTAssertTrue(UpdatePreferences.automaticCheckEnabled,
+                      "automatic checks default to enabled (opt-out in Preferences -> General)")
+        XCTAssertTrue(UpdatePreferences.isAutomaticCheckDue(),
+                      "due when enabled and never checked")
+
+        UpdatePreferences.automaticCheckEnabled = false
+        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled)
         XCTAssertFalse(UpdatePreferences.isAutomaticCheckDue(),
                        "never due while disabled, regardless of elapsed time")
     }

@@ -155,10 +155,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // diagnostic report can answer for incidents older than what logd retains.
         DevLogMirror.shared.start()
 
-        // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
-        UpdateFlow.checkAutomaticallyIfDue()
+        // §7.5: start Sparkle 2 updater. Automatic daily checks are enabled by default
+        // (opt-out in Preferences -> General) with system profile telemetry disabled.
+        UpdateFlow.start()
 
         NotificationCenter.default.addObserver(
             forName: .devTypeLanguageChanged,

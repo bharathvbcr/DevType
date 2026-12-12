@@ -10,7 +10,7 @@
 "prefs.secrets.note.scope" = "これは DevType が値を読み取る前に行う確認です。ロック解除された Mac の前にいる 人がシークレットをコピーするのは防げますが、すでにユーザー権限で動作している ソフトウェアがキーチェーンを読むことは防げません。";
 "prefs.general.updates" = "アップデート";
 "prefs.general.updates.auto" = "自動的にアップデートを確認";
-"prefs.general.updates.note" = "既定ではオフです。オンにすると、DevType は 1 日 1 回 GitHub に新しいリリースがあるかを問い合わせます。バージョン・端末・使用状況のデータは送信せず、自動でダウンロードやインストールを行うこともありません。";
+"prefs.general.updates.note" = "既定でオンです。DevType は 1 日 1 回署名済みアップデートフィードを確認し、承認後に検証済みアップデートをそのままインストールします。システムプロフィール・端末・分析データは送信しません。オフにすると「今すぐ確認」をクリックしたときのみ確認します。";
 "prefs.general.updates.checkNow" = "今すぐ確認";
 "prefs.general.updates.never" = "未確認";
 "prefs.general.updates.lastChecked" = "最終確認 %@";

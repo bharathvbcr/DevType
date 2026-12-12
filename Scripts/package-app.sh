@@ -26,7 +26,9 @@ fi
 APP_BUNDLE=".build/DevType.app"
 CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
+FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
 RESOURCES_DIR="${CONTENTS}/Resources"
+SPARKLE_FRAMEWORK_DST="${FRAMEWORKS_DIR}/Sparkle.framework"
 BUNDLE_ID="com.devtype.app"
 PLIST_SRC="${ROOT}/Resources/Info.plist"
 # Sidecar: sha256 of the SPM binary last successfully packaged (not the signed Mach-O inside the .app).
@@ -175,6 +177,9 @@ set_staged_plist_entry "DTXcode" "${DT_XCODE}"
 set_staged_plist_entry "DTXcodeBuild" "${DT_XCODE_BUILD}"
 set_staged_plist_entry "DTSDKName" "${DT_SDK_NAME}"
 set_staged_plist_entry "DTPlatformVersion" "${DT_PLATFORM_VER}"
+if [[ -n "${DEVTYPE_SPARKLE_PUBLIC_ED_KEY:-}" ]]; then
+  set_staged_plist_entry "SUPublicEDKey" "${DEVTYPE_SPARKLE_PUBLIC_ED_KEY}"
+fi
 
 # §7.5: signing assets live in Resources/ for discoverability but must not be copied
 # into the shipped bundle.
@@ -297,6 +302,17 @@ if [[ ! -d "${ENGINE_RESOURCES_SRC}" ]]; then
   exit 1
 fi
 
+# Sparkle 2 is a binary XCFramework target in SwiftPM. Prefer the copy next to the built
+# binary and fall back to the resolved SwiftPM artifact slice.
+SPARKLE_FRAMEWORK_SRC="$(dirname "${BINARY}")/Sparkle.framework"
+if [[ ! -d "${SPARKLE_FRAMEWORK_SRC}" ]]; then
+  SPARKLE_FRAMEWORK_SRC="$(find ".build/artifacts" -path '*Sparkle.xcframework/macos-*/Sparkle.framework' -type d 2>/dev/null | sort | tail -n 1)"
+fi
+if [[ -z "${SPARKLE_FRAMEWORK_SRC}" || ! -d "${SPARKLE_FRAMEWORK_SRC}" ]]; then
+  echo "error: built Sparkle.framework not found under .build/" >&2
+  exit 1
+fi
+
 # Assert Info.plist identity before packaging.
 if ! grep -q "<string>${BUNDLE_ID}</string>" "${PLIST_SRC}"; then
   echo "error: ${PLIST_SRC} missing CFBundleIdentifier ${BUNDLE_ID}" >&2
@@ -392,8 +408,16 @@ engine_resources_match() {
   diff -rq -x _CodeSignature "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}" >/dev/null 2>&1
 }
 
+sparkle_framework_matches() {
+  [[ -d "${SPARKLE_FRAMEWORK_DST}" ]] || return 1
+  diff -rq -x _CodeSignature "${SPARKLE_FRAMEWORK_SRC}" "${SPARKLE_FRAMEWORK_DST}" >/dev/null 2>&1
+}
+
 IDENTITY_SUPPORT_UNCHANGED=1
 if ! engine_resources_match; then
+  IDENTITY_SUPPORT_UNCHANGED=0
+fi
+if ! sparkle_framework_matches; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 if ! identity_plist_unchanged; then
@@ -449,7 +473,7 @@ if [[ "${SKIP_RESIGN}" -eq 1 ]]; then
 else
   echo "==> packaging ${APP_BUNDLE}"
   # Prefer in-place updates over rm -rf so the bundle path stays continuous for TCC.
-  mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
+  mkdir -p "${MACOS_DIR}" "${FRAMEWORKS_DIR}" "${RESOURCES_DIR}"
 
   # Copy the version-stamped plist so usage descriptions and identity stay intact
   # while CFBundleShortVersionString / CFBundleVersion carry real values (§7.6).
@@ -462,6 +486,15 @@ else
     cp "${BINARY}" "${PACKAGED_EXE}"
     chmod +x "${PACKAGED_EXE}"
   fi
+
+  # Ensure the packaged executable resolves embedded frameworks from Contents/Frameworks.
+  if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -Fq '@loader_path/../Frameworks'; then
+    install_name_tool -add_rpath "@loader_path/../Frameworks" "${PACKAGED_EXE}"
+  fi
+
+  # Embed Sparkle.framework preserving internal version symlinks.
+  rm -rf "${SPARKLE_FRAMEWORK_DST}"
+  ditto "${SPARKLE_FRAMEWORK_SRC}" "${SPARKLE_FRAMEWORK_DST}"
 
   # Copy all resources except signing inputs / the separately-staged plist.
   if [[ -d "${ROOT}/Resources" ]]; then
@@ -489,6 +522,10 @@ else
 
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"
+
+  # Sign nested Sparkle XPC services, helper apps, and Sparkle.framework inside-out
+  # before sealing the outer bundle.
+  "${ROOT}/Scripts/sign-sparkle-framework.sh" "${SPARKLE_FRAMEWORK_DST}" "${SIGN_ARG}" "${HARDENED}"
 
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
   # Only runs when SPM binary or identity support changed (or prior signature invalid).
@@ -580,6 +617,18 @@ if [[ "${PACKAGED_ID}" != "${BUNDLE_ID}" ]]; then
   exit 1
 fi
 
+if [[ ! -d "${SPARKLE_FRAMEWORK_DST}" ]]; then
+  echo "error: packaged bundle is missing Contents/Frameworks/Sparkle.framework" >&2
+  exit 1
+fi
+if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -Fq '@loader_path/../Frameworks'; then
+  echo "error: packaged executable is missing @loader_path/../Frameworks rpath" >&2
+  exit 1
+fi
+if ! codesign --verify --strict "${SPARKLE_FRAMEWORK_DST}" >/dev/null 2>&1; then
+  echo "error: codesign --verify failed for ${SPARKLE_FRAMEWORK_DST}" >&2
+  exit 1
+fi
 if ! codesign --verify --strict "${APP_BUNDLE}" >/dev/null 2>&1; then
   echo "error: codesign --verify failed for ${APP_BUNDLE}" >&2
   exit 1

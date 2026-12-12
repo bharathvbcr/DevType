@@ -145,8 +145,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
 
-        // Updates (§7.5). Off by default — the toggle governs only whether DevType checks on
-        // its own; the menu bar's "Check for Updates…" works regardless.
+        // Updates (§7.5). On by default (opt-out) — the toggle governs whether Sparkle 2
+        // checks automatically on a daily schedule; manual checks always remain available.
         let updatesCard = makeCard(title: loc.s("prefs.general.updates"), symbol: "arrow.down.circle")
         let updatesRow = makeToggleRow(
             title: loc.s("prefs.general.updates.auto"),
@@ -206,12 +206,12 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     override var refreshesOnSelect: Bool { true }
 
     @objc private func automaticUpdateCheckChanged() {
-        UpdatePreferences.automaticCheckEnabled = automaticUpdateSwitch.state == .on
+        UpdateFlow.setAutomaticChecksEnabled(automaticUpdateSwitch.state == .on)
         refreshUpdateStatusLabel()
     }
 
     @objc private func checkForUpdatesNow() {
-        // Reports every outcome, including failures — the user asked.
+        // Explicit user check via Sparkle 2; honors the user's request even when automatic checks are off.
         UpdateFlow.checkManually(window: view.window, operationCenter: operationCenter, checker: nil)
     }
 
@@ -233,7 +233,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private func refreshUpdateStatusLabel() {
         let version = AppVersion.current()?.rawValue ?? "—"
         var lines = [loc.s("prefs.general.updates.currentVersion", version)]
-        if let last = UpdatePreferences.lastSuccessfulCheck {
+        if let last = UpdateFlow.lastUpdateCheckDate {
             let formatter = DateFormatter()
             formatter.dateStyle = .medium
             formatter.timeStyle = .short

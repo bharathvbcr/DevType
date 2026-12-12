@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.4"
 DMG = "DevType-0.1.4.dmg"
 CHECKSUM = f"{DMG}.sha256"
+APPCAST = "appcast.xml"
 
 GH_DOUBLE = r'''
 import json, os, pathlib, sys
@@ -67,6 +68,8 @@ elif a[:2] == ["release", "upload"]:
         s["assets"] = list(reversed(s["assets"]))
     if mode == "missing_checksum_asset":
         s["assets"] = [n for n in s["assets"] if not n.endswith(".sha256")]
+    if mode == "missing_appcast_asset":
+        s["assets"] = [n for n in s["assets"] if n != "appcast.xml"]
     if mode == "extra_asset":
         s["assets"].append("stale.zip")
 elif a[:2] == ["release", "view"]:
@@ -106,6 +109,10 @@ elif a[:2] == ["release", "download"]:
         if mode == "corrupt_checksum_download" or (
                 mode == "corrupt_public_checksum_download" and not s["draft"]):
             data = ("0" * 64 + f"  {pattern[:-len('.sha256')]}\n").encode("utf-8")
+    elif pattern == "appcast.xml":
+        if mode == "corrupt_appcast_download" or (
+                mode == "corrupt_public_appcast_download" and not s["draft"]):
+            data = b"<rss><channel><item></item></channel></rss>\n"
     pathlib.Path(option("--dir"), pattern).write_bytes(data)
 else:
     fail("unexpected gh command: " + repr(a))
@@ -219,6 +226,31 @@ class PublicationTests(unittest.TestCase):
         (dist / DMG).write_bytes(dmg_bytes)
         digest = hashlib.sha256(dmg_bytes).hexdigest()
         (dist / CHECKSUM).write_text(f"{digest}  {DMG}\n")
+        subprocess.run(
+            [
+                sys.executable,
+                str(self.repo / "Scripts/generate-appcast.py"),
+                "--version",
+                TAG.removeprefix("v"),
+                "--build-version",
+                "42",
+                "--min-system-version",
+                "14.0",
+                "--dmg",
+                str(dist / DMG),
+                "--signature",
+                "TEST_EDDSA_SIGNATURE==",
+                "--notes",
+                str(self.repo / f"docs/releases/{TAG}.md"),
+                "--repo",
+                "release-test/fixture",
+                "--output",
+                str(dist / APPCAST),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True,
@@ -253,14 +285,16 @@ class PublicationTests(unittest.TestCase):
         publish = next(i for i, c in enumerate(calls) if "--draft=false" in c)
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[:publish]))
+        self.assertTrue(any(c[:2] == ["release", "download"] and APPCAST in c for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[publish + 1:]))
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[publish + 1:]))
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
+        self.assertTrue(any(c[:2] == ["release", "download"] and APPCAST in c for c in calls[publish + 1:]))
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, APPCAST])
         self.assertFalse(self.state["draft"])
 
     def test_publish_accepts_reversed_asset_order(self):
         self.publish("reverse_asset_order")
-        self.assertEqual(self.state["assets"], [CHECKSUM, DMG])
+        self.assertEqual(self.state["assets"], [APPCAST, CHECKSUM, DMG])
         self.assertFalse(self.state["draft"])
 
     def test_failed_draft_can_be_retried(self):
@@ -314,28 +348,37 @@ class PublicationTests(unittest.TestCase):
         """
         stale_dmg = b"stale published DMG"
         stale_checksum = f"{hashlib.sha256(stale_dmg).hexdigest()}  {DMG}\n".encode("utf-8")
+        stale_appcast = b"<rss/>"
         self.state.update(
             exists=True,
             draft=False,
             body="stale notes",
-            assets=[DMG, CHECKSUM],
-            uploaded_files={DMG: stale_dmg.hex(), CHECKSUM: stale_checksum.hex()},
+            assets=[DMG, CHECKSUM, APPCAST],
+            uploaded_files={
+                DMG: stale_dmg.hex(),
+                CHECKSUM: stale_checksum.hex(),
+                APPCAST: stale_appcast.hex(),
+            },
         )
         new_dmg = b"hot-patched fixture DMG"
         self.write_dist_artifacts(new_dmg)
         new_checksum = (self.repo / "dist" / CHECKSUM).read_bytes()
+        new_appcast = (self.repo / "dist" / APPCAST).read_bytes()
         output = self.publish(extra_env={"DEVTYPE_ALLOW_REPUBLISH": "1"})
         calls = self.state["calls"]
         self.assertTrue(any(c[:2] == ["release", "edit"] for c in calls), "notes must be replaced")
-        self.assertTrue(any(c[:2] == ["release", "upload"] for c in calls), "DMG and checksum must be replaced")
+        self.assertTrue(any(c[:2] == ["release", "upload"] for c in calls), "DMG, checksum, and appcast must be replaced")
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls),
                         "the replacement DMG must be downloaded back and compared")
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls),
                         "the replacement checksum must be downloaded back and compared")
+        self.assertTrue(any(c[:2] == ["release", "download"] and APPCAST in c for c in calls),
+                        "the replacement appcast must be downloaded back and compared")
         self.assertEqual(self.state["body"], (self.repo / f"docs/releases/{TAG}.md").read_text())
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, APPCAST])
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][DMG]), new_dmg)
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CHECKSUM]), new_checksum)
+        self.assertEqual(bytes.fromhex(self.state["uploaded_files"][APPCAST]), new_appcast)
         # Never silently: the operator has to see what this did to a public release.
         self.assertIn("replacing the published", output)
         self.assertIn("different bytes under the same version", output)
@@ -365,9 +408,10 @@ class PublicationTests(unittest.TestCase):
     def test_corrupt_or_unverifiable_drafts_remain_unpublished(self):
         for mode in ("api_failure", "malformed_state", "view_failure", "malformed_metadata",
                      "body_mismatch", "body_newline", "extra_asset", "missing_checksum_asset",
-                     "no_assets", "wrong_tag", "wrong_title", "prerelease", "null_draft",
-                     "public_during_verification", "corrupt_download",
-                     "corrupt_checksum_download", "checksum_download_failure", "publish_failure"):
+                     "missing_appcast_asset", "no_assets", "wrong_tag", "wrong_title",
+                     "prerelease", "null_draft", "public_during_verification",
+                     "corrupt_download", "corrupt_checksum_download", "corrupt_appcast_download",
+                     "checksum_download_failure", "publish_failure"):
             with self.subTest(mode=mode):
                 self.state.update(exists=False, draft=True, calls=[], downloads=0,
                                   assets=[], uploaded_files={})
@@ -396,9 +440,14 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.state["downloads"], 5)
         self.assert_not_published()
 
+    def test_missing_local_appcast_fails_before_touching_github(self):
+        (self.repo / "dist" / APPCAST).unlink()
+        self.publish(success=False)
+        self.assertEqual(self.state["calls"], [])
+
     def test_transient_download_recovers(self):
         self.publish("transient_download")
-        self.assertEqual(self.state["downloads"], 6)
+        self.assertEqual(self.state["downloads"], 8)
 
     def test_transient_upload_recovers(self):
         self.publish("transient_upload")
