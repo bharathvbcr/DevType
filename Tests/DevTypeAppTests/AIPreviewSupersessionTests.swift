@@ -66,7 +66,7 @@ final class AIPreviewSupersessionTests: XCTestCase {
     private func panel() throws -> NSPanel {
         try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? NSPanel }
-                .first { $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView }
+                .first { $0.isVisible && $0.canBecomeKey && $0.contentView is AdaptivePanelContainer }
         )
     }
 

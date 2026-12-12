@@ -322,7 +322,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     override func loadView() {
-        let glass = GlassContainerView(
+        let glass = AdaptivePanelContainer.glass(
             cornerRadius: DevTypeTheme.Radius.panel,
             tint: DevTypeTheme.accent.withAlphaComponent(0.09),
             material: .popover

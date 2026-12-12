@@ -50,7 +50,7 @@ NSException *_Nullable DTOrderFrontRegardlessCatchingException(NSWindow *window)
 /// frames, so the raising call itself must sit below a frame stack that is ObjC
 /// all the way down to the `@catch`.
 ///
-/// **Why KVC into private AppKit views specifically.** `GlassContainerView` drives
+/// **Why KVC into private AppKit views specifically.** `AdaptivePanelContainer` drives
 /// the private `NSGlassEffectView` (macOS 26+) through `setValue:forKey:` for keys
 /// like "cornerRadius" / "tintColor" / "contentView". Those keys exist today, but
 /// they are private API with no stability contract — on a future macOS where one

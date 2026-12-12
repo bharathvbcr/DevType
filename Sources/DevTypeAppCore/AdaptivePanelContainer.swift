@@ -2,7 +2,7 @@ import AppKit
 import DevTypeSafety
 
 /// Shared appearance- and theme-reactive surface container for DevType's floating panels
-/// (`ActivityStatusHUDPanel`, `InlineSearchPanel`, and `VoiceHUDPanel`).
+/// and sheets.
 ///
 /// Unifies three surface modes and switches between them live without discarding `contentView`
 /// subviews when `ThemeSnapshot.reduceTransparency` or `effectiveAppearance` changes:
@@ -11,6 +11,12 @@ import DevTypeSafety
 ///    guarded by `DTSetValueForKeyCatching` so older SDKs or renamed private keys never abort.
 /// 3. `NSVisualEffectView` backdrop with optional translucent overlay and contrast-aware border.
 final class AdaptivePanelContainer: NSView, ThemeReactive {
+    enum SurfaceMode: Equatable {
+        case opaqueFallback
+        case liquidGlass
+        case translucentMaterial
+    }
+
     let contentView = NSView()
 
     private let fixedCornerRadius: CGFloat
@@ -20,7 +26,7 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
     private let prefersLiquidGlass: Bool
     private let opaqueBackgroundProvider: () -> NSColor
     private let translucentOverlayProvider: (() -> NSColor?)?
-    private let borderColorProvider: (ThemeSnapshot) -> NSColor?
+    private let borderColorProvider: (ThemeSnapshot, SurfaceMode) -> NSColor?
     private let borderWidthProvider: (ThemeSnapshot) -> CGFloat
     private var glassTintProvider: (() -> NSColor)?
 
@@ -45,7 +51,8 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
         opaqueBackgroundProvider: @escaping () -> NSColor = { DevTypeTheme.cardBackgroundSolid },
         translucentOverlayProvider: (() -> NSColor?)? = nil,
         borderColorProvider: @escaping (ThemeSnapshot) -> NSColor? = { _ in DevTypeTheme.hairline },
-        borderWidthProvider: @escaping (ThemeSnapshot) -> CGFloat = { $0.borderWidth }
+        borderWidthProvider: @escaping (ThemeSnapshot) -> CGFloat = { $0.borderWidth },
+        surfaceBorderColorProvider: ((ThemeSnapshot, SurfaceMode) -> NSColor?)? = nil
     ) {
         self.fixedCornerRadius = cornerRadius
         self.usesPillCornerRadius = usesPillCornerRadius
@@ -55,7 +62,9 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
         self.glassTintProvider = glassTintProvider
         self.opaqueBackgroundProvider = opaqueBackgroundProvider
         self.translucentOverlayProvider = translucentOverlayProvider
-        self.borderColorProvider = borderColorProvider
+        self.borderColorProvider = surfaceBorderColorProvider ?? { snapshot, _ in
+            borderColorProvider(snapshot)
+        }
         self.borderWidthProvider = borderWidthProvider
         self.lastAppliedSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
@@ -72,6 +81,42 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    static func glassBorderColor(
+        for snapshot: ThemeSnapshot,
+        mode: SurfaceMode,
+        showsBorder: Bool = true
+    ) -> NSColor? {
+        guard showsBorder else { return nil }
+        switch mode {
+        case .opaqueFallback:
+            return DevTypeTheme.accent.withAlphaComponent(snapshot.increaseContrast ? 0.65 : 0.45)
+        case .liquidGlass:
+            return DevTypeTheme.accent.withAlphaComponent(0.55)
+        case .translucentMaterial:
+            return DevTypeTheme.accent.withAlphaComponent(snapshot.increaseContrast ? 0.48 : 0.26)
+        }
+    }
+
+    static func glass(
+        cornerRadius: CGFloat = DevTypeTheme.Radius.panel,
+        tint: NSColor = DevTypeTheme.accent.withAlphaComponent(0.10),
+        material: NSVisualEffectView.Material = .popover,
+        blending: NSVisualEffectView.BlendingMode = .behindWindow,
+        showsBorder: Bool = true
+    ) -> AdaptivePanelContainer {
+        AdaptivePanelContainer(
+            cornerRadius: cornerRadius,
+            material: material,
+            blendingMode: blending,
+            prefersLiquidGlass: true,
+            glassTintProvider: { tint },
+            translucentOverlayProvider: { tint },
+            surfaceBorderColorProvider: { snapshot, mode in
+                glassBorderColor(for: snapshot, mode: mode, showsBorder: showsBorder)
+            }
+        )
+    }
 
     func updateGlassTint(_ provider: @escaping () -> NSColor) {
         glassTintProvider = provider
@@ -190,7 +235,7 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
         dtPerformWithEffectiveAppearance {
             if isOpaqueFallback {
                 layer?.backgroundColor = opaqueBackgroundProvider().cgColor
-                let borderColor = borderColorProvider(snapshot)
+                let borderColor = borderColorProvider(snapshot, .opaqueFallback)
                 layer?.borderColor = borderColor?.cgColor
                 layer?.borderWidth = borderColor == nil ? 0 : borderWidthProvider(snapshot)
             } else if let glass = glassView {
@@ -198,7 +243,7 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
                 if let tint = glassTintProvider?() {
                     _ = DTSetValueForKeyCatching(glass, tint, "tintColor")
                 }
-                if snapshot.increaseContrast, let borderColor = borderColorProvider(snapshot) {
+                if snapshot.increaseContrast, let borderColor = borderColorProvider(snapshot, .liquidGlass) {
                     layer?.borderColor = borderColor.cgColor
                     layer?.borderWidth = borderWidthProvider(snapshot)
                 } else {
@@ -208,7 +253,7 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
             } else {
                 layer?.backgroundColor = NSColor.clear.cgColor
                 overlayView?.layer?.backgroundColor = translucentOverlayProvider?()?.cgColor
-                let borderColor = borderColorProvider(snapshot)
+                let borderColor = borderColorProvider(snapshot, .translucentMaterial)
                 layer?.borderColor = borderColor?.cgColor
                 layer?.borderWidth = borderColor == nil ? 0 : borderWidthProvider(snapshot)
             }

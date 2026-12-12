@@ -163,7 +163,7 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         )
     }
 
-    // MARK: - GlassContainerView & GlassCardView live accessibility transitions
+    // MARK: - GlassCardView live accessibility transitions
 
     func testGlassCardViewSwitchesBetweenGlassAndOpaqueCardOnReduceTransparency() throws {
         DevTypeAccessibility.reduceTransparencyOverride = false
@@ -213,37 +213,6 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         )
     }
 
-    func testGlassContainerViewSwitchesBetweenGlassAndOpaqueFallbackLive() throws {
-        DevTypeAccessibility.reduceTransparencyOverride = false
-        DevTypeAccessibility.increaseContrastOverride = false
-
-        let container = GlassContainerView()
-        let child = NSTextField(labelWithString: "Preserved")
-        container.contentView.addSubview(child)
-        let window = hostInWindow(container)
-        window.appearance = NSAppearance(named: .aqua)
-
-        DevTypeAccessibility.reduceTransparencyOverride = true
-        postDisplayOptionsDidChange()
-
-        XCTAssertEqual(
-            try resolved(container.layer?.backgroundColor),
-            try resolved(DevTypeTheme.cardBackgroundSolid, appearance: .aqua),
-            "GlassContainerView must switch to opaque cardBackgroundSolid on Reduce Transparency"
-        )
-        XCTAssertTrue(
-            child.isDescendant(of: container),
-            "Switching GlassContainerView to opaque mode must preserve contentView subviews"
-        )
-
-        window.appearance = NSAppearance(named: .darkAqua)
-        XCTAssertEqual(
-            try resolved(container.layer?.backgroundColor),
-            try resolved(DevTypeTheme.cardBackgroundSolid, appearance: .darkAqua),
-            "GlassContainerView opaque fallback must update on Dark Mode switch"
-        )
-    }
-
     // MARK: - Badges and KeyCaps
 
     func testKeyCapPillAndIconBadgeUpdateOnAppearanceChange() throws {
@@ -274,7 +243,6 @@ final class AppearanceReactiveThemeTests: XCTestCase {
     func testDisplayOptionObservingViewsDeallocateCleanly() {
         weak var weakSurface: ThemedSurfaceView?
         weak var weakHairline: HairlineView?
-        weak var weakContainer: GlassContainerView?
         weak var weakCard: GlassCardView?
 
         autoreleasepool {
@@ -283,18 +251,15 @@ final class AppearanceReactiveThemeTests: XCTestCase {
                 observesDisplayOptions: true
             )
             let hairline = HairlineView()
-            let container = GlassContainerView()
             let card = GlassCardView()
 
             weakSurface = surface
             weakHairline = hairline
-            weakContainer = container
             weakCard = card
         }
 
         XCTAssertNil(weakSurface, "ThemedSurfaceView must not leak via display options observer")
         XCTAssertNil(weakHairline, "HairlineView must not leak via display options observer")
-        XCTAssertNil(weakContainer, "GlassContainerView must not leak via display options observer")
         XCTAssertNil(weakCard, "GlassCardView must not leak via display options observer")
     }
 }
