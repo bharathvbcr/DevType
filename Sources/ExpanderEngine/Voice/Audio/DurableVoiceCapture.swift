@@ -67,7 +67,7 @@ public actor DurableVoiceCapture {
     private static let recordingSampleRate: Double = 16_000
     /// `cancelCapture` cannot await, and the drain must still be joined. The drain queue never
     /// takes this actor, so the bounded wait cannot deadlock the executor.
-    private static let drainJoinTimeout: TimeInterval = 2
+    public static let drainJoinTimeout: TimeInterval = 2
 
     public var onAudioLevelUpdate: (@Sendable (Float) -> Void)?
     public var onPCMBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)?

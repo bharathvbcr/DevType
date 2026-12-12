@@ -67,6 +67,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     let loc = LocalizationManager.shared
     /// §5.2: token for the `accessibilityDisplayOptionsDidChange` observer.
     private var accessibilityObserver: NSObjectProtocol?
+    /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
+    private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
     /// One launch-time escalation per run, not one per observer callback.
@@ -163,6 +165,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refreshStatusItemUI()
         }
 
+        voiceLifecycleObserver = VoiceSystemLifecycleObserver {
+            VoiceDictationController.shared.cancelDictation()
+        }
+
         PermissionCoordinator.shared.start(
             onStatusChanged: { [weak self] status in
                 self?.handleCoordinatorStatus(status)
@@ -215,6 +221,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        voiceLifecycleObserver?.invalidate()
+        voiceLifecycleObserver = nil
+        VoiceDictationController.shared.cancelForTermination()
+
         // A server DevType spawned must not outlive it.
         WhisperServerController.shared.stopIfManaged()
 

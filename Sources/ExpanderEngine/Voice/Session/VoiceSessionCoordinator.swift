@@ -369,6 +369,23 @@ public actor VoiceSessionCoordinator {
 
     @discardableResult
     public func cancelSession() async -> Bool {
+        await performCancelSession(rollbackInsertion: true)
+    }
+
+    /// Cancels any active session during process termination without hopping back to `MainActor`.
+    /// Callers on the main thread roll back `VoiceInsertionService.shared` synchronously before
+    /// waiting on this method, avoiding a main-thread deadlock.
+    @discardableResult
+    public func cancelSessionForTermination() async -> Bool {
+        startAdmissionID = nil
+        if activeState == nil || taskBag == nil {
+            await capture.cancelCapture()
+            return false
+        }
+        return await performCancelSession(rollbackInsertion: false)
+    }
+
+    private func performCancelSession(rollbackInsertion: Bool) async -> Bool {
         guard let state = activeState, taskBag != nil else { return false }
         // Reduce cancellation while the session generation is still current. Advancing the bag
         // first makes the reducer reject its own `.cancel` event as stale, which skips the
@@ -381,7 +398,9 @@ public actor VoiceSessionCoordinator {
         disarmWatchdogs(for: generation)
         liveStream?.cancel()
         liveStream = nil
-        _ = await MainActor.run { VoiceInsertionService.shared.rollback() }
+        if rollbackInsertion {
+            _ = await MainActor.run { VoiceInsertionService.shared.rollback() }
+        }
         let accepted = processEvent(.cancel, generation: generation)
         await capture.cancelCapture()
         captureStartTask = nil

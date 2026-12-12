@@ -316,16 +316,67 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     /// Abandons the session and erases anything progressive typing already inserted.
     public func cancelDictation() {
+        let hadActiveTransform = discardActiveAITransform()
         let decision = lock.withLock { lifecycle.requestCancel() }
         switch decision {
         case .stop(let attempt):
             finishCoordinatorSession(attempt: attempt, cancel: true)
-        case .cancelPreparation, .none:
-            discardActiveAITransform()
+        case .cancelPreparation:
             Task { @MainActor in VoiceHUDPanel.shared.hide() }
+        case .none:
+            if hadActiveTransform {
+                Task { @MainActor in VoiceHUDPanel.shared.hide() }
+            }
         case .alreadyFinishing:
             break
         }
+    }
+
+    /// Synchronously tears down active or pending voice sessions during `applicationWillTerminate(_:)`.
+    /// Main-actor cleanup runs before waiting on a bounded semaphore for coordinator and audio
+    /// capture teardown so the main thread cannot deadlock on a `MainActor.run` hop.
+    @MainActor
+    @discardableResult
+    public func cancelForTermination(
+        timeout: TimeInterval = DurableVoiceCapture.drainJoinTimeout
+    ) -> Bool {
+        cancelForTermination(timeout: timeout) {
+            await VoiceSessionCoordinator.shared.cancelSessionForTermination()
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func cancelForTermination(
+        timeout: TimeInterval,
+        cancelCoordinator: @escaping @Sendable () async -> Bool
+    ) -> Bool {
+        _ = discardActiveAITransform()
+        let pendingStart = lock.withLock { () -> Task<Void, Never>? in
+            _ = lifecycle.requestCancel()
+            let task = coordinatorStartTask?.task
+            coordinatorStartTask = nil
+            lifecycle.finishCurrentSession()
+            return task
+        }
+        pendingStart?.cancel()
+
+        _ = VoiceInsertionService.shared.rollback()
+        VoiceHUDPanel.shared.hide()
+
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            _ = await cancelCoordinator()
+            semaphore.signal()
+        }
+        let boundedTimeout = max(0, timeout)
+        let waitResult = semaphore.wait(timeout: .now() + boundedTimeout)
+        if waitResult == .timedOut {
+            DevTypeLog.app.error(
+                "[Voice] termination cancel timed out after \(boundedTimeout, privacy: .public)s"
+            )
+        }
+        return waitResult == .success
     }
 
     // MARK: - Start
@@ -1020,14 +1071,16 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
     }
 
-    private func discardActiveAITransform() {
-        let handle = lock.withLock { () -> AITransformDiscardHandle? in
-            _ = aiTransformLifecycle.invalidate()
+    @discardableResult
+    private func discardActiveAITransform() -> Bool {
+        let (invalidated, handle) = lock.withLock { () -> (Bool, AITransformDiscardHandle?) in
+            let invalidated = aiTransformLifecycle.invalidate() != nil
             let handle = aiTransformHandle?.handle
             aiTransformHandle = nil
-            return handle
+            return (invalidated, handle)
         }
         handle?.discard()
+        return invalidated || handle != nil
     }
 
     /// Puts back text that was rolled back for a transform that then failed.
