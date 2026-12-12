@@ -131,6 +131,29 @@ final class ClipboardCopyUXTests: XCTestCase {
         )
     }
 
+    func testToastPanelUsesGlassContainerViewWithTitleAndDetailInsideContentView() throws {
+        ToastPanel.dismiss()
+        let message = "Copied \"Production API Key\" — press ⌘V"
+        let detail = "Clipboard clears in 30 seconds."
+        ToastPanel.show(message, detail: detail, symbol: "key.fill")
+
+        let toast = try XCTUnwrap(visibleToast(message: message))
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(toast.canBecomeMain)
+        XCTAssertFalse(toast.isOpaque)
+        XCTAssertEqual(toast.backgroundColor, .clear)
+
+        let glass = try XCTUnwrap(
+            toast.contentView as? GlassContainerView,
+            "ToastPanel must wrap its content in GlassContainerView so the transparent floating panel renders on a rounded glass surface."
+        )
+        let labels = descendants(of: glass.contentView)
+            .compactMap { $0 as? NSTextField }
+            .map(\.stringValue)
+        XCTAssertTrue(labels.contains(message))
+        XCTAssertTrue(labels.contains(detail))
+    }
+
     func testVoiceHUDCopyFailureDoesNotClaimCopied() throws {
         var attemptedText: String?
         let hud = VoiceHUDPanel(clipboardWriter: { text in
