@@ -22,7 +22,7 @@ import Foundation
 /// Keys are supplied already folded — the caller owns the folding rule (the matcher keys
 /// case-sensitive triggers verbatim and case-insensitive ones lowercased), and folding once
 /// up front is the other half of the fix.
-public struct TriggerPrefixScan {
+public struct TriggerPrefixScan: Equatable, Sendable {
 
     /// Folded keys in ascending order.
     private let sortedKeys: [String]
@@ -89,5 +89,45 @@ public struct TriggerPrefixScan {
             visit(callerIndex[cursor])
             cursor += 1
         }
+    }
+
+    /// True when at least one key strictly extends `prefix`.
+    ///
+    /// Upper-bound binary search skips every key `<= prefix` (including duplicates equal to
+    /// `prefix`) and lands on the first key strictly greater than `prefix`. If a combining mark
+    /// attached to the end of `prefix` sorts ahead of a higher-byte Unicode extension (for
+    /// example `";i\u{0307}stanbul"` before `";iあ"` when querying `";i"`), the walk advances
+    /// past keys whose canonical bytes still start with `prefix` before returning `false`.
+    public func hasStrictExtension(ofPrefix prefix: String) -> Bool {
+        var low = 0
+        var high = sortedKeys.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if sortedKeys[mid] <= prefix {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+
+        var prefixNFC: String?
+        var cursor = low
+        while cursor < sortedKeys.count {
+            let candidate = sortedKeys[cursor]
+            if candidate.hasPrefix(prefix) { return true }
+            if candidate.utf8.starts(with: prefix.utf8) {
+                cursor += 1
+                continue
+            }
+            if prefix.utf8.allSatisfy({ $0 < 0x80 }) { return false }
+            let nfc = prefixNFC ?? prefix.precomposedStringWithCanonicalMapping
+            prefixNFC = nfc
+            if candidate.precomposedStringWithCanonicalMapping.utf8.starts(with: nfc.utf8) {
+                cursor += 1
+                continue
+            }
+            return false
+        }
+        return false
     }
 }

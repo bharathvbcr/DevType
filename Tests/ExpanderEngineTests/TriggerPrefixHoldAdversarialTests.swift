@@ -341,4 +341,78 @@ final class TriggerPrefixHoldAdversarialTests: XCTestCase {
         XCTAssertFalse(index.isAmbiguous(trigger: "Sig", caseSensitive: false))
         XCTAssertFalse(index.isAmbiguous(trigger: "Signature", caseSensitive: true))
     }
+
+    // MARK: - hasViableExtension(after:) Unicode, combining marks, and case folding
+
+    func testHasViableExtensionRespectsTurkishDottedAndDotlessI() {
+        let dotted = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";İstanbul", caseSensitive: true)
+        ])
+        XCTAssertFalse(dotted.hasViableExtension(after: ";i"))
+        XCTAssertFalse(dotted.hasViableExtension(after: ";I"))
+        XCTAssertTrue(dotted.hasViableExtension(after: ";İ"))
+        XCTAssertTrue(dotted.hasViableExtension(after: ";i\u{0307}"))
+        XCTAssertFalse(dotted.hasViableExtension(after: ";İstanbul"))
+        XCTAssertFalse(dotted.hasViableExtension(after: ";i\u{0307}stanbul"))
+
+        let dotless = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";ışık", caseSensitive: true, requireWordBoundary: false)
+        ])
+        XCTAssertTrue(dotless.hasViableExtension(after: ";ı"))
+        XCTAssertFalse(dotless.hasViableExtension(after: ";i"))
+        XCTAssertFalse(dotless.hasViableExtension(after: ";I"))
+        XCTAssertFalse(dotless.hasViableExtension(after: ";ışık"))
+
+        let asciiCapitalI = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";Işık", caseSensitive: true, requireWordBoundary: false)
+        ])
+        XCTAssertFalse(asciiCapitalI.hasViableExtension(after: ";ı"))
+        XCTAssertTrue(asciiCapitalI.hasViableExtension(after: ";i"))
+        XCTAssertTrue(asciiCapitalI.hasViableExtension(after: ";I"))
+        XCTAssertFalse(asciiCapitalI.hasViableExtension(after: ";Işık"))
+    }
+
+    /// `";İstanbul".lowercased()` is `";i\u{0307}stanbul"`, which sorts after `";i"` and before
+    /// `";iあ"`. The binary search must advance past the combining-mark key rather than returning
+    /// a false negative for `";i"`.
+    func testHasViableExtensionAdvancesPastCombiningMarkKeys() {
+        let withHigherByteExtension = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";İstanbul", caseSensitive: true),
+            prefixTriggerSnippet(";iあ", caseSensitive: false)
+        ])
+        XCTAssertTrue(withHigherByteExtension.hasViableExtension(after: ";i"))
+        XCTAssertTrue(withHigherByteExtension.hasViableExtension(after: ";I"))
+        XCTAssertTrue(withHigherByteExtension.hasViableExtension(after: ";İ"))
+        XCTAssertFalse(withHigherByteExtension.hasViableExtension(after: ";iあ"))
+        XCTAssertFalse(withHigherByteExtension.hasViableExtension(after: ";İstanbul"))
+
+        let withoutHigherByteExtension = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";İstanbul", caseSensitive: true),
+            prefixTriggerSnippet(";j", caseSensitive: false)
+        ])
+        XCTAssertFalse(withoutHigherByteExtension.hasViableExtension(after: ";i"))
+        XCTAssertTrue(withoutHigherByteExtension.hasViableExtension(after: ";İ"))
+    }
+
+    func testHasViableExtensionHandlesMixedCasePairsAndExactLengthMatches() {
+        let equalFolded = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";Sig", caseSensitive: true),
+            prefixTriggerSnippet(";sig", caseSensitive: false)
+        ])
+        XCTAssertTrue(equalFolded.hasViableExtension(after: ";si"))
+        XCTAssertTrue(equalFolded.hasViableExtension(after: ";SI"))
+        XCTAssertFalse(equalFolded.hasViableExtension(after: ";sig"))
+        XCTAssertFalse(equalFolded.hasViableExtension(after: ";Sig"))
+        XCTAssertFalse(equalFolded.hasViableExtension(after: ";SIG"))
+
+        let mixedCaseExtension = TriggerPrefixIndex(snippets: [
+            prefixTriggerSnippet(";sig", caseSensitive: false),
+            prefixTriggerSnippet(";Signature", caseSensitive: true)
+        ])
+        XCTAssertTrue(mixedCaseExtension.hasViableExtension(after: ";sig"))
+        XCTAssertTrue(mixedCaseExtension.hasViableExtension(after: ";Sig"))
+        XCTAssertTrue(mixedCaseExtension.hasViableExtension(after: ";SIG"))
+        XCTAssertFalse(mixedCaseExtension.hasViableExtension(after: ";Signature"))
+        XCTAssertFalse(mixedCaseExtension.hasViableExtension(after: ";signature"))
+    }
 }

@@ -139,4 +139,138 @@ final class TriggerPrefixScanTests: XCTestCase {
         // `;trigger1` is a prefix of `;trigger10`…`;trigger19`, and so on.
         XCTAssertGreaterThan(hits, 0)
     }
+
+    // MARK: - Prefix queries via binary search
+
+    private func exhaustiveHasStrictExtension(_ keys: [String], ofPrefix prefix: String) -> Bool {
+        keys.contains { $0.count > prefix.count && $0.hasPrefix(prefix) }
+    }
+
+    private func assertPrefixQueriesMatchExhaustive(
+        _ keys: [String],
+        queries: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let scan = TriggerPrefixScan(foldedKeys: keys)
+        for query in queries {
+            XCTAssertEqual(
+                scan.hasStrictExtension(ofPrefix: query),
+                exhaustiveHasStrictExtension(keys, ofPrefix: query),
+                "hasStrictExtension(ofPrefix: \"\(query)\") in \(keys)",
+                file: file, line: line
+            )
+        }
+    }
+
+    func testHasStrictExtensionOfPrefixCoversDuplicatesEmptyAndMissingPrefixes() {
+        assertPrefixQueriesMatchExhaustive(
+            [";sig", ";sig", ";sig", ";signature", ";other"],
+            queries: ["", ";", ";s", ";si", ";sig", ";sign", ";signature", ";signaturex", ";o", ";other", ";z", "0"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            Array(repeating: ";sig", count: 8),
+            queries: ["", ";", ";si", ";sig", ";sigx"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            ["", "", ";a", ";ab"],
+            queries: ["", ";", ";a", ";ab", ";abc"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            ["", ""],
+            queries: ["", ";a"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            [],
+            queries: ["", ";a"]
+        )
+    }
+
+    /// Multi-byte Unicode keys and combining marks sitting between `prefix` and a higher-byte
+    /// extension (such as `";i\u{0307}stanbul"` between `";i"` and `";iあ"`) must agree with
+    /// the exhaustive definition, including across NFC/NFD canonical equivalence.
+    func testHasStrictExtensionOfPrefixHandlesUnicodeAndCombiningMarks() {
+        assertPrefixQueriesMatchExhaustive(
+            ["안녕", "안녕하세요", "こん", "こんにちは", "안"],
+            queries: ["", "안", "안녕", "안녕하", "안녕하세요", "こ", "こん", "こんにちは", "ん"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            [";i", ";i\u{0307}stanbul", ";iあ"],
+            queries: [";", ";i", ";i\u{0307}", ";i\u{0307}s", ";i\u{0307}stanbul", ";iあ", ";j"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            [";i", ";i\u{0307}stanbul", ";j"],
+            queries: [";", ";i", ";i\u{0307}", ";j"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            [";\u{00E9}", ";\u{00E9}\u{0307}", ";\u{00E9}あ"],
+            queries: [";", ";e", ";e\u{0301}", ";\u{00E9}", ";\u{00E9}\u{0307}", ";\u{00E9}あ"]
+        )
+        assertPrefixQueriesMatchExhaustive(
+            [";e\u{0301}", ";e\u{0301}\u{0307}", ";e\u{0301}あ"],
+            queries: [";", ";e", ";e\u{0301}", ";\u{00E9}", ";e\u{0301}\u{0307}", ";e\u{0301}あ"]
+        )
+    }
+
+    func testHasStrictExtensionOfPrefixAgreesWithExhaustiveUnderFuzz() {
+        var seed: UInt64 = 0x123456789ABCDEF
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let alphabet = ["a", "b", ";", "i", "\u{0307}", "あ"]
+        for _ in 0..<200 {
+            var keys: [String] = []
+            for _ in 0..<next(14) {
+                var key = ""
+                for _ in 0..<next(5) { key += alphabet[next(alphabet.count)] }
+                keys.append(key)
+            }
+            var queries: [String] = ["", ";", "i", "i\u{0307}"]
+            queries.append(contentsOf: keys)
+            for _ in 0..<12 {
+                var query = ""
+                for _ in 0..<next(5) { query += alphabet[next(alphabet.count)] }
+                queries.append(query)
+            }
+            assertPrefixQueriesMatchExhaustive(keys, queries: queries)
+        }
+    }
+
+    /// Guards the O(log N) lookup in `TriggerPrefixIndex.hasViableExtension(after:)`.
+    /// Scaling the trigger library ×16 grows binary search by roughly log2(8000)/log2(500) ≈ ×1.4,
+    /// whereas a linear scan over `allKeysLowercased` grows ×16.
+    func testHasViableExtensionScalesSubLinearly() {
+        func makeIndex(_ count: Int) -> TriggerPrefixIndex {
+            let snippets = (0..<count).map { index in
+                prefixTriggerSnippet(String(format: ";trigger%04d", index), caseSensitive: false)
+            }
+            return TriggerPrefixIndex(snippets: snippets)
+        }
+
+        let queries = (0..<100).map { index in
+            index.isMultiple(of: 2)
+                ? String(format: ";miss%02d", index)
+                : String(format: ";trig%02d", index)
+        }
+        let baseIndex = makeIndex(500)
+        let scaledIndex = makeIndex(8_000)
+
+        let growth = BenchmarkGate.growthMinimums(base: baseIndex, scaled: scaledIndex) { index in
+            var hits = 0
+            for _ in 0..<100 {
+                for query in queries where index.hasViableExtension(after: query) {
+                    hits += 1
+                }
+            }
+            XCTAssertEqual(hits, 0)
+        }
+
+        let ratio = growth.scaled / growth.base
+        XCTAssertLessThan(
+            ratio,
+            6.0,
+            "×16 the triggers must scale sub-linearly (O(log N)), not linearly — \(growth.base)s → \(growth.scaled)s (×\(ratio))"
+        )
+    }
 }
