@@ -21,6 +21,8 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
     override func tearDown() {
         AIPreviewPanel.close()
+        DevTypeAccessibility.differentiateWithoutColorOverride = nil
+        DevTypeAccessibility.increaseContrastOverride = nil
         LocalizationManager.shared.language = previousLanguage
         super.tearDown()
     }
@@ -411,5 +413,59 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
                 .compactMap { $0 as? NSTextView }.first
         )
         XCTAssertEqual(textView.string, "Two\n\nbody two")
+    }
+
+    // MARK: - Inline diff accessibility & display options
+
+    func testDiffToggleUpdatesAccessibilityLabelAndRefreshesOnDisplayOptionChanges() throws {
+        LocalizationManager.shared.language = .en
+        DevTypeAccessibility.differentiateWithoutColorOverride = false
+        DevTypeAccessibility.increaseContrastOverride = false
+        let loc = LocalizationManager.shared
+
+        let panel = try present("# Heading\n\n**bold** body")
+        let content = try XCTUnwrap(panel.contentView)
+        let textView = try XCTUnwrap(descendants(of: content).compactMap { $0 as? NSTextView }.first)
+        let diffButton = try button(action: "diffTapped", in: panel)
+
+        XCTAssertTrue(diffButton.isEnabled)
+        XCTAssertEqual(textView.accessibilityLabel(), loc.s("ai.preview.result"))
+
+        diffButton.performClick(nil)
+        XCTAssertEqual(textView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        XCTAssertFalse(textView.string.contains("[-"))
+
+        DevTypeAccessibility.differentiateWithoutColorOverride = true
+        DevTypeAccessibility.increaseContrastOverride = true
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: NSWorkspace.shared
+        )
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+        XCTAssertTrue(
+            textView.string.contains("[-"),
+            "Active diff must rebuild live when display options change: \(textView.string)"
+        )
+
+        diffButton.performClick(nil)
+        XCTAssertEqual(textView.accessibilityLabel(), loc.s("ai.preview.result"))
+        XCTAssertEqual(textView.string, "Heading\n\nbold body")
+    }
+
+    func testPreviewControllerDeallocatesCleanlyWithNoObserverRetainCycle() throws {
+        weak var weakController: NSViewController?
+
+        autoreleasepool {
+            _ = try present("# Heading\n\n**bold** body")
+            weakController = AIPreviewPanel.activeControllerForTesting
+            XCTAssertNotNil(weakController)
+            AIPreviewPanel.close()
+        }
+
+        XCTAssertNil(
+            weakController,
+            "AIPreviewController must deallocate cleanly after close with no observer retain cycle"
+        )
     }
 }

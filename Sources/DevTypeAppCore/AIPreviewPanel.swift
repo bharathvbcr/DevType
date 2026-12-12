@@ -40,6 +40,9 @@ enum AIPreviewPanel {
 
     static var isOpen: Bool { panel?.isVisible == true }
 
+    /// Internal test hook for verifying controller lifecycle and deallocation.
+    static var activeControllerForTesting: NSViewController? { controller }
+
     /// Shared entry used by the hotkey path (after action pick) and the typed engine path.
     /// `restoreOnCancel` re-injects the erased typed trigger when the user dismisses without Replace.
     ///
@@ -382,17 +385,24 @@ enum AIPreviewWordDiff {
     }
 
     static func attributed(from original: String, to updated: String) -> NSAttributedString {
-        let base: [NSAttributedString.Key: Any] = [.font: DevTypeTheme.font(12)]
+        let font = DevTypeTheme.font(13)
+        let differentiateWithoutColor = DevTypeAccessibility.differentiateWithoutColor
+        let highlightAlpha: CGFloat = DevTypeAccessibility.increaseContrast ? 0.28 : 0.14
+        let base: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: DevTypeTheme.textPrimary
+        ]
         let deleted: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12),
+            .font: font,
             .foregroundColor: NSColor.systemRed,
-            .backgroundColor: NSColor.systemRed.withAlphaComponent(0.12),
+            .backgroundColor: NSColor.systemRed.withAlphaComponent(highlightAlpha),
             .strikethroughStyle: NSUnderlineStyle.single.rawValue
         ]
         let inserted: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(12),
-            .foregroundColor: NSColor.systemGreen,
-            .backgroundColor: NSColor.systemGreen.withAlphaComponent(0.12)
+            .font: font,
+            .foregroundColor: DevTypeTheme.statusGreen,
+            .backgroundColor: DevTypeTheme.statusGreen.withAlphaComponent(highlightAlpha),
+            .underlineStyle: NSUnderlineStyle.single.rawValue
         ]
         let out = NSMutableAttributedString()
         for change in changes(from: original, to: updated) {
@@ -400,12 +410,17 @@ enum AIPreviewWordDiff {
             case .equal(let text):
                 out.append(NSAttributedString(string: text, attributes: base))
             case .delete(let text):
-                out.append(NSAttributedString(string: text, attributes: deleted))
+                let markerText = differentiateWithoutColor ? "[-\(text)]" : text
+                out.append(NSAttributedString(string: markerText, attributes: deleted))
             case .insert(let text):
-                out.append(NSAttributedString(string: text, attributes: inserted))
+                let markerText = differentiateWithoutColor ? "[+\(text)]" : text
+                out.append(NSAttributedString(string: markerText, attributes: inserted))
             case .replace(let old, let new):
-                out.append(NSAttributedString(string: old, attributes: deleted))
-                out.append(NSAttributedString(string: new, attributes: inserted))
+                let oldText = differentiateWithoutColor ? "[-\(old)]" : old
+                let newText = differentiateWithoutColor ? "[+\(new)]" : new
+                out.append(NSAttributedString(string: oldText, attributes: deleted))
+                out.append(NSAttributedString(string: " ", attributes: base))
+                out.append(NSAttributedString(string: newText, attributes: inserted))
             }
         }
         if out.length == 0 {
@@ -476,6 +491,7 @@ private final class AIPreviewController: NSViewController {
     private var supersededHandle: AITransformDiscardHandle?
     private var resultText = ""
     private var keyMonitor: Any?
+    private var displayOptionsObserver: NSObjectProtocol?
     private var showingDiff = false
 
     private let spinner = NSProgressIndicator()
@@ -527,6 +543,9 @@ private final class AIPreviewController: NSViewController {
 
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
+        }
     }
 
     /// Stops generation and returns the request that was abandoned, so the next preview can
@@ -538,6 +557,10 @@ private final class AIPreviewController: NSViewController {
         supersededHandle = nil
         abandoned?.discard()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+        if let displayOptionsObserver {
+            DevTypeAccessibility.removeDisplayOptionsObserver(displayOptionsObserver)
+            self.displayOptionsObserver = nil
+        }
         return abandoned
     }
 
@@ -809,6 +832,11 @@ private final class AIPreviewController: NSViewController {
         ])
 
         view = glass
+        displayOptionsObserver = DevTypeAccessibility.observeDisplayOptions { [weak self] in
+            MainActor.assumeIsolated {
+                self?.refreshActiveDiff()
+            }
+        }
     }
 
     override func viewDidAppear() {
@@ -842,6 +870,7 @@ private final class AIPreviewController: NSViewController {
         partialCoalescer.cancel()
         resultText = ""
         showingDiff = false
+        textView.setAccessibilityLabel(loc.s("ai.preview.result"))
         textView.string = ""
         textView.textStorage?.setAttributedString(NSAttributedString(string: ""))
         scrollView.isHidden = true
@@ -944,6 +973,7 @@ private final class AIPreviewController: NSViewController {
         }
         resultText = partial
         showingDiff = false
+        textView.setAccessibilityLabel(loc.s("ai.preview.result"))
         textView.scrollToEndOfDocument(nil)
         updateDeltas(for: partial)
     }
@@ -986,6 +1016,7 @@ private final class AIPreviewController: NSViewController {
                 textView.string = ""
                 scrollView.isHidden = true
                 showingDiff = false
+                textView.setAccessibilityLabel(loc.s("ai.preview.result"))
                 wordsDeltaPill.isHidden = true
                 charsDeltaPill.isHidden = true
             } else if let unshownPartial, partialGeneration == generation {
@@ -1148,11 +1179,28 @@ private final class AIPreviewController: NSViewController {
         showingDiff.toggle()
         if showingDiff {
             diffButton.title = loc.s("ai.preview.result")
+            textView.setAccessibilityLabel(loc.s("ai.preview.diff.accessibilityLabel"))
             textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
+            DevTypeAccessibility.announce(loc.s("ai.preview.diff.announced"))
         } else {
             diffButton.title = loc.s("ai.preview.diff")
-            textView.string = resultText
+            textView.setAccessibilityLabel(loc.s("ai.preview.result"))
+            textView.textStorage?.setAttributedString(
+                NSAttributedString(
+                    string: resultText,
+                    attributes: [
+                        .font: DevTypeTheme.font(13),
+                        .foregroundColor: DevTypeTheme.textPrimary
+                    ]
+                )
+            )
+            DevTypeAccessibility.announce(loc.s("ai.preview.result.announced"))
         }
+    }
+
+    private func refreshActiveDiff() {
+        guard showingDiff, !resultText.isEmpty else { return }
+        textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
     }
 
     @objc private func cancelTapped() {

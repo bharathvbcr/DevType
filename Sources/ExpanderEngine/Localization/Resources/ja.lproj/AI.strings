@@ -138,4 +138,7 @@
 "ai.preview.tone.professional" = "プロフェッショナル";
 "ai.preview.tone.casual" = "カジュアル";
 "ai.preview.tone.concise" = "極めて簡潔";
+"ai.preview.diff.accessibilityLabel" = "インライン差分";
+"ai.preview.diff.announced" = "インライン差分を表示中";
+"ai.preview.result.announced" = "変換後のテキストを表示中";
 "ai.availability.requirement" = "オンデバイスAI変換にはApple Intelligence対応のmacOS 26以降が必要です。";

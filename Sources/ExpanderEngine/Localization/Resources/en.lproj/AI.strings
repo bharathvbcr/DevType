@@ -138,4 +138,7 @@
 "ai.preview.tone.professional" = "Professional";
 "ai.preview.tone.casual" = "Casual";
 "ai.preview.tone.concise" = "Ultra Concise";
+"ai.preview.diff.accessibilityLabel" = "Inline diff";
+"ai.preview.diff.announced" = "Showing inline diff";
+"ai.preview.result.announced" = "Showing transformed text";
 "ai.availability.requirement" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
