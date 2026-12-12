@@ -720,6 +720,119 @@ enum DevTypeTheme {
         HairlineView(axis: axis)
     }
 
+    /// Recessed surface container for multiline text editors and inset preview panes.
+    /// Tracks appearance changes and Increase Contrast live.
+    static func makeEditorWell(cornerRadius: CGFloat = 10) -> ThemedSurfaceView {
+        let view = ThemedSurfaceView(
+            background: { editorWellBackground },
+            border: { hairline },
+            borderWidth: 1,
+            cornerRadius: cornerRadius,
+            observesDisplayOptions: true
+        )
+        view.translatesAutoresizingMaskIntoConstraints = false
+        return view
+    }
+
+    /// Subtle chip/badge surface for delimiter pills and keyboard-hint badges.
+    /// Tracks appearance changes and Increase Contrast live.
+    static func makeSubtleChip(
+        cornerRadius: CGFloat = 6,
+        borderWidth: CGFloat = 1
+    ) -> ThemedSurfaceView {
+        let view = ThemedSurfaceView(
+            background: { subtleControlFill },
+            border: { hairline },
+            borderWidth: borderWidth,
+            cornerRadius: cornerRadius,
+            observesDisplayOptions: true
+        )
+        view.translatesAutoresizingMaskIntoConstraints = false
+        return view
+    }
+
+    /// Tinted banner surface for inline warnings and status callouts.
+    static func makeStatusBanner(
+        tint: @escaping () -> NSColor,
+        cornerRadius: CGFloat = DevTypeTheme.Radius.control
+    ) -> ThemedSurfaceView {
+        let view = ThemedSurfaceView(
+            background: { tint().withAlphaComponent(0.14) },
+            border: { tint().withAlphaComponent(0.32) },
+            borderWidth: 1,
+            cornerRadius: cornerRadius
+        )
+        view.translatesAutoresizingMaskIntoConstraints = false
+        return view
+    }
+
+    /// Borderless symbol button backed by `ThemedButton` with an optional circular
+    /// appearance-reactive fill.
+    static func makeCircleIconButton(
+        symbol: String,
+        size: CGFloat = 22,
+        iconSize: CGFloat? = nil,
+        iconWeight: NSFont.Weight = .medium,
+        iconColor: NSColor = DevTypeTheme.textSecondary,
+        background: (() -> NSColor?)? = { DevTypeTheme.contrastOverlay(0.06) },
+        target: AnyObject? = nil,
+        action: Selector? = nil
+    ) -> ThemedButton {
+        let resolvedIconSize = iconSize ?? (size >= 22 ? 11 : 10.5)
+        let button = ThemedButton(
+            background: background,
+            cornerRadius: background != nil ? size / 2 : 0
+        )
+        button.title = ""
+        button.image = tintedSymbol(symbol, size: resolvedIconSize, weight: iconWeight, color: iconColor) ?? NSImage()
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.target = target
+        button.action = action
+        button.setAccessibilityRole(.button)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(equalToConstant: size).isActive = true
+        button.heightAnchor.constraint(equalToConstant: size).isActive = true
+        return button
+    }
+
+    /// Tinted pill-style `ThemedButton` with dynamic fill and border that track
+    /// appearance changes live.
+    static func makeTintedPillButton(
+        title: String,
+        symbol: String? = nil,
+        symbolSize: CGFloat = 9.5,
+        tint: @escaping () -> NSColor = { DevTypeTheme.accent },
+        cornerRadius: CGFloat = 9,
+        borderWidth: CGFloat = 0.75,
+        target: AnyObject? = nil,
+        action: Selector? = nil
+    ) -> ThemedButton {
+        let button = ThemedButton(
+            background: { tint().withAlphaComponent(0.14) },
+            border: { tint().withAlphaComponent(0.32) },
+            borderWidth: borderWidth,
+            cornerRadius: cornerRadius
+        )
+        button.title = title
+        button.target = target
+        button.action = action
+        button.isBordered = false
+        button.dtBindFont(style: .tiny, weight: .semibold)
+        button.contentTintColor = tint()
+        if let symbol {
+            button.image = tintedSymbol(symbol, size: symbolSize, weight: .semibold, color: tint())
+            button.imagePosition = .imageLeading
+        }
+        button.setAccessibilityRole(.button)
+        button.setAccessibilityLabel(title)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return button
+    }
+
     /// Brand lockup: rounded logo with crimson ring + title/subtitle stack.
     static func makeBrandHeader(title: String, subtitle: String, logoSize: CGFloat = 40) -> NSView {
         let container = NSStackView()

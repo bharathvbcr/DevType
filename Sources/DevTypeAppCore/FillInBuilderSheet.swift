@@ -207,13 +207,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         }
 
         // Token preview bar
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
-        previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer?.cornerRadius = 8
-        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        let previewBox = DevTypeTheme.makeEditorWell(cornerRadius: 8)
 
         tokenPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
         tokenPreviewLabel.lineBreakMode = .byTruncatingTail
@@ -476,13 +470,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         initialText: String,
         accessibilityLabel: String
     ) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.layer?.cornerRadius = 10
-        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        let box = DevTypeTheme.makeEditorWell()
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

@@ -375,7 +375,7 @@ final class MarkdownPreviewToggleButton: NSButton {
             path.lineWidth = 1
             path.stroke()
         } else if hovering {
-            NSColor.white.withAlphaComponent(0.08).setFill()
+            DevTypeTheme.subtleControlFillHover.setFill()
             path.fill()
             DevTypeTheme.hairline.setStroke()
             path.lineWidth = 1
