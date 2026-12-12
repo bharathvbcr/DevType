@@ -58,7 +58,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
-    var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
+    var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).

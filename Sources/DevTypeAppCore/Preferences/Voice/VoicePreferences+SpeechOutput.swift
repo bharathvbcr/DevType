@@ -145,7 +145,16 @@ extension VoicePreferencesViewController {
     }
 
     func reloadSpeechOutputControls() {
-        let voices = speechSynthesizer.availableVoices()
+        let voices = speechSynthesizer.availableVoices().filter { voice in
+            OnDeviceVoiceFilter.isPermitted(
+                SynthesisVoiceCandidate(
+                    identifier: voice.identifier,
+                    name: voice.name,
+                    language: voice.language,
+                    isThirdPartyAudioUnitExtension: !voice.identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix)
+                )
+            )
+        }
         voiceSpeechAvailableVoices = voices
 
         voiceSpeechVoicePopup.removeAllItems()

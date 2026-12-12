@@ -156,7 +156,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     init(
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+        speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer()
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
