@@ -1052,6 +1052,82 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
         XCTAssertEqual(writer.stringWrites, writesBeforeRestoreWouldRun)
     }
 
+    func testClearAtAndObserverEventsForCopyAutoClearSupersededAndManualClear() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        var events: [SecretClipboard.Event] = []
+        let token = clipboard.addObserver { event in
+            XCTAssertTrue(Thread.isMainThread)
+            events.append(event)
+        }
+        defer { clipboard.removeObserver(token) }
+
+        XCTAssertNil(clipboard.clearAt)
+        XCTAssertEqual(clipboard.clearIfStillOurs(pasteboardWriter: writer, expectedTicket: nil), .nothingToClear)
+        XCTAssertEqual(events, [.cleared(.nothingToClear, automatic: false)])
+
+        var fireAutoClear: (() -> Void)?
+        let firstCopy = clipboard.copyResult(
+            "secret-one",
+            clearAfter: 90,
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in fireAutoClear = action }
+        )
+        guard case .copied(let firstClearAt) = firstCopy else {
+            return XCTFail("Expected copied outcome")
+        }
+        XCTAssertEqual(clipboard.clearAt, firstClearAt)
+        XCTAssertEqual(events.last, .copied(clearAt: firstClearAt))
+
+        fireAutoClear?()
+        XCTAssertNil(clipboard.clearAt)
+        XCTAssertEqual(events.last, .cleared(.cleared, automatic: true))
+
+        var fireSuperseded: (() -> Void)?
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-two",
+            clearAfter: 90,
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in fireSuperseded = action }
+        ).didCopy)
+        writer.simulateExternalCopy("user replacement")
+        fireSuperseded?()
+        XCTAssertNil(clipboard.clearAt)
+        XCTAssertEqual(events.last, .cleared(.supersededByUser, automatic: true))
+
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-three",
+            clearAfter: 90,
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { _, _ in }
+        ).didCopy)
+        XCTAssertNotNil(clipboard.clearAt)
+        XCTAssertEqual(clipboard.clearIfStillOurs(pasteboardWriter: writer, expectedTicket: nil), .cleared)
+        XCTAssertNil(clipboard.clearAt)
+        XCTAssertEqual(events.last, .cleared(.cleared, automatic: false))
+    }
+
+    func testRemovedObserverReceivesNoFurtherEvents() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        var events: [SecretClipboard.Event] = []
+        let token = clipboard.addObserver { events.append($0) }
+        clipboard.removeObserver(token)
+
+        XCTAssertTrue(clipboard.copyResult(
+            "secret",
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { _, _ in }
+        ).didCopy)
+        _ = clipboard.clearIfStillOurs(pasteboardWriter: writer, expectedTicket: nil)
+
+        XCTAssertTrue(events.isEmpty)
+    }
+
     private func park(
         _ text: String,
         extra: [NSPasteboard.PasteboardType: Data] = [:]
