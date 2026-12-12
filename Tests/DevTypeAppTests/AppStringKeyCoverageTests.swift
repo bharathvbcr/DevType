@@ -196,8 +196,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
     func testAIPreviewDiffAccessibilityKeysResolve() {
         for key in [
             "ai.preview.diff.accessibilityLabel",
-            "ai.preview.diff.announced",
-            "ai.preview.result.announced"
+            "ai.preview.announce.showingDiff",
+            "ai.preview.announce.showingResult"
         ] {
             assertResolves(key, origin: "AIPreviewController")
         }

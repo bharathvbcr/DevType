@@ -56,10 +56,18 @@ public final class SecretClipboard {
         }
     }
 
+    /// Lifecycle events emitted on the main queue. Never carries secret values.
+    public enum Event: Equatable, Sendable {
+        case copied(clearAt: Date)
+        case cleared(ClearOutcome, automatic: Bool)
+    }
+
     private struct Ownership {
         let ticket: UInt64
         /// `changeCount` of the write we own. A later value means another writer owns the board.
         let changeCount: Int
+        /// When the scheduled auto-clear for this ownership is expected to fire.
+        let clearAt: Date
         /// User clipboard an expansion had parked, kept until this secret leaves the board.
         /// Nil when there was nothing adoptable. Never the secret itself.
         let userSnapshot: PasteboardBroker.PasteboardSnapshot?
@@ -73,6 +81,7 @@ public final class SecretClipboard {
     private var nextOwnershipTicket: UInt64 = 0
     private var activeOwnership: Ownership?
     private var clearWorkItem: DispatchWorkItem?
+    private var observers: [UUID: (Event) -> Void] = [:]
 
     public init() {}
 
@@ -210,17 +219,20 @@ public final class SecretClipboard {
             return .writeFailed
         }
 
+        let clearAt = Date().addingTimeInterval(clearAfter)
         let clearAction = { [weak self] in
-            _ = self?.clearIfStillOurs(
+            guard let self else { return }
+            self.clearIfStillOurs(
                 pasteboardWriter: writer,
-                expectedTicket: ticket
+                expectedTicket: ticket,
+                automatic: true
             )
         }
         let work = schedule == nil ? DispatchWorkItem(block: clearAction) : nil
 
         lock.lock()
         activeOwnership = Ownership(
-            ticket: ticket, changeCount: ownedChangeCount, userSnapshot: userSnapshot
+            ticket: ticket, changeCount: ownedChangeCount, clearAt: clearAt, userSnapshot: userSnapshot
         )
         clearWorkItem = work
         lock.unlock()
@@ -241,13 +253,14 @@ public final class SecretClipboard {
             clearAfter=\(Int(clearAfter), privacy: .public)s
             """
         )
-        return .copied(clearAt: Date().addingTimeInterval(clearAfter))
+        notifyObservers(.copied(clearAt: clearAt))
+        return .copied(clearAt: clearAt)
     }
 
     /// Remove the secret now, if the board still holds ours. Safe to call at any time.
     @discardableResult
     public func clearIfStillOurs(pasteboard: NSPasteboard = .general) -> ClearOutcome {
-        clearIfStillOurs(pasteboardWriter: pasteboard, expectedTicket: nil)
+        clearIfStillOurs(pasteboardWriter: pasteboard, expectedTicket: nil, automatic: false)
     }
 
     /// Internal writer seam makes ownership interleavings deterministic in tests. A scheduled clear
@@ -255,7 +268,8 @@ public final class SecretClipboard {
     @discardableResult
     func clearIfStillOurs(
         pasteboardWriter: SecretPasteboardWriting,
-        expectedTicket: UInt64?
+        expectedTicket: UInt64?,
+        automatic: Bool = false
     ) -> ClearOutcome {
         operationLock.lock()
         lock.lock()
@@ -265,6 +279,7 @@ public final class SecretClipboard {
         guard let ownership,
               expectedTicket == nil || expectedTicket == ownership.ticket else {
             operationLock.unlock()
+            notifyObservers(.cleared(.nothingToClear, automatic: automatic))
             return .nothingToClear
         }
 
@@ -315,6 +330,7 @@ public final class SecretClipboard {
         pending?.cancel()
 
         DevTypeLog.inject.info("[Secret] clipboard clear → \(outcome.rawValue, privacy: .public)")
+        notifyObservers(.cleared(outcome, automatic: automatic))
         return outcome
     }
 
@@ -398,5 +414,47 @@ public final class SecretClipboard {
         lock.lock()
         defer { lock.unlock() }
         return activeOwnership != nil
+    }
+
+    /// When the active copied secret is scheduled to clear, or `nil` when none is outstanding.
+    public var clearAt: Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeOwnership?.clearAt
+    }
+
+    /// Register a main-queue observer for copy and clear lifecycle events.
+    @discardableResult
+    public func addObserver(_ observer: @escaping (Event) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        observers[token] = observer
+        lock.unlock()
+        return token
+    }
+
+    /// Remove a previously registered observer.
+    public func removeObserver(_ token: UUID) {
+        lock.lock()
+        observers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
+    private func notifyObservers(_ event: Event) {
+        lock.lock()
+        let snapshot = Array(observers.values)
+        lock.unlock()
+        guard !snapshot.isEmpty else { return }
+        if Thread.isMainThread {
+            for observer in snapshot {
+                observer(event)
+            }
+        } else {
+            DispatchQueue.main.async {
+                for observer in snapshot {
+                    observer(event)
+                }
+            }
+        }
     }
 }

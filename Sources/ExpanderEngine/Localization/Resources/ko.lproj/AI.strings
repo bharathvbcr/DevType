@@ -139,6 +139,11 @@
 "ai.preview.tone.casual" = "편안한";
 "ai.preview.tone.concise" = "매우 간결하게";
 "ai.preview.diff.accessibilityLabel" = "인라인 차이";
-"ai.preview.diff.announced" = "인라인 차이 표시 중";
-"ai.preview.result.announced" = "변환된 텍스트 표시 중";
 "ai.availability.requirement" = "온디바이스 AI 변환에는 Apple Intelligence가 있는 macOS 26 이상이 필요합니다.";
+"ai.preview.announce.started" = "%@ 생성 중…";
+"ai.preview.announce.completed" = "%@ 결과가 준비되었습니다.";
+"ai.preview.announce.showingDiff" = "차이 표시 중";
+"ai.preview.announce.showingResult" = "변환된 텍스트 표시 중";
+"ai.palette.row.axLabel" = "%@, %@";
+"ai.palette.row.axHelp" = "Return으로 실행. %@ 키로 빠르게 선택.";
+"ai.palette.row.axHelpNoShortcut" = "Return으로 실행.";

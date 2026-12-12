@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import ExpanderEngine
 
 /// Streaming preview for an AI transform result.
@@ -59,7 +58,8 @@ enum AIPreviewPanel {
             PasteboardBroker.shared.writeUserClipboardString($0)
         },
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
-        generationRunner: AIPreviewGenerationRunner? = nil
+        generationRunner: AIPreviewGenerationRunner? = nil,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         if isOpen { close() }
         open(
@@ -71,7 +71,8 @@ enum AIPreviewPanel {
             loc: loc,
             clipboardWriter: clipboardWriter,
             onReplace: onReplace,
-            generationRunner: generationRunner
+            generationRunner: generationRunner,
+            onAnnouncement: onAnnouncement
         )
     }
 
@@ -105,7 +106,8 @@ enum AIPreviewPanel {
         loc: LocalizationManager,
         clipboardWriter: @escaping (String) -> Bool,
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
-        generationRunner: AIPreviewGenerationRunner?
+        generationRunner: AIPreviewGenerationRunner?,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
         let token = UUID()
@@ -148,7 +150,8 @@ enum AIPreviewPanel {
             onCancel: {
                 restoreErasedTriggerAndClose()
             },
-            generationRunner: generationRunner
+            generationRunner: generationRunner,
+            onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
         FloatingPanelChrome.positionNearTop(panel)
@@ -161,6 +164,7 @@ enum AIPreviewPanel {
 
         NSApp.activate(ignoringOtherApps: true)
         WindowOrdering.makeKeyAndOrderFront(panel, context: "AIPreview")
+        panel.makeFirstResponder(controller.initialFirstResponder)
         FloatingPanelChrome.animateIn(panel)
         controller.startGeneration()
     }
@@ -476,6 +480,8 @@ private final class AIPreviewController: NSViewController {
     private let onCancel: () -> Void
     /// Nil in production. A test supplies one so the panel can be driven without a model.
     private let generationRunner: AIPreviewGenerationRunner?
+    /// Optional test observer for VoiceOver announcements posted by this controller.
+    private let onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
 
     private var discardHandle: AITransformDiscardHandle?
     /// Identifies which request a partial or completion belongs to.
@@ -495,8 +501,12 @@ private final class AIPreviewController: NSViewController {
     private var showingDiff = false
 
     private let spinner = NSProgressIndicator()
+    private let streamingSpinner = NSProgressIndicator()
+    private let streamingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(11), color: DevTypeTheme.textTertiary)
+    private var streamingStack: NSStackView!
     private let waitingLabel = DevTypeTheme.makeLabel("", font: DevTypeTheme.font(12), color: DevTypeTheme.textTertiary)
     private let textView = NSTextView()
+    var initialFirstResponder: NSResponder { textView }
     private var scrollView = NSScrollView()
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
@@ -522,7 +532,8 @@ private final class AIPreviewController: NSViewController {
         clipboardWriter: @escaping (String) -> Bool,
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: @escaping () -> Void,
-        generationRunner: AIPreviewGenerationRunner?
+        generationRunner: AIPreviewGenerationRunner?,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         self.input = input
         self.kind = kind
@@ -535,6 +546,7 @@ private final class AIPreviewController: NSViewController {
         self.onReplace = onReplace
         self.onCancel = onCancel
         self.generationRunner = generationRunner
+        self.onAnnouncement = onAnnouncement
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -778,7 +790,28 @@ private final class AIPreviewController: NSViewController {
         primaryActions.spacing = 8
         primaryActions.translatesAutoresizingMaskIntoConstraints = false
 
+        streamingSpinner.style = .spinning
+        streamingSpinner.controlSize = .small
+        streamingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        streamingSpinner.isDisplayedWhenStopped = false
+        streamingSpinner.isHidden = true
+        streamingSpinner.identifier = NSUserInterfaceItemIdentifier("ai.preview.streamingIndicator")
+        streamingSpinner.setAccessibilityLabel(loc.s("ai.preview.waiting"))
+
+        streamingLabel.translatesAutoresizingMaskIntoConstraints = false
+        streamingLabel.stringValue = loc.s("ai.preview.waiting")
+        streamingLabel.lineBreakMode = .byTruncatingTail
+        streamingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        streamingStack = NSStackView(views: [streamingSpinner, streamingLabel])
+        streamingStack.orientation = .horizontal
+        streamingStack.alignment = .centerY
+        streamingStack.spacing = 6
+        streamingStack.translatesAutoresizingMaskIntoConstraints = false
+        streamingStack.isHidden = true
+
         root.addSubview(cancel)
+        root.addSubview(streamingStack)
         root.addSubview(secondaryActions)
         root.addSubview(primaryActions)
 
@@ -820,6 +853,10 @@ private final class AIPreviewController: NSViewController {
             secondaryActions.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             secondaryActions.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 18),
             secondaryActions.bottomAnchor.constraint(equalTo: primaryActions.topAnchor, constant: -8),
+
+            streamingStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            streamingStack.centerYAnchor.constraint(equalTo: secondaryActions.centerYAnchor),
+            streamingStack.trailingAnchor.constraint(lessThanOrEqualTo: secondaryActions.leadingAnchor, constant: -8),
 
             // The declared size, made true. `dtLockContentSize` pins a *required equal*
             // size, which this panel cannot take: `FloatingPanelChrome.animateIn` settles
@@ -877,6 +914,9 @@ private final class AIPreviewController: NSViewController {
         spinner.isHidden = false
         waitingLabel.isHidden = false
         spinner.startAnimation(nil)
+        streamingSpinner.stopAnimation(nil)
+        streamingSpinner.isHidden = true
+        streamingStack.isHidden = true
         errorLabel.isHidden = true
         errorLabel.stringValue = ""
         wordsDeltaPill.isHidden = true
@@ -889,6 +929,7 @@ private final class AIPreviewController: NSViewController {
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
         titleLabel.stringValue = loc.s(kind.localizationKey)
+        postAnnouncement(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
             applyCompletion(local, generation: generation)
@@ -955,13 +996,18 @@ private final class AIPreviewController: NSViewController {
 
     /// Applies the newest queued partial. Growth is appended to the text storage, which lays
     /// out only the new tail; a revision of earlier text replaces the view.
-    private func showPartial(_ partial: String) {
+    private func showPartial(_ partial: String, isStreaming: Bool = true) {
         guard isLive(partialGeneration), refusalGeneration != partialGeneration else { return }
         if scrollView.isHidden {
             spinner.stopAnimation(nil)
             spinner.isHidden = true
             waitingLabel.isHidden = true
             scrollView.isHidden = false
+        }
+        if isStreaming {
+            streamingStack.isHidden = false
+            streamingSpinner.isHidden = false
+            streamingSpinner.startAnimation(nil)
         }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
@@ -1009,6 +1055,7 @@ private final class AIPreviewController: NSViewController {
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: text)
             errorLabel.isHidden = true
             updateDeltas(for: text)
+            postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
             if error == .refusal {
                 refusalGeneration = generation
@@ -1020,9 +1067,10 @@ private final class AIPreviewController: NSViewController {
                 wordsDeltaPill.isHidden = true
                 charsDeltaPill.isHidden = true
             } else if let unshownPartial, partialGeneration == generation {
-                showPartial(unshownPartial)
+                showPartial(unshownPartial, isStreaming: false)
             }
-            errorLabel.stringValue = AITransformFlow.localizedError(error, loc: loc)
+            let message = AITransformFlow.localizedError(error, loc: loc)
+            errorLabel.stringValue = message
             errorLabel.isHidden = false
             if resultText.isEmpty {
                 scrollView.isHidden = true
@@ -1031,6 +1079,7 @@ private final class AIPreviewController: NSViewController {
             replaceAndCopyButton.isEnabled = !resultText.isEmpty
             copyButton.isEnabled = !resultText.isEmpty
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
+            postAnnouncement(message, priority: .high)
         }
     }
 
@@ -1041,6 +1090,9 @@ private final class AIPreviewController: NSViewController {
         discardHandle = nil
         spinner.stopAnimation(nil)
         spinner.isHidden = true
+        streamingSpinner.stopAnimation(nil)
+        streamingSpinner.isHidden = true
+        streamingStack.isHidden = true
         waitingLabel.isHidden = true
         retryButton.isEnabled = true
     }
@@ -1081,49 +1133,55 @@ private final class AIPreviewController: NSViewController {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
 
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let action = FloatingPanelKeyRouter.previewAction(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifierFlags: event.modifierFlags,
+                isRetryEnabled: self.retryButton.isEnabled,
+                isCopyEnabled: self.copyButton.isEnabled,
+                isReplaceAndCopyEnabled: self.replaceAndCopyButton.isEnabled,
+                isReplaceEnabled: self.replaceButton.isEnabled,
+                hasTextSelection: self.textView.selectedRange().length > 0,
+                isActivableControlFocused: FloatingPanelKeyRouter.isFocusedButtonOrPopup(self.view.window?.firstResponder)
+            )
 
-            // ⌘R -> Retry
-            if flags == .command && event.charactersIgnoringModifiers == "r" {
-                if self.retryButton.isEnabled {
-                    self.retryTapped()
-                    return nil
-                }
-            }
-
-            // ⌘C -> Copy
-            if flags == .command && event.charactersIgnoringModifiers == "c" {
-                if self.copyButton.isEnabled {
-                    self.copyTapped()
-                    return nil
-                }
-            }
-
-            // ⌥↩ -> Replace & Copy
-            if flags.contains(.option) && (event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter)) {
-                if self.replaceAndCopyButton.isEnabled {
-                    TextInjectionPipeline.shared.noteAcceptChord(
-                        DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
-                    )
-                    self.replaceAndCopyTapped()
-                    return nil
-                }
-            }
-
-            switch Int(event.keyCode) {
-            case kVK_Escape:
+            switch action {
+            case .retry:
+                self.retryTapped()
+                return nil
+            case .copyAll:
+                self.copyTapped()
+                return nil
+            case .replaceAndCopy(let flags):
+                TextInjectionPipeline.shared.noteAcceptChord(
+                    DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
+                )
+                self.replaceAndCopyTapped()
+                return nil
+            case .cancel:
                 self.cancelTapped()
                 return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if self.replaceButton.isEnabled, flags.isEmpty {
-                    TextInjectionPipeline.shared.noteAcceptChord(
-                        DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
-                    )
-                    self.replaceTapped()
+            case .replace(let flags):
+                TextInjectionPipeline.shared.noteAcceptChord(
+                    DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
+                )
+                self.replaceTapped()
+                return nil
+            case .activateFocusedControl:
+                if let button = self.view.window?.firstResponder as? NSButton {
+                    if button === self.replaceButton || button === self.replaceAndCopyButton {
+                        TextInjectionPipeline.shared.noteAcceptChord(
+                            DeliveryChord(
+                                keyCode: event.keyCode,
+                                modifierFlags: FloatingPanelKeyRouter.normalizedModifiers(event.modifierFlags)
+                            )
+                        )
+                    }
+                    button.performClick(nil)
                     return nil
                 }
                 return event
-            default:
+            case .passThrough:
                 return event
             }
         }
@@ -1181,7 +1239,7 @@ private final class AIPreviewController: NSViewController {
             diffButton.title = loc.s("ai.preview.result")
             textView.setAccessibilityLabel(loc.s("ai.preview.diff.accessibilityLabel"))
             textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
-            DevTypeAccessibility.announce(loc.s("ai.preview.diff.announced"))
+            postAnnouncement(loc.s("ai.preview.announce.showingDiff"))
         } else {
             diffButton.title = loc.s("ai.preview.diff")
             textView.setAccessibilityLabel(loc.s("ai.preview.result"))
@@ -1194,13 +1252,18 @@ private final class AIPreviewController: NSViewController {
                     ]
                 )
             )
-            DevTypeAccessibility.announce(loc.s("ai.preview.result.announced"))
+            postAnnouncement(loc.s("ai.preview.announce.showingResult"))
         }
     }
 
     private func refreshActiveDiff() {
         guard showingDiff, !resultText.isEmpty else { return }
         textView.textStorage?.setAttributedString(Self.diffAttributed(from: input, to: resultText))
+    }
+
+    private func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel = .medium) {
+        onAnnouncement?(message, priority)
+        DevTypeAccessibility.announce(message, priority: priority)
     }
 
     @objc private func cancelTapped() {

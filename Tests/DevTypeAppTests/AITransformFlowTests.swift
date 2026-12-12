@@ -9,17 +9,35 @@ final class AITransformFlowTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        _ = NSApplication.shared
         previousLanguage = LocalizationManager.shared.language
         LocalizationManager.shared.language = .en
+        ToastPanel.dismiss()
+        AIPreviewPanel.close()
     }
 
     override func tearDown() {
+        ToastPanel.dismiss()
+        AIPreviewPanel.close()
         if let previousLanguage {
             LocalizationManager.shared.language = previousLanguage
         } else {
             LocalizationManager.shared.language = .system
         }
         super.tearDown()
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    private func visibleToast(message: String) -> NSPanel? {
+        NSApp.windows.compactMap { $0 as? NSPanel }.first { panel in
+            guard panel.isVisible, let content = panel.contentView else { return false }
+            return descendants(of: content)
+                .compactMap { $0 as? NSTextField }
+                .contains { $0.stringValue == message }
+        }
     }
 
     func testLocalizedAvailabilityMapsReasonsToLocalizedStrings() {
@@ -220,19 +238,26 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertEqual(copied.replacement?.requiresEvidence, false)
     }
 
-    func testPresentFromHotkeyWhenAIDisabled() {
+    func testPresentFromHotkeyWhenAIDisabled() throws {
         let original = AIPreferences.isEnabled
         AIPreferences.isEnabled = false
         defer { AIPreferences.isEnabled = original }
 
-        var alertShown = false
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
-            alertShown = true
+            XCTFail("Transient AI hotkey errors must use ToastPanel instead of modal DevTypeAlert")
         }
         defer { DevTypeAlert.presenterOverride = nil }
 
         AITransformFlow.presentFromHotkey { _, _, _ in }
-        XCTAssertTrue(alertShown)
+
+        let loc = LocalizationManager.shared
+        let toast = try XCTUnwrap(visibleToast(message: loc.s("ai.alert.disabled.title")))
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(toast.canBecomeMain)
+        let labels = descendants(of: try XCTUnwrap(toast.contentView))
+            .compactMap { $0 as? NSTextField }
+            .map(\.stringValue)
+        XCTAssertTrue(labels.contains(loc.s("ai.alert.disabled.message")))
     }
 
     func testPresentFromEngineForcesPreview() {
@@ -244,13 +269,12 @@ final class AITransformFlowTests: XCTestCase {
         ) { _, _, _ in }
     }
 
-    func testRunDirectWithEmptyTextAlert() {
+    func testRunDirectWithEmptyTextAlert() throws {
         AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
         defer { AIPreferences.resetOutputMode(for: .removeMarkdown) }
 
-        var alertShown = false
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
-            alertShown = true
+            XCTFail("Transient direct-mode errors must use ToastPanel instead of modal DevTypeAlert")
         }
         defer { DevTypeAlert.presenterOverride = nil }
 
@@ -262,16 +286,19 @@ final class AITransformFlowTests: XCTestCase {
             forcePreview: false,
             replacing: nil
         ) { _, _, _ in }
-        XCTAssertTrue(alertShown)
+
+        let loc = LocalizationManager.shared
+        let toast = try XCTUnwrap(visibleToast(message: loc.s("ai.alert.failed.title")))
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(toast.canBecomeMain)
     }
 
-    func testRunDirectFailureAlert() {
+    func testRunDirectFailureAlert() throws {
         AIPreferences.setOutputMode(.direct, for: .custom)
         defer { AIPreferences.resetOutputMode(for: .custom) }
 
-        let exp = expectation(description: "alert shown")
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
-            exp.fulfill()
+            XCTFail("Transient direct-mode failures must use ToastPanel instead of modal DevTypeAlert")
         }
         defer { DevTypeAlert.presenterOverride = nil }
 
@@ -283,6 +310,22 @@ final class AITransformFlowTests: XCTestCase {
             forcePreview: false,
             replacing: nil
         ) { _, _, _ in }
-        waitForExpectations(timeout: 5.0)
+
+        let loc = LocalizationManager.shared
+        let expectedTitles = [
+            loc.s("ai.alert.failed.title"),
+            loc.s("ai.alert.unavailable.title")
+        ]
+        let deadline = Date().addingTimeInterval(5.0)
+        var foundToast: NSPanel?
+        while Date() < deadline {
+            foundToast = expectedTitles.compactMap { visibleToast(message: $0) }.first
+            if foundToast != nil { break }
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+
+        let toast = try XCTUnwrap(foundToast, "Expected non-blocking toast for direct failure")
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(toast.canBecomeMain)
     }
 }

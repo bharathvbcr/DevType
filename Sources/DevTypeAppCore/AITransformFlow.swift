@@ -380,13 +380,12 @@ enum AITransformFlow {
         loc.s(reason.localizationKey)
     }
 
-    private static func softAlert(title: String, message: String, loc: LocalizationManager) {
-        DevTypeAlert.present(
-            title: title,
-            message: message,
-            style: .informational,
-            buttons: [loc.s("common.ok")],
-            handler: nil
+    private static func softAlert(title: String, message: String, loc _: LocalizationManager) {
+        ToastPanel.show(
+            title,
+            detail: message,
+            symbol: "exclamationmark.triangle.fill",
+            preempt: true
         )
     }
 }

@@ -139,6 +139,11 @@
 "ai.preview.tone.casual" = "Casual";
 "ai.preview.tone.concise" = "Ultra Concise";
 "ai.preview.diff.accessibilityLabel" = "Inline diff";
-"ai.preview.diff.announced" = "Showing inline diff";
-"ai.preview.result.announced" = "Showing transformed text";
 "ai.availability.requirement" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
+"ai.preview.announce.started" = "Generating %@…";
+"ai.preview.announce.completed" = "%@ ready.";
+"ai.preview.announce.showingDiff" = "Showing diff";
+"ai.preview.announce.showingResult" = "Showing transformed text";
+"ai.palette.row.axLabel" = "%@, %@";
+"ai.palette.row.axHelp" = "Press Return to run. Press %@ for quick pick.";
+"ai.palette.row.axHelpNoShortcut" = "Press Return to run.";
