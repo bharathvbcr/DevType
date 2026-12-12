@@ -1128,6 +1128,46 @@ final class SecretClipboardWriteFailureTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
     }
 
+    func testReconcileSupersededOwnershipClearsStaleSecretSilentlyAndIgnoresOwnedOrIdleBoard() {
+        let clipboard = SecretClipboard()
+        let writer = Writer(failure: .none)
+        var events: [SecretClipboard.Event] = []
+        let token = clipboard.addObserver { events.append($0) }
+        defer { clipboard.removeObserver(token) }
+
+        // Idle clipboard: reconciling does nothing and emits no events.
+        clipboard.reconcileSupersededOwnership(pasteboardWriter: writer)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertTrue(events.isEmpty)
+
+        // Active secret still on board: reconciling preserves ownership and emits no events.
+        var fireAutoClear: (() -> Void)?
+        XCTAssertTrue(clipboard.copyResult(
+            "secret-active",
+            clearAfter: 90,
+            pasteboardWriter: writer,
+            broker: nil,
+            schedule: { action, _ in fireAutoClear = action }
+        ).didCopy)
+        let eventCountAfterCopy = events.count
+        clipboard.reconcileSupersededOwnership(pasteboardWriter: writer)
+        XCTAssertTrue(clipboard.hasOutstandingSecret)
+        XCTAssertNotNil(clipboard.clearAt)
+        XCTAssertEqual(events.count, eventCountAfterCopy)
+
+        // Board moves past secret write: reconciling drops ownership and notifies supersededByUser.
+        writer.simulateExternalCopy("plain-text")
+        clipboard.reconcileSupersededOwnership(pasteboardWriter: writer)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertNil(clipboard.clearAt)
+        XCTAssertEqual(events.last, .cleared(.supersededByUser, automatic: true))
+        XCTAssertEqual(writer.currentString, "plain-text")
+
+        // Stale timer firing afterwards leaves the new clipboard untouched.
+        fireAutoClear?()
+        XCTAssertEqual(writer.currentString, "plain-text")
+    }
+
     private func park(
         _ text: String,
         extra: [NSPasteboard.PasteboardType: Data] = [:]

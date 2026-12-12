@@ -1361,6 +1361,54 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
+    /// Non-secret text snippets and palette commands must write through `PasteboardBroker`
+    /// without concealment markers or 90-second auto-clear timers, while secret snippets stay on
+    /// `AppDelegate.secretClipboard`.
+    func testNonSecretCopiesRouteThroughPasteboardBrokerAndReconcileSecretOwnership() throws {
+        let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
+        let applyBody = try SourceTree.functionBody("func applyCopyResult(", in: appDelegate)
+        let paletteBody = try SourceTree.functionBody("func openCopyPalette(", in: appDelegate)
+        let commandBody = try SourceTree.functionBody("func copyPaletteCommand(", in: appDelegate)
+
+        XCTAssertTrue(
+            applyBody.contains("if snippet.isSecret"),
+            "applyCopyResult must branch on snippet.isSecret before writing to the pasteboard."
+        )
+        XCTAssertTrue(
+            applyBody.contains("secretClipboard.copyResult("),
+            "Secret snippets must route through AppDelegate.secretClipboard."
+        )
+        XCTAssertFalse(
+            applyBody.contains("SecretClipboard.shared.copyResult("),
+            "applyCopyResult must not hardcode SecretClipboard.shared."
+        )
+        XCTAssertTrue(
+            applyBody.contains("PasteboardBroker.shared.writeUserClipboardString("),
+            "Non-secret text snippets must write through PasteboardBroker.writeUserClipboardString."
+        )
+        XCTAssertTrue(
+            applyBody.contains("secretClipboard.reconcileSupersededOwnership("),
+            "Deliberate non-secret copies must reconcile superseded secret ownership."
+        )
+
+        XCTAssertFalse(
+            paletteBody.contains("SecretClipboard.shared.copyResult("),
+            "openCopyPalette must not route palette commands through SecretClipboard."
+        )
+        XCTAssertFalse(
+            commandBody.contains("SecretClipboard.shared.copyResult("),
+            "copyPaletteCommand must not route palette commands through SecretClipboard."
+        )
+        XCTAssertTrue(
+            commandBody.contains("PasteboardBroker.shared.writeUserClipboardString("),
+            "Palette command copies must write through PasteboardBroker.writeUserClipboardString."
+        )
+        XCTAssertTrue(
+            commandBody.contains("secretClipboard.reconcileSupersededOwnership("),
+            "Palette command copies must reconcile superseded secret ownership."
+        )
+    }
+
     /// The toast must never become key or activate the app — that is the whole reason it exists.
     func testToastNeverTakesFocus() throws {
         let toast = try source("Sources/DevTypeAppCore/ToastPanel.swift")

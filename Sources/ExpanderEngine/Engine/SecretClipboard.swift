@@ -263,6 +263,45 @@ public final class SecretClipboard {
         clearIfStillOurs(pasteboardWriter: pasteboard, expectedTicket: nil, automatic: false)
     }
 
+    /// Reconcile outstanding secret ownership after a deliberate non-secret clipboard write.
+    ///
+    /// When the pasteboard `changeCount` has moved past our recorded secret write, cancels the
+    /// pending timer, clears `activeOwnership`, and notifies observers with
+    /// `.cleared(.supersededByUser, automatic: true)` so Secrets UI updates immediately without
+    /// showing an auto-clear toast. Leaves the pasteboard strictly untouched.
+    public func reconcileSupersededOwnership(pasteboard: NSPasteboard = .general) {
+        reconcileSupersededOwnership(pasteboardWriter: pasteboard)
+    }
+
+    func reconcileSupersededOwnership(pasteboardWriter: SecretPasteboardWriting) {
+        operationLock.lock()
+        lock.lock()
+        let ownership = activeOwnership
+        lock.unlock()
+
+        guard let ownership,
+              !Self.mayClear(
+                  ownedChangeCount: ownership.changeCount,
+                  currentChangeCount: pasteboardWriter.changeCount
+              ) else {
+            operationLock.unlock()
+            return
+        }
+
+        lock.lock()
+        let pending = clearWorkItem
+        if activeOwnership?.ticket == ownership.ticket {
+            activeOwnership = nil
+            clearWorkItem = nil
+        }
+        lock.unlock()
+        operationLock.unlock()
+        pending?.cancel()
+
+        DevTypeLog.inject.info("[Secret] clipboard ownership reconciled → supersededByUser")
+        notifyObservers(.cleared(.supersededByUser, automatic: true))
+    }
+
     /// Internal writer seam makes ownership interleavings deterministic in tests. A scheduled clear
     /// supplies its ticket; a manual/quit clear passes nil and claims whichever write is current.
     @discardableResult

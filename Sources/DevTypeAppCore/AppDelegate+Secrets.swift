@@ -244,20 +244,45 @@ extension AppDelegate {
                 // Date / clipboard tools resolve to literal text; copying that is the same
                 // gesture. Anything else (AI, navigation) has no clipboard meaning — ignore it
                 // rather than half-perform it.
-                guard !insertText.isEmpty else { return }
-                if !command.isEphemeral {
-                    CommandUsageStatsStore.shared.recordUsage(for: command.id)
-                }
-                guard SecretClipboard.shared.copyResult(insertText).didCopy else {
-                    ToastPanel.show(
-                        self.loc.s("clipboard.write.failed"),
-                        symbol: "exclamationmark.triangle.fill",
-                        preempt: true
-                    )
-                    return
-                }
-                ToastPanel.show(self.loc.s("snippet.copied.toast", self.loc.s(command.titleKey)))
+                self.copyPaletteCommand(command, insertText: insertText)
             }
+        }
+    }
+
+    func copyPaletteCommand(
+        _ command: PaletteCommand,
+        insertText: String,
+        pasteboard: NSPasteboard = .general,
+        writeString: ((String, NSPasteboard) -> Bool)? = nil,
+        recordUsage: ((String) -> Void)? = nil,
+        onToast: ((String, String?, String, Bool) -> Void)? = nil
+    ) {
+        guard !insertText.isEmpty else { return }
+        let didWrite = writeString?(insertText, pasteboard)
+            ?? PasteboardBroker.shared.writeUserClipboardString(insertText, pasteboard: pasteboard)
+        guard didWrite else {
+            let message = loc.s("clipboard.write.failed")
+            let symbol = "exclamationmark.triangle.fill"
+            if let onToast {
+                onToast(message, nil, symbol, true)
+            } else {
+                ToastPanel.show(message, symbol: symbol, preempt: true)
+            }
+            return
+        }
+        secretClipboard.reconcileSupersededOwnership(pasteboard: pasteboard)
+        if !command.isEphemeral {
+            if let recordUsage {
+                recordUsage(command.id)
+            } else {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+        }
+        let message = loc.s("snippet.copied.toast", loc.s(command.titleKey))
+        if let onToast {
+            onToast(message, nil, "checkmark.circle.fill", false)
+        } else {
+            ToastPanel.show(message)
         }
     }
 
@@ -385,30 +410,70 @@ extension AppDelegate {
 
     func applyCopyResult(
         _ result: Result<String, SecretMenuFlow.ResolveFailure>,
-        for snippet: SnippetModel
+        for snippet: SnippetModel,
+        pasteboard: NSPasteboard = .general,
+        writeUserString: ((String, NSPasteboard) -> Bool)? = nil,
+        incrementUsage: ((UUID) -> Void)? = nil,
+        onToast: ((String, String?, String, Bool) -> Void)? = nil
     ) {
+        let showToast: (String, String?, String, Bool) -> Void = { message, detail, symbol, preempt in
+            if let onToast {
+                onToast(message, detail, symbol, preempt)
+            } else {
+                ToastPanel.show(message, detail: detail, symbol: symbol, preempt: preempt)
+            }
+        }
+
         switch result {
         case .success(let text):
-            guard SecretClipboard.shared.copyResult(text).didCopy else {
-                ToastPanel.show(
-                    loc.s("clipboard.write.failed"),
-                    symbol: "exclamationmark.triangle.fill",
-                    preempt: true
-                )
-                return
-            }
-            SnippetStore.shared.incrementUsage(for: snippet.id)
-            // Never an alert. A modal here made the user dismiss a dialog mid-task, and — because
-            // an alert activates DevType — took focus off the very field they were about to paste
-            // into. The toast neither activates the app nor takes the click.
             if snippet.isSecret {
-                ToastPanel.show(
+                guard secretClipboard.copyResult(text, pasteboard: pasteboard).didCopy else {
+                    showToast(
+                        loc.s("clipboard.write.failed"),
+                        nil,
+                        "exclamationmark.triangle.fill",
+                        true
+                    )
+                    return
+                }
+                if let incrementUsage {
+                    incrementUsage(snippet.id)
+                } else {
+                    SnippetStore.shared.incrementUsage(for: snippet.id)
+                }
+                // Never an alert. A modal here made the user dismiss a dialog mid-task, and — because
+                // an alert activates DevType — took focus off the very field they were about to paste
+                // into. The toast neither activates the app nor takes the click.
+                showToast(
                     loc.s("secret.copied.toast", snippet.displayTitle),
-                    detail: loc.s("secret.copied.toast.detail", "\(Int(SecretClipboard.defaultClearAfter))"),
-                    symbol: "key.fill"
+                    loc.s("secret.copied.toast.detail", "\(Int(SecretClipboard.defaultClearAfter))"),
+                    "key.fill",
+                    false
                 )
             } else {
-                ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle))
+                let didWrite = writeUserString?(text, pasteboard)
+                    ?? PasteboardBroker.shared.writeUserClipboardString(text, pasteboard: pasteboard)
+                guard didWrite else {
+                    showToast(
+                        loc.s("clipboard.write.failed"),
+                        nil,
+                        "exclamationmark.triangle.fill",
+                        true
+                    )
+                    return
+                }
+                secretClipboard.reconcileSupersededOwnership(pasteboard: pasteboard)
+                if let incrementUsage {
+                    incrementUsage(snippet.id)
+                } else {
+                    SnippetStore.shared.incrementUsage(for: snippet.id)
+                }
+                showToast(
+                    loc.s("snippet.copied.toast", snippet.displayTitle),
+                    nil,
+                    "checkmark.circle.fill",
+                    false
+                )
             }
         case .failure(.macroFailed(let reason)):
             ToastPanel.show(reason, symbol: "exclamationmark.triangle.fill", preempt: true)
@@ -442,6 +507,7 @@ extension AppDelegate {
                 )
                 return
             }
+            secretClipboard.reconcileSupersededOwnership()
             SnippetStore.shared.incrementUsage(for: snippet.id)
             ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle), symbol: "photo")
 
