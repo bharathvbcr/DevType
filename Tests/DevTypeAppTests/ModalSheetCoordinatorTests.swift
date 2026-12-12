@@ -541,6 +541,74 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.contains("weak var hostWindow: NSWindow?"))
         XCTAssertTrue(coordinator.contains("weak var previousFirstResponder: NSResponder?"))
     }
+
+    func testPalettePolicyCancelsInlinePopoverBeforeDismissingAndDefersDuringIME() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.keyboardPolicy = .palette
+
+        let textView = MarkedTextStubView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        textView.isEditable = true
+        textView.simulatedHasMarkedText = true
+        panel.contentView = textView
+        panel.makeFirstResponder(textView)
+
+        var popoverOpen = true
+        var dismissCount = 0
+        panel.inlineCancelHandler = {
+            guard popoverOpen else { return false }
+            popoverOpen = false
+            return true
+        }
+        panel.cancelHandler = {
+            dismissCount += 1
+        }
+
+        let escape = try keyEvent(keyCode: 53, characters: "\u{1b}")
+
+        XCTAssertFalse(
+            panel.performKeyEquivalent(with: escape),
+            "Escape with active IME marked text must defer to text input even when an action popover is open"
+        )
+        XCTAssertTrue(popoverOpen)
+        XCTAssertEqual(dismissCount, 0)
+
+        textView.simulatedHasMarkedText = false
+        XCTAssertTrue(panel.performKeyEquivalent(with: escape))
+        XCTAssertFalse(popoverOpen, "First Escape with no marked text must close the action popover")
+        XCTAssertEqual(dismissCount, 0)
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: escape))
+        XCTAssertEqual(dismissCount, 1, "Second Escape must dismiss the palette")
+    }
+
+    func testFloatingPalettesAdoptFormKeyablePanelAndModalSheetKeyboardPolicy() throws {
+        let inlineSearch = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
+        XCTAssertTrue(inlineSearch.contains("InlineSearchKeyablePanel: FormKeyablePanel"))
+        XCTAssertTrue(inlineSearch.contains(".keyboardPolicy = .palette"))
+        XCTAssertTrue(inlineSearch.contains("dispatchPaletteCommand("))
+        XCTAssertTrue(inlineSearch.contains("inlineCancelHandler"))
+        XCTAssertFalse(
+            inlineSearch.contains("NSEvent.addLocalMonitorForEvents"),
+            "InlineSearchPanel must not install an ad-hoc local NSEvent key monitor"
+        )
+        XCTAssertFalse(inlineSearch.contains("installKeyMonitor"))
+
+        let aiAction = try SourceTree.text("Sources/DevTypeAppCore/AIActionPanel.swift")
+        XCTAssertTrue(aiAction.contains("AIActionKeyablePanel: FormKeyablePanel"))
+        XCTAssertTrue(aiAction.contains(".keyboardPolicy = .palette"))
+        XCTAssertTrue(aiAction.contains("dispatchPaletteCommand("))
+        XCTAssertTrue(aiAction.contains("KeyCapView(\"⌘1-9\")"))
+        XCTAssertFalse(
+            aiAction.contains("NSEvent.addLocalMonitorForEvents"),
+            "AIActionPanel must not install an ad-hoc local NSEvent key monitor"
+        )
+        XCTAssertFalse(aiAction.contains("installKeyMonitor"))
+    }
 }
 
 /// First-responder-capable view with no text-system side tables, so its lifetime is owned

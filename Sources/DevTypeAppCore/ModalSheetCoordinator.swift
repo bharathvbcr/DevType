@@ -89,7 +89,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         multilineReturnInsertsNewline: false,
         plainReturnRoutesToInlineActionFields: false,
         commandReturnSubmits: true,
-        escapeCancelsInlineEditBeforeDismiss: false,
+        escapeCancelsInlineEditBeforeDismiss: true,
         escapeDismissesSheet: true,
         respectsIMEMarkedText: true
     )

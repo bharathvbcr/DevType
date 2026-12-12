@@ -3,6 +3,19 @@ import Carbon.HIToolbox
 import DevTypeSafety
 import ExpanderEngine
 
+final class InlineSearchKeyablePanel: FormKeyablePanel {
+    /// Handles Command-modified palette shortcuts and popover arrow navigation
+    /// without intercepting bare text input or active IME composition.
+    var paletteKeyEquivalentHandler: ((NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if paletteKeyEquivalentHandler?(event) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// Spotlight-style glass palette for snippets, AI tools, and instant commands (⌥/ by default).
 enum InlineSearchPanel {
     // §8.7 — why opening the palette could abort the app, and why the fix is a `@catch`.
@@ -196,12 +209,13 @@ enum InlineSearchPanel {
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "InlineSearchPanel")
 
-        let panel = KeyablePanel(
+        let panel = InlineSearchKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 460),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .palette
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
 
@@ -220,6 +234,19 @@ enum InlineSearchPanel {
             }
         )
         panel.contentView = controller.view
+        panel.initialFirstResponder = controller.searchField
+        panel.submitHandler = { [weak controller] in
+            controller?.confirmReturnFromKeyboard()
+        }
+        panel.inlineCancelHandler = { [weak controller] in
+            controller?.cancelActionPopoverIfOpen() ?? false
+        }
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        panel.paletteKeyEquivalentHandler = { [weak controller] event in
+            controller?.handlePaletteKeyEquivalent(event) ?? false
+        }
         FloatingPanelChrome.positionNearTop(panel)
 
         NSApp.activate(ignoringOtherApps: true)
@@ -562,7 +589,6 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private var rows: [PaletteListRow] = []
     private var selection = 0
     private var didFinish = false
-    private var keyMonitor: Any?
     private var listenerToken: UUID?
     /// Clipboard text + changeCount — refreshed on open / when changeCount moves (not every keystroke).
     private var cachedClipboard: String?
@@ -576,7 +602,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
 
-    private let searchField = NSTextField()
+    let searchField = NSTextField()
     private let tableView = NSTableView()
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
     private lazy var actionsButton = PaletteFooterActionsButton(
@@ -611,7 +637,6 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let listenerToken { store.removeListener(token: listenerToken) }
     }
 
@@ -814,7 +839,6 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         hasLoadedInitialHits = false
         refreshHits()
         hasLoadedInitialHits = true
-        installKeyMonitor()
     }
 
     override func viewWillDisappear() {
@@ -834,7 +858,6 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         routingTask = nil
         routedResult = nil
         closeActionPopover(restoreFocus: false)
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         // Remove here, not just in deinit: every re-appear registered a fresh group
         // listener while the old one stayed live until deallocation — a panel that
         // appears N times leaked N registrations.
@@ -1104,121 +1127,164 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         commit(.snippet(snippet, action: action))
     }
 
-    private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            let code = Int(event.keyCode)
-            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    // MARK: Keyboard — shared IME-safe palette command dispatch
 
-            if flags == .command && code == kVK_ANSI_K {
-                if self.isActionPopoverOpen {
-                    self.closeActionPopover(restoreFocus: true)
-                    return nil
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        ModalSheetKeyboardPolicy.palette.dispatchPaletteCommand(
+            commandSelector,
+            in: textView,
+            actions: ModalSheetPaletteActions(
+                moveSelection: { [weak self] delta in
+                    self?.moveSelectionFromKeyboard(by: delta)
+                },
+                commit: { [weak self] in
+                    self?.confirmReturnFromKeyboard()
+                },
+                cancel: { [weak self] in
+                    self?.handleCancelFromKeyboard()
                 }
-                if let snippet = self.selectedSnippet {
-                    self.openActionPopover(for: snippet)
-                    return nil
-                }
-                return event
+            )
+        )
+    }
+
+    private func moveSelectionFromKeyboard(by delta: Int) {
+        if isActionPopoverOpen {
+            if let action = actionPopover.moveSelection(delta: delta) {
+                announcementCoordinator.announceImmediate(
+                    PaletteActionPopoverView.title(for: action, loc: loc)
+                )
             }
+            return
+        }
+        if let next = PaletteSelection.next(
+            from: selection,
+            delta: delta,
+            count: rows.count,
+            isSelectable: { rows[$0].isSelectable }
+        ) {
+            selection = next
+            PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
+            updateFooterActionsVisibility()
+        }
+    }
 
-            if self.isActionPopoverOpen {
+    func confirmReturnFromKeyboard() {
+        if isActionPopoverOpen {
+            if let action = actionPopover.selectedAction {
+                commitSnippetAction(action)
+            }
+            return
+        }
+        expandSelected()
+    }
+
+    func cancelActionPopoverIfOpen() -> Bool {
+        guard isActionPopoverOpen else { return false }
+        closeActionPopover(restoreFocus: true)
+        return true
+    }
+
+    func cancelFromKeyboard() {
+        cancel()
+    }
+
+    private func handleCancelFromKeyboard() {
+        if !cancelActionPopoverIfOpen() {
+            cancel()
+        }
+    }
+
+    func handlePaletteKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        if let eventWindow = event.window, eventWindow !== view.window {
+            return false
+        }
+
+        let code = Int(event.keyCode)
+        let flags = FloatingPanelKeyRouter.normalizedModifiers(event.modifierFlags)
+        let hasMarkedText = view.window.map(ModalSheetKeyboardPolicy.hasMarkedText(in:)) ?? false
+
+        if flags == .command && code == kVK_ANSI_K {
+            if isActionPopoverOpen {
+                closeActionPopover(restoreFocus: true)
+                return true
+            }
+            if let snippet = selectedSnippet {
+                openActionPopover(for: snippet)
+                return true
+            }
+            return false
+        }
+
+        if isActionPopoverOpen {
+            if !hasMarkedText && flags.isEmpty {
+                if code == kVK_UpArrow {
+                    moveSelectionFromKeyboard(by: -1)
+                    return true
+                }
+                if code == kVK_DownArrow {
+                    moveSelectionFromKeyboard(by: 1)
+                    return true
+                }
+            }
+            if flags == .command {
                 switch code {
-                case kVK_UpArrow:
-                    if let action = self.actionPopover.moveSelection(delta: -1) {
-                        self.announcementCoordinator.announceImmediate(
-                            PaletteActionPopoverView.title(for: action, loc: self.loc)
-                        )
-                    }
-                    return nil
-                case kVK_DownArrow:
-                    if let action = self.actionPopover.moveSelection(delta: 1) {
-                        self.announcementCoordinator.announceImmediate(
-                            PaletteActionPopoverView.title(for: action, loc: self.loc)
-                        )
-                    }
-                    return nil
-                case kVK_Escape:
-                    self.closeActionPopover(restoreFocus: true)
-                    return nil
                 case kVK_Return, kVK_ANSI_KeypadEnter:
-                    if flags.isEmpty {
-                        if let action = self.actionPopover.selectedAction {
-                            self.commitSnippetAction(action)
-                        }
-                        return nil
-                    }
-                    if flags == .command {
-                        self.commitSnippetAction(.copy)
-                        return nil
-                    }
-                    return event
-                case kVK_ANSI_E where flags == .command:
-                    self.commitSnippetAction(.edit)
-                    return nil
-                case kVK_ANSI_D where flags == .command:
-                    self.commitSnippetAction(.duplicate)
-                    return nil
-                case kVK_Delete where flags == .command:
-                    self.commitSnippetAction(.delete)
-                    return nil
+                    guard !hasMarkedText else { return false }
+                    commitSnippetAction(.copy)
+                    return true
+                case kVK_ANSI_E:
+                    commitSnippetAction(.edit)
+                    return true
+                case kVK_ANSI_D:
+                    commitSnippetAction(.duplicate)
+                    return true
+                case kVK_Delete:
+                    commitSnippetAction(.delete)
+                    return true
                 default:
-                    return event
+                    return false
                 }
             }
+            return false
+        }
 
-            switch code {
-            case kVK_UpArrow, kVK_DownArrow:
-                let delta = code == kVK_UpArrow ? -1 : 1
-                if let next = PaletteSelection.next(
-                    from: self.selection,
-                    delta: delta,
-                    count: self.rows.count,
-                    isSelectable: { self.rows[$0].isSelectable }
-                ) {
-                    self.selection = next
-                    PaletteSelection.apply(next, to: self.tableView, count: self.rows.count, scroll: true)
-                    self.updateFooterActionsVisibility()
-                }
-                return nil
-            case kVK_Escape:
-                self.cancel()
-                return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if flags.isEmpty {
-                    self.expandSelected()
-                    return nil
-                }
-                if flags == .command, let snippet = self.selectedSnippet,
-                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.copy) {
-                    self.commitSnippetAction(.copy)
-                    return nil
-                }
-                return event
-            case kVK_ANSI_E where flags == .command:
-                if let snippet = self.selectedSnippet,
-                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.edit) {
-                    self.commitSnippetAction(.edit)
-                    return nil
-                }
-                return event
-            case kVK_ANSI_D where flags == .command:
-                if let snippet = self.selectedSnippet,
-                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.duplicate) {
-                    self.commitSnippetAction(.duplicate)
-                    return nil
-                }
-                return event
-            default:
-                if event.modifierFlags.contains(.command),
-                   let digit = Self.digitKeyCodes[code] {
-                    if let pick = self.pickAtJumpIndex(digit - 1) {
-                        self.commit(pick)
-                        return nil
-                    }
-                }
-                return event
+        guard flags == .command else { return false }
+        switch code {
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            guard !hasMarkedText else { return false }
+            if let snippet = selectedSnippet,
+               InlineSearchPanel.availableActions(for: snippet, mode: mode).contains(.copy) {
+                commitSnippetAction(.copy)
+                return true
             }
+            return false
+        case kVK_ANSI_E:
+            if let snippet = selectedSnippet,
+               InlineSearchPanel.availableActions(for: snippet, mode: mode).contains(.edit) {
+                commitSnippetAction(.edit)
+                return true
+            }
+            return false
+        case kVK_ANSI_D:
+            if let snippet = selectedSnippet,
+               InlineSearchPanel.availableActions(for: snippet, mode: mode).contains(.duplicate) {
+                commitSnippetAction(.duplicate)
+                return true
+            }
+            return false
+        default:
+            if !hasMarkedText,
+               let digit = Self.digitKeyCodes[code],
+               let pick = pickAtJumpIndex(digit - 1) {
+                commit(pick)
+                return true
+            }
+            return false
         }
     }
 

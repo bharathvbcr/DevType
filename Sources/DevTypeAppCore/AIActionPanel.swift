@@ -71,6 +71,19 @@ struct AIActionPaletteProjection: Equatable {
     var initialSelection: Int? { actions.isEmpty ? nil : 0 }
 }
 
+final class AIActionKeyablePanel: FormKeyablePanel {
+    /// Handles ⌘1–⌘9 quick-pick shortcuts without intercepting bare digits in text fields
+    /// or active IME marked text.
+    var commandShortcutHandler: ((NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if commandShortcutHandler?(event) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// Spotlight-style action picker for on-device AI transforms (hotkey path).
 ///
 /// Modeled on `InlineSearchPanel`: suspend matching on open, resume on close,
@@ -142,12 +155,13 @@ enum AIActionPanel {
         }
         #endif
 
-        let panel = KeyablePanel(
+        let panel = AIActionKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .palette
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
 
@@ -167,6 +181,16 @@ enum AIActionPanel {
             }
         )
         panel.contentView = controller.view
+        panel.initialFirstResponder = controller.searchField
+        panel.submitHandler = { [weak controller] in
+            controller?.confirmReturnFromKeyboard()
+        }
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        panel.commandShortcutHandler = { [weak controller] event in
+            controller?.handleCommandShortcut(event) ?? false
+        }
         FloatingPanelChrome.positionNearTop(panel)
 
         NSApp.activate(ignoringOtherApps: true)
@@ -210,9 +234,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let allActions: [AITransformKind]
     private var filteredActions: [AITransformKind] = []
     private var selection = 0
-    private var keyMonitor: Any?
 
-    private let searchField = NSSearchField()
+    let searchField = NSSearchField()
     private let customField = NSTextField()
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
@@ -246,10 +269,6 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-    }
 
     /// Save the text this panel already holds. `close` drops the panel without
     /// activating the source app, which would cover the editor that is about to open.
@@ -403,7 +422,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             self.saveSelectionButton = nil
         }
 
-        let quickCap = KeyCapView("1-9")
+        let quickCap = KeyCapView("⌘1-9")
         let quickLabel = DevTypeTheme.makeLabel(
             loc.s("ai.palette.quick"),
             style: .micro, weight: .medium,
@@ -542,12 +561,6 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             query: searchField.stringValue,
             localize: { loc.s($0) }
         ))
-        installKeyMonitor()
-    }
-
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
     }
 
     func focusSearch() {
@@ -569,44 +582,67 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.currentEditor() != nil
     }
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+    private var isEditingTextField: Bool {
+        searchField.currentEditor() != nil || isEditingInstructionField
+    }
 
-            let action = FloatingPanelKeyRouter.actionPanelAction(
-                keyCode: event.keyCode,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-                modifierFlags: event.modifierFlags,
-                filteredActionCount: self.filteredActions.count,
-                isEditingInstructionField: self.isEditingInstructionField,
-                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(self.view.window?.firstResponder),
-                isSaveSelectionButtonFocused: FloatingPanelKeyRouter.isControlFocused(
-                    self.saveSelectionButton,
-                    in: self.view.window
-                )
+    // MARK: Keyboard — shared IME-safe palette command dispatch
+
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        ModalSheetKeyboardPolicy.palette.dispatchPaletteCommand(
+            commandSelector,
+            in: textView,
+            actions: ModalSheetPaletteActions(
+                moveSelection: { [weak self] delta in
+                    self?.moveSelection(delta)
+                },
+                commit: { [weak self] in
+                    self?.confirmReturnFromKeyboard()
+                },
+                cancel: { [weak self] in
+                    self?.cancelFromKeyboard()
+                }
             )
+        )
+    }
 
-            switch action {
-            case .quickPick(let idx):
-                self.onPick(AIActionSelection(kind: self.filteredActions[idx]))
-                return nil
-            case .moveSelection(let delta):
-                self.moveSelection(delta)
-                return nil
-            case .cancel:
-                self.onCancel()
-                return nil
-            case .confirmReturn:
-                self.confirmReturn()
-                return nil
-            case .activateSaveSelection:
-                self.saveSelectionButton?.performClick(nil)
-                return nil
-            case .passThrough:
-                return event
-            }
+    func confirmReturnFromKeyboard() {
+        if FloatingPanelKeyRouter.isControlFocused(saveSelectionButton, in: view.window) {
+            saveSelectionButton?.performClick(nil)
+            return
         }
+        confirmReturn()
+    }
+
+    func cancelFromKeyboard() {
+        onCancel()
+    }
+
+    func handleCommandShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        if let eventWindow = event.window, eventWindow !== view.window {
+            return false
+        }
+        if let window = view.window, ModalSheetKeyboardPolicy.hasMarkedText(in: window) {
+            return false
+        }
+
+        let flags = FloatingPanelKeyRouter.normalizedModifiers(event.modifierFlags)
+        guard let chars = event.charactersIgnoringModifiers,
+              let num = Int(chars), num >= 1, num <= 9 else {
+            return false
+        }
+        guard flags == .command || (!isEditingTextField && flags.isEmpty) else {
+            return false
+        }
+        let idx = num - 1
+        guard filteredActions.indices.contains(idx) else { return false }
+        onPick(AIActionSelection(kind: filteredActions[idx]))
+        return true
     }
 
     func controlTextDidChange(_ obj: Notification) {
