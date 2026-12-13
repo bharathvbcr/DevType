@@ -220,6 +220,7 @@ enum InlineSearchPanel {
             }
         )
         panel.contentView = controller.view
+        controller.configureKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
         NSApp.activate(ignoringOtherApps: true)
@@ -576,6 +577,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
 
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let searchField = NSTextField()
     private let tableView = NSTableView()
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
@@ -584,7 +586,9 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         target: self,
         action: #selector(toggleActionPopover)
     )
-    private lazy var actionPopover = PaletteActionPopoverView { [weak self] action in
+    private lazy var actionPopover = PaletteActionPopoverView(
+        accessibilityLabel: loc.s("search.hint.actions")
+    ) { [weak self] action in
         self?.commitSnippetAction(action)
     }
     private let emptyState = NSView()
@@ -845,6 +849,35 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         view.window?.makeFirstResponder(searchField)
     }
 
+    func configureKeyViewLoop(in panel: NSPanel) {
+        keyViewLoopCoordinator.update(
+            sections: keyViewSections(),
+            in: panel,
+            preferredInitialFirstResponder: searchField
+        )
+    }
+
+    private func keyViewSections() -> [[NSView]] {
+        var sections: [[NSView]] = [[searchField]]
+        if rows.contains(where: \.isSelectable) {
+            sections.append([tableView])
+        }
+        sections.append([actionsButton])
+        return sections
+    }
+
+    private func rebuildKeyViewLoop(recoverFocus: Bool = true) {
+        let panel = view.window as? NSPanel
+        keyViewLoopCoordinator.update(
+            sections: keyViewSections(),
+            in: panel,
+            preferredInitialFirstResponder: searchField
+        )
+        if recoverFocus, let panel {
+            keyViewLoopCoordinator.recoverFocusIfNeeded(in: panel, preferred: searchField)
+        }
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         closeActionPopover(restoreFocus: false)
         selection = 0
@@ -1063,6 +1096,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         if !hasSnippet {
             closeActionPopover(restoreFocus: false)
         }
+        rebuildKeyViewLoop(recoverFocus: true)
     }
 
     private func openActionPopover(for snippet: SnippetModel) {
@@ -1105,71 +1139,48 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     }
 
     private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            let code = Int(event.keyCode)
-            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let availableActions = self.selectedSnippet.map {
+                InlineSearchPanel.availableActions(for: $0, mode: self.mode)
+            } ?? []
+            let action = FloatingPanelKeyRouter.inlineSearchAction(
+                keyCode: event.keyCode,
+                modifierFlags: event.modifierFlags,
+                isActionPopoverOpen: self.isActionPopoverOpen,
+                hasSelectedSnippet: self.selectedSnippet != nil,
+                availableSnippetActions: availableActions,
+                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(self.view.window?.firstResponder),
+                isActionsButtonFocused: FloatingPanelKeyRouter.isControlFocused(
+                    self.actionsButton,
+                    in: self.view.window
+                )
+            )
 
-            if flags == .command && code == kVK_ANSI_K {
-                if self.isActionPopoverOpen {
-                    self.closeActionPopover(restoreFocus: true)
-                    return nil
+            switch action {
+            case .toggleActionPopover:
+                self.toggleActionPopover()
+                return nil
+            case .closeActionPopover:
+                self.closeActionPopover(restoreFocus: true)
+                return nil
+            case .movePopoverSelection(let delta):
+                if let selected = self.actionPopover.moveSelection(delta: delta) {
+                    self.announcementCoordinator.announceImmediate(
+                        PaletteActionPopoverView.title(for: selected, loc: self.loc)
+                    )
                 }
-                if let snippet = self.selectedSnippet {
-                    self.openActionPopover(for: snippet)
-                    return nil
+                return nil
+            case .confirmPopoverSelection:
+                if let selected = self.actionPopover.selectedAction {
+                    self.commitSnippetAction(selected)
                 }
-                return event
-            }
-
-            if self.isActionPopoverOpen {
-                switch code {
-                case kVK_UpArrow:
-                    if let action = self.actionPopover.moveSelection(delta: -1) {
-                        self.announcementCoordinator.announceImmediate(
-                            PaletteActionPopoverView.title(for: action, loc: self.loc)
-                        )
-                    }
-                    return nil
-                case kVK_DownArrow:
-                    if let action = self.actionPopover.moveSelection(delta: 1) {
-                        self.announcementCoordinator.announceImmediate(
-                            PaletteActionPopoverView.title(for: action, loc: self.loc)
-                        )
-                    }
-                    return nil
-                case kVK_Escape:
-                    self.closeActionPopover(restoreFocus: true)
-                    return nil
-                case kVK_Return, kVK_ANSI_KeypadEnter:
-                    if flags.isEmpty {
-                        if let action = self.actionPopover.selectedAction {
-                            self.commitSnippetAction(action)
-                        }
-                        return nil
-                    }
-                    if flags == .command {
-                        self.commitSnippetAction(.copy)
-                        return nil
-                    }
-                    return event
-                case kVK_ANSI_E where flags == .command:
-                    self.commitSnippetAction(.edit)
-                    return nil
-                case kVK_ANSI_D where flags == .command:
-                    self.commitSnippetAction(.duplicate)
-                    return nil
-                case kVK_Delete where flags == .command:
-                    self.commitSnippetAction(.delete)
-                    return nil
-                default:
-                    return event
-                }
-            }
-
-            switch code {
-            case kVK_UpArrow, kVK_DownArrow:
-                let delta = code == kVK_UpArrow ? -1 : 1
+                return nil
+            case .commitSnippetAction(let snippetAction):
+                self.commitSnippetAction(snippetAction)
+                return nil
+            case .moveSelection(let delta):
                 if let next = PaletteSelection.next(
                     from: self.selection,
                     delta: delta,
@@ -1181,54 +1192,28 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
                     self.updateFooterActionsVisibility()
                 }
                 return nil
-            case kVK_Escape:
+            case .cancel:
                 self.cancel()
                 return nil
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                if flags.isEmpty {
-                    self.expandSelected()
-                    return nil
-                }
-                if flags == .command, let snippet = self.selectedSnippet,
-                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.copy) {
-                    self.commitSnippetAction(.copy)
-                    return nil
-                }
-                return event
-            case kVK_ANSI_E where flags == .command:
-                if let snippet = self.selectedSnippet,
-                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.edit) {
-                    self.commitSnippetAction(.edit)
+            case .confirmSelection:
+                self.expandSelected()
+                return nil
+            case .activateActionsButton:
+                self.toggleActionPopover()
+                return nil
+            case .jumpToIndex(let index):
+                if let pick = self.pickAtJumpIndex(index) {
+                    self.commit(pick)
                     return nil
                 }
                 return event
-            case kVK_ANSI_D where flags == .command:
-                if let snippet = self.selectedSnippet,
-                   InlineSearchPanel.availableActions(for: snippet, mode: self.mode).contains(.duplicate) {
-                    self.commitSnippetAction(.duplicate)
-                    return nil
-                }
-                return event
-            default:
-                if event.modifierFlags.contains(.command),
-                   let digit = Self.digitKeyCodes[code] {
-                    if let pick = self.pickAtJumpIndex(digit - 1) {
-                        self.commit(pick)
-                        return nil
-                    }
-                }
+            case .consume:
+                return nil
+            case .passThrough:
                 return event
             }
         }
     }
-
-    private static let digitKeyCodes: [Int: Int] = [
-        kVK_ANSI_1: 1, kVK_ANSI_2: 2, kVK_ANSI_3: 3, kVK_ANSI_4: 4, kVK_ANSI_5: 5,
-        kVK_ANSI_6: 6, kVK_ANSI_7: 7, kVK_ANSI_8: 8, kVK_ANSI_9: 9,
-        kVK_ANSI_Keypad1: 1, kVK_ANSI_Keypad2: 2, kVK_ANSI_Keypad3: 3,
-        kVK_ANSI_Keypad4: 4, kVK_ANSI_Keypad5: 5, kVK_ANSI_Keypad6: 6,
-        kVK_ANSI_Keypad7: 7, kVK_ANSI_Keypad8: 8, kVK_ANSI_Keypad9: 9
-    ]
 
     /// Jump index among selectable rows only (headers skipped).
     private func pickAtJumpIndex(_ index: Int) -> InlineSearchPanel.Pick? {
@@ -1385,7 +1370,10 @@ private final class PaletteFooterActionsButton: NSButton {
     private let titleLabel: NSTextField
     private let shortcutLabel: NSTextField
     var isPopoverOpen = false {
-        didSet { applyColors() }
+        didSet {
+            applyColors()
+            setAccessibilityExpanded(isPopoverOpen)
+        }
     }
 
     init(title: String, target: AnyObject?, action: Selector) {
@@ -1419,6 +1407,7 @@ private final class PaletteFooterActionsButton: NSButton {
         shortcutLabel.setAccessibilityElement(false)
         setAccessibilityRole(.button)
         setAccessibilityLabel("\(title) ⌘K")
+        setAccessibilityExpanded(false)
         applyColors()
     }
 
@@ -1453,7 +1442,10 @@ private final class PaletteActionPopoverView: NSView {
         return actions[selectedIndex]
     }
 
-    init(onSelect: @escaping (InlineSearchPanel.SnippetAction) -> Void) {
+    init(
+        accessibilityLabel: String = "",
+        onSelect: @escaping (InlineSearchPanel.SnippetAction) -> Void
+    ) {
         self.onSelect = onSelect
         self.surfaceContainer = AdaptivePanelContainer(
             cornerRadius: 12,
@@ -1493,6 +1485,10 @@ private final class PaletteActionPopoverView: NSView {
             stackView.topAnchor.constraint(equalTo: surfaceContainer.contentView.topAnchor, constant: 6),
             stackView.bottomAnchor.constraint(equalTo: surfaceContainer.contentView.bottomAnchor, constant: -6)
         ])
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menu)
+        setAccessibilityLabel(accessibilityLabel)
     }
 
     @available(*, unavailable)
@@ -1505,6 +1501,7 @@ private final class PaletteActionPopoverView: NSView {
     ) {
         self.actions = actions
         self.selectedIndex = 0
+        setAccessibilityLabel(loc.s("search.hint.actions"))
 
         for subview in stackView.arrangedSubviews {
             stackView.removeArrangedSubview(subview)
@@ -1602,7 +1599,10 @@ private final class PaletteActionRowView: NSButton {
     private var hoverArea: NSTrackingArea?
 
     var isRowSelected = false {
-        didSet { applyColors() }
+        didSet {
+            applyColors()
+            setAccessibilitySelected(isRowSelected)
+        }
     }
 
     init(
@@ -1662,6 +1662,7 @@ private final class PaletteActionRowView: NSButton {
 
         setAccessibilityRole(.menuItem)
         setAccessibilityLabel("\(title) \(shortcut)")
+        setAccessibilitySelected(false)
         applyColors()
     }
 

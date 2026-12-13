@@ -151,6 +151,7 @@ enum AIPreviewPanel {
             onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
+        controller.configureKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
         // Publish the session before starting work. Local transforms complete synchronously;
@@ -595,8 +596,13 @@ private final class AIPreviewController: NSViewController {
     private var diffModeControl: NSSegmentedControl!
     private let removedLegendLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textPrimary)
     private let addedLegendLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textPrimary)
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private var needsInitialResultFocus = false
+    private weak var waitingFocusTarget: NSView?
     private let textView = NSTextView()
-    var initialFirstResponder: NSResponder { textView }
+    var initialFirstResponder: NSResponder? {
+        view.window?.initialFirstResponder ?? keyViewLoopCoordinator.activeViews.first ?? cancelButton
+    }
     private var scrollView = NSScrollView()
     private let splitContainer = NSView()
     private let originalScrollView = NSScrollView()
@@ -608,6 +614,7 @@ private final class AIPreviewController: NSViewController {
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
 
+    private var cancelButton: CapsuleButton!
     private var replaceButton: CapsuleButton!
     private var replaceAndCopyButton: CapsuleButton!
     private var copyButton: CapsuleButton!
@@ -951,13 +958,13 @@ private final class AIPreviewController: NSViewController {
         let hairline = DevTypeTheme.makeHairline()
         root.addSubview(hairline)
 
-        let cancel = CapsuleButton(
+        cancelButton = CapsuleButton(
             title: loc.s("common.cancel") + "  ⎋",
             style: .secondary,
             target: self,
             action: #selector(cancelTapped)
         )
-        cancel.keyEquivalent = "\u{1b}"
+        cancelButton.keyEquivalent = "\u{1b}"
 
         retryButton = CapsuleButton(
             title: loc.s("common.retry") + "  ⌘R",
@@ -1037,7 +1044,7 @@ private final class AIPreviewController: NSViewController {
         streamingStack.translatesAutoresizingMaskIntoConstraints = false
         streamingStack.isHidden = true
 
-        root.addSubview(cancel)
+        root.addSubview(cancelButton)
         root.addSubview(streamingStack)
         root.addSubview(secondaryActions)
         root.addSubview(primaryActions)
@@ -1081,13 +1088,13 @@ private final class AIPreviewController: NSViewController {
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             hairline.bottomAnchor.constraint(equalTo: secondaryActions.topAnchor, constant: -12),
 
-            cancel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
-            cancel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            cancel.trailingAnchor.constraint(lessThanOrEqualTo: primaryActions.leadingAnchor, constant: -12),
+            cancelButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            cancelButton.trailingAnchor.constraint(lessThanOrEqualTo: primaryActions.leadingAnchor, constant: -12),
 
             primaryActions.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             primaryActions.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            cancel.centerYAnchor.constraint(equalTo: primaryActions.centerYAnchor),
+            cancelButton.centerYAnchor.constraint(equalTo: primaryActions.centerYAnchor),
 
             secondaryActions.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             secondaryActions.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 18),
@@ -1115,7 +1122,34 @@ private final class AIPreviewController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        rebuildKeyViewLoop(recoverFocus: true)
         installKeyMonitor()
+    }
+
+    func configureKeyViewLoop(in panel: NSPanel) {
+        keyViewLoopCoordinator.update(
+            sections: keyViewSections(),
+            in: panel,
+            preferredInitialFirstResponder: textView
+        )
+    }
+
+    private func keyViewSections() -> [[NSView]] {
+        [
+            [tonePopup, kindPopup],
+            [diffModeControl],
+            [textView, originalTextView, transformedTextView],
+            [diffButton, retryButton, copyButton],
+            [cancelButton, replaceAndCopyButton, replaceButton]
+        ]
+    }
+
+    private func rebuildKeyViewLoop(recoverFocus: Bool = true) {
+        let panel = view.window as? NSPanel
+        keyViewLoopCoordinator.apply(to: panel, preferredInitialFirstResponder: textView)
+        if recoverFocus, let panel {
+            keyViewLoopCoordinator.recoverFocusIfNeeded(in: panel)
+        }
     }
 
     override func viewWillDisappear() {
@@ -1171,6 +1205,9 @@ private final class AIPreviewController: NSViewController {
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
         titleLabel.stringValue = loc.s(kind.localizationKey)
+        rebuildKeyViewLoop(recoverFocus: true)
+        needsInitialResultFocus = true
+        waitingFocusTarget = (view.window?.firstResponder as? NSView) ?? keyViewLoopCoordinator.activeViews.first
         postAnnouncement(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
@@ -1245,6 +1282,7 @@ private final class AIPreviewController: NSViewController {
             spinner.isHidden = true
             waitingLabel.isHidden = true
             scrollView.isHidden = false
+            rebuildKeyViewLoop(recoverFocus: false)
         }
         if isStreaming {
             streamingStack.isHidden = false
@@ -1303,6 +1341,17 @@ private final class AIPreviewController: NSViewController {
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: text)
             errorLabel.isHidden = true
             updateDeltas(for: text)
+            rebuildKeyViewLoop(recoverFocus: true)
+            if needsInitialResultFocus {
+                needsInitialResultFocus = false
+                if let window = view.window {
+                    let responder = window.firstResponder
+                    if responder == nil || responder === window || responder === waitingFocusTarget {
+                        window.makeFirstResponder(textView)
+                    }
+                }
+                waitingFocusTarget = nil
+            }
             postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
             if error == .refusal {
@@ -1331,6 +1380,9 @@ private final class AIPreviewController: NSViewController {
             replaceAndCopyButton.isEnabled = !resultText.isEmpty
             copyButton.isEnabled = !resultText.isEmpty
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
+            needsInitialResultFocus = false
+            waitingFocusTarget = nil
+            rebuildKeyViewLoop(recoverFocus: true)
             postAnnouncement(message, priority: .high)
         }
     }
@@ -1430,6 +1482,14 @@ private final class AIPreviewController: NSViewController {
                         )
                     }
                     button.performClick(nil)
+                    return nil
+                }
+                if let segmented = self.view.window?.firstResponder as? NSSegmentedControl,
+                   segmented.segmentCount > 0 {
+                    segmented.selectedSegment = (segmented.selectedSegment + 1) % segmented.segmentCount
+                    if let action = segmented.action {
+                        segmented.sendAction(action, to: segmented.target)
+                    }
                     return nil
                 }
                 return event
@@ -1639,7 +1699,11 @@ private final class AIPreviewController: NSViewController {
             setPlainResultText(resultText)
         }
         updateResultAccessibilityLabel()
+        rebuildKeyViewLoop(recoverFocus: false)
         restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
+        if let panel = view.window as? NSPanel {
+            keyViewLoopCoordinator.recoverFocusIfNeeded(in: panel)
+        }
     }
 
     private func renderActiveDiffContent(resetScroll: Bool) {

@@ -94,7 +94,8 @@ enum AIActionPanel {
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
-        onCancel: (() -> Void)? = nil
+        onCancel: (() -> Void)? = nil,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         if isOpen { close() }
         open(
@@ -103,7 +104,8 @@ enum AIActionPanel {
             loc: loc,
             modelUnavailable: modelUnavailable,
             onPick: onPick,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onAnnouncement: onAnnouncement
         )
     }
 
@@ -127,7 +129,8 @@ enum AIActionPanel {
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
-        onCancel: (() -> Void)?
+        onCancel: (() -> Void)?,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         let sourceApp = NSWorkspace.shared.frontmostApplication
         // Assigning over a live token releases the old one (ARC → `deinit` → `release`), so a
@@ -164,9 +167,11 @@ enum AIActionPanel {
                 close(resumeMatching: true)
                 sourceApp?.activate()
                 onCancel?()
-            }
+            },
+            onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
+        controller.configureKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
         NSApp.activate(ignoringOtherApps: true)
@@ -212,6 +217,9 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private var selection = 0
     private var keyMonitor: Any?
 
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    private var hasLoadedInitialProjection = false
     private let searchField = NSSearchField()
     private let customField = NSTextField()
     private let tableView = NSTableView()
@@ -225,7 +233,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         onPick: @escaping (AIActionSelection) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         self.modelUnavailable = modelUnavailable
         self.allActions = AITransformKind.palette(modelAvailable: modelUnavailable == nil)
@@ -241,6 +250,16 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         self.onPick = onPick
         self.onCancel = onCancel
         self.filteredActions = allActions
+        self.announcementCoordinator = VoiceOverAnnouncementCoordinator(
+            post: { message, priority, allowDuringVoiceCapture in
+                onAnnouncement?(message, priority)
+                DevTypeAccessibility.announce(
+                    message,
+                    priority: priority,
+                    allowDuringVoiceCapture: allowDuringVoiceCapture
+                )
+            }
+        )
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -537,17 +556,52 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        hasLoadedInitialProjection = false
         applyProjection(AIActionPaletteProjection(
             actions: allActions,
             query: searchField.stringValue,
             localize: { loc.s($0) }
         ))
+        hasLoadedInitialProjection = true
         installKeyMonitor()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        announcementCoordinator.reset(clearHistory: true)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+    }
+
+    func configureKeyViewLoop(in panel: NSPanel) {
+        keyViewLoopCoordinator.update(
+            sections: keyViewSections(),
+            in: panel,
+            preferredInitialFirstResponder: searchField
+        )
+    }
+
+    private func keyViewSections() -> [[NSView]] {
+        var sections: [[NSView]] = [[searchField]]
+        if !filteredActions.isEmpty {
+            sections.append([tableView])
+        }
+        sections.append([customField])
+        if let saveSelectionButton {
+            sections.append([saveSelectionButton])
+        }
+        return sections
+    }
+
+    private func rebuildKeyViewLoop(recoverFocus: Bool = true) {
+        let panel = view.window as? NSPanel
+        keyViewLoopCoordinator.update(
+            sections: keyViewSections(),
+            in: panel,
+            preferredInitialFirstResponder: searchField
+        )
+        if recoverFocus, let panel {
+            keyViewLoopCoordinator.recoverFocusIfNeeded(in: panel, preferred: searchField)
+        }
     }
 
     func focusSearch() {
@@ -565,6 +619,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     /// matched. That silent mismatch is why ⏎ in this field ran the highlighted row instead
     /// of the instruction typed into it. `currentEditor()` answers the question the
     /// responder comparison was trying to ask.
+    private var isEditingSearchField: Bool {
+        searchField.currentEditor() != nil
+    }
+
     private var isEditingInstructionField: Bool {
         customField.currentEditor() != nil
     }
@@ -579,6 +637,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 modifierFlags: event.modifierFlags,
                 filteredActionCount: self.filteredActions.count,
+                isEditingSearchField: self.isEditingSearchField,
                 isEditingInstructionField: self.isEditingInstructionField,
                 hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(self.view.window?.firstResponder),
                 isSaveSelectionButtonFocused: FloatingPanelKeyRouter.isControlFocused(
@@ -628,6 +687,19 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             tableView.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
         } else {
             tableView.deselectAll(nil)
+        }
+        rebuildKeyViewLoop(recoverFocus: true)
+        if hasLoadedInitialProjection {
+            if projection.showsEmptyState {
+                let emptyTitle = loc.s("ai.palette.empty")
+                let emptyHint = loc.s("ai.palette.emptyHint")
+                let message = emptyHint.isEmpty ? emptyTitle : "\(emptyTitle). \(emptyHint)"
+                announcementCoordinator.announceCoalesced(message)
+            } else {
+                announcementCoordinator.announceCoalesced(
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(projection.actions.count, localization: loc)
+                )
+            }
         }
     }
 

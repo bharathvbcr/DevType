@@ -14,7 +14,7 @@ enum FloatingPanelKeyRouter {
     }
 
     static func isFocusedButtonOrPopup(_ responder: NSResponder?) -> Bool {
-        responder is NSButton
+        responder is NSPopUpButton || responder is NSButton || responder is NSSegmentedControl
     }
 
     static func isControlFocused(_ control: NSControl?, in window: NSWindow?) -> Bool {
@@ -94,15 +94,17 @@ enum FloatingPanelKeyRouter {
         charactersIgnoringModifiers: String?,
         modifierFlags: NSEvent.ModifierFlags,
         filteredActionCount: Int,
+        isEditingSearchField: Bool = false,
         isEditingInstructionField: Bool,
         hasMarkedText: Bool,
         isSaveSelectionButtonFocused: Bool
     ) -> ActionPanelKeyAction {
         let flags = normalizedModifiers(modifierFlags)
         let chars = charactersIgnoringModifiers ?? ""
+        let isEditingTextField = isEditingSearchField || isEditingInstructionField
 
         if let num = Int(chars), num >= 1, num <= 9,
-           flags == .command || (!isEditingInstructionField && !hasMarkedText && flags.isEmpty) {
+           flags == .command || (!isEditingTextField && !hasMarkedText && flags.isEmpty) {
             let idx = num - 1
             if idx < filteredActionCount {
                 return .quickPick(idx)
@@ -115,7 +117,7 @@ enum FloatingPanelKeyRouter {
         case kVK_DownArrow:
             return hasMarkedText ? .passThrough : .moveSelection(1)
         case kVK_Escape:
-            return .cancel
+            return hasMarkedText ? .passThrough : .cancel
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if hasMarkedText {
                 return .passThrough
@@ -125,6 +127,111 @@ enum FloatingPanelKeyRouter {
             }
             return .passThrough
         default:
+            return .passThrough
+        }
+    }
+
+    enum InlineSearchKeyAction: Equatable {
+        case toggleActionPopover
+        case closeActionPopover
+        case movePopoverSelection(Int)
+        case confirmPopoverSelection
+        case commitSnippetAction(InlineSearchPanel.SnippetAction)
+        case moveSelection(Int)
+        case cancel
+        case confirmSelection
+        case activateActionsButton
+        case jumpToIndex(Int)
+        case consume
+        case passThrough
+    }
+
+    static let inlineSearchDigitKeyCodes: [Int: Int] = [
+        kVK_ANSI_1: 1, kVK_ANSI_2: 2, kVK_ANSI_3: 3, kVK_ANSI_4: 4, kVK_ANSI_5: 5,
+        kVK_ANSI_6: 6, kVK_ANSI_7: 7, kVK_ANSI_8: 8, kVK_ANSI_9: 9,
+        kVK_ANSI_Keypad1: 1, kVK_ANSI_Keypad2: 2, kVK_ANSI_Keypad3: 3,
+        kVK_ANSI_Keypad4: 4, kVK_ANSI_Keypad5: 5, kVK_ANSI_Keypad6: 6,
+        kVK_ANSI_Keypad7: 7, kVK_ANSI_Keypad8: 8, kVK_ANSI_Keypad9: 9
+    ]
+
+    static func inlineSearchAction(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags,
+        isActionPopoverOpen: Bool,
+        hasSelectedSnippet: Bool,
+        availableSnippetActions: [InlineSearchPanel.SnippetAction],
+        hasMarkedText: Bool,
+        isActionsButtonFocused: Bool
+    ) -> InlineSearchKeyAction {
+        let code = Int(keyCode)
+        let flags = normalizedModifiers(modifierFlags)
+
+        if flags == .command, code == kVK_ANSI_K {
+            if isActionPopoverOpen {
+                return .closeActionPopover
+            }
+            return hasSelectedSnippet ? .toggleActionPopover : .passThrough
+        }
+
+        if isActionPopoverOpen {
+            switch code {
+            case kVK_UpArrow:
+                return .movePopoverSelection(-1)
+            case kVK_DownArrow:
+                return .movePopoverSelection(1)
+            case kVK_Escape:
+                return .closeActionPopover
+            case kVK_Return, kVK_ANSI_KeypadEnter:
+                if flags.isEmpty {
+                    return .confirmPopoverSelection
+                }
+                if flags == .command {
+                    return availableSnippetActions.contains(.copy) ? .commitSnippetAction(.copy) : .consume
+                }
+                return .consume
+            case kVK_ANSI_E where flags == .command:
+                return availableSnippetActions.contains(.edit) ? .commitSnippetAction(.edit) : .consume
+            case kVK_ANSI_D where flags == .command:
+                return availableSnippetActions.contains(.duplicate) ? .commitSnippetAction(.duplicate) : .consume
+            case kVK_Delete where flags == .command:
+                return availableSnippetActions.contains(.delete) ? .commitSnippetAction(.delete) : .consume
+            default:
+                return .consume
+            }
+        }
+
+        switch code {
+        case kVK_UpArrow:
+            return hasMarkedText ? .passThrough : .moveSelection(-1)
+        case kVK_DownArrow:
+            return hasMarkedText ? .passThrough : .moveSelection(1)
+        case kVK_Escape:
+            return hasMarkedText ? .passThrough : .cancel
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if hasMarkedText {
+                return .passThrough
+            }
+            if flags.isEmpty {
+                return isActionsButtonFocused ? .activateActionsButton : .confirmSelection
+            }
+            if flags == .command, hasSelectedSnippet, availableSnippetActions.contains(.copy) {
+                return .commitSnippetAction(.copy)
+            }
+            return .passThrough
+        case kVK_ANSI_E where flags == .command:
+            if hasSelectedSnippet, availableSnippetActions.contains(.edit) {
+                return .commitSnippetAction(.edit)
+            }
+            return .passThrough
+        case kVK_ANSI_D where flags == .command:
+            if hasSelectedSnippet, availableSnippetActions.contains(.duplicate) {
+                return .commitSnippetAction(.duplicate)
+            }
+            return .passThrough
+        default:
+            if flags == .command, let digit = inlineSearchDigitKeyCodes[code] {
+                return .jumpToIndex(digit - 1)
+            }
             return .passThrough
         }
     }
@@ -217,12 +324,13 @@ class FormKeyablePanel: NSPanel {
 }
 
 /// Declaratively builds and maintains an explicit closed key-view loop for
-/// borderless `FormKeyablePanel` forms.
+/// borderless `NSPanel` floating panels and forms.
 ///
 /// Accepts ordered sections of candidate views in reading order, filters out
 /// hidden or disabled controls, clears stale `nextKeyView` links on excluded
 /// views, disables `autorecalculatesKeyViewLoop` and sets `initialFirstResponder`
-/// on `FormKeyablePanel`, and links the active controls into a closed cycle.
+/// on the `NSPanel`, links the active controls into a closed cycle, and recovers
+/// focus if the current first responder becomes hidden or disabled.
 final class KeyViewLoopCoordinator {
     private struct WeakView {
         weak var view: NSView?
@@ -251,7 +359,7 @@ final class KeyViewLoopCoordinator {
     @discardableResult
     func update(
         sections: [[NSView]],
-        in panel: FormKeyablePanel? = nil,
+        in panel: NSPanel? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         registeredSections = sections.map { section in
@@ -264,7 +372,7 @@ final class KeyViewLoopCoordinator {
     /// `nextKeyView` in reading order.
     @discardableResult
     func apply(
-        to panel: FormKeyablePanel? = nil,
+        to panel: NSPanel? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         let allCandidates = registeredSections.flatMap { section in
@@ -308,6 +416,46 @@ final class KeyViewLoopCoordinator {
         previousLoop = active.map { WeakView(view: $0) }
         activeViews = active
         return active
+    }
+
+    /// Moves first responder to an eligible control in the active loop whenever the
+    /// panel's current first responder is missing, hidden, disabled, or no longer in
+    /// the active key-view loop.
+    @discardableResult
+    func recoverFocusIfNeeded(
+        in panel: NSPanel,
+        preferred: NSView? = nil
+    ) -> NSView? {
+        if let current = Self.resolvedFirstResponderView(in: panel),
+           activeViews.contains(where: { $0 === current }),
+           Self.isEligible(current) {
+            return current
+        }
+
+        let fallback: NSView?
+        if let preferred,
+           activeViews.contains(where: { $0 === preferred }),
+           Self.isEligible(preferred) {
+            fallback = preferred
+        } else if let initial = panel.initialFirstResponder,
+                  activeViews.contains(where: { $0 === initial }),
+                  Self.isEligible(initial) {
+            fallback = initial
+        } else {
+            fallback = activeViews.first(where: { Self.isEligible($0) })
+        }
+
+        guard let target = fallback else { return nil }
+        panel.makeFirstResponder(target)
+        return target
+    }
+
+    private static func resolvedFirstResponderView(in panel: NSPanel) -> NSView? {
+        guard let responder = panel.firstResponder as? NSView else { return nil }
+        if let textView = responder as? NSTextView, textView.isFieldEditor {
+            return (textView.delegate as? NSView) ?? textView.superview
+        }
+        return responder
     }
 }
 
