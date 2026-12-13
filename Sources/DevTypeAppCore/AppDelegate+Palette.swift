@@ -77,6 +77,9 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .transcribeFile:
+            startFileTranscription(sourceApp: sourceApp)
+
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
@@ -435,5 +438,51 @@ extension AppDelegate {
         AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
             self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
         }
+    }
+
+    @objc func transcribeAudioFile(_ sender: Any?) {
+        let externalApp = resolveExternalTargetApp()
+        startFileTranscription(sourceApp: externalApp)
+    }
+
+    func startFileTranscription(sourceApp: NSRunningApplication?) {
+        let targetApp = sourceApp ?? resolveExternalTargetApp()
+        MainActor.assumeIsolated {
+            let controller = transcribeFileWindowController ?? makeTranscribeFileWindowController(
+                sourceApp: targetApp
+            )
+            transcribeFileWindowController = controller
+            controller.presentPickerAndTranscribe(sourceApp: targetApp)
+        }
+    }
+
+    @MainActor
+    private func makeTranscribeFileWindowController(
+        sourceApp: NSRunningApplication?
+    ) -> TranscribeFileWindowController {
+        TranscribeFileWindowController(
+            sourceApp: sourceApp,
+            onInsertTranscript: { [weak self] transcript, targetApp in
+                self?.injectPaletteText(transcript, sourceApp: targetApp)
+            },
+            onOpenVoicePreferences: { [weak self] in
+                self?.openPreferences(nil, tab: .voice)
+            }
+        )
+    }
+
+    private func resolveExternalTargetApp() -> NSRunningApplication? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ownPID,
+           !frontmost.isTerminated {
+            return frontmost
+        }
+        if let descriptor = LastExternalAppTracker.shared.lastExternalApp {
+            return NSRunningApplication.runningApplications(
+                withBundleIdentifier: descriptor.bundleIdentifier
+            ).first(where: { $0.processIdentifier != ownPID && !$0.isTerminated })
+        }
+        return nil
     }
 }

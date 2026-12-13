@@ -66,6 +66,8 @@ public enum PaletteCommandAction: Equatable, Sendable {
     case undoAI
     /// Trigger Smart Dictation recording.
     case voiceDictation
+    /// Pick and transcribe an existing local audio file.
+    case transcribeFile
     /// Speak the currently selected text aloud.
     case speakSelection
     /// Stop active speech synthesis playback.
@@ -267,6 +269,18 @@ public enum CommandPaletteCatalog {
                 subtitleKey: "palette.voice.dictation.detail",
                 aliases: ["voice", "dictate", "smart dictation", "transcribe", "speech", "speech to text", "whisper"],
                 action: .voiceDictation
+            ),
+            PaletteCommand(
+                id: "voice.transcribeFile",
+                section: .commands,
+                trigger: "transcribefile",
+                titleKey: "palette.voice.transcribeFile",
+                subtitleKey: "palette.voice.transcribeFile.detail",
+                aliases: [
+                    "transcribe file", "transcribe audio", "transcribe audio file",
+                    "audio file", "voice memo", "file transcription", "m4a", "mp3", "wav"
+                ],
+                action: .transcribeFile
             ),
             PaletteCommand(
                 id: "speech.speak",

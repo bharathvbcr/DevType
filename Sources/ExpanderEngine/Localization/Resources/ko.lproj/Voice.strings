@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "텍스트가 너무 길어 소리 내어 읽을 수 없습니다";
 "voice.error.synthesisVoiceNotPermitted" = "허용된 온디바이스 Apple 음성을 찾을 수 없습니다";
 "voice.error.synthesisFailed" = "소리 내어 읽기를 시작할 수 없습니다";
+
+/* File Transcription */
+"voice.file.title" = "오디오 파일 전사";
+"voice.file.openPanel.title" = "전사할 오디오 파일 선택";
+"voice.file.openPanel.prompt" = "전사";
+"voice.file.subtitle.format" = "%@ · %@";
+"voice.file.status.preparing" = "오디오 파일 확인 중…";
+"voice.file.status.transcribing" = "오디오 전사 중…";
+"voice.file.status.cancelled" = "전사가 취소되었습니다. 다른 오디오 파일을 선택해 다시 시도하세요.";
+"voice.file.status.empty" = "전사할 오디오 파일을 선택하세요.";
+"voice.file.transcript.ax" = "파일 전사 결과";
+"voice.file.action.transcribeAnother" = "다른 파일 전사…";
+"voice.file.action.saveTxt" = ".txt로 저장";
+"voice.file.action.copy" = "복사";
+"voice.file.action.copied" = "복사됨";
+"voice.file.action.insertIntoApp" = "%@에 삽입";
+"voice.file.action.insertPrevious" = "이전 앱에 삽입";
+"voice.file.action.openVoicePrefs" = "음성 환경설정 열기";
+"voice.file.savePanel.title" = "전사 결과 저장";
+"voice.file.savePanel.saved" = "%@에 저장했습니다";
+"voice.file.savePanel.failed.title" = "전사 결과를 저장할 수 없습니다";
+"voice.file.savePanel.failed.message" = "텍스트 파일을 쓸 수 없습니다. %@";
+"voice.file.error.unreadable" = "“%@” 파일을 읽을 수 없습니다. 올바른 M4A, MP3, WAV, CAF, AIFF 또는 FLAC 파일을 선택하세요.";
+"voice.file.error.emptyFile" = "“%@” 파일에 재생 가능한 오디오 프레임이 없습니다.";
+"voice.file.error.cloudConsent" = "%@에서 로컬 파일을 업로드하려면 클라우드 오디오 동의가 필요합니다. 음성 환경설정을 확인하거나 온디바이스 엔진으로 전환하세요.";
+"voice.file.error.payloadTooLarge" = "이 오디오 파일은 제한(%@)을 초과합니다(%@). 더 짧은 녹음 파일을 선택하거나 음성 환경설정에서 공급자를 변경하세요.";
+"voice.file.error.payloadTooLarge.generic" = "이 오디오 파일은 %@의 크기 제한을 초과합니다. 더 짧은 녹음 파일을 선택하거나 음성 환경설정에서 공급자를 변경하세요.";
+"voice.file.error.emptyTranscript" = "이 오디오 파일에서 음성이 감지되지 않았습니다.";

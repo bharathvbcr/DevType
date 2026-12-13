@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
 "voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
 "voice.error.synthesisFailed" = "読み上げを開始できませんでした";
+
+/* File Transcription */
+"voice.file.title" = "オーディオファイルを文字起こし";
+"voice.file.openPanel.title" = "文字起こしするオーディオファイルを選択";
+"voice.file.openPanel.prompt" = "文字起こし";
+"voice.file.subtitle.format" = "%@ · %@";
+"voice.file.status.preparing" = "オーディオファイルを確認中…";
+"voice.file.status.transcribing" = "文字起こし中…";
+"voice.file.status.cancelled" = "文字起こしをキャンセルしました。別のオーディオファイルを選択して再試行できます。";
+"voice.file.status.empty" = "文字起こしするオーディオファイルを選択してください。";
+"voice.file.transcript.ax" = "ファイルの文字起こし結果";
+"voice.file.action.transcribeAnother" = "別のファイルを文字起こし…";
+"voice.file.action.saveTxt" = ".txt で保存";
+"voice.file.action.copy" = "コピー";
+"voice.file.action.copied" = "コピーしました";
+"voice.file.action.insertIntoApp" = "%@ に挿入";
+"voice.file.action.insertPrevious" = "前のアプリに挿入";
+"voice.file.action.openVoicePrefs" = "音声設定を開く";
+"voice.file.savePanel.title" = "文字起こしを保存";
+"voice.file.savePanel.saved" = "%@ に保存しました";
+"voice.file.savePanel.failed.title" = "文字起こしを保存できませんでした";
+"voice.file.savePanel.failed.message" = "テキストファイルを書き込めませんでした。%@";
+"voice.file.error.unreadable" = "“%@” を読み込めませんでした。有効な M4A、MP3、WAV、CAF、AIFF、または FLAC ファイルを選択してください。";
+"voice.file.error.emptyFile" = "“%@” に再生可能な音声データが含まれていません。";
+"voice.file.error.cloudConsent" = "%@ でローカルファイルを送信するにはクラウド音声処理への同意が必要です。音声設定を確認するか、オンデバイスエンジンに切り替えてください。";
+"voice.file.error.payloadTooLarge" = "このオーディオファイルは上限（%@）を超えています（%@）。短い録音を選ぶか、音声設定でプロバイダーを変更してください。";
+"voice.file.error.payloadTooLarge.generic" = "このオーディオファイルは %@ のサイズ上限を超えています。短い録音を選ぶか、音声設定でプロバイダーを変更してください。";
+"voice.file.error.emptyTranscript" = "このオーディオファイルから音声が検出されませんでした。";

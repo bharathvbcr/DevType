@@ -215,6 +215,8 @@
 "shortcut.needsModifier" = "キーに ⌘、⌥、⌃、⇧ のいずれかを加えてください。";
 "palette.voice.dictation" = "スマート音声入力";
 "palette.voice.dictation.detail" = "音声を録音し、整えられたテキストを挿入します";
+"palette.voice.transcribeFile" = "オーディオファイルを文字起こし…";
+"palette.voice.transcribeFile.detail" = "ローカルのオーディオファイルを選択してテキストに変換します";
 "palette.nav.voice" = "音声入力設定";
 "palette.nav.voice.detail" = "音声モデル、トーン、カスタム辞書を管理";
 

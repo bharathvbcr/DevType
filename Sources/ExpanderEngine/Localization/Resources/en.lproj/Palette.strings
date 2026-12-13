@@ -217,6 +217,8 @@
 "shortcut.needsModifier" = "Add ⌘, ⌥, ⌃, or ⇧ to the key.";
 "palette.voice.dictation" = "Smart Dictation";
 "palette.voice.dictation.detail" = "Record speech and inject polished text";
+"palette.voice.transcribeFile" = "Transcribe Audio File…";
+"palette.voice.transcribeFile.detail" = "Pick a local audio file and transcribe it to text";
 "palette.nav.voice" = "Voice & Dictation Settings";
 "palette.nav.voice.detail" = "Manage speech models, tone, and dictionary";
 

@@ -193,6 +193,14 @@ extension AppDelegate {
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
 
+        let transcribeFileItem = item(
+            loc.s("menu.transcribeAudioFile"),
+            "waveform",
+            #selector(transcribeAudioFile(_:))
+        )
+        menu.addItem(transcribeFileItem)
+        transcribeAudioFileMenuItem = transcribeFileItem
+
         let speakItem = item(
             loc.s("menu.speakSelection"),
             "speaker.wave.2",

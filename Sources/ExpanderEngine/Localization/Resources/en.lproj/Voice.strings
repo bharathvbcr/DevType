@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
 "voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
 "voice.error.synthesisFailed" = "Could not start Read Aloud";
+
+/* File Transcription */
+"voice.file.title" = "Transcribe Audio File";
+"voice.file.openPanel.title" = "Choose an Audio File to Transcribe";
+"voice.file.openPanel.prompt" = "Transcribe";
+"voice.file.subtitle.format" = "%@ · %@";
+"voice.file.status.preparing" = "Inspecting audio file…";
+"voice.file.status.transcribing" = "Transcribing audio…";
+"voice.file.status.cancelled" = "Transcription canceled. Pick another audio file to try again.";
+"voice.file.status.empty" = "Choose an audio file to transcribe.";
+"voice.file.transcript.ax" = "File transcription result";
+"voice.file.action.transcribeAnother" = "Transcribe Another…";
+"voice.file.action.saveTxt" = "Save .txt";
+"voice.file.action.copy" = "Copy";
+"voice.file.action.copied" = "Copied";
+"voice.file.action.insertIntoApp" = "Insert into %@";
+"voice.file.action.insertPrevious" = "Insert into Previous App";
+"voice.file.action.openVoicePrefs" = "Open Voice Preferences";
+"voice.file.savePanel.title" = "Save Transcript";
+"voice.file.savePanel.saved" = "Saved transcript to %@";
+"voice.file.savePanel.failed.title" = "Could Not Save Transcript";
+"voice.file.savePanel.failed.message" = "DevType could not write the text file. %@";
+"voice.file.error.unreadable" = "Could not read “%@”. Choose a valid M4A, MP3, WAV, CAF, AIFF, or FLAC audio file.";
+"voice.file.error.emptyFile" = "“%@” contains no playable audio frames.";
+"voice.file.error.cloudConsent" = "%@ requires cloud audio consent before uploading local files. Review Voice Preferences or switch to an on-device engine.";
+"voice.file.error.payloadTooLarge" = "This audio file exceeds the %@ limit for %@. Choose a shorter recording or switch providers in Voice Preferences.";
+"voice.file.error.payloadTooLarge.generic" = "This audio file exceeds the size limit for %@. Choose a shorter recording or switch providers in Voice Preferences.";
+"voice.file.error.emptyTranscript" = "No speech was detected in this audio file.";
