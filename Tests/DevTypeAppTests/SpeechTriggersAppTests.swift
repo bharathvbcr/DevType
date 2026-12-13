@@ -4,6 +4,43 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
+private final class RefusalSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var speakCountStorage = 0
+    var speakCount: Int { lock.withLock { speakCountStorage } }
+
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+        _ = handler
+    }
+
+    func availableVoices() -> [SynthesisVoiceCandidate] {
+        [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US"
+            )
+        ]
+    }
+
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        generation: SessionGeneration
+    ) -> Bool {
+        _ = (text, voiceIdentifier, rate, pitchMultiplier, volume, generation)
+        lock.withLock { speakCountStorage += 1 }
+        return true
+    }
+
+    func pause() -> Bool { true }
+    func resume() -> Bool { true }
+    @discardableResult func stopImmediately() -> Bool { true }
+}
+
 @MainActor
 final class SpeechTriggersAppTests: XCTestCase {
     private var savedSpeakSelectionDefault: Any?
@@ -173,5 +210,98 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    // MARK: - Unified VoiceSpeechController Defaults & Menu-Bar Wiring
+
+    func testDefaultSpeechControllersUseSharedVoiceSpeechController() {
+        let delegate = AppDelegate()
+        XCTAssertTrue(
+            delegate.speechController === VoiceSpeechController.shared,
+            "AppDelegate must default live speech playback to VoiceSpeechController.shared."
+        )
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        XCTAssertTrue(
+            editor.speechController === VoiceSpeechController.shared,
+            "SnippetEditorController must default audition playback to VoiceSpeechController.shared."
+        )
+    }
+
+    func testAppDelegateSpeechObserverUpdatesMenuBarStatusAndStopsPlayback() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        defer { delegate.unbindSpeechController() }
+
+        let stopItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopItem.isHidden)
+
+        speech.speak("Live menu-bar speech status")
+        XCTAssertTrue(delegate.isSpeaking)
+        XCTAssertFalse(stopItem.isHidden, "Stop Speaking menu item must appear while speech is active.")
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopItem.isHidden, "Stop Speaking menu item must hide once speech stops.")
+
+        delegate.unbindSpeechController()
+        speech.speak("After unbind")
+        XCTAssertFalse(delegate.isSpeaking, "Removed observer must not update AppDelegate speaking state.")
+    }
+
+    func testSnippetEditorListenButtonResetsWhenAdmissionGateRefusesPlayback() async throws {
+        let backend = RefusalSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let voiceSpeech = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: voiceSpeech,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+        controller.replacementView.string = "Blocked by secure input"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+
+        listenButton.performClick(nil)
+        XCTAssertTrue(controller.isAuditioningSpeech)
+
+        for _ in 0..<25 where controller.isAuditioningSpeech {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertFalse(controller.isAuditioningSpeech, "Listen button must reset when admission gate refuses playback.")
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+        XCTAssertEqual(backend.speakCount, 0)
     }
 }

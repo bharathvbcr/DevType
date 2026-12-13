@@ -214,4 +214,168 @@ final class VoiceSpeechControllerTests: XCTestCase {
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
     }
+
+    func testSpeechPlaybackControllingObserversReceiveMainThreadTransitionsAndStopAfterRemoval() async throws {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let controlling: SpeechPlaybackControlling = speechController
+
+        var observedStates: [Bool] = []
+        var allOnMainThread = true
+        let token = controlling.addStateObserver { isSpeaking in
+            allOnMainThread = allOnMainThread && Thread.isMainThread
+            observedStates.append(isSpeaking)
+        }
+
+        controlling.speak("Unified live playback")
+        for _ in 0..<25 where observedStates.isEmpty {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(observedStates, [true])
+        XCTAssertTrue(controlling.isSpeaking)
+
+        controlling.stop()
+        for _ in 0..<25 where observedStates.count < 2 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertFalse(controlling.isSpeaking)
+        XCTAssertTrue(allOnMainThread)
+
+        controlling.removeStateObserver(token)
+        let restartTask = speechController.speak("After observer removal")
+        await restartTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true, false], "Removed observer must not receive further updates")
+
+        await speechController.stopForDictationHandoff()
+    }
+
+    func testThirdPartyVoiceRefusalNotifiesObserversWithFalseAndShowsHUDNotice() async {
+        _ = NSApplication.shared
+        VoicePreferences.resetAllForTesting()
+        defer { VoicePreferences.resetAllForTesting() }
+        VoicePreferences.speechVoiceIdentifier = "com.thirdparty.tts.CloudVoice"
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        var observedStates: [Bool] = []
+        var allOnMainThread = true
+        let token = speechController.addStateObserver { isSpeaking in
+            allOnMainThread = allOnMainThread && Thread.isMainThread
+            observedStates.append(isSpeaking)
+        }
+        defer { speechController.removeStateObserver(token) }
+
+        let task = speechController.speak("Should fail closed for third-party voice")
+        await task.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(observedStates, [false])
+        XCTAssertTrue(allOnMainThread)
+        XCTAssertEqual(
+            hud.accessibilityValue() as? String,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.voiceNotPermitted.localizationKey)
+        )
+    }
+
+    func testDictationHandoffNotifiesStateObserversWithFalse() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let dictationController = VoiceDictationController(speechHandoff: {
+            await speechController.stopForDictationHandoff()
+        })
+
+        var observedStates: [Bool] = []
+        let token = speechController.addStateObserver { isSpeaking in
+            observedStates.append(isSpeaking)
+        }
+        defer { speechController.removeStateObserver(token) }
+
+        let speakTask = speechController.speak("Stopping for dictation")
+        await speakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true])
+
+        await dictationController.performSpeechHandoff()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(observedStates, [true, false])
+    }
+
+    func testAVSpeechOutputServiceFiltersToAdmittedOnDeviceAppleVoices() {
+        let candidates = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.thirdparty.tts.CloudVoice",
+                name: "CloudVoice",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "org.example.voice.External",
+                name: "External",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                name: "Kyoko",
+                language: "ja-JP",
+                isThirdPartyAudioUnitExtension: false
+            )
+        ]
+
+        let filtered = AVSpeechOutputService.filteredVoiceDescriptors(from: candidates)
+        XCTAssertEqual(filtered.map(\.name), ["Kyoko", "Samantha"])
+        XCTAssertTrue(filtered.allSatisfy { $0.identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix) })
+
+        let serviceVoices = AVSpeechOutputService().availableVoices()
+        XCTAssertTrue(serviceVoices.allSatisfy { $0.identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix) })
+    }
 }

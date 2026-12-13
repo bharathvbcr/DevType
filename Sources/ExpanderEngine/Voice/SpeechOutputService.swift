@@ -109,13 +109,16 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
         set { lock.withLock { stateHandler = newValue } }
     }
 
-    public func availableVoices() -> [SpeechVoiceDescriptor] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .map { voice in
+    public static func filteredVoiceDescriptors(
+        from candidates: [SynthesisVoiceCandidate],
+        privacyRoute: PrivacyRoute = .onDeviceOnly
+    ) -> [SpeechVoiceDescriptor] {
+        OnDeviceVoiceFilter.admittedVoices(from: candidates, privacyRoute: privacyRoute)
+            .map { candidate in
                 SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
+                    identifier: candidate.identifier,
+                    name: candidate.name,
+                    language: candidate.language
                 )
             }
             .sorted { lhs, rhs in
@@ -128,6 +131,13 @@ public final class AVSpeechOutputService: NSObject, SpeechSynthesizing, AVSpeech
                 }
                 return lhs.identifier < rhs.identifier
             }
+    }
+
+    public func availableVoices() -> [SpeechVoiceDescriptor] {
+        Self.filteredVoiceDescriptors(
+            from: OnDeviceVoiceFilter.systemVoices(privacyRoute: .onDeviceOnly),
+            privacyRoute: .onDeviceOnly
+        )
     }
 
     @discardableResult
