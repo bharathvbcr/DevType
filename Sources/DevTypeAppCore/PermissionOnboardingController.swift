@@ -2,7 +2,7 @@ import AppKit
 import ExpanderEngine
 
 /// First-run guided wizard: Welcome → Input Monitoring → Accessibility+Post → Done.
-final class PermissionOnboardingController: NSViewController {
+final class PermissionOnboardingController: NSViewController, NSTextFieldDelegate {
     enum Step: Int, CaseIterable {
         case welcome
         case inputMonitoring
@@ -1332,6 +1332,7 @@ final class PermissionOnboardingController: NSViewController {
 
         sandboxField.dtBindFont(style: .callout, family: .monospaced)
         sandboxField.focusRingType = .exterior
+        sandboxField.delegate = self
         sandboxField.translatesAutoresizingMaskIntoConstraints = false
 
         sandboxTestExpansionButton.title = loc.s("onboarding.testExpansion")
@@ -1548,6 +1549,20 @@ final class PermissionOnboardingController: NSViewController {
         sandboxVerifiedBadge.isHidden = false
         sandboxContainer.borderColorProvider = { DevTypeTheme.statusGreen.withAlphaComponent(0.55) }
         DevTypeAccessibility.announce(loc.s("onboarding.sandbox.verified"))
+    }
+
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        guard control === sandboxField, !textView.hasMarkedText() else {
+            return false
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            return true
+        }
+        return false
     }
 
     private func presentOpenSettings(for kind: PermissionKind) {
