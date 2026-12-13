@@ -5,7 +5,9 @@ import Foundation
 /// Snippet Editor audition) to a speech synthesizer without coupling them to engine internals.
 protocol SpeechPlaybackControlling: AnyObject {
     var isSpeaking: Bool { get }
+    var isPaused: Bool { get }
     func speak(_ text: String)
+    func togglePause()
     func stop()
     @discardableResult
     func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID
@@ -19,6 +21,7 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
     private let synthesizer: NSSpeechSynthesizer
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
     private(set) var isSpeaking = false
+    private(set) var isPaused = false
 
     override init() {
         self.synthesizer = NSSpeechSynthesizer()
@@ -34,6 +37,16 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
         } else {
             DispatchQueue.main.async { [weak self] in
                 self?.startSpeakingOnMain(trimmed)
+            }
+        }
+    }
+
+    func togglePause() {
+        if Thread.isMainThread {
+            togglePauseOnMain()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.togglePauseOnMain()
             }
         }
     }
@@ -63,9 +76,11 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
 
     func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
         if Thread.isMainThread {
+            isPaused = false
             setSpeaking(false)
         } else {
             DispatchQueue.main.async { [weak self] in
+                self?.isPaused = false
                 self?.setSpeaking(false)
             }
         }
@@ -74,17 +89,30 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
     // MARK: - Main-thread helpers
 
     private func startSpeakingOnMain(_ text: String) {
-        if synthesizer.isSpeaking {
+        if synthesizer.isSpeaking || isPaused {
             synthesizer.stopSpeaking()
         }
+        isPaused = false
         let started = synthesizer.startSpeaking(text)
         setSpeaking(started)
     }
 
+    private func togglePauseOnMain() {
+        guard isSpeaking else { return }
+        if isPaused {
+            synthesizer.continueSpeaking()
+            isPaused = false
+        } else {
+            synthesizer.pauseSpeaking(at: .immediateBoundary)
+            isPaused = true
+        }
+    }
+
     private func stopSpeakingOnMain() {
-        if synthesizer.isSpeaking {
+        if synthesizer.isSpeaking || isPaused {
             synthesizer.stopSpeaking()
         }
+        isPaused = false
         setSpeaking(false)
     }
 

@@ -80,6 +80,18 @@ extension AppDelegate {
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
+        case .togglePauseSpeaking:
+            if VoiceSpeechController.shared.isSpeaking {
+                VoiceSpeechController.shared.togglePause()
+            } else {
+                speechController.togglePause()
+                if isSpeaking {
+                    isSpeechPaused = speechController.isPaused
+                    refreshStatusItemUI()
+                }
+            }
+            sourceApp?.activate()
+
         case .stopSpeaking:
             speechSelectionGeneration &+= 1
             speechController.stop()

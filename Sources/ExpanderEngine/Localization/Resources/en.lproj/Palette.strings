@@ -257,5 +257,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "Speak Selection";
 "palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.togglePause" = "Pause / Resume Speaking";
+"palette.speech.togglePause.detail" = "Pause or resume active speech playback";
 "palette.speech.stop" = "Stop Speaking";
 "palette.speech.stop.detail" = "Stop reading aloud immediately";

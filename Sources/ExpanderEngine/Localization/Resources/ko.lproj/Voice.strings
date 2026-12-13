@@ -90,6 +90,8 @@
 "voice.hud.lock" = "고정";
 "voice.hud.lock.tooltip" = "키를 놓아도 계속 녹음되도록 핸즈프리 모드로 전환";
 "voice.hud.escHint" = "Esc";
+"voice.hud.pauseSpeaking" = "읽기 일시정지";
+"voice.hud.resumeSpeaking" = "읽기 재개";
 "voice.hud.stopSpeaking" = "읽기 중지";
 "voice.hud.status.speaking" = "읽는 중";
 "voice.hud.status.paused" = "일시정지됨";

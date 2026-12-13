@@ -154,6 +154,15 @@ extension AppDelegate {
             return menuItem
         }
 
+        let pauseResumeItem = item(
+            loc.s(isSpeechPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking"),
+            isSpeechPaused ? "play.circle" : "pause.circle",
+            #selector(togglePauseSpeaking(_:))
+        )
+        pauseResumeItem.isHidden = !isSpeaking
+        menu.addItem(pauseResumeItem)
+        pauseResumeSpeakingMenuItem = pauseResumeItem
+
         let stopSpeakingItem = item(
             loc.s("menu.stopSpeaking"),
             "speaker.wave.2.fill",
@@ -502,6 +511,9 @@ extension AppDelegate {
             }
         }()
         restartEngineMenuItem?.isHidden = !offersEngineRestart
+        pauseResumeSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        pauseResumeSpeakingMenuItem?.title = loc.s(isSpeechPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking")
+        pauseResumeSpeakingMenuItem?.image = DevTypeTheme.menuIcon(isSpeechPaused ? "play.circle" : "pause.circle")
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
@@ -554,22 +566,62 @@ extension AppDelegate {
     }
 
     /// Updates active speech playback status in the menu bar on the main thread.
-    func setSpeakingStatus(_ speaking: Bool, onStop: (() -> Void)? = nil) {
+    func setSpeakingStatus(
+        _ speaking: Bool,
+        isPaused: Bool = false,
+        onTogglePause: (() -> Void)? = nil,
+        onStop: (() -> Void)? = nil
+    ) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
-                self?.setSpeakingStatus(speaking, onStop: onStop)
+                self?.setSpeakingStatus(
+                    speaking,
+                    isPaused: isPaused,
+                    onTogglePause: onTogglePause,
+                    onStop: onStop
+                )
             }
             return
         }
         assertMainThread()
         isSpeaking = speaking
+        isSpeechPaused = speaking ? isPaused : false
         if speaking {
+            if let onTogglePause {
+                pauseResumeSpeakingHandler = onTogglePause
+            }
             if let onStop {
                 stopSpeakingHandler = onStop
             }
         } else {
+            pauseResumeSpeakingHandler = nil
             stopSpeakingHandler = nil
         }
+        refreshStatusItemUI()
+    }
+
+    @objc func togglePauseSpeaking(_ sender: Any?) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.togglePauseSpeaking(sender)
+            }
+            return
+        }
+        assertMainThread()
+        guard isSpeaking || speechController.isSpeaking || VoiceSpeechController.shared.isSpeaking else { return }
+        if let handler = pauseResumeSpeakingHandler {
+            isSpeechPaused.toggle()
+            handler()
+        } else if VoiceSpeechController.shared.isSpeaking {
+            VoiceSpeechController.shared.togglePause()
+            isSpeechPaused = !VoiceSpeechController.shared.isPaused
+        } else if speechController.isSpeaking {
+            speechController.togglePause()
+            isSpeechPaused = speechController.isPaused
+        }
+        DevTypeAccessibility.announce(
+            loc.s(isSpeechPaused ? "voice.hud.status.paused" : "voice.hud.status.speaking")
+        )
         refreshStatusItemUI()
     }
 
@@ -583,6 +635,8 @@ extension AppDelegate {
         assertMainThread()
         let handler = stopSpeakingHandler
         isSpeaking = false
+        isSpeechPaused = false
+        pauseResumeSpeakingHandler = nil
         stopSpeakingHandler = nil
         handler?()
         refreshStatusItemUI()

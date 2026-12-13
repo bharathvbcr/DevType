@@ -90,6 +90,8 @@
 "voice.hud.lock" = "Lock";
 "voice.hud.lock.tooltip" = "Lock into hands-free mode so you can release the key";
 "voice.hud.escHint" = "Esc";
+"voice.hud.pauseSpeaking" = "Pause Speaking";
+"voice.hud.resumeSpeaking" = "Resume Speaking";
 "voice.hud.stopSpeaking" = "Stop Speaking";
 "voice.hud.status.speaking" = "Speaking";
 "voice.hud.status.paused" = "Paused";

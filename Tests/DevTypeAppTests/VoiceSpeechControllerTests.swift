@@ -7,9 +7,13 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     private let lock = UnfairLock()
     private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
     private var speakCountStorage = 0
+    private var pauseCountStorage = 0
+    private var resumeCountStorage = 0
     private var stopCountStorage = 0
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
+    var pauseCount: Int { lock.withLock { pauseCountStorage } }
+    var resumeCount: Int { lock.withLock { resumeCountStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
 
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
@@ -38,8 +42,15 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         return true
     }
 
-    func pause() -> Bool { true }
-    func resume() -> Bool { true }
+    func pause() -> Bool {
+        lock.withLock { pauseCountStorage += 1 }
+        return true
+    }
+
+    func resume() -> Bool {
+        lock.withLock { resumeCountStorage += 1 }
+        return true
+    }
 
     @discardableResult
     func stopImmediately() -> Bool {
@@ -178,6 +189,77 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let state = await coordinator.currentState
         XCTAssertEqual(state, .idle)
         XCTAssertEqual(backend.stopCount, 1)
+    }
+
+    func testVoiceHUDPanelPauseButtonTogglesPauseAndResumeWithAnnouncements() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        var announcements: [String] = []
+        let hud = VoiceHUDPanel(announcer: { message, _ in
+            announcements.append(message)
+        })
+        defer { hud.hide() }
+
+        XCTAssertFalse(hud.canBecomeKey, "VoiceHUDPanel must stay non-activating")
+
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        XCTAssertTrue(hud.pauseButtonForTesting.isHidden, "Pause button must be hidden outside speaking mode")
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let speakTask = speechController.speak("Long passage for pause and resume testing")
+        await speakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let loc = LocalizationManager.shared
+        let pauseBtn = hud.pauseButtonForTesting
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(pauseBtn.isHidden, "Pause button must be visible while speaking")
+        XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(speechController.isPaused)
+
+        pauseBtn.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(backend.pauseCount, 1)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(speechController.isPaused)
+        if case .paused = await coordinator.currentState {
+            // Expected paused coordinator state.
+        } else {
+            XCTFail("Expected coordinator state to transition to .paused")
+        }
+        XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.resumeSpeaking"))
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.resumeSpeaking"))
+        XCTAssertEqual(hud.accessibilityLabel(), loc.s("voice.hud.status.paused"))
+        XCTAssertTrue(announcements.contains(loc.s("voice.hud.status.paused")))
+
+        pauseBtn.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(backend.resumeCount, 1)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(speechController.isPaused)
+        if case .speaking = await coordinator.currentState {
+            // Expected speaking coordinator state.
+        } else {
+            XCTFail("Expected coordinator state to transition back to .speaking")
+        }
+        XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(hud.accessibilityLabel(), loc.s("voice.hud.status.speaking"))
+        XCTAssertTrue(announcements.contains(loc.s("voice.hud.status.speaking")))
     }
 
     func testSecretSnippetRefusalShowsErrorNoticeWithoutInvokingSynthesizer() async {

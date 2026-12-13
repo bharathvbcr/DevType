@@ -5,6 +5,8 @@
 "menu.inlineSearch" = "コマンドパレット";
 "menu.copySnippet" = "スニペットをコピー…";
 "menu.copySecret" = "シークレットをコピー";
+"menu.pauseSpeaking" = "読み上げを一時停止";
+"menu.resumeSpeaking" = "読み上げを再開";
 "menu.stopSpeaking" = "読み上げを停止";
 "menu.requireTouchID" = "%@ を要求";
 "menu.requireTouchID.generic" = "認証を要求";

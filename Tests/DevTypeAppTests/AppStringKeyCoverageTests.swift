@@ -291,4 +291,17 @@ final class AppStringKeyCoverageTests: XCTestCase {
             assertResolves(key, origin: "AIPreviewPanel")
         }
     }
+
+    func testSpeechPauseResumeKeysResolve() {
+        for key in [
+            "voice.hud.pauseSpeaking",
+            "voice.hud.resumeSpeaking",
+            "menu.pauseSpeaking",
+            "menu.resumeSpeaking",
+            "palette.speech.togglePause",
+            "palette.speech.togglePause.detail"
+        ] {
+            assertResolves(key, origin: "VoiceHUDPanel / AppDelegate+Menu / CommandPaletteCatalog")
+        }
+    }
 }

@@ -17,6 +17,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var activeText: String = ""
     private var activeGeneration: SessionGeneration?
     private var isActivePlayback = false
+    private var isPausedPlayback = false
     private var isCoordinatorWired = false
 
     private convenience init() {
@@ -40,6 +41,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
     /// True while speech synthesis is preparing, speaking, or paused.
     public var isSpeaking: Bool {
         lock.withLock { isActivePlayback }
+    }
+
+    /// True while speech synthesis is paused.
+    public var isPaused: Bool {
+        lock.withLock { isPausedPlayback }
     }
 
     // MARK: - Playback Entry Points
@@ -71,6 +77,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 self.lock.withLock {
                     self.activeGeneration = generation
                     self.isActivePlayback = true
+                    self.isPausedPlayback = false
                 }
             } catch let failure as SpeechSynthesisFailure {
                 await self.handleFailure(failure)
@@ -110,6 +117,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 self.lock.withLock {
                     self.activeGeneration = generation
                     self.isActivePlayback = true
+                    self.isPausedPlayback = false
                 }
             } catch let failure as SpeechSynthesisFailure {
                 await self.handleFailure(failure)
@@ -182,6 +190,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let wasActive = lock.withLock { () -> Bool in
             let active = isActivePlayback
             isActivePlayback = false
+            isPausedPlayback = false
             activeGeneration = nil
             activeText = ""
             return active
@@ -215,17 +224,20 @@ public final class VoiceSpeechController: @unchecked Sendable {
             lock.withLock {
                 activeGeneration = generation
                 isActivePlayback = true
+                isPausedPlayback = false
             }
 
         case .speaking(let generation, let progress):
             let text = lock.withLock { () -> String in
                 activeGeneration = generation
                 isActivePlayback = true
+                isPausedPlayback = false
                 return activeText
             }
             Task { @MainActor [weak self] in
                 guard let self, let hud = self.hudProvider() else { return }
                 hud.onStopSpeaking = { [weak self] in self?.stop() }
+                hud.onTogglePause = { [weak self] in self?.togglePause() }
                 hud.updateState(.speaking(
                     text: text,
                     progress: progress,
@@ -238,11 +250,13 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let text = lock.withLock { () -> String in
                 activeGeneration = generation
                 isActivePlayback = true
+                isPausedPlayback = true
                 return activeText
             }
             Task { @MainActor [weak self] in
                 guard let self, let hud = self.hudProvider() else { return }
                 hud.onStopSpeaking = { [weak self] in self?.stop() }
+                hud.onTogglePause = { [weak self] in self?.togglePause() }
                 hud.updateState(.speaking(
                     text: text,
                     progress: progress,
@@ -258,6 +272,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let wasActive = lock.withLock { () -> Bool in
                 let active = isActivePlayback
                 isActivePlayback = false
+                isPausedPlayback = false
                 activeGeneration = nil
                 activeText = ""
                 return active
@@ -273,6 +288,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private func handleFailure(_ failure: SpeechSynthesisFailure) async {
         lock.withLock {
             isActivePlayback = false
+            isPausedPlayback = false
             activeGeneration = nil
             activeText = ""
         }

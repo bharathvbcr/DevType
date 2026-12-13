@@ -255,5 +255,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "選択テキストを読み上げ";
 "palette.speech.speak.detail" = "選択したテキストを音声で読み上げる";
+"palette.speech.togglePause" = "読み上げを一時停止 / 再開";
+"palette.speech.togglePause.detail" = "現在の音声読み上げを一時停止または再開";
 "palette.speech.stop" = "読み上げを停止";
 "palette.speech.stop.detail" = "現在の音声読み上げをすぐに停止";

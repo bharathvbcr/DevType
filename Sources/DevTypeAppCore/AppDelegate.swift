@@ -20,10 +20,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
     var statusToggleMenuItem: NSMenuItem?
+    /// Shown only while speech playback is active or paused. See `refreshStatusItemUI`.
+    var pauseResumeSpeakingMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
     /// True while DevType is actively speaking playback audio. Main-thread only.
     var isSpeaking = false
+    /// True while active speech playback is paused. Main-thread only.
+    var isSpeechPaused = false
+    /// Invoked when the user pauses or resumes active speech from the menu bar.
+    var pauseResumeSpeakingHandler: (() -> Void)?
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
@@ -59,6 +65,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
     var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
+    private var speechControllerObserverToken: UUID?
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
@@ -134,6 +141,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         setupStatusItem()
+        speechControllerObserverToken = speechController.addStateObserver { [weak self] speaking in
+            guard let self else { return }
+            self.setSpeakingStatus(
+                speaking,
+                isPaused: speaking ? self.speechController.isPaused : false,
+                onTogglePause: { [weak self] in self?.speechController.togglePause() },
+                onStop: { [weak self] in self?.speechController.stop() }
+            )
+        }
         MainActor.assumeIsolated {
             ActivityStatusHUDPanel.bindShared()
             operationCenterObserverToken = AsyncOperationCenter.shared.addObserver(deliverInitial: false) { [weak self] _ in
@@ -260,6 +276,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // A server DevType spawned must not outlive it.
         WhisperServerController.shared.stopIfManaged()
+        if let speechControllerObserverToken {
+            speechController.removeStateObserver(speechControllerObserverToken)
+            self.speechControllerObserverToken = nil
+        }
         speechController.stop()
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
@@ -314,6 +334,7 @@ extension AppDelegate {
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }

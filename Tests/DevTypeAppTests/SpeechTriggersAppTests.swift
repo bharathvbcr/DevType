@@ -25,7 +25,9 @@ final class SpeechTriggersAppTests: XCTestCase {
 
     private final class MockSpeechPlaybackController: SpeechPlaybackControlling {
         private(set) var isSpeaking = false
+        private(set) var isPaused = false
         private(set) var spokenTexts: [String] = []
+        private(set) var togglePauseCount = 0
         private(set) var stopCount = 0
         private var observers: [UUID: (Bool) -> Void] = [:]
 
@@ -33,11 +35,19 @@ final class SpeechTriggersAppTests: XCTestCase {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             spokenTexts.append(trimmed)
+            isPaused = false
             setSpeaking(true)
+        }
+
+        func togglePause() {
+            guard isSpeaking else { return }
+            togglePauseCount += 1
+            isPaused.toggle()
         }
 
         func stop() {
             stopCount += 1
+            isPaused = false
             setSpeaking(false)
         }
 
@@ -53,6 +63,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func simulateFinishedSpeaking() {
+            isPaused = false
             setSpeaking(false)
         }
 
@@ -173,5 +184,89 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testCommandPaletteTogglePauseSpeakingTogglesPlaybackPauseAndResume() throws {
+        let speech = MockSpeechPlaybackController()
+        speech.speak("Long passage for command palette pause")
+        XCTAssertTrue(speech.isSpeaking)
+        XCTAssertFalse(speech.isPaused)
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.setSpeakingStatus(
+            true,
+            isPaused: false,
+            onTogglePause: { speech.togglePause() },
+            onStop: { speech.stop() }
+        )
+
+        let command = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+
+        delegate.handlePaletteCommand(
+            command,
+            insertText: "",
+            sourceApp: nil,
+            selection: .failure(.noFocusedElement)
+        )
+        XCTAssertEqual(speech.togglePauseCount, 1)
+        XCTAssertTrue(speech.isPaused)
+        XCTAssertEqual(
+            delegate.pauseResumeSpeakingMenuItemForTesting?.title,
+            LocalizationManager.shared.s("menu.resumeSpeaking")
+        )
+
+        delegate.handlePaletteCommand(
+            command,
+            insertText: "",
+            sourceApp: nil,
+            selection: .failure(.noFocusedElement)
+        )
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertFalse(speech.isPaused)
+        XCTAssertEqual(
+            delegate.pauseResumeSpeakingMenuItemForTesting?.title,
+            LocalizationManager.shared.s("menu.pauseSpeaking")
+        )
+    }
+
+    func testMenuBarPauseResumeSpeakingMenuItemTracksPlaybackAndPauseState() throws {
+        let loc = LocalizationManager.shared
+        let delegate = AppDelegate()
+        delegate.rebuildMenuForTesting()
+
+        let pauseResumeItem = try XCTUnwrap(delegate.pauseResumeSpeakingMenuItemForTesting)
+        let stopItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertTrue(pauseResumeItem.isHidden, "Pause/Resume item must be hidden when idle")
+        XCTAssertTrue(stopItem.isHidden, "Stop item must be hidden when idle")
+
+        var toggleCount = 0
+        var stopCount = 0
+        delegate.setSpeakingStatus(
+            true,
+            isPaused: false,
+            onTogglePause: { toggleCount += 1 },
+            onStop: { stopCount += 1 }
+        )
+        XCTAssertFalse(pauseResumeItem.isHidden)
+        XCTAssertFalse(stopItem.isHidden)
+        XCTAssertEqual(pauseResumeItem.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(toggleCount, 1)
+        XCTAssertFalse(pauseResumeItem.isHidden)
+        XCTAssertEqual(pauseResumeItem.title, loc.s("menu.resumeSpeaking"))
+
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(toggleCount, 2)
+        XCTAssertEqual(pauseResumeItem.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(stopCount, 1)
+        XCTAssertTrue(pauseResumeItem.isHidden)
+        XCTAssertTrue(stopItem.isHidden)
     }
 }
