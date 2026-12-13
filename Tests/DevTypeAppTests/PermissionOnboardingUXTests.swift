@@ -446,4 +446,200 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testClosingSetupWindowViaTitlebarDefersOnboardingAndDeliversSingleCallbackOnEveryStep() throws {
+        _ = NSApplication.shared
+        let deniedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+
+        for step in PermissionOnboardingController.Step.allCases {
+            let suite = "com.devtype.tests.onboarding.windowClose.\(step).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var deferredCount = 0
+            var completedFlags: [Bool] = []
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { completed in completedFlags.append(completed) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.setContentSize(NSSize(width: 620, height: 640))
+            window.isReleasedWhenClosed = false
+            window.contentView?.layoutSubtreeIfNeeded()
+            controller.view.layoutSubtreeIfNeeded()
+            controller.setStepForTesting(step)
+
+            window.close()
+
+            XCTAssertTrue(
+                ProcessIdentity.isOnboardingDeferred(defaults: defaults),
+                "Closing Setup via titlebar on \(step) must persist deferred state"
+            )
+            XCTAssertFalse(
+                ProcessIdentity.isOnboardingCompleted(defaults: defaults),
+                "Closing Setup via titlebar on \(step) must not mark onboarding completed"
+            )
+            XCTAssertEqual(deferredCount, 1, "Closing Setup via titlebar on \(step) must invoke onDeferred once")
+            XCTAssertEqual(completedFlags, [false], "Closing Setup via titlebar on \(step) must invoke onFinished(false) once")
+        }
+    }
+
+    func testSkipDoesNotDoubleDeliverDeferralWhenWindowClosesAndReopenResetsGuard() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.onboarding.singleDelivery.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var deferredCount = 0
+        var completedFlags: [Bool] = []
+        let deniedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { deniedSnapshot },
+            onDeferred: { deferredCount += 1 },
+            onFinished: { completed in completedFlags.append(completed) }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        window.isReleasedWhenClosed = false
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        controller.cancelButtonForTesting.performClick(nil)
+        XCTAssertEqual(deferredCount, 1)
+        XCTAssertEqual(completedFlags, [false])
+        XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+
+        // Re-opening a reused window resets per-presentation delivery guard.
+        controller.prepareForPresentation()
+        window.close()
+        XCTAssertEqual(deferredCount, 2)
+        XCTAssertEqual(completedFlags, [false, false])
+    }
+
+    func testClosingSetupWindowDuringTerminationDoesNotDeferOrInvokeCallbacks() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.onboarding.terminate.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var deferredCount = 0
+        var completedFlags: [Bool] = []
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            shouldDeferOnWindowClose: { false },
+            onDeferred: { deferredCount += 1 },
+            onFinished: { completed in completedFlags.append(completed) }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        window.isReleasedWhenClosed = false
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        window.close()
+
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        XCTAssertEqual(deferredCount, 0)
+        XCTAssertTrue(completedFlags.isEmpty)
+    }
+
+    func testTroubleshootingSubmenuIncludesSetupWizardAbovePermissionRecovery() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let appDelegate = AppDelegate()
+        appDelegate.rebuildMenuForTesting()
+
+        let troubleshootingItem = try XCTUnwrap(appDelegate.troubleshootingMenuItemForTesting)
+        let submenu = try XCTUnwrap(troubleshootingItem.submenu)
+        let setupItem = try XCTUnwrap(appDelegate.setupWizardMenuItemForTesting)
+        let recoveryItem = try XCTUnwrap(appDelegate.permissionRecoveryMenuItemForTesting)
+
+        XCTAssertEqual(setupItem.title, loc.s("menu.setupWizard"))
+        XCTAssertEqual(setupItem.action, #selector(AppDelegate.openOnboarding(_:)))
+        XCTAssertTrue(setupItem.keyEquivalent.isEmpty)
+
+        let setupIndex = try XCTUnwrap(submenu.items.firstIndex(where: { $0 === setupItem }))
+        let recoveryIndex = try XCTUnwrap(submenu.items.firstIndex(where: { $0 === recoveryItem }))
+        XCTAssertLessThan(setupIndex, recoveryIndex, "Setup Wizard… must appear above Permission Recovery…")
+    }
+
+    func testHomeEngineStatusShowsResumeSetupOnlyWhileDeferredAndIncomplete() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let suite = "com.devtype.tests.home.resumeSetup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var openOnboardingCount = 0
+        let controller = HomeViewController(
+            defaults: defaults,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            isTapRunningProvider: { false },
+            openPermissionRecovery: {},
+            openOnboarding: { openOnboardingCount += 1 }
+        )
+        _ = controller.view
+
+        let resumeButton = controller.resumeSetupButtonForTesting
+        XCTAssertTrue(resumeButton.isHidden, "Resume Setup stays hidden before onboarding is deferred")
+
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        controller.refresh()
+
+        XCTAssertFalse(resumeButton.isHidden, "Resume Setup appears when onboarding is deferred and incomplete")
+        XCTAssertEqual(resumeButton.title, LocalizationManager.shared.s("home.action.resumeSetup"))
+
+        resumeButton.performClick(nil)
+        XCTAssertEqual(openOnboardingCount, 1, "Clicking Resume Setup must open the Setup wizard")
+
+        XCTAssertTrue(
+            ProcessIdentity.promoteDeferredOnboardingIfReady(
+                canUseAX: true,
+                cdHash: "test-cdhash",
+                path: "/Applications/DevType.app",
+                cdHashLoadFinished: true,
+                defaults: defaults
+            )
+        )
+        controller.refresh()
+        XCTAssertTrue(resumeButton.isHidden, "Resume Setup hides automatically once deferred onboarding is promoted")
+    }
+
+    func testSetupReentryStringsExistAcrossAllLanguages() {
+        let keys = [
+            "menu.setupWizard",
+            "home.action.resumeSetup"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                let value = table[key]
+                XCTAssertNotNil(value, "[\(language.rawValue)] missing localization key \(key)")
+                XCTAssertFalse(value?.isEmpty ?? true, "[\(language.rawValue)] empty value for \(key)")
+            }
+        }
+    }
 }

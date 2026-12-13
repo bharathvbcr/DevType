@@ -59,6 +59,7 @@ final class PermissionOnboardingController: NSViewController {
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
 
+    private let shouldDeferOnWindowClose: () -> Bool
     private let onDeferred: (() -> Void)?
     private let onFinished: (Bool) -> Void
     private let store: SnippetStore
@@ -143,6 +144,8 @@ final class PermissionOnboardingController: NSViewController {
     private var lastSandboxLiveListeningActive: Bool?
     private var checklistObserver: NSObjectProtocol?
     private var sandboxTextObserver: NSObjectProtocol?
+    private var windowWillCloseObserver: NSObjectProtocol?
+    private var hasDeliveredCloseOutcome = false
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private var utilityButton: CapsuleButton?
@@ -199,6 +202,7 @@ final class PermissionOnboardingController: NSViewController {
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        shouldDeferOnWindowClose: @escaping () -> Bool = { true },
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
@@ -212,6 +216,7 @@ final class PermissionOnboardingController: NSViewController {
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
         self.defaults = defaults
+        self.shouldDeferOnWindowClose = shouldDeferOnWindowClose
         self.onDeferred = onDeferred
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
@@ -223,6 +228,9 @@ final class PermissionOnboardingController: NSViewController {
         }
         if let sandboxTextObserver {
             NotificationCenter.default.removeObserver(sandboxTextObserver)
+        }
+        if let windowWillCloseObserver {
+            NotificationCenter.default.removeObserver(windowWillCloseObserver)
         }
     }
 
@@ -524,11 +532,38 @@ final class PermissionOnboardingController: NSViewController {
             self?.render()
         }
         installSandboxObservers()
+        windowWillCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  let closedWindow = notification.object as? NSWindow,
+                  closedWindow === self.view.window else {
+                return
+            }
+            self.handleWindowWillClose()
+        }
         render()
+    }
+
+    /// Resets per-presentation dismissal state and refreshes the starting step when an existing
+    /// Setup window (`isReleasedWhenClosed = false`) is re-opened from the menu bar or Home.
+    func prepareForPresentation() {
+        hasDeliveredCloseOutcome = false
+        autoAdvancePausedStep = nil
+        transientHint = nil
+        let snapshot = permissionSnapshotProvider()
+        lastObservedSnapshot = snapshot
+        step = Self.nextActionableStep(after: nil, snapshot: snapshot)
+        if isViewLoaded {
+            render()
+        }
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        hasDeliveredCloseOutcome = false
         // Return should fire Continue the moment the window opens.
         view.window?.makeFirstResponder(primaryButton)
         PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
@@ -1172,6 +1207,7 @@ final class PermissionOnboardingController: NSViewController {
                 cdHash: hash,
                 path: ProcessIdentity.shared.bundlePath
             )
+            hasDeliveredCloseOutcome = true
             onFinished(true)
             view.window?.close()
             return
@@ -1238,7 +1274,19 @@ final class PermissionOnboardingController: NSViewController {
         deferOnboardingToHome(source: "skip")
     }
 
-    private func deferOnboardingToHome(source: String) {
+    /// Routes an uncompleted Setup window close (such as clicking the red titlebar close button)
+    /// through the same deferral path as `Skip for now` and `Escape`, guarded so explicit Finish,
+    /// Skip, Limited Mode, or app termination never double-deliver deferral callbacks.
+    func handleWindowWillClose() {
+        guard !hasDeliveredCloseOutcome else { return }
+        guard shouldDeferOnWindowClose() else { return }
+        guard !ProcessIdentity.isOnboardingCompleted(defaults: defaults) else { return }
+        deferOnboardingToHome(source: "windowClose", closeWindow: false)
+    }
+
+    private func deferOnboardingToHome(source: String, closeWindow: Bool = true) {
+        guard !hasDeliveredCloseOutcome else { return }
+        hasDeliveredCloseOutcome = true
         DevTypeLog.permission.info(
             "[Permission] onboarding deferred to Home (source=\(source, privacy: .public))"
         )
@@ -1246,7 +1294,9 @@ final class PermissionOnboardingController: NSViewController {
         onDeferred?()
         // Explicit deferral never reports formal wizard completion (`canFinishOnboarding`).
         onFinished(false)
-        view.window?.close()
+        if closeWindow {
+            view.window?.close()
+        }
     }
 
     @objc private func utilityAction() {

@@ -19,6 +19,7 @@
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
 "menu.troubleshooting" = "Troubleshooting";
+"menu.setupWizard" = "Setup Wizard…";
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";
@@ -131,6 +132,7 @@
 "home.action.resume" = "Resume";
 "home.action.pause" = "Pause";
 "home.action.fixPermissions" = "Grant Permissions";
+"home.action.resumeSetup" = "Resume Setup";
 "home.quickActions.title" = "Quick Actions";
 "home.quickActions.openSnippets" = "Open Snippets";
 "home.quickActions.newSnippet" = "New Snippet";

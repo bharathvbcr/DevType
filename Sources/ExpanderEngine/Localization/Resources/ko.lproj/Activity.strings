@@ -19,6 +19,7 @@
 "menu.openAtLogin" = "로그인 시 열기";
 "menu.language" = "언어";
 "menu.troubleshooting" = "문제 해결";
+"menu.setupWizard" = "설정 마법사…";
 "menu.recovery" = "권한 복구…";
 "menu.diagnostics" = "진단…";
 "menu.diagnoseSecure" = "보안 입력 진단";
@@ -122,6 +123,7 @@
 "home.action.resume" = "재개";
 "home.action.pause" = "일시 정지";
 "home.action.fixPermissions" = "권한 부여";
+"home.action.resumeSetup" = "설정 계속하기";
 "home.quickActions.title" = "빠른 작업";
 "home.quickActions.openSnippets" = "스니펫 열기";
 "home.quickActions.newSnippet" = "새 스니펫";

@@ -19,6 +19,7 @@
 "menu.openAtLogin" = "ログイン時に開く";
 "menu.language" = "言語";
 "menu.troubleshooting" = "トラブルシューティング";
+"menu.setupWizard" = "セットアップウィザード…";
 "menu.recovery" = "権限の復旧…";
 "menu.diagnostics" = "診断…";
 "menu.diagnoseSecure" = "セキュア入力を診断";
@@ -122,6 +123,7 @@
 "home.action.resume" = "再開";
 "home.action.pause" = "一時停止";
 "home.action.fixPermissions" = "権限を付与";
+"home.action.resumeSetup" = "セットアップを再開";
 "home.quickActions.title" = "クイックアクション";
 "home.quickActions.openSnippets" = "スニペットを開く";
 "home.quickActions.newSnippet" = "新規スニペット";

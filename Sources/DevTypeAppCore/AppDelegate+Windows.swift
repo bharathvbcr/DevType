@@ -110,7 +110,13 @@ extension AppDelegate {
         }
     }
 
-    func openOnboarding() {
+    @objc func openOnboarding(_ sender: Any? = nil) {
+        if isPermissionRecoveryVisible {
+            DevTypeLog.permission.info(
+                "[Permission] UI → Setup requested while Permission Recovery is open; closing Recovery first"
+            )
+            permissionWindowController?.window?.close()
+        }
         // Single-flight: launch path + onIdentityResolved can both call presentOnboardingOrRecoveryIfNeeded.
         if let existing = onboardingWindowController?.window, existing.isVisible {
             DevTypeLog.permission.debug("[Permission] UI → onboarding already visible (single-flight)")
@@ -123,6 +129,9 @@ extension AppDelegate {
         DevTypeLog.permission.info("[Permission] UI → open onboarding wizard")
         if onboardingWindowController == nil || onboardingWindowController?.window == nil {
             let viewController = PermissionOnboardingController(
+                shouldDeferOnWindowClose: { [weak self] in
+                    self?.isTerminating != true
+                },
                 onDeferred: { [weak self] in
                     self?.openHomeAfterOnboardingClose = true
                 },
@@ -152,10 +161,13 @@ extension AppDelegate {
                 forName: NSWindow.willCloseNotification,
                 object: window,
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self, weak viewController] _ in
                 guard let self else { return }
+                if !self.isTerminating {
+                    viewController?.handleWindowWillClose()
+                }
                 self.onboardingPresentationInFlight = false
-                let shouldOpenHome = self.openHomeAfterOnboardingClose
+                let shouldOpenHome = !self.isTerminating && self.openHomeAfterOnboardingClose
                 self.openHomeAfterOnboardingClose = false
                 PermissionRequester.shared.endSetupActivation()
                 // Covers every dismissal, including the close button — which never reaches
@@ -168,13 +180,19 @@ extension AppDelegate {
                 }
                 PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
                 self.refreshStatusItemUI()
+                if PreferencesWindowController.shared.window?.isVisible == true {
+                    PreferencesWindowController.shared.refreshPermissionState()
+                }
                 if shouldOpenHome {
                     DispatchQueue.main.async { [weak self] in
-                        self?.openPreferences(nil, tab: .home)
+                        guard let self, !self.isTerminating else { return }
+                        self.openPreferences(nil, tab: .home)
                     }
                 }
             }
             onboardingWindowController = NSWindowController(window: window)
+        } else if let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
+            onboarding.prepareForPresentation()
         }
         PermissionRequester.shared.beginSetupActivation()
         WindowOrdering.makeKeyAndOrderFront(onboardingWindowController?.window, context: "Onboarding")

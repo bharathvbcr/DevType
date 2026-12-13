@@ -11,6 +11,7 @@ final class HomeViewController: NSViewController {
     private let loc = LocalizationManager.shared
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let defaults: UserDefaults
     private let engine: EventTapEngine
     private let resumeTap: () -> Void
     private let openSnippetManager: () -> Void
@@ -24,6 +25,7 @@ final class HomeViewController: NSViewController {
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
     private let openPermissionRecovery: () -> Void
+    private let openOnboarding: () -> Void
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
@@ -31,6 +33,7 @@ final class HomeViewController: NSViewController {
     private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
     private let checklistRowsStack = NSStackView()
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
+    private let resumeSetupBtn = CapsuleButton(title: "", symbol: "sparkles", style: .secondary)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
     private let scratchHintLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
     private let starterChipsStack = NSStackView()
@@ -71,6 +74,7 @@ final class HomeViewController: NSViewController {
     init(
         store: SnippetStore = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        defaults: UserDefaults = .standard,
         hotkeyManager: HotkeyManager? = nil,
         engine: EventTapEngine = .shared,
         resumeTap: @escaping () -> Void = {
@@ -104,10 +108,14 @@ final class HomeViewController: NSViewController {
         isTapRunningProvider: (() -> Bool)? = nil,
         openPermissionRecovery: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
+        },
+        openOnboarding: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openOnboarding(nil)
         }
     ) {
         self.store = store
         self.checklistStore = checklistStore
+        self.defaults = defaults
         self.hotkeyManager = hotkeyManager
         self.engine = engine
         self.resumeTap = resumeTap
@@ -122,6 +130,7 @@ final class HomeViewController: NSViewController {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.openPermissionRecovery = openPermissionRecovery
+        self.openOnboarding = openOnboarding
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -306,6 +315,12 @@ final class HomeViewController: NSViewController {
             color: DevTypeTheme.textPrimary
         )
 
+        resumeSetupBtn.title = loc.s("home.action.resumeSetup")
+        resumeSetupBtn.target = self
+        resumeSetupBtn.action = #selector(resumeSetupTapped)
+        resumeSetupBtn.identifier = NSUserInterfaceItemIdentifier("home.action.resumeSetup")
+        resumeSetupBtn.isHidden = true
+
         statusActionBtn.target = self
         statusActionBtn.action = #selector(statusActionTapped)
 
@@ -318,7 +333,13 @@ final class HomeViewController: NSViewController {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let actionRow = NSStackView(views: [topRow, spacer, statusActionBtn])
+        let statusActionsStack = NSStackView(views: [resumeSetupBtn, statusActionBtn])
+        statusActionsStack.orientation = .horizontal
+        statusActionsStack.alignment = .centerY
+        statusActionsStack.spacing = 8
+        statusActionsStack.detachesHiddenViews = true
+
+        let actionRow = NSStackView(views: [topRow, spacer, statusActionsStack])
         actionRow.orientation = .horizontal
         actionRow.alignment = .centerY
         actionRow.translatesAutoresizingMaskIntoConstraints = false
@@ -634,6 +655,10 @@ final class HomeViewController: NSViewController {
 
     // MARK: - Actions
 
+    @objc private func resumeSetupTapped() {
+        openOnboarding()
+    }
+
     @objc private func statusActionTapped() {
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
@@ -898,6 +923,11 @@ final class HomeViewController: NSViewController {
             statusPill.update(text: loc.s("home.status.active"), tint: DevTypeTheme.statusGreen)
             statusActionBtn.title = loc.s("home.action.pause")
         }
+
+        let shouldShowResumeSetup = ProcessIdentity.isOnboardingDeferred(defaults: defaults)
+            && !ProcessIdentity.isOnboardingCompleted(defaults: defaults)
+        resumeSetupBtn.title = loc.s("home.action.resumeSetup")
+        resumeSetupBtn.isHidden = !shouldShowResumeSetup
 
         // Conflicts and health
         let conflicts = TriggerConflictsCache.shared.conflicts(in: store)
@@ -1189,6 +1219,10 @@ final class HomeViewController: NSViewController {
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
     }
+
+    // MARK: - Testing hooks
+
+    var resumeSetupButtonForTesting: CapsuleButton { resumeSetupBtn }
 }
 
 /// Reusable conflict warning banner container (`accessibilityRole = .group`) holding

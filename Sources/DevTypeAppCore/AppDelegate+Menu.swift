@@ -272,6 +272,10 @@ extension AppDelegate {
         troubleshootingItem.image = DevTypeTheme.menuIcon("wrench.and.screwdriver")
         let troubleshootingMenu = NSMenu()
 
+        let setupWizardItem = item(loc.s("menu.setupWizard"), "sparkles", #selector(openOnboarding(_:)))
+        troubleshootingMenu.addItem(setupWizardItem)
+        setupWizardMenuItem = setupWizardItem
+
         let recoveryItem = item(loc.s("menu.recovery"), "checkmark.shield", #selector(openPermissionRecovery(_:)), key: "P", modifiers: [.command, .shift])
         troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
@@ -535,6 +539,7 @@ extension AppDelegate {
         menuHeaderAccessibilityHost?.setAccessibilityLabel(
             loc.s("ax.menu.header", menuHeaderVersion, presentation.headerStatusName)
         )
+        setupWizardMenuItem?.title = loc.s("menu.setupWizard")
         permissionRecoveryMenuItem?.title = loc.s("menu.recovery")
         if needsAttention {
             diagnosticsMenuItem?.title = "\(loc.s("menu.diagnostics")) ⚠"

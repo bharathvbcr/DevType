@@ -31,6 +31,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var troubleshootingMenuItem: NSMenuItem?
     /// Shown only while `AIUndoStore.hasUndo` is true.
     var undoAIMenuItem: NSMenuItem?
+    var setupWizardMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
@@ -72,6 +73,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set when the user completes onboarding via Finish & Open Home so the close observer
     /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
     var openHomeAfterOnboardingClose = false
+    /// Set in `applicationWillTerminate` so closing Setup during app quit never defers or opens Home.
+    var isTerminating = false
     /// True while the Setup window is on screen. Recovery and the Tap Failed alert both defer to
     /// it rather than stacking a second permission surface over the first-run flow.
     var isOnboardingVisible: Bool {
@@ -254,6 +257,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
         VoiceDictationController.shared.cancelForTermination()
@@ -312,6 +316,7 @@ private final class AppDelegateThemeBinding: ThemeReactive {
 extension AppDelegate {
     var statusMenuForTesting: NSMenu? { statusMenu }
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
+    var setupWizardMenuItemForTesting: NSMenuItem? { setupWizardMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
