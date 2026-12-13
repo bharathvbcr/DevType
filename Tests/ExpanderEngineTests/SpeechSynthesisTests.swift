@@ -400,6 +400,197 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(backend.spokenCalls.isEmpty)
     }
 
+    // MARK: - Snippet Speech Normalization
+
+    func testSnippetSpeechNormalizerStripsMarkdownWhenFormattedAndPreservesWhenPlainText() {
+        let markdown = "# Release Notes\n\n**Ship** *today* with `swift test` and [Docs](https://example.com/docs)"
+        let normalizedMarkdown = SnippetSpeechNormalizer.normalize(
+            markdown,
+            isMarkdownFormatted: true
+        )
+        XCTAssertEqual(
+            normalizedMarkdown,
+            "Release Notes\n\nShip today with swift test and Docs"
+        )
+        XCTAssertFalse(normalizedMarkdown.contains("**"))
+        XCTAssertFalse(normalizedMarkdown.contains("#"))
+        XCTAssertFalse(normalizedMarkdown.contains("`"))
+        XCTAssertFalse(normalizedMarkdown.contains("https://example.com/docs"))
+
+        let plain = "Keep **asterisks**, *italics*, #tag, and `backticks` literally"
+        let normalizedPlain = SnippetSpeechNormalizer.normalize(
+            plain,
+            isMarkdownFormatted: false
+        )
+        XCTAssertEqual(normalizedPlain, plain)
+    }
+
+    func testSnippetSpeechNormalizerResolvesNestedAndMacrosWithoutSideEffects() {
+        let counterName = "speech-normalizer-test-\(UUID().uuidString)"
+        MacroCounterStore.shared.set(counterName, to: 42)
+        defer { MacroCounterStore.shared.reset(counterName) }
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let expectedDate = DateFormatLibrary.format("yyyy-MM-dd", now: fixedDate)
+        let raw = "  Hello %filltext:name=Name:default=Ada%, role %filltext:name=Role%, date %date:yyyy-MM-dd%, ticket #%counter:\(counterName)%, %clipboard%, %snippet:;sig%%|%key:enter%  "
+
+        let normalized = SnippetSpeechNormalizer.normalize(
+            raw,
+            isMarkdownFormatted: true,
+            now: fixedDate,
+            nestedSnippetLookup: { abbreviation in
+                abbreviation == ";sig" ? "**Best regards**" : nil
+            }
+        )
+
+        XCTAssertEqual(
+            normalized,
+            "Hello Ada, role (Role), date \(expectedDate), ticket #42, [clipboard], Best regards"
+        )
+        XCTAssertEqual(
+            MacroCounterStore.shared.value(for: counterName),
+            42,
+            "Normalizing snippet speech must peek counters without advancing them"
+        )
+    }
+
+    func testSnippetSpeechNormalizerReturnsEmptyForControlOnlyMacros() {
+        let normalized = SnippetSpeechNormalizer.normalize(
+            "  %| %key:enter% %key:tab%  ",
+            isMarkdownFormatted: true
+        )
+        XCTAssertTrue(normalized.isEmpty)
+    }
+
+    func testCoordinatorSpeakSnippetNormalizesMarkdownAndMacros() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let markdownSnippet = SnippetModel(
+            title: "Markdown Greeting",
+            triggerKeyword: ";md",
+            replacementText: "# Update\n\n**Hello** %filltext:name=User:default=World% [Link](https://example.com)%|%key:enter%",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        _ = try await coordinator.speak(snippet: markdownSnippet)
+
+        let plainSnippet = SnippetModel(
+            title: "Plain Asterisks",
+            triggerKeyword: ";plain",
+            replacementText: "Use **stars** %filltext:name=Item:default=here%",
+            isPlainText: true
+        )
+        _ = try await coordinator.speak(snippet: plainSnippet)
+
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        XCTAssertEqual(backend.spokenCalls[0].text, "Update\n\nHello World Link")
+        XCTAssertEqual(backend.spokenCalls[1].text, "Use **stars** here")
+    }
+
+    func testCoordinatorSpeakSnippetRefusesEmptyAfterNormalizationAndImageSnippets() async {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true }
+        )
+
+        let controlOnlySnippet = SnippetModel(
+            title: "Control Only",
+            triggerKeyword: ";ctl",
+            replacementText: " %| %key:enter% ",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        do {
+            _ = try await coordinator.speak(snippet: controlOnlySnippet)
+            XCTFail("Expected emptyText failure for control-only macro snippet")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .emptyText)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let imageSnippet = SnippetModel(
+            title: "Diagram",
+            triggerKeyword: ";img",
+            replacementText: "**Caption**",
+            isPlainText: false,
+            contentFormat: .markdown,
+            imagePath: "diagram.png"
+        )
+        do {
+            _ = try await coordinator.speak(snippet: imageSnippet)
+            XCTFail("Expected emptyText failure for image snippet")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .emptyText)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    func testAdmissionGateRejectsSecretAndSecureInputBeforeNormalization() {
+        var lookupCalls = 0
+        let lookup: (String) -> String? = { _ in
+            lookupCalls += 1
+            return "expanded"
+        }
+
+        let secretSnippet = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sec",
+            replacementText: "%snippet:;other%",
+            isSecret: true
+        )
+        let normalGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        XCTAssertEqual(
+            normalGate.validate(snippet: secretSnippet, nestedSnippetLookup: lookup),
+            .failure(.secretRefused)
+        )
+        XCTAssertEqual(lookupCalls, 0, "Secret refusal must happen before normalization runs")
+
+        let secureGate = SpeechSynthesisAdmissionGate(isSecureContext: { true })
+        let ordinarySnippet = SnippetModel(
+            title: "Ordinary",
+            triggerKeyword: ";ord",
+            replacementText: "%snippet:;other%",
+            isPlainText: true
+        )
+        XCTAssertEqual(
+            secureGate.validate(snippet: ordinarySnippet, nestedSnippetLookup: lookup),
+            .failure(.secureInputActive)
+        )
+        XCTAssertEqual(lookupCalls, 0, "Secure-input refusal must happen before normalization runs")
+    }
+
+    func testAdmissionGateEnforcesByteLimitAfterNormalization() {
+        let gate = SpeechSynthesisAdmissionGate(
+            maximumUTF8Bytes: 32,
+            isSecureContext: { false }
+        )
+        let snippet = SnippetModel(
+            title: "Nested Large",
+            triggerKeyword: ";big",
+            replacementText: "%snippet:;payload%",
+            isPlainText: true
+        )
+        let payload = String(repeating: "a", count: 40)
+        let result = gate.validate(snippet: snippet) { abbreviation in
+            abbreviation == ";payload" ? payload : nil
+        }
+        XCTAssertEqual(result, .failure(.exceedsByteLimit(byteCount: 40, limit: 32)))
+    }
+
     // MARK: - TTS Preferences
 
     func testSpeechSynthesisPreferencesDefaultsClampingAndReset() {

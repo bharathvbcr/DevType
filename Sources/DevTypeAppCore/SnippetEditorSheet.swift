@@ -139,6 +139,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let onDismiss: () -> Void
     let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
+    let nestedSnippetLookup: (String) -> String?
     let resourceTransaction = SnippetEditTransaction()
 
     /// Values shown in the form: edit target, or template draft, or blank.
@@ -276,6 +277,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         currentGroupID: UUID?,
         loc: LocalizationManager,
         speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared,
+        nestedSnippetLookup: @escaping (String) -> String? = { abbreviation in
+            SnippetStore.shared.allSnippets
+                .first(where: { $0.triggerKeyword == abbreviation })?
+                .replacementText
+        },
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void
@@ -285,6 +291,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.groups = groups
         self.loc = loc
         self.speechController = speechController
+        self.nestedSnippetLookup = nestedSnippetLookup
         self.announcement = announcement
         self.persist = persist
         self.onDismiss = onDismiss
@@ -933,13 +940,22 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
     // MARK: Actions
 
+    private func normalizedAuditionSpeechText() -> String {
+        guard !hasImage else { return "" }
+        return SnippetSpeechNormalizer.normalize(
+            replacementView.string,
+            isMarkdownFormatted: !(plainChip?.isOn ?? true),
+            nestedSnippetLookup: nestedSnippetLookup
+        )
+    }
+
     @objc func toggleAuditionSpeech(_ sender: Any?) {
         if isAuditioningSpeech {
             stopAuditionSpeechIfNeeded()
             return
         }
-        let text = replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !hasImage, !text.isEmpty else {
+        let text = normalizedAuditionSpeechText()
+        guard !text.isEmpty else {
             updateListenButtonState()
             return
         }
@@ -956,7 +972,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     func updateListenButtonState() {
-        let hasText = !hasImage && !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !normalizedAuditionSpeechText().isEmpty
         listenButton?.isEnabled = !isSaving && (isAuditioningSpeech || hasText)
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),

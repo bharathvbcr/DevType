@@ -93,9 +93,10 @@ public final class VoiceSpeechController: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             await self.ensureWired()
-            if !snippet.isSecret {
+            if !snippet.isSecret, !snippet.isImageSnippet {
+                let normalizedText = SnippetSpeechNormalizer.normalize(snippet: snippet)
                 self.lock.withLock {
-                    self.activeText = snippet.replacementText
+                    self.activeText = normalizedText
                 }
             }
             do {

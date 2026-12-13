@@ -7,9 +7,11 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     private let lock = UnfairLock()
     private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
     private var speakCountStorage = 0
+    private var spokenTextsStorage: [String] = []
     private var stopCountStorage = 0
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
+    var spokenTexts: [String] { lock.withLock { spokenTextsStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
 
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
@@ -34,7 +36,10 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         volume: Float,
         generation: SessionGeneration
     ) -> Bool {
-        lock.withLock { speakCountStorage += 1 }
+        lock.withLock {
+            speakCountStorage += 1
+            spokenTextsStorage.append(text)
+        }
         return true
     }
 
@@ -213,5 +218,40 @@ final class VoiceSpeechControllerTests: XCTestCase {
             hud.accessibilityValue() as? String,
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
+    }
+
+    func testSpeakSnippetNormalizesTextForSynthesizerAndHUD() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let snippet = SnippetModel(
+            title: "Markdown Link",
+            triggerKeyword: ";link",
+            replacementText: "**Hello** [DevType](https://example.com)%|",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        let task = speechController.speak(snippet: snippet)
+        await task.value
+        let gen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 7), generation: gen)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(backend.spokenTexts, ["Hello DevType"])
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Hello DevType")
     }
 }

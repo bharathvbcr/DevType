@@ -160,6 +160,80 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertFalse(controller.isAuditioningSpeech)
     }
 
+    func testSnippetEditorListenNormalizesMarkdownAndPreservesPlainText() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+
+        // Plain Text is ON by default — literal Markdown markers must stay intact.
+        XCTAssertTrue(controller.plainChip.isOn)
+        controller.replacementView.string = "Use **asterisks** and `ticks` literally"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        listenButton.performClick(nil)
+        XCTAssertEqual(speech.spokenTexts.last, "Use **asterisks** and `ticks` literally")
+        controller.stopAuditionSpeechIfNeeded()
+
+        // Toggle Plain Text OFF (Markdown mode) — formatting markers and link URLs must be stripped.
+        controller.chipTapped(controller.plainChip)
+        XCTAssertFalse(controller.plainChip.isOn)
+        controller.replacementView.string = "# Heading\n\n**Bold** and [Docs](https://example.com) with `code`"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        listenButton.performClick(nil)
+        XCTAssertEqual(speech.spokenTexts.last, "Heading\n\nBold and Docs with code")
+        controller.stopAuditionSpeechIfNeeded()
+    }
+
+    func testSnippetEditorListenExpandsMacrosResolvesNestedAndDisablesForControlOnly() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            nestedSnippetLookup: { abbreviation in
+                abbreviation == ";sig" ? "Signed **DevType**" : nil
+            },
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+
+        // Control-only macros normalize to empty text, so Listen stays disabled and does not speak.
+        controller.replacementView.string = "  %| %key:enter%  "
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertFalse(listenButton.isEnabled, "Listen pill must stay disabled when normalized text is empty.")
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+
+        // Markdown mode with nested snippet, date, fill-in default, and control macros.
+        controller.chipTapped(controller.plainChip)
+        XCTAssertFalse(controller.plainChip.isOn)
+        let expectedDate = DateFormatLibrary.format("yyyy-MM-dd")
+        controller.replacementView.string = "Hi %filltext:name=Name:default=Ada% on %date:yyyy-MM-dd% — %snippet:;sig%%|%key:enter%"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertTrue(listenButton.isEnabled)
+
+        listenButton.performClick(nil)
+        XCTAssertEqual(speech.spokenTexts, ["Hi Ada on \(expectedDate) — Signed DevType"])
+        controller.stopAuditionSpeechIfNeeded()
+    }
+
     // MARK: - AppDelegate Focus-Preserving Toggle
 
     func testToggleSpeakSelectionStopsImmediatelyWhenAlreadySpeaking() {

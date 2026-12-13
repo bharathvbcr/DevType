@@ -41,12 +41,26 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         return .failure(.secretRefused)
     }
 
-    /// Refuses any snippet with `isSecret == true`, then validates the snippet body text.
-    public func validate(snippet: SnippetModel) -> Result<String, SpeechSynthesisFailure> {
+    /// Refuses secret snippets, image snippets, and active secure-input states before
+    /// normalizing the snippet body with `SnippetSpeechNormalizer` and validating bounds.
+    public func validate(
+        snippet: SnippetModel,
+        nestedSnippetLookup: ((String) -> String?)? = nil
+    ) -> Result<String, SpeechSynthesisFailure> {
         guard !snippet.isSecret else {
             return .failure(.secretRefused)
         }
-        return validate(text: snippet.replacementText)
+        guard !snippet.isImageSnippet else {
+            return .failure(.emptyText)
+        }
+        if isSecureContext() {
+            return .failure(.secureInputActive)
+        }
+        let normalized = SnippetSpeechNormalizer.normalize(
+            snippet: snippet,
+            nestedSnippetLookup: nestedSnippetLookup
+        )
+        return validateAdmittedText(normalized)
     }
 
     /// Validates raw text against secure input state, emptiness, and the UTF-8 byte ceiling.
@@ -54,6 +68,10 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         if isSecureContext() {
             return .failure(.secureInputActive)
         }
+        return validateAdmittedText(text)
+    }
+
+    private func validateAdmittedText(_ text: String) -> Result<String, SpeechSynthesisFailure> {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return .failure(.emptyText)

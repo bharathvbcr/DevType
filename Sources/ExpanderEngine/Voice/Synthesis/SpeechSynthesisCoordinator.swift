@@ -77,7 +77,8 @@ public actor SpeechSynthesisCoordinator {
         throw SpeechSynthesisFailure.secretRefused
     }
 
-    /// Speaks a non-secret snippet body. Refuses any snippet where `isSecret == true` before synthesis.
+    /// Speaks a normalized non-secret snippet body. Refuses secret, image, and secure-input
+    /// contexts before normalizing macros and Markdown via `SpeechSynthesisAdmissionGate`.
     @discardableResult
     public func speak(
         snippet: SnippetModel,
