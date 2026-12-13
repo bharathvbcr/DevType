@@ -4,6 +4,23 @@ import XCTest
 import ExpanderEngine
 @testable import DevTypeAppCore
 
+private final class PostConsentProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _events: [(attempt: VoiceDictationLifecycle.Attempt, mode: DictationMode, engine: TranscriptionEngine)] = []
+
+    var events: [(attempt: VoiceDictationLifecycle.Attempt, mode: DictationMode, engine: TranscriptionEngine)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _events
+    }
+
+    func record(attempt: VoiceDictationLifecycle.Attempt, mode: DictationMode, engine: TranscriptionEngine) {
+        lock.lock()
+        _events.append((attempt, mode, engine))
+        lock.unlock()
+    }
+}
+
 @MainActor
 final class VoicePushToTalkTests: XCTestCase {
 
@@ -101,5 +118,122 @@ final class VoicePushToTalkTests: XCTestCase {
         let cancelSize = hud.cancelButtonForTesting.fittingSize
         XCTAssertGreaterThanOrEqual(cancelSize.width, 22)
         XCTAssertGreaterThanOrEqual(cancelSize.height, 22)
+    }
+
+    func testGeminiHoldReleaseDuringCloudConsentPromotesToHandsFreeAndStartsOnConfirm() {
+        VoicePreferences.transcriptionEngine = .gemini
+        VoicePreferences.hasCloudAudioConsent = false
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+
+        var capturedHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            capturedHandler = handler
+        }
+
+        let probe = PostConsentProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: {},
+            onContinuePostConsent: { attempt, mode, engine in
+                probe.record(attempt: attempt, mode: mode, engine: engine)
+            }
+        )
+
+        controller.startHoldDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: false))
+        XCTAssertEqual(controller.activeDictationModeForTesting, .hold)
+        XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
+        XCTAssertNotNil(capturedHandler)
+
+        // Releasing the held key while the consent prompt is open must NOT cancel the attempt.
+        controller.releaseHoldDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: true))
+        XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
+        XCTAssertFalse(VoicePreferences.hasCloudAudioConsent)
+
+        // Clicking Allow & Start persists consent, promotes to hands-free, and continues preflight.
+        capturedHandler?(0)
+
+        XCTAssertTrue(VoicePreferences.hasCloudAudioConsent)
+        XCTAssertEqual(controller.activeDictationModeForTesting, .handsFree)
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        let recorded = probe.events
+        XCTAssertEqual(recorded.count, 1)
+        XCTAssertEqual(recorded.first?.attempt, 1)
+        XCTAssertEqual(recorded.first?.mode, .handsFree)
+        XCTAssertEqual(recorded.first?.engine, .gemini)
+    }
+
+    func testGeminiCloudConsentCancelResetsLifecycleAndClearsTapFlag() {
+        VoicePreferences.transcriptionEngine = .gemini
+        VoicePreferences.hasCloudAudioConsent = false
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+
+        var capturedHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            capturedHandler = handler
+        }
+
+        let probe = PostConsentProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: {},
+            onContinuePostConsent: { attempt, mode, engine in
+                probe.record(attempt: attempt, mode: mode, engine: engine)
+            }
+        )
+
+        controller.startHoldDictation()
+        controller.releaseHoldDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: true))
+
+        // Clicking Cancel aborts modal preflight without persisting consent.
+        capturedHandler?(1)
+
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+        XCTAssertFalse(VoicePreferences.hasCloudAudioConsent)
+        XCTAssertTrue(probe.events.isEmpty)
+    }
+
+    func testEscapeDuringGeminiCloudConsentCancelsPreflightAndIgnoresLateConfirm() {
+        VoicePreferences.transcriptionEngine = .gemini
+        VoicePreferences.hasCloudAudioConsent = false
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+
+        var capturedHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            capturedHandler = handler
+        }
+
+        let probe = PostConsentProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onHideHUD: {},
+            onCloseRecoveryPopover: {},
+            onContinuePostConsent: { attempt, mode, engine in
+                probe.record(attempt: attempt, mode: mode, engine: engine)
+            }
+        )
+
+        controller.startHoldDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: false))
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+
+        // A stale confirm arriving after Escape cancellation must neither persist consent nor start capture.
+        capturedHandler?(0)
+
+        XCTAssertFalse(VoicePreferences.hasCloudAudioConsent)
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertTrue(probe.events.isEmpty)
     }
 }
