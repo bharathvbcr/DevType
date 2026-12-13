@@ -455,6 +455,7 @@ enum AITransformFlow {
             title,
             detail: message,
             symbol: "exclamationmark.triangle.fill",
+            tone: .error,
             preempt: true
         )
     }
