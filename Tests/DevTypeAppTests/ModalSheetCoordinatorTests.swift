@@ -541,6 +541,148 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.contains("weak var hostWindow: NSWindow?"))
         XCTAssertTrue(coordinator.contains("weak var previousFirstResponder: NSResponder?"))
     }
+
+    func testInlineSearchPolicyTrapsPopoverKeysAndRespectsIME() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = MarkedTextStubView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        textView.isEditable = true
+        textView.simulatedHasMarkedText = true
+        panel.contentView = textView
+        panel.makeFirstResponder(textView)
+
+        var popoverOpen = false
+        var dismissedPopover = 0
+        var popoverMoves: [Int] = []
+        var popoverCommits = 0
+        var shortcuts: [ModalSheetShortcut] = []
+
+        let handlers = ModalSheetKeyboardHandlers(
+            shortcut: { shortcut, _ in
+                shortcuts.append(shortcut)
+                return true
+            },
+            isModalPopoverOpen: { popoverOpen },
+            dismissModalPopover: {
+                popoverOpen = false
+                dismissedPopover += 1
+            },
+            moveModalPopoverSelection: { popoverMoves.append($0) },
+            commitModalPopoverSelection: { popoverCommits += 1 }
+        )
+
+        // Active IME composition defers Return, Escape, Up, Down, and Command+digit.
+        for (code, chars, mods) in [
+            (UInt16(36), "\r", NSEvent.ModifierFlags()),
+            (UInt16(53), "\u{1b}", NSEvent.ModifierFlags()),
+            (UInt16(126), "", NSEvent.ModifierFlags()),
+            (UInt16(125), "", NSEvent.ModifierFlags()),
+            (UInt16(18), "1", NSEvent.ModifierFlags.command)
+        ] {
+            XCTAssertEqual(
+                ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                    try keyEvent(keyCode: code, characters: chars, modifiers: mods),
+                    in: panel,
+                    handlers: handlers
+                ),
+                .deferToTextInput
+            )
+        }
+
+        // Open modal popover: unhandled keys are trapped, arrows/Return/shortcuts route to popover.
+        textView.simulatedHasMarkedText = false
+        popoverOpen = true
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 0, characters: "a"),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 125, characters: ""),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 36, characters: "\r"),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 51, characters: "\u{7f}", modifiers: .command),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 53, characters: "\u{1b}"),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(popoverMoves, [1])
+        XCTAssertEqual(popoverCommits, 1)
+        XCTAssertEqual(shortcuts, [.deleteItem])
+        XCTAssertEqual(dismissedPopover, 1)
+        XCTAssertFalse(popoverOpen)
+    }
+
+    func testAllThreeFloatingPanelsUseFormKeyablePanelPolicyAndKeyViewLoopWithoutKeyMonitors() throws {
+        let floatingPanelFiles = [
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
+            "Sources/DevTypeAppCore/AIActionPanel.swift",
+            "Sources/DevTypeAppCore/InlineSearchPanel.swift"
+        ]
+
+        for path in floatingPanelFiles {
+            let source = try SourceTree.text(path)
+            XCTAssertTrue(
+                source.contains("FormKeyablePanel("),
+                "\(path) must instantiate FormKeyablePanel"
+            )
+            XCTAssertTrue(
+                source.contains(".keyboardPolicy ="),
+                "\(path) must declare its keyboard policy via ModalSheetKeyboardPolicy"
+            )
+            XCTAssertTrue(
+                source.contains("KeyViewLoopCoordinator()"),
+                "\(path) must manage Tab traversal via KeyViewLoopCoordinator"
+            )
+            XCTAssertFalse(
+                source.contains("NSEvent.addLocalMonitorForEvents(matching: .keyDown)"),
+                "\(path) must not install a local .keyDown NSEvent monitor"
+            )
+            XCTAssertFalse(
+                source.contains("installKeyMonitor"),
+                "\(path) must not define installKeyMonitor"
+            )
+        }
+
+        let inlineSearch = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
+        XCTAssertTrue(inlineSearch.contains("DTMakeKeyAndOrderFrontCatchingException(panel)"))
+        XCTAssertTrue(inlineSearch.contains("setAccessibilityExpanded("))
+        XCTAssertTrue(inlineSearch.contains("setAccessibilityRole(.menu)"))
+        XCTAssertTrue(inlineSearch.contains("setAccessibilitySelected("))
+
+        let actionPanel = try SourceTree.text("Sources/DevTypeAppCore/AIActionPanel.swift")
+        XCTAssertTrue(actionPanel.contains("VoiceOverAnnouncementCoordinator("))
+    }
 }
 
 /// First-responder-capable view with no text-system side tables, so its lifetime is owned
