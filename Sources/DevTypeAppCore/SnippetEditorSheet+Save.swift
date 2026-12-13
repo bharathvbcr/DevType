@@ -76,9 +76,11 @@ extension SnippetEditorController {
             guard let self else { return }
             switch outcome {
             case .committed:
+                self.commitPendingScriptApprovalIfNeeded(for: snippet)
                 self.dispatch(.saveCompleted)
                 self.onDismiss()
             case .committedWithWarning:
+                self.commitPendingScriptApprovalIfNeeded(for: snippet)
                 self.dispatch(.saveCompleted)
                 DevTypeAlert.present(
                     title: self.loc.s("editor.transaction.commitWarning.title"),

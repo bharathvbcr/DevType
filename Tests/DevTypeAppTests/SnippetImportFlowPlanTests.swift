@@ -104,7 +104,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .unsupportedMatchSkipped(7),
             .secretSnippetSkipped(8),
             .externalImageCleared(9),
-            .dynamicPlaceholderNotAdapted(10)
+            .dynamicPlaceholderNotAdapted(10),
+            .executableSnippetsRequireApproval(11)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -124,6 +125,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[6].contains("8"))
             XCTAssertTrue(rendered[7].contains("9"))
             XCTAssertTrue(rendered[8].contains("10"))
+            XCTAssertTrue(rendered[9].contains("11"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
@@ -181,7 +183,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .formTranslated,
             .variableTranslated,
             .matchReferenceTranslated,
-            .caseAdaptationPreserved
+            .caseAdaptationPreserved,
+            .executableRequiresApproval
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 

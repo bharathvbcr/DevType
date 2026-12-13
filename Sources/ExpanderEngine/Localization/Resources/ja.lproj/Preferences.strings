@@ -359,3 +359,12 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
+
+/* Shell & Script Macros */
+"prefs.scripts.card" = "シェルおよびスクリプトマクロ";
+"prefs.scripts.enable" = "承認済みのシェルおよびスクリプトマクロを許可";
+"prefs.scripts.requireBiometry" = "コマンドの承認に Touch ID またはパスワードを要求";
+"prefs.scripts.timeout" = "実行タイムアウト";
+"prefs.scripts.timeout.option" = "%d 秒";
+"prefs.scripts.timeout.defaultOption" = "%d 秒（デフォルト）";
+"prefs.scripts.note" = "デフォルトでオフです。各スニペットのコマンドはこの Mac で個別に承認する必要があり、1文字でも編集すると承認が取り消されます。";

@@ -30,6 +30,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case skipped = 1
         case downgraded = 2
         case translated = 3
+        case needsReview = 4
     }
 
     public static func present(
@@ -109,6 +110,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             return preview.diagnostics.filter { $0.severity == .downgraded }
         case .translated:
             return preview.diagnostics.filter { $0.severity == .translated }
+        case .needsReview:
+            return preview.diagnostics.filter { $0.severity == .needsReview }
         }
     }
 
@@ -379,18 +382,22 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
 
         let total = preview.diagnostics.count
+        let needsReview = preview.needsReviewDiagnosticCount
         let skipped = preview.skippedDiagnosticCount
         let downgraded = preview.downgradedDiagnosticCount
         let translated = preview.translatedDiagnosticCount
 
         var specs: [(DiagnosticFilter, String, Int)] = [
             (.all, loc.s("import.preview.filter.all"), total),
-            (.skipped, loc.s("import.preview.filter.skipped"), skipped),
         ]
+        if needsReview > 0 {
+            specs.append((.needsReview, loc.s("import.preview.filter.needsReview"), needsReview))
+        }
+        specs.append((.skipped, loc.s("import.preview.filter.skipped"), skipped))
         if downgraded > 0 {
             specs.append((.downgraded, loc.s("import.preview.filter.downgraded"), downgraded))
         }
-        if translated > 0 || downgraded == 0 {
+        if translated > 0 || (downgraded == 0 && needsReview == 0) {
             specs.append((.translated, loc.s("import.preview.filter.translated"), translated))
         }
 
@@ -657,9 +664,27 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let statusPill = PillBadgeView(text: statusText, tint: statusTint)
         statusPill.translatesAutoresizingMaskIntoConstraints = false
 
+        let trailingStack = NSStackView(views: [statusPill])
+        trailingStack.orientation = .horizontal
+        trailingStack.spacing = 6
+        trailingStack.alignment = .centerY
+        trailingStack.translatesAutoresizingMaskIntoConstraints = false
+
+        var accessibilitySuffix = statusText
+        if ScriptMacroExtractor.containsExecutableMacros(item.snippet.replacementText) {
+            let scriptBadgeText = loc.s("import.preview.badge.unapprovedScript")
+            let scriptPill = PillBadgeView(
+                text: scriptBadgeText,
+                tint: DevTypeTheme.statusOrange,
+                showsDot: true
+            )
+            trailingStack.insertArrangedSubview(scriptPill, at: 0)
+            accessibilitySuffix += ", \(scriptBadgeText)"
+        }
+
         cell.addSubview(pill)
         cell.addSubview(textStack)
-        cell.addSubview(statusPill)
+        cell.addSubview(trailingStack)
 
         NSLayoutConstraint.activate([
             pill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
@@ -667,15 +692,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
             textStack.leadingAnchor.constraint(equalTo: pill.trailingAnchor, constant: 12),
             textStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -12),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingStack.leadingAnchor, constant: -12),
 
-            statusPill.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
-            statusPill.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            trailingStack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+            trailingStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
 
         cell.setAccessibilityElement(true)
         cell.setAccessibilityRole(.row)
-        cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(statusText)")
+        cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)")
         return cell
     }
 
@@ -720,6 +745,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case .translated:
             reasonTint = DevTypeTheme.statusBlue
             symbolName = "wand.and.stars"
+        case .needsReview:
+            reasonTint = DevTypeTheme.statusOrange
+            symbolName = "lock.shield.fill"
         }
 
         let reasonBadge = makeDiagnosticReasonBadge(

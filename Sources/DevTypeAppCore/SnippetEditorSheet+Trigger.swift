@@ -206,6 +206,12 @@ extension SnippetEditorController {
         for chip in suggestionChips { chip.isEnabled = editable }
         helpButton?.isEnabled = editable
         markdownPreviewToggle?.isEnabled = editable
+        scriptTrustActionButton?.isEnabled = editable
+        if !editable {
+            stage.testRunButton.isEnabled = false
+        } else {
+            refreshScriptTrustState()
+        }
         updateListenButtonState()
     }
 

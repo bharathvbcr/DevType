@@ -1,0 +1,202 @@
+import XCTest
+@testable import ExpanderEngine
+
+final class ScriptMacroTests: XCTestCase {
+
+    private func makeTempDir(_ prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    // MARK: - Preferences
+
+    func testPreferencesDefaultToOffAndTwoSecondTimeout() {
+        let suiteName = "com.devtype.tests.scriptprefs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertFalse(ScriptMacroPreferences.isEnabled(defaults: defaults))
+        XCTAssertEqual(ScriptMacroPreferences.timeout(defaults: defaults), 2.0)
+        XCTAssertTrue(ScriptMacroPreferences.requireBiometryForApproval(defaults: defaults))
+
+        ScriptMacroPreferences.setEnabled(true, defaults: defaults)
+        XCTAssertTrue(ScriptMacroPreferences.isEnabled(defaults: defaults))
+
+        ScriptMacroPreferences.setTimeout(0.1, defaults: defaults)
+        XCTAssertEqual(ScriptMacroPreferences.timeout(defaults: defaults), ScriptMacroPreferences.minimumTimeout)
+
+        ScriptMacroPreferences.setTimeout(99.0, defaults: defaults)
+        XCTAssertEqual(ScriptMacroPreferences.timeout(defaults: defaults), ScriptMacroPreferences.maximumTimeout)
+
+        ScriptMacroPreferences.setTimeout(5.0, defaults: defaults)
+        XCTAssertEqual(ScriptMacroPreferences.timeout(defaults: defaults), 5.0)
+    }
+
+    // MARK: - Parser & Extractor
+
+    func testParserAndExtractorSupportBothTextExpanderAndMustacheSyntaxes() {
+        let teTokens = MacroParser.parse("Commit: %shell:git rev-parse --short HEAD% / %script:applescript:return 1%")
+        XCTAssertTrue(teTokens.contains(.shell(command: "git rev-parse --short HEAD")))
+        XCTAssertTrue(teTokens.contains(.script(command: "applescript:return 1")))
+
+        let mixed = "A {{shell:echo hi}} B %shell:date +%s% C {{script:applescript:return 42}} D %script:echo ok%"
+        let extracted = ScriptMacroExtractor.extract(from: mixed)
+        XCTAssertEqual(extracted.count, 4)
+        XCTAssertTrue(ScriptMacroExtractor.containsExecutableMacros(mixed))
+        XCTAssertFalse(ScriptMacroExtractor.containsExecutableMacros("Plain {{date:iso}} %clipboard"))
+
+        XCTAssertEqual(MacroPreview.render(teTokens), "Commit: [shell] / [script]")
+    }
+
+    // MARK: - Trust Ledger
+
+    func testTrustLedgerBindsSHA256HashEnforces0600AndInvalidatesOnAnyEdit() throws {
+        let dir = try makeTempDir("script-trust")
+        let ledgerURL = dir.appendingPathComponent("script-trust-ledger.json")
+        let ledger = ScriptTrustLedger(fileURL: ledgerURL)
+        let snippetID = UUID()
+        let content = "Branch: {{shell:git branch --show-current}}"
+
+        XCTAssertFalse(ledger.isApproved(snippetID: snippetID, content: content))
+        XCTAssertTrue(ledger.approve(snippetID: snippetID, content: content, isSecret: false))
+        XCTAssertTrue(ledger.isApproved(snippetID: snippetID, content: content))
+
+        // Editing a single character immediately invalidates approval.
+        let edited = "Branch: {{shell:git branch --show-current }}"
+        XCTAssertFalse(ledger.isApproved(snippetID: snippetID, content: edited))
+
+        // Secret snippets can never be approved.
+        let secretID = UUID()
+        XCTAssertFalse(ledger.approve(snippetID: secretID, content: content, isSecret: true))
+        XCTAssertFalse(ledger.isApproved(snippetID: secretID, content: content))
+
+        // Owner-only 0600 permissions on disk.
+        let attrs = try FileManager.default.attributesOfItem(atPath: ledgerURL.path)
+        let posix = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(posix, 0o600)
+
+        // Persists across instances.
+        let reloaded = ScriptTrustLedger(fileURL: ledgerURL)
+        XCTAssertTrue(reloaded.isApproved(snippetID: snippetID, content: content))
+
+        reloaded.revoke(snippetID: snippetID)
+        XCTAssertFalse(reloaded.isApproved(snippetID: snippetID, content: content))
+    }
+
+    // MARK: - Runner Environment, Invocation, Timeout, Byte Cap & Exit Handling
+
+    func testScrubbedEnvironmentStripsSecretsAndKeepsSafePosixVars() {
+        let dirty: [String: String] = [
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/Users/tester",
+            "LANG": "en_US.UTF-8",
+            "OPENAI_API_KEY": "sk-secret",
+            "AWS_SECRET_ACCESS_KEY": "aws-secret",
+            "GITHUB_TOKEN": "ghp_secret",
+            "DEVTYPE_TEST_SECRET": "nope"
+        ]
+        let clean = ScriptMacroRunner.scrubbedEnvironment(from: dirty)
+        XCTAssertEqual(clean["PATH"], "/usr/bin:/bin")
+        XCTAssertEqual(clean["HOME"], "/Users/tester")
+        XCTAssertEqual(clean["LANG"], "en_US.UTF-8")
+        XCTAssertNil(clean["OPENAI_API_KEY"])
+        XCTAssertNil(clean["AWS_SECRET_ACCESS_KEY"])
+        XCTAssertNil(clean["GITHUB_TOKEN"])
+        XCTAssertNil(clean["DEVTYPE_TEST_SECRET"])
+    }
+
+    func testInvocationRoutingForShellAndAppleScript() {
+        let shell = ScriptCommandDescriptor(kind: .shell, command: "echo hi", syntax: .mustache)
+        let shellInv = ScriptMacroRunner.invocation(for: shell)
+        XCTAssertEqual(shellInv?.executable, "/bin/sh")
+        XCTAssertEqual(shellInv?.arguments, ["-c", "echo hi"])
+
+        let appleScript = ScriptCommandDescriptor(
+            kind: .script,
+            command: "applescript:return \"hello\"",
+            syntax: .textExpander
+        )
+        let asInv = ScriptMacroRunner.invocation(for: appleScript)
+        XCTAssertEqual(asInv?.executable, "/usr/bin/osascript")
+        XCTAssertEqual(asInv?.arguments, ["-e", "return \"hello\""])
+
+        let empty = ScriptCommandDescriptor(kind: .shell, command: "   ", syntax: .mustache)
+        XCTAssertNil(ScriptMacroRunner.invocation(for: empty))
+    }
+
+    func testRunnerExecutesShellStripsTrailingNewlineAndFailsCleanly() {
+        let okCmd = ScriptCommandDescriptor(kind: .shell, command: "printf 'hello world\\n'", syntax: .mustache)
+        let okResult = ScriptMacroRunner.runSync(okCmd, timeout: 2.0)
+        XCTAssertEqual(okResult, .success("hello world"))
+
+        // Non-zero exit must never return partial stdout.
+        let failCmd = ScriptCommandDescriptor(kind: .shell, command: "printf 'partial'; exit 7", syntax: .mustache)
+        let failResult = ScriptMacroRunner.runSync(failCmd, timeout: 2.0)
+        XCTAssertEqual(failResult, .failure(.nonZeroExit(7)))
+
+        // Timeout terminates process cleanly.
+        let slowCmd = ScriptCommandDescriptor(kind: .shell, command: "sleep 5; echo late", syntax: .mustache)
+        let slowResult = ScriptMacroRunner.runSync(slowCmd, timeout: 0.3)
+        if case .failure(.timedOut) = slowResult {
+            // Expected
+        } else {
+            XCTFail("Expected timedOut failure, got \(slowResult)")
+        }
+
+        // Output byte cap refuses oversized stdout without partial output.
+        let bigCmd = ScriptCommandDescriptor(
+            kind: .shell,
+            command: "head -c 2048 /dev/zero | tr '\\0' 'a'",
+            syntax: .mustache
+        )
+        let bigResult = ScriptMacroRunner.runSync(bigCmd, timeout: 2.0, outputLimit: 256)
+        XCTAssertEqual(bigResult, .failure(.outputTooLarge(limit: 256)))
+    }
+
+    // MARK: - Literal Provenance & Preview Safety
+
+    func testRenderedScriptOutputIsNeverReparsedAsNestedMacros() {
+        var env = MacroEnvironment.default
+        env.scriptResolver = { _, _ in
+            "Injected {{clipboard}} %date:iso% {{counter:never}}"
+        }
+
+        let mustache = MacroRenderer.expand(
+            content: "Result: {{shell:echo x}}",
+            clipboardText: "SECRET_CLIPBOARD",
+            environment: env
+        )
+        XCTAssertNil(mustache.failure)
+        XCTAssertEqual(mustache.text, "Result: Injected {{clipboard}} %date:iso% {{counter:never}}")
+        XCTAssertFalse(mustache.text.contains("SECRET_CLIPBOARD"))
+
+        let te = MacroRenderer.expand(
+            content: "Result: %shell:echo x%",
+            clipboardText: "SECRET_CLIPBOARD",
+            environment: env
+        )
+        XCTAssertNil(te.failure)
+        XCTAssertEqual(te.text, "Result: Injected {{clipboard}} %date:iso% {{counter:never}}")
+        XCTAssertFalse(te.text.contains("SECRET_CLIPBOARD"))
+    }
+
+    func testDefaultEnvironmentAndPreviewNeverInvokeScriptResolver() {
+        // Default environment has scriptResolver == nil and refuses execution.
+        let defaultResult = MacroRenderer.expand(content: "{{shell:echo nope}}")
+        XCTAssertEqual(defaultResult.failure, .scriptExecutionFailed)
+
+        // MacroRenderer.preview explicitly strips scriptResolver even if caller supplies one.
+        var resolverCalled = false
+        var env = MacroEnvironment.default
+        env.scriptResolver = { _, _ in
+            resolverCalled = true
+            return "SHOULD_NOT_RUN"
+        }
+
+        _ = MacroRenderer.preview(content: "Out: {{shell:echo nope}} %script:echo nope%", environment: env)
+        XCTAssertFalse(resolverCalled, "MacroRenderer.preview must never execute script macros")
+    }
+}

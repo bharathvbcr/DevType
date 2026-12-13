@@ -359,3 +359,12 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "선택 항목 말하기";
 "prefs.hotkeys.speakSelection.hint" = "앱을 전환하지 않고 선택한 텍스트를 읽습니다. 다시 누르면 중지됩니다.";
+
+/* Shell & Script Macros */
+"prefs.scripts.card" = "셸 및 스크립트 매크로";
+"prefs.scripts.enable" = "승인된 셸 및 스크립트 매크로 허용";
+"prefs.scripts.requireBiometry" = "명령 승인 시 Touch ID 또는 암호 필요";
+"prefs.scripts.timeout" = "실행 시간 제한";
+"prefs.scripts.timeout.option" = "%d초";
+"prefs.scripts.timeout.defaultOption" = "%d초 (기본값)";
+"prefs.scripts.note" = "기본적으로 꺼져 있습니다. 각 스니펫의 정확한 명령은 이 Mac에서 승인해야 하며, 한 글자라도 수정하면 승인이 취소됩니다.";

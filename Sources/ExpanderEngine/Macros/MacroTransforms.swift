@@ -335,6 +335,10 @@ public struct MacroEnvironment {
     /// `counters` or memoizing into `volatileValues`. Used by live fill-in previews so edits
     /// stay side-effect-free while showing the exact value that submission will insert.
     public var peekCounters: Bool
+    /// Optional pre-resolved or explicit executor for `%shell:...%`, `%script:...%`,
+    /// `{{shell:...}}`, and `{{script:...}}`. Nil by default so previews, tests, and default
+    /// rendering paths never spawn subprocesses.
+    public var scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)?
 
     public init(
         locale: Locale = .current,
@@ -342,7 +346,8 @@ public struct MacroEnvironment {
         counters: MacroCounterStore = .shared,
         volatileValues: MacroVolatileStore = MacroVolatileStore(),
         memoSalt: String = UUID().uuidString,
-        peekCounters: Bool = false
+        peekCounters: Bool = false,
+        scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -350,6 +355,7 @@ public struct MacroEnvironment {
         self.volatileValues = volatileValues
         self.memoSalt = memoSalt
         self.peekCounters = peekCounters
+        self.scriptResolver = scriptResolver
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }

@@ -68,11 +68,13 @@ extension SnippetEditorController {
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
             updateListenButtonState()
+            refreshScriptTrustState()
             return
         }
         let source = replacementView.string
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
         updateListenButtonState()
+        refreshScriptTrustState()
 
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -95,7 +97,7 @@ extension SnippetEditorController {
             stageText = stageRendered
         }
         stage.updatePreview(
-            stageText,
+            lastTestRunOutput ?? stageText,
             fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
         )
     }

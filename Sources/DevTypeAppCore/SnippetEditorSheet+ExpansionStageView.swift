@@ -18,6 +18,10 @@ final class ExpansionStageView: NSView {
     private let keptDelimiterChip = NSView()
     private let keptDelimiterLabel: NSTextField
     private let fillPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
+    let testRunButton = CapsuleButton(title: "", symbol: "play.fill", style: .secondary)
+    private var previewTrailingToEdgeConstraint: NSLayoutConstraint?
+    private var previewTrailingToTestRunConstraint: NSLayoutConstraint?
+    var onTestRun: (() -> Void)?
 
     // §4: the stage conveys everything through position, tint and a blinking
     // caret. These keep a text equivalent so the strip has an AX value.
@@ -105,10 +109,23 @@ final class ExpansionStageView: NSView {
         previewGroup.translatesAutoresizingMaskIntoConstraints = false
         fillPill.isHidden = true
 
+        testRunButton.isHidden = true
+        testRunButton.target = self
+        testRunButton.action = #selector(testRunTapped)
+        testRunButton.setContentHuggingPriority(.required, for: .horizontal)
+        testRunButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         addSubview(triggerGroup)
         addSubview(arrowView)
         addSubview(previewGroup)
         addSubview(fillPill)
+        addSubview(testRunButton)
+
+        let trailingToEdge = previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12)
+        let trailingToTestRun = previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: testRunButton.leadingAnchor, constant: -8)
+        trailingToTestRun.isActive = false
+        previewTrailingToEdgeConstraint = trailingToEdge
+        previewTrailingToTestRunConstraint = trailingToTestRun
 
         NSLayoutConstraint.activate([
             triggerGroup.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -134,7 +151,7 @@ final class ExpansionStageView: NSView {
 
             previewGroup.leadingAnchor.constraint(equalTo: arrowView.trailingAnchor, constant: 9),
             previewGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
-            previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            trailingToEdge,
 
             keptDelimiterLabel.leadingAnchor.constraint(equalTo: keptDelimiterChip.leadingAnchor, constant: 5),
             keptDelimiterLabel.trailingAnchor.constraint(equalTo: keptDelimiterChip.trailingAnchor, constant: -5),
@@ -142,7 +159,10 @@ final class ExpansionStageView: NSView {
             keptDelimiterLabel.bottomAnchor.constraint(equalTo: keptDelimiterChip.bottomAnchor, constant: -3),
 
             fillPill.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            fillPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+            fillPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+
+            testRunButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            testRunButton.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
         // Blinking caret — the stage feels alive, like typing.
@@ -234,6 +254,29 @@ final class ExpansionStageView: NSView {
         refreshAccessibility()
     }
 
+    func updateScriptState(
+        hasExecutable: Bool,
+        isApproved: Bool,
+        isGloballyEnabled: Bool,
+        isRunning: Bool,
+        loc: LocalizationManager = .shared
+    ) {
+        testRunButton.isHidden = !hasExecutable
+        previewTrailingToEdgeConstraint?.isActive = !hasExecutable
+        previewTrailingToTestRunConstraint?.isActive = hasExecutable
+        if hasExecutable {
+            testRunButton.title = loc.s(isRunning ? "editor.script.testing" : "editor.script.testRun")
+            testRunButton.isEnabled = isApproved && isGloballyEnabled && !isRunning
+            testRunButton.setAccessibilityLabel(loc.s("ax.editor.script.testRun"))
+            testRunButton.setAccessibilityElement(true)
+        }
+        refreshAccessibility()
+    }
+
+    @objc private func testRunTapped() {
+        onTestRun?()
+    }
+
     /// Binds the hero chip tint and VoiceOver value to the structured trigger validation state.
     func applyTriggerValidation(
         _ validation: SnippetEditorTriggerValidation,
@@ -283,6 +326,9 @@ final class ExpansionStageView: NSView {
     private func refreshAccessibility() {
         let loc = validationLoc
         dtHideSubviewsFromAccessibility()
+        if !testRunButton.isHidden {
+            testRunButton.setAccessibilityElement(true)
+        }
         var value: String
         if currentTrigger.isEmpty {
             value = loc.s("ax.editor.stage.empty")

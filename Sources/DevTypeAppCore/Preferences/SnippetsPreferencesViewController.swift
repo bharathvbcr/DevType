@@ -8,7 +8,11 @@ import ExpanderEngine
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
+    private let scriptMacrosEnabledSwitch = NSSwitch()
+    private let scriptMacrosBiometrySwitch = NSSwitch()
+    private let scriptMacrosTimeoutPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let repetitionSwitch = NSSwitch()
+    private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
@@ -27,6 +31,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func build(into stack: NSStackView) {
         buildSecretsCard(into: stack)
+        buildScriptMacrosCard(into: stack)
 
         let libraryCard = makeCard(title: loc.s("manager.title"), symbol: "square.stack.3d.up")
         libraryPathLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -158,6 +163,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        refreshScriptMacrosCard()
         refreshLibraryLocation()
         rescanConflicts()
     }
@@ -223,6 +229,105 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             self.requireBiometrySwitch.state = inForce ? .on : .off
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         }
+    }
+
+    private func buildScriptMacrosCard(into stack: NSStackView) {
+        let card = makeCard(title: loc.s("prefs.scripts.card"), symbol: "terminal")
+
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.scripts.enable"),
+            toggle: scriptMacrosEnabledSwitch,
+            action: #selector(scriptMacrosEnabledChanged)
+        )
+
+        let biometryRow = makeToggleRow(
+            title: loc.s("prefs.scripts.requireBiometry"),
+            toggle: scriptMacrosBiometrySwitch,
+            action: #selector(scriptMacrosBiometryChanged)
+        )
+
+        scriptMacrosTimeoutPopup.removeAllItems()
+        for seconds in Self.scriptTimeoutOptions {
+            let label = seconds == ScriptMacroPreferences.defaultTimeout
+                ? loc.s("prefs.scripts.timeout.defaultOption", Int(seconds))
+                : loc.s("prefs.scripts.timeout.option", Int(seconds))
+            scriptMacrosTimeoutPopup.addItem(withTitle: label)
+            scriptMacrosTimeoutPopup.lastItem?.representedObject = seconds
+        }
+        scriptMacrosTimeoutPopup.target = self
+        scriptMacrosTimeoutPopup.action = #selector(scriptMacrosTimeoutChanged)
+        scriptMacrosTimeoutPopup.setAccessibilityLabel(loc.s("prefs.scripts.timeout"))
+        scriptMacrosTimeoutPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let timeoutLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.scripts.timeout"),
+            style: .callout,
+            color: DevTypeTheme.textPrimary
+        )
+        timeoutLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let timeoutRow = PreferenceRowView()
+        timeoutRow.translatesAutoresizingMaskIntoConstraints = false
+        timeoutRow.addSubview(timeoutLabel)
+        timeoutRow.addSubview(scriptMacrosTimeoutPopup)
+        NSLayoutConstraint.activate([
+            timeoutLabel.leadingAnchor.constraint(equalTo: timeoutRow.leadingAnchor),
+            timeoutLabel.centerYAnchor.constraint(equalTo: timeoutRow.centerYAnchor),
+            scriptMacrosTimeoutPopup.leadingAnchor.constraint(greaterThanOrEqualTo: timeoutLabel.trailingAnchor, constant: 12),
+            scriptMacrosTimeoutPopup.trailingAnchor.constraint(equalTo: timeoutRow.trailingAnchor),
+            scriptMacrosTimeoutPopup.topAnchor.constraint(equalTo: timeoutRow.topAnchor),
+            scriptMacrosTimeoutPopup.bottomAnchor.constraint(equalTo: timeoutRow.bottomAnchor)
+        ])
+
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.scripts.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        refreshScriptMacrosCard()
+        stackInCard(card, views: [enableRow, biometryRow, timeoutRow, note])
+        stack.addArrangedSubview(card)
+        pinWidth(of: [card], to: stack)
+    }
+
+    private func refreshScriptMacrosCard() {
+        let enabled = ScriptMacroPreferences.isEnabled()
+        let availability = BiometricGate.shared.availability()
+        scriptMacrosEnabledSwitch.state = enabled ? .on : .off
+        scriptMacrosBiometrySwitch.state =
+            ScriptMacroPreferences.requireBiometry(availability: availability) ? .on : .off
+        scriptMacrosBiometrySwitch.isEnabled = enabled && availability.canGate
+        scriptMacrosTimeoutPopup.isEnabled = enabled
+
+        let currentTimeout = ScriptMacroPreferences.timeout()
+        if let idx = Self.scriptTimeoutOptions.firstIndex(where: { abs($0 - currentTimeout) < 0.01 }) {
+            scriptMacrosTimeoutPopup.selectItem(at: idx)
+        } else if let defaultIdx = Self.scriptTimeoutOptions.firstIndex(of: ScriptMacroPreferences.defaultTimeout) {
+            scriptMacrosTimeoutPopup.selectItem(at: defaultIdx)
+        }
+    }
+
+    @objc private func scriptMacrosEnabledChanged() {
+        ScriptMacroPreferences.setEnabled(scriptMacrosEnabledSwitch.state == .on)
+        refreshScriptMacrosCard()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func scriptMacrosBiometryChanged() {
+        ScriptMacroPreferences.setRequireBiometry(scriptMacrosBiometrySwitch.state == .on)
+        refreshScriptMacrosCard()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func scriptMacrosTimeoutChanged() {
+        guard let seconds = scriptMacrosTimeoutPopup.selectedItem?.representedObject as? TimeInterval else {
+            return
+        }
+        ScriptMacroPreferences.setTimeout(seconds)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     /// "Stop Syncing" is enabled only when there is something to stop — while the library is

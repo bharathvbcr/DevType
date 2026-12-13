@@ -37,6 +37,8 @@ public enum EspansoImporter {
         /// batch continues with the remaining imports; a broken top-level entry file
         /// still fails the import outright.
         public var skippedParseFailed: Int = 0
+        /// Imported snippets containing `shell` / `script` macros that require explicit approval.
+        public var executableCount: Int = 0
         /// Structured per-item diagnostics for the preview workbench and migration report.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         /// Validated in-memory payloads. Kept internal so callers can only
@@ -499,28 +501,9 @@ public enum EspansoImporter {
                     ))
                     return
                 }
-                // Never execute shell or script commands — skip immediately with a specific reason.
+                // Shell and script variables are imported as unapproved executable macros
+                // (never executed during import) and surfaced under Needs Review.
                 switch parsed.kind {
-                case .shell:
-                    counters.skippedVars += 1
-                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: primaryTrigger,
-                        title: diagnosticTitle,
-                        groupName: groupName,
-                        severity: .skipped,
-                        reason: .shellVariable
-                    ))
-                    return
-                case .script:
-                    counters.skippedVars += 1
-                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: primaryTrigger,
-                        title: diagnosticTitle,
-                        groupName: groupName,
-                        severity: .skipped,
-                        reason: .scriptVariable
-                    ))
-                    return
                 case .unsupported:
                     counters.skippedVars += 1
                     counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -596,6 +579,7 @@ public enum EspansoImporter {
         // Resolve local vars and cross-file global_vars into native DevType macros.
         var translatedVar = false
         var translatedMatchRef = false
+        var hasExecutableMacro = false
         if !localVars.isEmpty || !counters.globalVars.isEmpty || payload.contains("{{") {
             let resolved = resolveEspansoVariables(
                 in: payload,
@@ -607,11 +591,12 @@ public enum EspansoImporter {
                 depth: 0
             )
             switch resolved {
-            case .success(let output, let didTranslateVar, let didTranslateForm, let didTranslateMatch):
+            case .success(let output, let didTranslateVar, let didTranslateForm, let didTranslateMatch, let didTranslateExecutable):
                 payload = output
                 translatedVar = translatedVar || didTranslateVar
                 translatedForm = translatedForm || didTranslateForm
                 translatedMatchRef = translatedMatchRef || didTranslateMatch
+                hasExecutableMacro = hasExecutableMacro || didTranslateExecutable
             case .skip(let reason):
                 counters.skippedVars += 1
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -732,6 +717,16 @@ public enum EspansoImporter {
                     reason: .uppercaseStyleNotAdapted
                 ))
             }
+            if hasExecutableMacro || ScriptMacroExtractor.containsExecutableMacros(replacement) {
+                counters.executableCount += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .needsReview,
+                    reason: .executableRequiresApproval
+                ))
+            }
             if translatedForm {
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: trimmed,
@@ -772,8 +767,8 @@ public enum EspansoImporter {
         case echo(text: String)
         case form(layout: String, fields: [String: [String: Any]])
         case match(trigger: String)
-        case shell
-        case script
+        case shell(cmd: String)
+        case script(args: [String])
         case unsupported(String)
     }
 
@@ -789,7 +784,7 @@ public enum EspansoImporter {
     }
 
     private enum VariableResolutionOutcome {
-        case success(String, translatedVar: Bool, translatedForm: Bool, translatedMatch: Bool)
+        case success(String, translatedVar: Bool, translatedForm: Bool, translatedMatch: Bool, hasExecutable: Bool)
         case skip(SnippetImporter.ImportDiagnosticReason)
     }
 
@@ -832,9 +827,12 @@ public enum EspansoImporter {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return EspansoVar(name: name, kind: .match(trigger: trigger))
         case "shell":
-            return EspansoVar(name: name, kind: .shell)
+            let cmd = (params["cmd"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return EspansoVar(name: name, kind: .shell(cmd: cmd))
         case "script":
-            return EspansoVar(name: name, kind: .script)
+            let args = stringList(params["args"])
+            return EspansoVar(name: name, kind: .script(args: args))
         default:
             return EspansoVar(name: name, kind: .unsupported(type))
         }
@@ -957,13 +955,13 @@ public enum EspansoImporter {
             return .skip(.circularVariableReference)
         }
         guard text.contains("{{"), let regex = espansoVariableRegex else {
-            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false)
+            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false, hasExecutable: false)
         }
 
         let ns = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else {
-            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false)
+            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false, hasExecutable: false)
         }
 
         var output = ""
@@ -971,6 +969,7 @@ public enum EspansoImporter {
         var didTranslateVar = false
         var didTranslateForm = false
         var didTranslateMatch = false
+        var didTranslateExecutable = false
 
         for match in matches where match.numberOfRanges >= 2 {
             let fullRange = match.range(at: 0)
@@ -1001,10 +1000,17 @@ public enum EspansoImporter {
             let replacementPiece: String
 
             switch resolvedVar.kind {
-            case .shell:
-                return .skip(.shellVariable)
-            case .script:
-                return .skip(.scriptVariable)
+            case .shell(let cmd):
+                guard !cmd.isEmpty else { return .skip(.shellVariable) }
+                replacementPiece = makeExecutableMacroToken(kind: .shell, command: cmd)
+                didTranslateVar = true
+                didTranslateExecutable = true
+            case .script(let args):
+                guard !args.isEmpty else { return .skip(.scriptVariable) }
+                let command = shellQuotedCommand(from: args)
+                replacementPiece = makeExecutableMacroToken(kind: .script, command: command)
+                didTranslateVar = true
+                didTranslateExecutable = true
             case .unsupported:
                 return .skip(.unsupportedVariable)
             case .clipboard:
@@ -1037,11 +1043,12 @@ public enum EspansoImporter {
                     depth: depth + 1
                 )
                 switch nested {
-                case .success(let resolvedText, let subVar, let subForm, let subMatch):
+                case .success(let resolvedText, let subVar, let subForm, let subMatch, let subExec):
                     replacementPiece = resolvedText
                     didTranslateVar = true || subVar
                     didTranslateForm = didTranslateForm || subForm
                     didTranslateMatch = didTranslateMatch || subMatch
+                    didTranslateExecutable = didTranslateExecutable || subExec
                 case .skip(let reason):
                     return .skip(reason)
                 }
@@ -1061,11 +1068,12 @@ public enum EspansoImporter {
                         depth: depth + 1
                     )
                     switch nested {
-                    case .success(let resolvedText, let subVar, _, let subMatch):
+                    case .success(let resolvedText, let subVar, _, let subMatch, let subExec):
                         replacementPiece = resolvedText
                         didTranslateForm = true
                         didTranslateVar = didTranslateVar || subVar
                         didTranslateMatch = didTranslateMatch || subMatch
+                        didTranslateExecutable = didTranslateExecutable || subExec
                     case .skip(let reason):
                         return .skip(reason)
                     }
@@ -1098,8 +1106,28 @@ public enum EspansoImporter {
             output,
             translatedVar: didTranslateVar,
             translatedForm: didTranslateForm,
-            translatedMatch: didTranslateMatch
+            translatedMatch: didTranslateMatch,
+            hasExecutable: didTranslateExecutable
         )
+    }
+
+    private static func makeExecutableMacroToken(kind: ScriptMacroKind, command: String) -> String {
+        if !command.contains("}}"), !command.contains("{{") {
+            return "{{\(kind.rawValue):\(command)}}"
+        }
+        let escaped = escapeMacroBodyComponent(command, stripColons: false)
+        return "%\(kind.rawValue):\(escaped)%"
+    }
+
+    private static func shellQuotedCommand(from args: [String]) -> String {
+        let safeCharset = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-./:@+="))
+        return args.map { arg in
+            if !arg.isEmpty, arg.unicodeScalars.allSatisfy({ safeCharset.contains($0) }) {
+                return arg
+            }
+            let escaped = arg.replacingOccurrences(of: "'", with: "'\\''")
+            return "'\(escaped)'"
+        }.joined(separator: " ")
     }
 
     /// Detects direct or transitive cycles in `type: match` trigger references within a bounded depth.
@@ -1287,6 +1315,7 @@ public enum EspansoImporter {
     private static let devTypeResolvableTags: Set<String> = [
         "cursor", "clipboard", "date", "time", "calc", "snippet",
         "uuid", "random", "counter", "upper", "lower", "title", "sentence",
+        "shell", "script",
     ]
 
     /// `{{ident}}` / `{{ident.field}}` / `{{ident:arg}}` — no spaces, identifier-shaped.
@@ -1630,6 +1659,7 @@ public enum EspansoImporter {
         // §hardening
         var skippedUnsafeImports = 0
         var skippedParseFailed = 0
+        var executableCount = 0
 
         var totalSkipped: Int {
             skippedVars + skippedForm + skippedHtml + skippedMarkdown
@@ -1665,6 +1695,7 @@ public enum EspansoImporter {
                 skippedOversized: skippedOversized,
                 skippedUnsafeImports: skippedUnsafeImports,
                 skippedParseFailed: skippedParseFailed,
+                executableCount: executableCount,
                 diagnostics: diagnostics,
                 stagedAttachments: stagedAttachments
             )

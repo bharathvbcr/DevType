@@ -299,8 +299,16 @@ public enum TEImporter {
                 let contentFormat: SnippetModel.ContentFormat?
 
                 switch snippetType {
-                case .plainText, .script, .appleScript:
+                case .plainText:
                     replacementText = plainText
+                    isPlainText = true
+                    contentFormat = nil
+                case .script:
+                    replacementText = makeExecutableMacroToken(command: plainText)
+                    isPlainText = true
+                    contentFormat = nil
+                case .appleScript:
+                    replacementText = makeExecutableMacroToken(command: "applescript:\(plainText)")
                     isPlainText = true
                     contentFormat = nil
                 case .richText:
@@ -348,8 +356,8 @@ public enum TEImporter {
                         trigger: abbreviation,
                         title: title,
                         groupName: name,
-                        severity: .downgraded,
-                        reason: .scriptImportedLiterally
+                        severity: .needsReview,
+                        reason: .executableRequiresApproval
                     ))
                 case .richText, .picture:
                     richTextCount += 1
@@ -441,5 +449,13 @@ public enum TEImporter {
         if let enabled = boolValue(in: plist, keys: groupEnabledKeys) { return enabled }
         if let disabled = boolValue(in: plist, keys: groupDisabledKeys) { return !disabled }
         return true
+    }
+
+    private static func makeExecutableMacroToken(command: String) -> String {
+        if !command.contains("}}"), !command.contains("{{") {
+            return "{{script:\(command)}}"
+        }
+        let escaped = command.replacingOccurrences(of: "%", with: "%%")
+        return "%script:\(escaped)%"
     }
 }
