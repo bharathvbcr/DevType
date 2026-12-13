@@ -386,7 +386,9 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             newGroupBar.leadingAnchor.constraint(equalTo: sidebarContent.leadingAnchor),
             newGroupBar.trailingAnchor.constraint(equalTo: sidebarContent.trailingAnchor),
             newGroupBar.bottomAnchor.constraint(equalTo: sidebarContent.bottomAnchor),
-            newGroupBar.heightAnchor.constraint(equalToConstant: 42),
+            newGroupBar.heightAnchor.constraint(equalToConstant: 42).dtBindConstant {
+                max(42, $0.scaled(42), $0.controlHeight + 16)
+            },
 
             barHairline.topAnchor.constraint(equalTo: newGroupBar.topAnchor),
             barHairline.leadingAnchor.constraint(equalTo: newGroupBar.leadingAnchor, constant: 10),
@@ -480,13 +482,17 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             filterOverflow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 8),
             filterOverflow.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 10),
             filterOverflow.trailingAnchor.constraint(equalTo: listContent.trailingAnchor, constant: -10),
-            filterOverflow.heightAnchor.constraint(equalToConstant: 42),
+            filterOverflow.heightAnchor.constraint(equalToConstant: 42).dtBindConstant {
+                max(42, $0.scaled(42), $0.controlHeight + 16)
+            },
 
             // Preserve the stack's intrinsic width: that width is the scrollable document.
             // A trailing pin would instead compress every required-width capsule.
             filterChipsStack.leadingAnchor.constraint(equalTo: filterOverflow.contentView.leadingAnchor),
             filterChipsStack.topAnchor.constraint(equalTo: filterOverflow.contentView.topAnchor),
-            filterChipsStack.heightAnchor.constraint(equalToConstant: 28),
+            filterChipsStack.heightAnchor.constraint(equalToConstant: 28).dtBindConstant {
+                max(28, $0.scaled(28), $0.controlHeight + 2)
+            },
 
             healthBanner.topAnchor.constraint(equalTo: filterOverflow.bottomAnchor, constant: 4),
             healthBanner.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 8),
@@ -670,7 +676,9 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             bulkBar.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 16),
             bulkBar.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16),
             bulkBar.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -12),
-            bulkBar.heightAnchor.constraint(equalToConstant: 44)
+            bulkBar.heightAnchor.constraint(equalToConstant: 44).dtBindConstant {
+                max(44, $0.scaled(44), $0.controlHeight + 16)
+            }
         ])
 
         let handoff = SearchFieldTableHandoffDelegate(

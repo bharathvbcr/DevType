@@ -242,11 +242,11 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 150),
+            scroll.heightAnchor.constraint(equalToConstant: 150).dtBindScaledConstant(base: 150),
 
             bundleField.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 10),
             bundleField.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
-            bundleField.heightAnchor.constraint(equalToConstant: 24),
+            bundleField.heightAnchor.constraint(equalToConstant: 24).dtBindScaledConstant(base: 24),
 
             chooseButton.centerYAnchor.constraint(equalTo: bundleField.centerYAnchor),
             chooseButton.leadingAnchor.constraint(equalTo: bundleField.trailingAnchor, constant: 8),

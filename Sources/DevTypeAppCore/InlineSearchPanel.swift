@@ -719,7 +719,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             searchField.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             searchField.leadingAnchor.constraint(equalTo: magnifier.trailingAnchor, constant: 10),
             searchField.trailingAnchor.constraint(equalTo: escCap.leadingAnchor, constant: -10),
-            searchField.heightAnchor.constraint(equalToConstant: 30),
+            searchField.heightAnchor.constraint(equalToConstant: 30).dtBindScaledConstant(base: 30),
 
             escCap.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             escCap.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
@@ -1645,7 +1645,7 @@ private final class PaletteActionRowView: NSButton {
         addSubview(keyCap)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
+            heightAnchor.constraint(equalToConstant: 30).dtBindScaledConstant(base: 30),
 
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),

@@ -578,7 +578,7 @@ private final class GroupEditorController: NSViewController {
             symbolField.topAnchor.constraint(equalTo: iconGrid.bottomAnchor, constant: 8),
             symbolField.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
             symbolField.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
-            symbolField.heightAnchor.constraint(equalToConstant: 20),
+            symbolField.heightAnchor.constraint(equalToConstant: 20).dtBindScaledConstant(base: 20),
 
             colorCaption.topAnchor.constraint(equalTo: symbolField.bottomAnchor, constant: 12),
             colorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),

@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
@@ -433,6 +434,185 @@ final class ThemeEngineTests: XCTestCase {
             XCTAssertTrue(
                 source.contains("AdaptivePanelContainer("),
                 "\(file) must use shared AdaptivePanelContainer for theme- and appearance-reactive chrome"
+            )
+        }
+    }
+
+    // MARK: - Reactive Height Constraint Bindings
+
+    func testConstraintBindingsScaleSynchronouslyAndDeallocateCleanly() {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let baselineSubscribers = ThemeEngine.shared.subscriberCount
+
+        weak var weakView: NSView?
+        weak var weakScaledConstraint: NSLayoutConstraint?
+        weak var weakDynamicConstraint: NSLayoutConstraint?
+
+        autoreleasepool {
+            let view = NSView()
+            let scaledConstraint = view.heightAnchor.constraint(equalToConstant: 30)
+                .dtBindScaledConstant(base: 30)
+            let dynamicConstraint = view.widthAnchor.constraint(equalToConstant: 42)
+                .dtBindConstant { max(42, $0.scaled(42), $0.controlHeight + 16) }
+
+            XCTAssertEqual(scaledConstraint.constant, 30)
+            XCTAssertEqual(dynamicConstraint.constant, 42)
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+            XCTAssertEqual(scaledConstraint.constant, 45)
+            XCTAssertEqual(dynamicConstraint.constant, 63)
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 0.85))
+            XCTAssertEqual(scaledConstraint.constant, 30)
+            XCTAssertEqual(dynamicConstraint.constant, 42)
+
+            weakView = view
+            weakScaledConstraint = scaledConstraint
+            weakDynamicConstraint = dynamicConstraint
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        XCTAssertNil(weakView)
+        XCTAssertNil(weakScaledConstraint)
+        XCTAssertNil(weakDynamicConstraint)
+        XCTAssertEqual(ThemeEngine.shared.subscriberCount, baselineSubscribers)
+    }
+
+    func testSidebarNavRowAndMarqueeLabelReactToOnePointFiveScale() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let baselineSubscribers = ThemeEngine.shared.subscriberCount
+
+        weak var weakRow: SidebarNavRow?
+        weak var weakMarquee: MarqueeLabel?
+
+        try autoreleasepool {
+            let row = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
+            let heightConstraint = try XCTUnwrap(
+                row.constraints.first { $0.firstAttribute == .height && $0.firstItem === row }
+            )
+            XCTAssertEqual(heightConstraint.constant, 30)
+
+            let marquee = MarqueeLabel(style: .caption2, color: DevTypeTheme.textSecondary)
+            marquee.stringValue = "Snippet preview text"
+            let baseMarqueeHeight = marquee.intrinsicContentSize.height
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+            XCTAssertEqual(heightConstraint.constant, 45)
+            XCTAssertGreaterThan(marquee.intrinsicContentSize.height, baseMarqueeHeight)
+
+            weakRow = row
+            weakMarquee = marquee
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        XCTAssertNil(weakRow)
+        XCTAssertNil(weakMarquee)
+        XCTAssertEqual(ThemeEngine.shared.subscriberCount, baselineSubscribers)
+    }
+
+    func testConflictResolverLayoutScalesForOnePointFiveTextScale() {
+        let normal = ThemeSnapshot(textScale: 1.0)
+        let large = ThemeSnapshot(textScale: 1.5)
+
+        XCTAssertEqual(ConflictResolverLayout.headerRowHeight(for: normal), ConflictResolverLayout.headerRowHeight)
+        XCTAssertEqual(ConflictResolverLayout.snippetRowHeight(for: normal), ConflictResolverLayout.snippetRowHeight)
+        XCTAssertEqual(
+            ConflictResolverLayout.rowHeight(snippetCount: 2, for: normal),
+            ConflictResolverLayout.rowHeight(snippetCount: 2)
+        )
+
+        XCTAssertEqual(ConflictResolverLayout.headerRowHeight(for: large), 36)
+        XCTAssertGreaterThanOrEqual(
+            ConflictResolverLayout.snippetRowHeight(for: large),
+            large.controlHeight * 2 + 22
+        )
+        XCTAssertGreaterThan(
+            ConflictResolverLayout.snippetItemHeight(isRenaming: true, for: large),
+            ConflictResolverLayout.snippetItemHeight(isRenaming: false, for: large)
+        )
+        XCTAssertGreaterThan(
+            ConflictResolverLayout.rowHeight(snippetCount: 2, for: large),
+            ConflictResolverLayout.rowHeight(snippetCount: 2, for: normal)
+        )
+    }
+
+    func testToastPanelScalesHeightWithCurrentThemeSnapshot() throws {
+        _ = NSApplication.shared
+        defer { ToastPanel.dismiss() }
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5, reduceMotion: true))
+        ToastPanel.dismiss()
+
+        let message = "Scaled toast confirmation"
+        ToastPanel.show(message, detail: "Secondary line", preempt: true)
+
+        func allSubviews(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { allSubviews(of: $0) }
+        }
+        let toast = try XCTUnwrap(
+            NSApp.windows
+                .compactMap { $0 as? NSPanel }
+                .first { panel in
+                    guard !panel.canBecomeKey, let content = panel.contentView else { return false }
+                    return allSubviews(of: content)
+                        .compactMap { ($0 as? NSTextField)?.stringValue }
+                        .contains(message)
+                }
+        )
+        let glass = try XCTUnwrap(toast.contentView as? GlassContainerView)
+        XCTAssertEqual(toast.frame.height, ThemeSnapshot(textScale: 1.5).scaled(64))
+        XCTAssertEqual(glass.frame.height, ThemeSnapshot(textScale: 1.5).scaled(64))
+    }
+
+    func testAIPreviewPlainResultRefreshesFontOnSimulatedSnapshot() throws {
+        _ = NSApplication.shared
+        defer { AIPreviewPanel.close() }
+        AIPreviewPanel.close()
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        AIPreviewPanel.present(
+            input: "**bold** text",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in }
+        )
+
+        let panel = try XCTUnwrap(
+            NSApp.windows
+                .compactMap { $0 as? NSPanel }
+                .first { $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView }
+        )
+        let content = try XCTUnwrap(panel.contentView)
+        func allSubviews(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { allSubviews(of: $0) }
+        }
+        let textView = try XCTUnwrap(
+            allSubviews(of: content)
+                .compactMap { $0 as? NSTextView }
+                .first { !$0.string.isEmpty }
+        )
+        let baseFont = try XCTUnwrap(textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        let scaledFont = try XCTUnwrap(textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        XCTAssertGreaterThan(scaledFont.pointSize, baseFont.pointSize)
+    }
+
+    func testReactiveHeightBindingsPresentAcrossAffectedSurfaces() throws {
+        for file in [
+            "Sources/DevTypeAppCore/SnippetManagerViewController.swift",
+            "Sources/DevTypeAppCore/InlineSearchPanel.swift",
+            "Sources/DevTypeAppCore/AIActionPanel.swift",
+            "Sources/DevTypeAppCore/MacroPalettePanel.swift",
+            "Sources/DevTypeAppCore/GroupEditorSheet.swift",
+            "Sources/DevTypeAppCore/SnippetAppScopeSheet.swift",
+            "Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift",
+            "Sources/DevTypeAppCore/Preferences/PreferencesSidebarNavRow.swift"
+        ] {
+            let source = try SourceTree.text(file)
+            XCTAssertTrue(
+                source.contains("dtBindScaledConstant(") || source.contains("dtBindConstant"),
+                "\(file) must bind fixed height constraints reactively via ThemeEngine"
             )
         }
     }

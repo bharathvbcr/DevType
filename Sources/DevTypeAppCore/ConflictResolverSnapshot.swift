@@ -198,4 +198,35 @@ enum ConflictResolverLayout {
             + CGFloat(max(0, snippetCount - 1)) * snippetSpacing
         return hasExpandedInlineRename ? base + inlineRenameExtraHeight : base
     }
+
+    static func headerRowHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        max(headerRowHeight, snapshot.scaled(headerRowHeight))
+    }
+
+    static func snippetRowHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        max(snippetRowHeight, snapshot.scaled(snippetRowHeight), snapshot.controlHeight * 2 + 22)
+    }
+
+    static func inlineRenameExtraHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        max(inlineRenameExtraHeight, snapshot.scaled(inlineRenameExtraHeight))
+    }
+
+    static func snippetItemHeight(isRenaming: Bool, for snapshot: ThemeSnapshot) -> CGFloat {
+        let row = snippetRowHeight(for: snapshot)
+        return isRenaming ? row + inlineRenameExtraHeight(for: snapshot) : row
+    }
+
+    static func rowHeight(
+        snippetCount: Int,
+        hasExpandedInlineRename: Bool = false,
+        for snapshot: ThemeSnapshot
+    ) -> CGFloat {
+        guard snippetCount > 0 else { return snapshot.rowHeight(base: emptyRowHeight) }
+        let chrome = (rowChromeHeight - headerRowHeight) + headerRowHeight(for: snapshot)
+        let itemHeight = snippetRowHeight(for: snapshot)
+        let base = chrome
+            + CGFloat(snippetCount) * itemHeight
+            + CGFloat(max(0, snippetCount - 1)) * snippetSpacing
+        return hasExpandedInlineRename ? base + inlineRenameExtraHeight(for: snapshot) : base
+    }
 }

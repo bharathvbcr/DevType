@@ -132,8 +132,9 @@ enum ToastPanel {
         let detail = pending.detail
         let symbol = pending.symbol
 
+        let panelHeight = max(64, ThemeEngine.currentSnapshot.scaled(64))
         let panel = NonActivatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 64),
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: panelHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -145,7 +146,7 @@ enum ToastPanel {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        panel.contentView = makeContent(message: message, detail: detail, symbol: symbol)
+        panel.contentView = makeContent(message: message, detail: detail, symbol: symbol, height: panelHeight)
         position(panel)
         WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(panel), context: "Toast")
         // The only animation in the app that ignored Reduce Motion; every other animated
@@ -224,14 +225,14 @@ enum ToastPanel {
 
     // MARK: - Content
 
-    private static func makeContent(message: String, detail: String?, symbol: String) -> NSView {
+    private static func makeContent(message: String, detail: String?, symbol: String, height: CGFloat) -> NSView {
         let glass = GlassContainerView(
             cornerRadius: DevTypeTheme.Radius.card,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover,
             showsBorder: true
         )
-        glass.frame = NSRect(x: 0, y: 0, width: 380, height: 64)
+        glass.frame = NSRect(x: 0, y: 0, width: 380, height: height)
         let root = glass.contentView
 
         let icon = NSImageView()

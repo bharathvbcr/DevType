@@ -375,7 +375,7 @@ private final class MacroPaletteController: NSViewController,
             searchField.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
+            searchField.heightAnchor.constraint(equalToConstant: 24).dtBindScaledConstant(base: 24),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),

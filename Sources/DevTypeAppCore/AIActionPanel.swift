@@ -440,7 +440,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             previewBox.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            previewBox.heightAnchor.constraint(equalToConstant: 28),
+            previewBox.heightAnchor.constraint(equalToConstant: 28).dtBindScaledConstant(base: 28),
 
             previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 8),
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -8),
@@ -449,7 +449,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             searchField.topAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: 8),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
+            searchField.heightAnchor.constraint(equalToConstant: 24).dtBindScaledConstant(base: 24),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -462,7 +462,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
             customField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             customField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            customField.heightAnchor.constraint(equalToConstant: 24),
+            customField.heightAnchor.constraint(equalToConstant: 24).dtBindScaledConstant(base: 24),
             customField.bottomAnchor.constraint(
                 equalTo: showSaveSelection ? saveSelectionButton.topAnchor : footerDivider.topAnchor,
                 constant: -6

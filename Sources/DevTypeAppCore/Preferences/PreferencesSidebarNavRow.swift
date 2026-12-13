@@ -5,7 +5,7 @@ import ExpanderEngine
 
 /// System Settings–style sidebar row: icon + label, rounded selection, hover
 /// wash, and a ⌘1…⌘N key equivalent so the window is keyboard-navigable.
-final class SidebarNavRow: NSButton {
+final class SidebarNavRow: NSButton, ThemeReactive {
     let tab: PreferencesTab
     private let symbolName: String
     var isSelectedRow = false { didSet { needsDisplay = true } }
@@ -25,9 +25,16 @@ final class SidebarNavRow: NSButton {
         keyEquivalent = String(index + 1)
         keyEquivalentModifierMask = [.command]
         setContentHuggingPriority(.defaultLow, for: .horizontal)
-        heightAnchor.constraint(equalToConstant: 30).isActive = true
+        heightAnchor.constraint(equalToConstant: 30)
+            .dtBindScaledConstant(base: 30)
+            .isActive = true
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(tab.title)
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        needsDisplay = true
     }
 
     @available(*, unavailable)
