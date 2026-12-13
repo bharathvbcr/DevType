@@ -295,6 +295,15 @@
 "edit.paste" = "ペースト";
 "edit.delete" = "削除";
 "edit.selectAll" = "すべてを選択";
+"mainMenu.file" = "ファイル";
+"mainMenu.closeWindow" = "ウインドウを閉じる";
+"mainMenu.window" = "ウインドウ";
+"mainMenu.minimize" = "しまう";
+"mainMenu.zoom" = "拡大/縮小";
+"mainMenu.bringAllToFront" = "すべてを手前に移動";
+"mainMenu.hideApp" = "DevType を隠す";
+"mainMenu.hideOthers" = "ほかを隠す";
+"mainMenu.showAll" = "すべてを表示";
 "library.blocked.title" = "スニペットライブラリを読み込めません";
 "library.blocked.body" = "DevType はスニペットを置き換えていません。ディスク上のファイルを上書きしないよう保存を一時停止しています。\n\n%@";
 "library.blocked.banner" = "ライブラリを読み込めません — 保存を一時停止中です。";
