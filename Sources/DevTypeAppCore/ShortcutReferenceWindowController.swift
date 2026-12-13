@@ -18,6 +18,7 @@ final class ShortcutReferenceWindowController: NSWindowController {
         DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("shortcuts.window.title"))
         window.center()
         window.isReleasedWhenClosed = false
+        window.initialFirstResponder = vc.searchField
         super.init(window: window)
     }
 
@@ -25,8 +26,10 @@ final class ShortcutReferenceWindowController: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     static func show() {
-        (shared.window?.contentViewController as? ShortcutReferenceViewController)?.refreshLocalization()
+        let controller = shared.window?.contentViewController as? ShortcutReferenceViewController
+        controller?.refreshLocalization()
         WindowOrdering.makeKeyAndOrderFront(shared.window, context: "Shortcuts")
+        controller?.focusSearchField()
         NSApp.activate(ignoringOtherApps: true)
     }
 }
@@ -105,8 +108,9 @@ enum ShortcutReferenceCatalog {
 final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
 
     private let loc: LocalizationManager
-    private let searchField = NSSearchField()
-    private let tableView = NSTableView()
+    let searchField = NSSearchField()
+    let tableView = NSTableView()
+    var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let headerLabel = DevTypeTheme.makeLabel(
         "",
         style: .title3, weight: .bold,
@@ -138,6 +142,10 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
 
     override func loadView() {
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        root.onPerformKeyEquivalent = { [weak self] event in
+            guard let self else { return false }
+            return KeyboardNavigation.handleSearchShortcut(event, searchField: self.searchField)
+        }
 
         headerLabel.stringValue = loc.s("shortcuts.window.title")
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -146,6 +154,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         searchField.target = self
         searchField.action = #selector(searchChanged)
         searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.setAccessibilityLabel(loc.s("shortcuts.search"))
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -162,7 +171,17 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         tableView.dataSource = self
         tableView.delegate = self
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("shortcutCol")))
+        tableView.setAccessibilityLabel(loc.s("shortcuts.window.title"))
         scroll.documentView = tableView
+
+        let handoff = SearchFieldTableHandoffDelegate(
+            searchField: searchField,
+            tableView: tableView,
+            onClearSearch: { [weak self] in self?.searchChanged() },
+            onEmptyEscape: { [weak self] in self?.cancelOperation(nil) }
+        )
+        searchFieldHandoff = handoff
+        searchField.delegate = handoff
 
         let openHotkeysBtn = CapsuleButton(
             title: loc.s("prefs.tab.hotkeys"),
@@ -199,7 +218,21 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
 
         buildShortcutsCatalog()
         filteredShortcuts = allShortcuts
+        KeyViewLoop.connect([searchField, tableView, openHotkeysBtn])
         view = root
+    }
+
+    func focusSearchField() {
+        _ = KeyboardNavigation.focusSearchField(searchField)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if !searchField.stringValue.isEmpty {
+            searchField.stringValue = ""
+            searchChanged()
+            return
+        }
+        view.window?.close()
     }
 
     override func viewWillAppear() {
@@ -272,6 +305,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         guard isViewLoaded else { return }
         headerLabel.stringValue = loc.s("shortcuts.window.title")
         searchField.placeholderString = loc.s("shortcuts.search")
+        searchField.setAccessibilityLabel(loc.s("shortcuts.search"))
+        tableView.setAccessibilityLabel(loc.s("shortcuts.window.title"))
         openHotkeysButton?.title = loc.s("prefs.tab.hotkeys")
         refreshEmptyStateLocalization()
         if let window = view.window {
@@ -370,6 +405,16 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             capsStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             leftStack.trailingAnchor.constraint(lessThanOrEqualTo: capsStack.leadingAnchor, constant: -10)
         ])
+
+        var accessibilityParts = [item.title, item.section, item.keyCaps.joined(separator: " ")]
+        if let note = item.note, !note.isEmpty {
+            accessibilityParts.append(note)
+        }
+        cell.dtHideSubviewsFromAccessibility()
+        cell.dtApplyAccessibility(
+            role: NSAccessibility.Role.row,
+            label: accessibilityParts.joined(separator: ", ")
+        )
 
         return cell
     }

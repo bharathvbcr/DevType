@@ -1,14 +1,28 @@
 import AppKit
+import Carbon.HIToolbox
 import ExpanderEngine
 
 // MARK: - Sidebar nav row
+
+enum SidebarNavDirection {
+    case previous
+    case next
+    case first
+    case last
+}
 
 /// System Settings–style sidebar row: icon + label, rounded selection, hover
 /// wash, and a ⌘1…⌘N key equivalent so the window is keyboard-navigable.
 final class SidebarNavRow: NSButton {
     let tab: PreferencesTab
     private let symbolName: String
-    var isSelectedRow = false { didSet { needsDisplay = true } }
+    var onNavigate: ((SidebarNavDirection) -> Void)?
+    var isSelectedRow = false {
+        didSet {
+            syncAccessibilitySelection()
+            needsDisplay = true
+        }
+    }
     private var hovering = false { didSet { needsDisplay = true } }
 
     init(tab: PreferencesTab, index: Int, target: AnyObject?, action: Selector?) {
@@ -26,8 +40,14 @@ final class SidebarNavRow: NSButton {
         keyEquivalentModifierMask = [.command]
         setContentHuggingPriority(.defaultLow, for: .horizontal)
         heightAnchor.constraint(equalToConstant: 30).isActive = true
-        setAccessibilityRole(NSAccessibility.Role.button)
+        setAccessibilityRole(NSAccessibility.Role.radioButton)
         setAccessibilityLabel(tab.title)
+        syncAccessibilitySelection()
+    }
+
+    private func syncAccessibilitySelection() {
+        setAccessibilitySelected(isSelectedRow)
+        setAccessibilityValue(isSelectedRow)
     }
 
     @available(*, unavailable)
@@ -49,6 +69,28 @@ final class SidebarNavRow: NSButton {
     override func resignFirstResponder() -> Bool {
         needsDisplay = true
         return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if KeyboardNavigation.hasNoChordModifiers(event) {
+            switch Int(event.keyCode) {
+            case kVK_UpArrow:
+                onNavigate?(.previous)
+                return
+            case kVK_DownArrow:
+                onNavigate?(.next)
+                return
+            case kVK_Home:
+                onNavigate?(.first)
+                return
+            case kVK_End:
+                onNavigate?(.last)
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
     }
 
     override func draw(_ dirtyRect: NSRect) {
