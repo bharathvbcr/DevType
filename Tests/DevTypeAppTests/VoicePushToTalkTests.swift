@@ -4,11 +4,30 @@ import XCTest
 import ExpanderEngine
 @testable import DevTypeAppCore
 
+private final class LockedTestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
 @MainActor
 final class VoicePushToTalkTests: XCTestCase {
 
     override func tearDown() {
         super.tearDown()
+        DevTypeAlert.presenterOverride = nil
+        EventTapEngine.shared.setVoiceSessionActive(false)
         HotkeyPreferences.resetVoiceShortcut()
         HotkeyPreferences.resetInlineSearchShortcut()
         VoicePreferences.resetAllForTesting()
@@ -101,5 +120,106 @@ final class VoicePushToTalkTests: XCTestCase {
         let cancelSize = hud.cancelButtonForTesting.fittingSize
         XCTAssertGreaterThanOrEqual(cancelSize.width, 22)
         XCTAssertGreaterThanOrEqual(cancelSize.height, 22)
+    }
+
+    func testHoldReleaseDuringCloudConsentPersistsConsentWithoutStartingCapture() {
+        _ = NSApplication.shared
+        defer {
+            RunLoop.main.run(until: Date())
+            VoiceHUDPanel.shared.hide()
+        }
+        VoicePreferences.transcriptionEngine = .gemini
+        VoicePreferences.hasCloudAudioConsent = false
+
+        var alertCount = 0
+        var pendingHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            pendingHandler = handler
+        }
+
+        let keyChecks = LockedTestCounter()
+        let controller = VoiceDictationController.makeForTesting(
+            geminiKeyReadState: {
+                keyChecks.increment()
+                return .missing
+            }
+        )
+
+        // First hold start opens the Gemini cloud consent alert and waits in .preparing.
+        controller.startHoldDictation()
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        XCTAssertEqual(keyChecks.value, 0)
+        XCTAssertNotNil(pendingHandler)
+
+        // Releasing the held trigger while the modal alert is open cancels preparation to .idle.
+        controller.releaseHoldDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+
+        // Clicking Allow & Start persists consent without resuming capture for the released hold.
+        pendingHandler?(0)
+        pendingHandler = nil
+        XCTAssertTrue(
+            VoicePreferences.hasCloudAudioConsent,
+            "Confirming the cloud consent alert after releasing a held trigger must still persist consent."
+        )
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertEqual(
+            keyChecks.value,
+            0,
+            "A released hold attempt must not resume preflight or start capture after key release."
+        )
+
+        // A subsequent hold start skips the consent alert and proceeds directly to API key checks.
+        controller.startHoldDictation()
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertEqual(keyChecks.value, 1)
+    }
+
+    func testStartHoldAndHandsFreeClearRecoveryStateBeforePreflight() async {
+        _ = NSApplication.shared
+        VoicePreferences.transcriptionEngine = .gemini
+        VoicePreferences.hasCloudAudioConsent = false
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in }
+
+        let holdPopoverClosed = expectation(description: "hold start closes recovery popover")
+        let holdController = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: { holdPopoverClosed.fulfill() }
+        )
+        holdController.seedRecoveryStateForTesting()
+        holdController.mutateAITransformLifecycleForTesting { _ = $0.begin() }
+        XCTAssertTrue(holdController.hasPendingRecoverableMetadataForTesting)
+        XCTAssertTrue(holdController.hasLastRetryableAICommandForTesting)
+        XCTAssertNotNil(holdController.activeAITransformOperationForTesting)
+
+        holdController.startHoldDictation()
+        XCTAssertEqual(holdController.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        XCTAssertFalse(holdController.hasPendingRecoverableMetadataForTesting)
+        XCTAssertFalse(holdController.hasLastRetryableAICommandForTesting)
+        XCTAssertNil(holdController.activeAITransformOperationForTesting)
+        XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
+        await fulfillment(of: [holdPopoverClosed], timeout: 1.0)
+        holdController.releaseHoldDictation()
+
+        let handsFreePopoverClosed = expectation(description: "hands-free start closes recovery popover")
+        let handsFreeController = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: { handsFreePopoverClosed.fulfill() }
+        )
+        handsFreeController.seedRecoveryStateForTesting()
+        handsFreeController.mutateAITransformLifecycleForTesting { _ = $0.begin() }
+        XCTAssertTrue(handsFreeController.hasPendingRecoverableMetadataForTesting)
+        XCTAssertTrue(handsFreeController.hasLastRetryableAICommandForTesting)
+        XCTAssertNotNil(handsFreeController.activeAITransformOperationForTesting)
+
+        handsFreeController.startHandsFreeDictation()
+        XCTAssertEqual(handsFreeController.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        XCTAssertFalse(handsFreeController.hasPendingRecoverableMetadataForTesting)
+        XCTAssertFalse(handsFreeController.hasLastRetryableAICommandForTesting)
+        XCTAssertNil(handsFreeController.activeAITransformOperationForTesting)
+        XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
+        await fulfillment(of: [handsFreePopoverClosed], timeout: 1.0)
+        handsFreeController.stopHandsFreeDictation()
     }
 }

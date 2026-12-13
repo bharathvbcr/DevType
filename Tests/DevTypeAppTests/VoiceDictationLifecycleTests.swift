@@ -410,4 +410,92 @@ final class VoiceDictationLifecycleTests: XCTestCase {
             "Dictation sound cues must route through VoiceAudioArbitrator, not NSSound.beep() after capture starts."
         )
     }
+
+    @MainActor
+    func testToggleAndHandsFreeCloudConsentConfirmResumesSameAttempt() {
+        _ = NSApplication.shared
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            VoicePreferences.resetAllForTesting()
+            EventTapEngine.shared.setVoiceSessionActive(false)
+            RunLoop.main.run(until: Date())
+            VoiceHUDPanel.shared.hide()
+        }
+
+        let entries: [(String, (VoiceDictationController) -> Void)] = [
+            ("toggleDictation", { $0.toggleDictation() }),
+            ("startHandsFreeDictation", { $0.startHandsFreeDictation() })
+        ]
+
+        for (label, startEntry) in entries {
+            VoicePreferences.transcriptionEngine = .gemini
+            VoicePreferences.hasCloudAudioConsent = false
+
+            var alertCount = 0
+            var pendingHandler: ((Int) -> Void)?
+            DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+                alertCount += 1
+                pendingHandler = handler
+            }
+
+            let keyChecks = LockedCounter()
+            let controller = VoiceDictationController.makeForTesting(
+                geminiKeyReadState: {
+                    keyChecks.increment()
+                    return .missing
+                }
+            )
+
+            startEntry(controller)
+            XCTAssertEqual(alertCount, 1, "\(label) must prompt for Gemini cloud consent when not yet granted.")
+            XCTAssertEqual(controller.lifecyclePhaseForTesting, .preparing(attempt: 1))
+            XCTAssertEqual(keyChecks.value, 0)
+
+            pendingHandler?(0)
+            XCTAssertTrue(
+                VoicePreferences.hasCloudAudioConsent,
+                "\(label) must persist cloud consent on confirmation."
+            )
+            XCTAssertEqual(
+                keyChecks.value,
+                1,
+                "\(label) must continue startDictation for the same preparing attempt after consent."
+            )
+            XCTAssertEqual(alertCount, 1)
+        }
+    }
+
+    @MainActor
+    func testToggleDictationClearsRecoveryStateBeforePreflight() async {
+        _ = NSApplication.shared
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            VoicePreferences.resetAllForTesting()
+            EventTapEngine.shared.setVoiceSessionActive(false)
+            VoiceHUDPanel.shared.hide()
+        }
+
+        VoicePreferences.transcriptionEngine = .gemini
+        VoicePreferences.hasCloudAudioConsent = false
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in }
+
+        let popoverClosed = expectation(description: "toggle start closes recovery popover")
+        let controller = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: { popoverClosed.fulfill() }
+        )
+        controller.seedRecoveryStateForTesting()
+        controller.mutateAITransformLifecycleForTesting { _ = $0.begin() }
+        XCTAssertTrue(controller.hasPendingRecoverableMetadataForTesting)
+        XCTAssertTrue(controller.hasLastRetryableAICommandForTesting)
+        XCTAssertNotNil(controller.activeAITransformOperationForTesting)
+
+        controller.toggleDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        XCTAssertFalse(controller.hasPendingRecoverableMetadataForTesting)
+        XCTAssertFalse(controller.hasLastRetryableAICommandForTesting)
+        XCTAssertNil(controller.activeAITransformOperationForTesting)
+        XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
+        await fulfillment(of: [popoverClosed], timeout: 1.0)
+        controller.cancelDictation()
+    }
 }

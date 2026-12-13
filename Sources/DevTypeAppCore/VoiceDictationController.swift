@@ -254,6 +254,8 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
+    private var closeRecoveryPopoverForTesting: (@MainActor @Sendable () -> Void)?
+    private var geminiKeyReadStateForTesting: (@Sendable () -> GeminiAPIKeyStore.ReadState)?
     private let speechHandoff: @Sendable () async -> Void
 
     private convenience init() {
@@ -275,11 +277,15 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     static func makeForTesting(
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
-        onHideHUD: (@Sendable () -> Void)? = nil
+        onHideHUD: (@Sendable () -> Void)? = nil,
+        onCloseRecoveryPopover: (@MainActor @Sendable () -> Void)? = nil,
+        geminiKeyReadState: (@Sendable () -> GeminiAPIKeyStore.ReadState)? = nil
     ) -> VoiceDictationController {
         let controller = VoiceDictationController()
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
+        controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
+        controller.geminiKeyReadStateForTesting = geminiKeyReadState
         return controller
     }
 
@@ -291,12 +297,40 @@ public final class VoiceDictationController: @unchecked Sendable {
         lock.withLock { aiTransformLifecycle.activeOperation }
     }
 
+    var hasPendingRecoverableMetadataForTesting: Bool {
+        lock.withLock { pendingRecoverableMetadata != nil }
+    }
+
+    var hasLastRetryableAICommandForTesting: Bool {
+        lock.withLock { lastRetryableAICommand != nil }
+    }
+
     func mutateLifecycleForTesting(_ body: (inout VoiceDictationLifecycle) -> Void) {
         lock.withLock { body(&lifecycle) }
     }
 
     func mutateAITransformLifecycleForTesting(_ body: (inout VoiceAITransformLifecycle) -> Void) {
         lock.withLock { body(&aiTransformLifecycle) }
+    }
+
+    func seedRecoveryStateForTesting(
+        sessionID: VoiceSessionID = VoiceSessionID(),
+        command: VoiceAICommand = VoiceAICommand(kind: .rewrite, triggerPhrase: "rewrite", target: .selection),
+        input: String = "sample"
+    ) {
+        lock.withLock {
+            pendingRecoverableMetadata = RecoveredVoiceActivityMetadata(
+                sessionID: sessionID,
+                timestamp: Date(),
+                characterCount: input.count
+            )
+            lastRetryableAICommand = RetryableVoiceAICommand(
+                command: command,
+                input: input,
+                replacing: nil,
+                destination: nil
+            )
+        }
     }
 
     // MARK: - Launch
@@ -369,13 +403,7 @@ public final class VoiceDictationController: @unchecked Sendable {
 
         switch decision {
         case .begin(let attempt):
-            EventTapEngine.shared.setVoiceSessionActive(true)
-            discardActiveAITransform()
-            lock.withLock {
-                pendingRecoverableMetadata = nil
-                lastRetryableAICommand = nil
-            }
-            Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
+            prepareForSessionStart()
             let handoff = speechHandoff
             Task { await handoff() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
@@ -403,8 +431,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             return attempt
         }
         guard let attempt else { return }
-        EventTapEngine.shared.setVoiceSessionActive(true)
-        discardActiveAITransform()
+        prepareForSessionStart()
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -440,8 +467,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             return attempt
         }
         guard let attempt else { return }
-        EventTapEngine.shared.setVoiceSessionActive(true)
-        discardActiveAITransform()
+        prepareForSessionStart()
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         startDictation(
             attempt: attempt,
@@ -450,6 +476,21 @@ public final class VoiceDictationController: @unchecked Sendable {
             engine: VoicePreferences.effectiveEngine,
             liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
         )
+    }
+
+    /// Clears stale session recovery state and marks the voice session active before preflight runs.
+    private func prepareForSessionStart() {
+        EventTapEngine.shared.setVoiceSessionActive(true)
+        discardActiveAITransform()
+        lock.withLock {
+            pendingRecoverableMetadata = nil
+            lastRetryableAICommand = nil
+        }
+        if let closeRecoveryPopoverForTesting {
+            Task { @MainActor in closeRecoveryPopoverForTesting() }
+        } else {
+            Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
+        }
     }
 
     /// Stops an active `.handsFree` session.
@@ -696,12 +737,12 @@ public final class VoiceDictationController: @unchecked Sendable {
                     ))
                 },
                 onConfirm: { [weak self] in
+                    VoicePreferences.hasCloudAudioConsent = true
+                    PreferencesWindowController.shared.refreshPermissionState()
                     guard let self,
                           self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
                         return
                     }
-                    VoicePreferences.hasCloudAudioConsent = true
-                    PreferencesWindowController.shared.refreshPermissionState()
                     self.startDictation(
                         attempt: attempt,
                         app: app,
@@ -717,7 +758,8 @@ public final class VoiceDictationController: @unchecked Sendable {
         // Fail before recording rather than after, so the user is not left speaking into
         // a session that cannot possibly produce a transcript.
         if engine == .gemini {
-            switch GeminiAPIKeyStore.readState() {
+            let keyState = geminiKeyReadStateForTesting?() ?? GeminiAPIKeyStore.readState()
+            switch keyState {
             case .available(let key) where !key.isEmpty:
                 break
             case .unavailable:
