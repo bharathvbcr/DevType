@@ -12,6 +12,10 @@ private final class SecretTableView: NSTableView {
     var onCopy: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
+        guard KeyboardNavigation.hasNoChordModifiers(event) else {
+            super.keyDown(with: event)
+            return
+        }
         switch event.keyCode {
         case 36, 76: onReturn()          // Return, numpad Enter
         case 51, 117: onDelete()         // Delete, forward delete
@@ -96,6 +100,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let checklistStore: OnboardingChecklistStore
     private let biometricGate: BiometricGate
     private let secretClipboard: SecretClipboard
+    private let secretAccessCoordinator: SecretAccessCoordinator
+    let listErgonomics: ManagerListErgonomics
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
@@ -113,6 +119,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var clipboardObserver: UUID?
     private var countdownTimer: Timer?
     private var isViewVisible = false
+    private var hasCompletedInitialLoad = false
+    private var pendingMutationSelectionClamp = false
     private var selectionButtons: [NSButton] = []
     private var actionButtons: [NSButton] = []
     private var copyButton: NSButton?
@@ -126,6 +134,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
          checklistStore: OnboardingChecklistStore = .shared,
          biometricGate: BiometricGate = .shared, secretClipboard: SecretClipboard = .shared,
+         secretAccessCoordinator: SecretAccessCoordinator = .shared,
+         listErgonomics: ManagerListErgonomics = ManagerListErgonomics(),
          clock: @escaping () -> Date = Date.init,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
          onClearClipboard: (() -> Void)? = nil) {
@@ -134,6 +144,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         self.checklistStore = checklistStore
         self.biometricGate = biometricGate
         self.secretClipboard = secretClipboard
+        self.secretAccessCoordinator = secretAccessCoordinator
+        self.listErgonomics = listErgonomics
         self.clock = clock
         self.onCopy = onCopy
         self.onRepair = onRepair
@@ -312,6 +324,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             self?.refreshClipboardAction()
         }
         reload()
+        hasCompletedInitialLoad = true
         refreshLockStatus()
         refreshClipboardAction()
     }
@@ -334,6 +347,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     deinit {
         countdownTimer?.invalidate()
+        listErgonomics.resetAnnouncements()
         if let listener { store.removeListener(token: listener) }
         if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
         if let clipboardObserver { secretClipboard.removeObserver(clipboardObserver) }
@@ -402,7 +416,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let repairButton {
             chain.append(repairButton)
         }
-        KeyViewLoop.connect(chain)
+        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: table)
     }
 
     @objc private func clearClipboardTapped() {
@@ -429,7 +443,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     @objc private func reload() {
-        let selectedID = selection?.id
+        let selectionSnapshot = listErgonomics.captureSelection(in: table) { row in
+            secrets.indices.contains(row) ? secrets[row].id : nil
+        }
+        let clampSelection = pendingMutationSelectionClamp
+        pendingMutationSelectionClamp = false
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = store.loadSecrets()
         if !all.isEmpty {
@@ -439,11 +457,22 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             query.isEmpty || ([$0.title, $0.label] + $0.tags).contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
         table.reloadData()
-        if let selectedID, let row = secrets.firstIndex(where: { $0.id == selectedID }) {
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        }
+        listErgonomics.restoreSelection(
+            in: table,
+            snapshot: selectionSnapshot,
+            newIDs: secrets.map(\.id),
+            clampWhenRemoved: clampSelection
+        )
         refreshActions()
-        applyEmptyState(hasAnySecret: !all.isEmpty, isSearching: !query.isEmpty)
+        let emptyAnnouncement = applyEmptyState(hasAnySecret: !all.isEmpty, isSearching: !query.isEmpty)
+        rebuildKeyViewLoop()
+        if hasCompletedInitialLoad {
+            listErgonomics.announceListUpdate(
+                count: secrets.count,
+                emptyAnnouncement: emptyAnnouncement,
+                localization: loc
+            )
+        }
         if store.isLibraryReadFailed {
             status.stringValue = loc.s("secrets.save.failed")
         } else if store.pendingSecretCleanupCount > 0 {
@@ -457,17 +486,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     /// Two different empty lists. "You have none yet" invites adding one; "none match" invites
     /// changing the query — offering "Add Secret" to someone whose search simply missed would be
     /// answering a question they did not ask.
-    private func applyEmptyState(hasAnySecret: Bool, isSearching: Bool) {
+    private func applyEmptyState(hasAnySecret: Bool, isSearching: Bool) -> String? {
         emptyState.isHidden = !secrets.isEmpty
-        guard secrets.isEmpty else { return }
+        guard secrets.isEmpty else { return nil }
         let searching = isSearching && hasAnySecret
+        let title = loc.s(searching ? "secrets.empty.noMatch.title" : "secrets.empty.title")
+        let subtitle = loc.s(searching ? "secrets.empty.noMatch.subtitle" : "secrets.empty.subtitle")
         emptyState.configure(
-            title: loc.s(searching ? "secrets.empty.noMatch.title" : "secrets.empty.title"),
-            subtitle: loc.s(searching ? "secrets.empty.noMatch.subtitle" : "secrets.empty.subtitle"),
+            title: title,
+            subtitle: subtitle,
             ctaTitle: searching ? nil : loc.s("secrets.add"),
             target: self,
             action: #selector(addSecret)
         )
+        return subtitle.isEmpty ? title : "\(title). \(subtitle)"
     }
 
     private func refreshActions() {
@@ -499,12 +531,22 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     @objc private func addSecret() {
         guard let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: nil, store: store)
+        SecretEditorSheet.present(
+            from: window,
+            existing: nil,
+            store: store,
+            secretAccessCoordinator: secretAccessCoordinator
+        )
     }
 
     @objc private func editSecret() {
         guard let secret = selection, let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: secret, store: store)
+        SecretEditorSheet.present(
+            from: window,
+            existing: secret,
+            store: store,
+            secretAccessCoordinator: secretAccessCoordinator
+        )
     }
 
     @objc func copy(_ sender: Any?) {
@@ -533,21 +575,41 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             message: loc.s("manager.delete.confirm.secret", secret.displayTitle), style: .warning,
             buttons: [loc.s("secrets.delete"), loc.s("common.cancel")]) { [weak self] index in
             guard index == 0, let self else { return }
-            self.store.mutateGroupsAsync({ groups in
-                SecretLibraryEdit.applying(nil, replacing: secret, to: &groups)
-            }) { [weak self] result in
-                guard let self else { return }
-                self.reload()
-                switch result {
-                case .saved, .unchanged:
-                    self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
-                        DispatchQueue.main.async { self?.reload() }
-                    }
-                case .rejected, .refused:
-                    self.status.stringValue = self.loc.s("secrets.save.failed")
-                    self.status.isHidden = false
+            self.performDelete(of: secret)
+        }
+    }
+
+    func performDelete(
+        of secret: SecretModel,
+        completion: ((GroupMutationResult) -> Void)? = nil
+    ) {
+        pendingMutationSelectionClamp = true
+        store.mutateGroupsAsync({ groups in
+            SecretLibraryEdit.applying(nil, replacing: secret, to: &groups)
+        }) { [weak self] result in
+            guard let self else { return }
+            self.reload()
+            switch result {
+            case .saved:
+                self.listErgonomics.announceImmediate(
+                    "\(self.loc.s("secrets.delete")): \(secret.displayTitle)",
+                    priority: .medium,
+                    deduplicate: false
+                )
+                self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
+                    DispatchQueue.main.async { self?.reload() }
                 }
+            case .unchanged:
+                self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
+                    DispatchQueue.main.async { self?.reload() }
+                }
+            case .rejected, .refused:
+                let message = self.loc.s("secrets.save.failed")
+                self.status.stringValue = message
+                self.status.isHidden = false
+                self.listErgonomics.announceImmediate(message, priority: .high, deduplicate: false)
             }
+            completion?(result)
         }
     }
 }

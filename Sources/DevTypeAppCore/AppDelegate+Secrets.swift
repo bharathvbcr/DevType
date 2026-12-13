@@ -87,6 +87,56 @@ extension AppDelegate {
         appendBiometryToggle(to: secretsSubmenu)
     }
 
+    func bindSecretAccessCoordinator() {
+        secretAccessCoordinator.configureRecovery(
+            offerKeychainUnlock: { [weak self] retry in
+                self?.offerKeychainUnlock(thenRetry: retry)
+            },
+            offerSecretMigration: { [weak self] snippet, pendingCount, retry in
+                self?.offerSecretMigration(for: snippet, pendingCount: pendingCount, thenRetry: retry)
+            }
+        )
+    }
+
+    static func defaultSecretResolver(
+        _ snippet: SnippetModel,
+        clipboardText: String?,
+        lookup: ((String) -> String?)?,
+        renderContext: MacroRenderContext?,
+        loc: LocalizationManager,
+        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+    ) {
+        SecretMenuFlow.resolve(
+            snippet,
+            clipboardText: clipboardText,
+            lookup: lookup,
+            renderContext: renderContext,
+            loc: loc,
+            completion: completion
+        )
+    }
+
+    func resolveWithSecretCoordinator(
+        _ snippet: SnippetModel,
+        clipboardText: String? = nil,
+        lookup: ((String) -> String?)? = nil,
+        renderContext: MacroRenderContext? = nil,
+        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+    ) {
+        if !secretAccessCoordinator.hasConfiguredRecovery {
+            bindSecretAccessCoordinator()
+        }
+        secretAccessCoordinator.resolve(
+            snippet,
+            clipboardText: clipboardText,
+            lookup: lookup,
+            renderContext: renderContext,
+            loc: loc,
+            allowInteractiveRecovery: true,
+            completion: completion
+        )
+    }
+
     func bindSecretClipboard(
         onToast: ((String, String) -> Void)? = nil
     ) {
@@ -147,8 +197,12 @@ extension AppDelegate {
 
     @objc func openSecretManager(_ sender: Any?) {
         if secretWindowController == nil {
+            if !secretAccessCoordinator.hasConfiguredRecovery {
+                bindSecretAccessCoordinator()
+            }
             let controller = SecretManagerViewController(
                 secretClipboard: secretClipboard,
+                secretAccessCoordinator: secretAccessCoordinator,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
                 },
@@ -357,12 +411,12 @@ extension AppDelegate {
         let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
 
         // Gated entry point: a secret asks for Touch ID here, before anything is read.
-        SecretMenuFlow.resolve(
+        // Keychain unlock and legacy migration failures are routed through `SecretAccessCoordinator`.
+        resolveWithSecretCoordinator(
             snippet,
             clipboardText: clipboard,
             lookup: lookup,
-            renderContext: renderContext,
-            loc: loc
+            renderContext: renderContext
         ) { [weak self] result in
             guard let self else { return }
             if case .failure(.needsFillIn(let fields)) = result {
@@ -458,15 +512,9 @@ extension AppDelegate {
             // Handled in `copyToClipboard` by presenting `FillInPanel` before re-rendering.
             break
 
-        case .failure(.migrationRequired(let pendingCount)):
-            offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
-                self?.copyToClipboard(snippet)
-            }
-
-        case .failure(.keychainLocked):
-            offerKeychainUnlock { [weak self] in
-                self?.copyToClipboard(snippet)
-            }
+        case .failure(.migrationRequired), .failure(.keychainLocked):
+            // Handled by `SecretAccessCoordinator` before `applyCopyResult` runs.
+            break
 
         case .failure(.authenticationCancelled):
             // Silence on purpose. The user dismissed the prompt; telling them they dismissed the
