@@ -186,11 +186,11 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(capturedInputs.last, "DevType keeps your snippets local.")
     }
 
-    /// The Home scratchpad only accepts input while keyboard listening is live; #124's AI
-    /// sandbox writes into it, so with listening off the AI milestone row and the shortcut
-    /// launcher must route to recovery instead of filling the disabled field or running a
-    /// transform, and must not mark the milestone complete.
-    func testHomeAISandboxRespectsScratchpadListeningGate() throws {
+    /// The Home AI sandbox runs locally without macOS keyboard-listening permissions, so all
+    /// three Home AI triggers must open the sandbox while listening is inactive (including when
+    /// paused), keep the scratchpad disabled and empty, display results in the inline strip,
+    /// and seamlessly switch back to `scratchField` once live listening becomes active.
+    func testHomeAISandboxRunsWhenListeningInactiveAndTransitionsToScratchpadWhenActive() throws {
         _ = NSApplication.shared
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-home-ai-gate-\(UUID().uuidString)", isDirectory: true)
@@ -208,20 +208,23 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         var tapRunning = false
         var capturedInputs: [String] = []
         var openRecoveryCalls = 0
+        var resumeTapCalls = 0
+        var copiedTexts: [String] = []
 
         let controller = HomeViewController(
             store: store,
             checklistStore: checklistStore,
             engine: engine,
-            resumeTap: {},
+            resumeTap: { resumeTapCalls += 1 },
             aiAvailabilityProvider: { .available },
             launchAISandbox: { input, onComplete in
                 capturedInputs.append(input)
-                onComplete("transformed")
+                onComplete("transformed #\(capturedInputs.count)")
             },
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { tapRunning },
-            openPermissionRecovery: { openRecoveryCalls += 1 }
+            openPermissionRecovery: { openRecoveryCalls += 1 },
+            copyToClipboard: { copiedTexts.append($0) }
         )
         let loc = LocalizationManager.shared
         let views = descendants(of: controller.view)
@@ -229,43 +232,119 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
         )
         XCTAssertFalse(scratchField.isEnabled)
+        let chips = views.compactMap { $0 as? StarterTriggerChipButton }
+        XCTAssertTrue(chips.allSatisfy { !$0.isEnabled })
 
+        let resultStrip = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiResult.strip") }
+        )
+        let resultLabel = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiResult.text")
+            }
+        )
+        XCTAssertTrue(resultStrip.isHidden)
+        XCTAssertFalse(resultLabel.isEditable)
+
+        // 1. Getting Started AI row shows Try Now even while listening is inactive.
         let aiRow = try XCTUnwrap(
             views.compactMap { $0 as? HomeChecklistRowButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
             }
         )
         XCTAssertTrue(
-            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.try.action.enableListening")),
-            "with listening off the AI row offers recovery, like the live-expansion row"
+            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.checklist.action.tryNow")),
+            "with listening off the AI row still offers Try Now"
         )
+        XCTAssertFalse((aiRow.accessibilityLabel() ?? "").contains(loc.s("home.try.action.enableListening")))
+
         aiRow.performClick(nil)
+        XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
+        XCTAssertEqual(scratchField.stringValue, "")
+        XCTAssertFalse(scratchField.isEnabled)
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        XCTAssertEqual(resumeTapCalls, 0)
+        XCTAssertFalse(resultStrip.isHidden)
+        XCTAssertEqual(resultLabel.stringValue, "transformed #1")
+
+        let progressLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(progressLabels.contains(loc.s("home.checklist.progress", 1, 5)))
+
+        // 2. Paused user clicking Try AI on text and Active Shortcuts AI launcher reuses buffer
+        // without unpausing the engine or opening Permission Recovery.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        engine.isEnabled = false
+        tapRunning = false
+        controller.refresh()
+
+        let tryAIBtn = try XCTUnwrap(
+            views.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiAction")
+            }
+        )
+        tryAIBtn.performClick(nil)
+        XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample"), "transformed #1"])
+        XCTAssertFalse(engine.isEnabled)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        XCTAssertEqual(resumeTapCalls, 0)
+        XCTAssertEqual(scratchField.stringValue, "")
+        XCTAssertEqual(resultLabel.stringValue, "transformed #2")
+
         let launcher = try XCTUnwrap(
             views.compactMap { $0 as? HomeShortcutPillButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
             }
         )
         launcher.performClick(nil)
+        XCTAssertEqual(capturedInputs.last, "transformed #2")
+        XCTAssertFalse(engine.isEnabled)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        XCTAssertEqual(resumeTapCalls, 0)
+        XCTAssertEqual(resultLabel.stringValue, "transformed #3")
 
-        XCTAssertTrue(capturedInputs.isEmpty, "no transform may run into a disabled scratchpad")
-        XCTAssertEqual(scratchField.stringValue, "")
-        XCTAssertFalse(checklistStore.isAITransformCompleted)
-        XCTAssertEqual(openRecoveryCalls, 2)
+        // 3. Copy and Clear actions on the inline result strip.
+        let copyBtn = try XCTUnwrap(
+            views.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiResult.copy")
+            }
+        )
+        copyBtn.performClick(nil)
+        XCTAssertEqual(copiedTexts, ["transformed #3"])
 
-        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        let clearResultBtn = try XCTUnwrap(
+            views.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiResult.clear")
+            }
+        )
+        clearResultBtn.performClick(nil)
+        XCTAssertTrue(resultStrip.isHidden)
+        XCTAssertEqual(resultLabel.stringValue, "")
+
+        // Next inactive click re-seeds with the built-in sample after clearing.
+        tryAIBtn.performClick(nil)
+        XCTAssertEqual(capturedInputs.last, loc.s("home.try.aiSample"))
+        XCTAssertFalse(resultStrip.isHidden)
+        XCTAssertEqual(resultLabel.stringValue, "transformed #4")
+
+        // 4. Transitioning to active listening enables scratchField, hides the inline strip,
+        // and routes future AI results directly into scratchField.
+        engine.isEnabled = true
         tapRunning = true
         controller.refresh()
         XCTAssertTrue(scratchField.isEnabled)
+        XCTAssertTrue(resultStrip.isHidden)
+
         let liveAIRow = try XCTUnwrap(
             descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
             }
         )
         liveAIRow.performClick(nil)
-        XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
-        XCTAssertEqual(scratchField.stringValue, "transformed")
-        XCTAssertTrue(checklistStore.isAITransformCompleted)
-        XCTAssertEqual(openRecoveryCalls, 2)
+        XCTAssertEqual(capturedInputs.last, loc.s("home.try.aiSample"))
+        XCTAssertEqual(scratchField.stringValue, "transformed #5")
+        XCTAssertTrue(resultStrip.isHidden)
+        XCTAssertEqual(openRecoveryCalls, 0)
     }
 
     func testHomeQuickActionAndVaultChecklistOpenSecretManager() throws {

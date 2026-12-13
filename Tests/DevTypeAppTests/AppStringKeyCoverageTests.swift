@@ -243,6 +243,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "home.hotkeys.ai.tooltip",
             "home.try.aiAction",
             "home.try.aiSample",
+            "home.try.aiResult.title",
+            "home.try.aiResult.copy",
             "home.checklist.action.setUp",
             "home.checklist.step.aiTransform",
             "home.checklist.step.secretVault",

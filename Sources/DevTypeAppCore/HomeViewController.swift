@@ -24,6 +24,7 @@ final class HomeViewController: NSViewController {
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
     private let openPermissionRecovery: () -> Void
+    private let copyToClipboard: (String) -> Void
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
@@ -35,8 +36,12 @@ final class HomeViewController: NSViewController {
     private let scratchHintLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
     private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
+    private let inactiveAIResultStrip = GlassCardView(cornerRadius: 8, tint: DevTypeTheme.accent.withAlphaComponent(0.06))
+    private let inactiveAIResultLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textPrimary, wrapping: true)
     private let scratchRecoveryBtn = CapsuleButton(title: "", style: .secondary)
     private var selectedStarterTrigger: String?
+    private var inactiveAISandboxText: String?
+    private var hasCompletedInactiveAITransform = false
     private var isLiveExpansionReady = false
     private var currentTapRunning: Bool {
         isTapRunningProvider?() ?? engine.isTapRunning
@@ -104,6 +109,9 @@ final class HomeViewController: NSViewController {
         isTapRunningProvider: (() -> Bool)? = nil,
         openPermissionRecovery: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
+        },
+        copyToClipboard: @escaping (String) -> Void = { text in
+            _ = PasteboardBroker.shared.writeUserClipboardString(text)
         }
     ) {
         self.store = store
@@ -122,6 +130,7 @@ final class HomeViewController: NSViewController {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.openPermissionRecovery = openPermissionRecovery
+        self.copyToClipboard = copyToClipboard
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -473,13 +482,82 @@ final class HomeViewController: NSViewController {
         fieldRow.spacing = 8
         fieldRow.translatesAutoresizingMaskIntoConstraints = false
 
+        inactiveAIResultStrip.identifier = NSUserInterfaceItemIdentifier("home.try.aiResult.strip")
+        inactiveAIResultStrip.translatesAutoresizingMaskIntoConstraints = false
+        inactiveAIResultStrip.isHidden = true
+
+        let resultContent = inactiveAIResultStrip.contentView
+        let resultHeaderLabel = DevTypeTheme.makeLabel(
+            loc.s("home.try.aiResult.title"),
+            style: .caption2,
+            weight: .semibold,
+            color: DevTypeTheme.textSecondary
+        )
+        resultHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let resultSpacer = NSView()
+        resultSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let copyResultBtn = CapsuleButton(
+            title: loc.s("home.try.aiResult.copy"),
+            symbol: "doc.on.doc",
+            style: .secondary,
+            target: self,
+            action: #selector(copyInactiveAIResultTapped)
+        )
+        copyResultBtn.controlSize = .small
+        copyResultBtn.identifier = NSUserInterfaceItemIdentifier("home.try.aiResult.copy")
+
+        let clearResultBtn = CapsuleButton(
+            title: loc.s("common.clear"),
+            symbol: "xmark.circle",
+            style: .secondary,
+            target: self,
+            action: #selector(clearInactiveAIResultTapped)
+        )
+        clearResultBtn.controlSize = .small
+        clearResultBtn.identifier = NSUserInterfaceItemIdentifier("home.try.aiResult.clear")
+
+        let resultHeaderRow = NSStackView(views: [resultHeaderLabel, resultSpacer, copyResultBtn, clearResultBtn])
+        resultHeaderRow.orientation = .horizontal
+        resultHeaderRow.alignment = .centerY
+        resultHeaderRow.spacing = 6
+        resultHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        inactiveAIResultLabel.isSelectable = true
+        inactiveAIResultLabel.translatesAutoresizingMaskIntoConstraints = false
+        inactiveAIResultLabel.identifier = NSUserInterfaceItemIdentifier("home.try.aiResult.text")
+
+        let resultStack = NSStackView(views: [resultHeaderRow, inactiveAIResultLabel])
+        resultStack.orientation = .vertical
+        resultStack.alignment = .leading
+        resultStack.spacing = 6
+        resultStack.translatesAutoresizingMaskIntoConstraints = false
+        resultContent.addSubview(resultStack)
+
+        NSLayoutConstraint.activate([
+            resultStack.topAnchor.constraint(equalTo: resultContent.topAnchor, constant: 8),
+            resultStack.leadingAnchor.constraint(equalTo: resultContent.leadingAnchor, constant: 10),
+            resultStack.trailingAnchor.constraint(equalTo: resultContent.trailingAnchor, constant: -10),
+            resultStack.bottomAnchor.constraint(equalTo: resultContent.bottomAnchor, constant: -8),
+            resultHeaderRow.widthAnchor.constraint(equalTo: resultStack.widthAnchor),
+            inactiveAIResultLabel.widthAnchor.constraint(equalTo: resultStack.widthAnchor)
+        ])
+
         scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
         scratchRecoveryBtn.target = self
         scratchRecoveryBtn.action = #selector(scratchpadRecoveryTapped)
         scratchRecoveryBtn.controlSize = .small
         scratchRecoveryBtn.isHidden = true
 
-        let bodyStack = NSStackView(views: [title, scratchHintLabel, starterChipsStack, fieldRow, scratchRecoveryBtn])
+        let bodyStack = NSStackView(views: [
+            title,
+            scratchHintLabel,
+            starterChipsStack,
+            fieldRow,
+            inactiveAIResultStrip,
+            scratchRecoveryBtn
+        ])
         bodyStack.orientation = .vertical
         bodyStack.alignment = .leading
         bodyStack.spacing = 8
@@ -497,6 +575,7 @@ final class HomeViewController: NSViewController {
 
             scratchHintLabel.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
             fieldRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
+            inactiveAIResultStrip.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
             clearBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 70)
         ])
 
@@ -667,9 +746,27 @@ final class HomeViewController: NSViewController {
 
     @objc private func clearScratchpad() {
         scratchField.stringValue = ""
+        inactiveAISandboxText = nil
+        hasCompletedInactiveAITransform = false
+        refreshInactiveAIResultStrip()
         if isLiveExpansionReady {
             view.window?.makeFirstResponder(scratchField)
         }
+    }
+
+    @objc private func copyInactiveAIResultTapped() {
+        guard let text = inactiveAISandboxText,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        copyToClipboard(text)
+        DevTypeAccessibility.announce(loc.s("home.try.aiResult.copy"))
+    }
+
+    @objc private func clearInactiveAIResultTapped() {
+        inactiveAISandboxText = nil
+        hasCompletedInactiveAITransform = false
+        refreshInactiveAIResultStrip()
     }
 
     @objc private func dismissChecklistTapped() {
@@ -718,27 +815,38 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func tryAISandboxTapped() {
-        // The scratchpad only takes input while keyboard listening is live (main's rule); the
-        // AI sandbox writes into it, so it follows the same gate and routes to recovery instead.
-        guard isLiveExpansionReady else {
-            recoverLiveListening()
-            return
-        }
-        let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let inputText: String
-        if trimmed.isEmpty {
-            let sample = loc.s("home.try.aiSample")
-            scratchField.stringValue = sample
-            inputText = sample
+        if isLiveExpansionReady {
+            let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                let sample = loc.s("home.try.aiSample")
+                scratchField.stringValue = sample
+                inputText = sample
+            } else {
+                inputText = scratchField.stringValue
+            }
+            view.window?.makeFirstResponder(scratchField)
         } else {
-            inputText = scratchField.stringValue
+            let trimmed = (inactiveAISandboxText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                let sample = loc.s("home.try.aiSample")
+                inactiveAISandboxText = sample
+                inputText = sample
+            } else {
+                inputText = inactiveAISandboxText ?? ""
+            }
         }
-        view.window?.makeFirstResponder(scratchField)
 
         let applyResult: (String) -> Void = { [weak self] transformed in
             guard let self else { return }
-            self.scratchField.stringValue = transformed
-            self.view.window?.makeFirstResponder(self.scratchField)
+            if self.isLiveExpansionReady {
+                self.scratchField.stringValue = transformed
+                self.view.window?.makeFirstResponder(self.scratchField)
+            } else {
+                self.inactiveAISandboxText = transformed
+                self.hasCompletedInactiveAITransform = true
+            }
+            self.refreshInactiveAIResultStrip()
             self.checklistStore.markAITransformCompleted()
             self.refreshChecklist()
         }
@@ -872,6 +980,7 @@ final class HomeViewController: NSViewController {
 
         refreshChecklist(liveListeningActive: liveExpansionReady)
         refreshStarterTriggerChips(liveListeningActive: liveExpansionReady)
+        refreshInactiveAIResultStrip()
         refreshShortcutPresentation()
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
@@ -994,11 +1103,7 @@ final class HomeViewController: NSViewController {
             subtitle: nil,
             detailSubtitle: aiReadinessSubtitle(),
             completed: aiDone,
-            actionBadgeTitle: aiDone
-                ? nil
-                : (isActive
-                    ? loc.s("home.checklist.action.tryNow")
-                    : loc.s("home.try.action.enableListening")),
+            actionBadgeTitle: aiDone ? nil : loc.s("home.checklist.action.tryNow"),
             actionBadgeTint: DevTypeTheme.textSecondary,
             actionBadgeFont: DevTypeTheme.font(.caption, .medium),
             rowAction: #selector(tryAISandboxTapped)
@@ -1136,6 +1241,13 @@ final class HomeViewController: NSViewController {
                 scratchField.placeholderString = loc.s("home.try.placeholder.triggers", triggerList)
             }
         }
+    }
+
+    private func refreshInactiveAIResultStrip() {
+        let resultText = (inactiveAISandboxText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldShow = !isLiveExpansionReady && hasCompletedInactiveAITransform && !resultText.isEmpty
+        inactiveAIResultStrip.isHidden = !shouldShow
+        inactiveAIResultLabel.stringValue = shouldShow ? (inactiveAISandboxText ?? "") : ""
     }
 
     private func refreshShortcutPresentation() {

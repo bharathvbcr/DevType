@@ -145,6 +145,8 @@
 "home.try.action.enableListening" = "키보드 감지 켜기";
 "home.try.aiAction" = "텍스트에 AI 적용해 보기";
 "home.try.aiSample" = "**DevType**은 스니펫과 온디바이스 글쓰기 도구를 빠르고 안전하게 로컬에서 실행합니다.";
+"home.try.aiResult.title" = "AI 샌드박스 결과";
+"home.try.aiResult.copy" = "결과 복사";
 "home.checklist.title" = "시작하기";
 "home.checklist.progress" = "%d / %d 완료";
 "home.checklist.dismiss" = "닫기";

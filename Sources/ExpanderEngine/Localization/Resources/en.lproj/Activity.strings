@@ -154,6 +154,8 @@
 "home.try.action.enableListening" = "Enable Listening";
 "home.try.aiAction" = "Try AI on text";
 "home.try.aiSample" = "**DevType** keeps your snippets and on-device writing tools fast, private, and local.";
+"home.try.aiResult.title" = "AI Sandbox Result";
+"home.try.aiResult.copy" = "Copy Result";
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
 "home.checklist.dismiss" = "Dismiss";
