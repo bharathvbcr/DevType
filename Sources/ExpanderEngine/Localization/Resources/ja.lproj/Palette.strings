@@ -257,3 +257,5 @@
 "palette.speech.speak.detail" = "選択したテキストを音声で読み上げる";
 "palette.speech.stop" = "読み上げを停止";
 "palette.speech.stop.detail" = "現在の音声読み上げをすぐに停止";
+"palette.voice.transcriptionStudio" = "文字起こしスタジオ";
+"palette.voice.transcriptionStudio.detail" = "音声や動画ファイルをまとめて文字起こし・字幕出力";

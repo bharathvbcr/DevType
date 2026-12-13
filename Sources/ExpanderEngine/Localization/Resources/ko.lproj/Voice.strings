@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "텍스트가 너무 길어 소리 내어 읽을 수 없습니다";
 "voice.error.synthesisVoiceNotPermitted" = "허용된 온디바이스 Apple 음성을 찾을 수 없습니다";
 "voice.error.synthesisFailed" = "소리 내어 읽기를 시작할 수 없습니다";
+
+/* Transcription Studio */
+"voice.studio.windowTitle" = "전사 스튜디오";
+"voice.studio.addFiles" = "파일 추가…";
+"voice.studio.dropPrompt" = "오디오 또는 비디오 파일을 여기에 놓으세요";
+"voice.studio.status.queued" = "대기 중";
+"voice.studio.status.extracting" = "오디오 추출 중…";
+"voice.studio.status.done" = "완료";
+"voice.studio.status.failed" = "실패";
+"voice.studio.status.cancelled" = "취소됨";
+"voice.studio.words" = "%d단어";
+"voice.studio.copy" = "복사";
+"voice.studio.export" = "내보내기";
+"voice.studio.transcribe" = "전사";
+"voice.studio.cancelItem" = "전사 취소";
+"voice.studio.retryItem" = "전사 다시 시도";
+"voice.studio.providerLabel" = "음성 인식 제공자";
+"voice.studio.queueLabel" = "전사 대기열";
+"voice.studio.exportFormatsLabel" = "내보내기 형식";
+"voice.studio.emptyTitle" = "오디오 또는 비디오 파일을 놓아 시작하세요";
+"voice.studio.emptySubtitle" = "MP4, MOV, M4V, M4A, MP3, WAV 등을 지원합니다. 긴 녹음은 자동으로 분할 처리됩니다.";
+"voice.studio.inProgressDetail" = "오디오 전사 중…";
+"voice.studio.footerReady" = "로컬 일괄 전사";
+"voice.studio.copied" = "전사 텍스트가 클립보드에 복사되었습니다";
+"voice.studio.exported" = "전사 파일이 내보내졌습니다";
+"voice.studio.exportFailed.title" = "내보내기 실패";
+"voice.studio.exportFailed.message" = "전사 파일을 저장할 수 없습니다: %@";
+"voice.studio.unsupportedFiles" = "지원되지 않는 오디오 또는 비디오 파일이 포함되어 있습니다";

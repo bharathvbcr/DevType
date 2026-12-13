@@ -99,3 +99,31 @@
 "voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
 "voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
 "voice.error.synthesisFailed" = "Could not start Read Aloud";
+
+/* Transcription Studio */
+"voice.studio.windowTitle" = "Transcription Studio";
+"voice.studio.addFiles" = "Add Files…";
+"voice.studio.dropPrompt" = "Drop audio or video files here";
+"voice.studio.status.queued" = "Queued";
+"voice.studio.status.extracting" = "Extracting audio…";
+"voice.studio.status.done" = "Done";
+"voice.studio.status.failed" = "Failed";
+"voice.studio.status.cancelled" = "Cancelled";
+"voice.studio.words" = "%d words";
+"voice.studio.copy" = "Copy";
+"voice.studio.export" = "Export";
+"voice.studio.transcribe" = "Transcribe";
+"voice.studio.cancelItem" = "Cancel transcription";
+"voice.studio.retryItem" = "Retry transcription";
+"voice.studio.providerLabel" = "Speech Provider";
+"voice.studio.queueLabel" = "Transcription Queue";
+"voice.studio.exportFormatsLabel" = "Export Formats";
+"voice.studio.emptyTitle" = "Drop audio or video files to start";
+"voice.studio.emptySubtitle" = "Supports MP4, MOV, M4V, M4A, MP3, WAV, and more. Long recordings are chunked automatically.";
+"voice.studio.inProgressDetail" = "Transcribing audio…";
+"voice.studio.footerReady" = "Local batch transcription";
+"voice.studio.copied" = "Transcript copied to clipboard";
+"voice.studio.exported" = "Transcript exported";
+"voice.studio.exportFailed.title" = "Export Failed";
+"voice.studio.exportFailed.message" = "Could not write the transcript file: %@";
+"voice.studio.unsupportedFiles" = "Some dropped files are not supported audio or video formats";

@@ -259,3 +259,5 @@
 "palette.speech.speak.detail" = "Read the selected text aloud";
 "palette.speech.stop" = "Stop Speaking";
 "palette.speech.stop.detail" = "Stop reading aloud immediately";
+"palette.voice.transcriptionStudio" = "Transcription Studio";
+"palette.voice.transcriptionStudio.detail" = "Batch transcribe audio and video files with subtitles";

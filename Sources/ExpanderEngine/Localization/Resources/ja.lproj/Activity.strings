@@ -304,3 +304,4 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"menu.transcriptionStudio" = "文字起こしスタジオ…";

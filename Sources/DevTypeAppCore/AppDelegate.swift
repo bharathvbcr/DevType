@@ -19,6 +19,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetManagerRenderedLanguage: AppLanguage?
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
+    var transcriptionStudioWindowController: TranscriptionStudioWindowController?
     var statusToggleMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
@@ -36,6 +37,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
     var smartDictationMenuItem: NSMenuItem?
+    var transcriptionStudioMenuItem: NSMenuItem?
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
