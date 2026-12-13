@@ -99,3 +99,6 @@
 "voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
 "voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
 "voice.error.synthesisFailed" = "Could not start Read Aloud";
+"voice.speech.macro.clipboard" = "clipboard";
+"voice.speech.macro.uuid" = "UUID";
+"voice.speech.macro.random" = "random value";

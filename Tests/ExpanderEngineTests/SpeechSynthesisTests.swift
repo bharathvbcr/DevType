@@ -429,4 +429,295 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
         XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
     }
+
+    // MARK: - Speech Macro, Markdown & Snippet Rendering Pipeline
+
+    func testSpeechMacroRendererCoversEveryMacroTokenCaseWithoutSideEffects() throws {
+        let suiteName = "devtype.tests.speechMacro.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let counterStore = MacroCounterStore(defaults: defaults, defaultsKey: "counters")
+        counterStore.set("ticket", to: 42)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000) // 2023-11-14 UTC
+        let renderer = SpeechMacroRenderer(
+            labels: SpeechMacroRenderer.Labels(
+                clipboard: "clipboard text",
+                uuid: "unique identifier",
+                random: "random number"
+            ),
+            counterStore: counterStore,
+            locale: Locale(identifier: "en_US_POSIX"),
+            timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        )
+
+        let template = [
+            "%filltext:name=Greeting:default=Hello% %filltext:name=Customer%,",
+            "area %fillarea:name=Summary:default=ready% and %fillarea:name=Notes%.",
+            "popup %fillpopup:name=Priority:Low:High:default=High% / %fillpopup:name=Tier:Pro:Basic% / %fillpopup:name=Status%.",
+            "%fillpart:name=Include:default=yes%included%fillpartend%",
+            "%fillpart:name=Skip:default=no%skipped%fillpartend%",
+            "nested %snippet:sig% clip %clipboard id %uuid% rand %random:1-100%",
+            "date %date:yyyy-MM-dd% ticket %counter:ticket% %case:upper%loud%caseend%%|%key:enter%"
+        ].joined(separator: " ")
+
+        let rendered = renderer.render(template, now: fixedDate)
+        XCTAssertEqual(
+            rendered,
+            "Hello Customer, area ready and Notes. popup High / Pro / Status. included  nested sig clip clipboard text id unique identifier rand random number date 2023-11-14 ticket 42 LOUD"
+        )
+        XCTAssertFalse(rendered.contains("%"))
+        XCTAssertFalse(rendered.contains("("))
+        XCTAssertFalse(rendered.contains(")"))
+        XCTAssertFalse(rendered.contains("["))
+        XCTAssertFalse(rendered.contains("]"))
+        XCTAssertEqual(
+            counterStore.value(for: "ticket"),
+            42,
+            "SpeechMacroRenderer must peek counters without advancing them"
+        )
+
+        let localized = SpeechMacroRenderer.Labels.localized()
+        XCTAssertFalse(localized.clipboard.isEmpty)
+        XCTAssertFalse(localized.uuid.isEmpty)
+        XCTAssertFalse(localized.random.isEmpty)
+    }
+
+    func testSpeechMarkdownRendererStripsFormattingAndPreservesBlockPauses() {
+        let renderer = SpeechMarkdownRenderer()
+        let markdown = """
+        # Project Update
+
+        Intro with **bold**, *italic*, _underline_, ~~removed~~, `swift test`, and [DevType Docs](https://devtype.app/docs).
+        ![App Icon](https://devtype.app/icon.png)
+
+        ---
+
+        > Quoted **note**
+
+        - First item
+        * Second item
+        + Third item
+        • Fourth item
+        - [x] Completed task
+
+        | Name | Role |
+        | --- | --- |
+        | Alice | **Engineer** |
+
+        ```swift
+        let snake_case_value = 2 * 3 * 4
+        ```
+        """
+
+        let rendered = renderer.render(markdown)
+        let expected = [
+            "Project Update",
+            "Intro with bold, italic, underline, removed, swift test, and DevType Docs.",
+            "App Icon",
+            "Quoted note",
+            "First item",
+            "Second item",
+            "Third item",
+            "Fourth item",
+            "Completed task",
+            "Name, Role",
+            "Alice, Engineer",
+            "let snake_case_value = 2 * 3 * 4"
+        ].joined(separator: "\n")
+
+        XCTAssertEqual(rendered, expected)
+        XCTAssertFalse(rendered.contains("https://"))
+        XCTAssertFalse(rendered.contains("---"))
+        XCTAssertFalse(rendered.contains("# "))
+        XCTAssertFalse(rendered.contains("**"))
+        XCTAssertFalse(rendered.contains("```"))
+
+        XCTAssertEqual(renderer.render("---"), "")
+        XCTAssertEqual(renderer.render("***\n___\n#   \n-   "), "")
+    }
+
+    func testSnippetSpeechRendererResolvesNestedSnippetsAndGuardsCycles() {
+        let renderer = SnippetSpeechRenderer(
+            macroRenderer: SpeechMacroRenderer(
+                labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
+            )
+        )
+        let lookup: (String) -> String? = { abbrev in
+            switch abbrev {
+            case "sig":
+                return "Best regards, **Team**"
+            case "cycleA":
+                return "%snippet:cycleB%"
+            case "cycleB":
+                return "%snippet:cycleA%"
+            default:
+                return nil
+            }
+        }
+
+        let rendered = renderer.render(
+            content: "# Hi %filltext:name=Customer%\n\n- Check %clipboard\n\n%snippet:sig%%|",
+            isMarkdownFormatted: true,
+            snippetLookup: lookup
+        )
+        XCTAssertEqual(rendered, "Hi Customer\nCheck clipboard\nBest regards, Team")
+
+        // Cyclic references must terminate under MacroParser.resolveNested's recursion guard.
+        let cyclic = renderer.render(content: "%snippet:cycleA%", isMarkdownFormatted: false, snippetLookup: lookup)
+        XCTAssertFalse(cyclic.isEmpty)
+    }
+
+    func testCoordinatorSpeakSnippetRendersMacrosMarkdownAndNestedSnippets() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let renderer = SnippetSpeechRenderer(
+            macroRenderer: SpeechMacroRenderer(
+                labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
+            )
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            speechRenderer: renderer,
+            snippetLookup: { abbrev in
+                abbrev == "sig" ? "Thanks, **Support**" : nil
+            },
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let snippet = SnippetModel(
+            title: "Reply",
+            triggerKeyword: ";reply",
+            replacementText: "## Hello %filltext:name=Customer%\n\n- Paste %clipboard\n- See [Guide](https://example.com)\n\n%snippet:sig%%|",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+
+        let expected = "Hello Customer\nPaste clipboard\nSee Guide\nThanks, Support"
+        let gen = try await coordinator.speak(snippet: snippet)
+
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].text, expected)
+        XCTAssertEqual(backend.spokenCalls[0].generation, gen)
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(
+            state,
+            .speaking(
+                generation: gen,
+                progress: SpeechSynthesisProgress(
+                    utf16Location: 0,
+                    utf16Length: 0,
+                    totalUTF16Length: expected.utf16.count
+                )
+            )
+        )
+    }
+
+    func testAdmissionGateAndCoordinatorRefuseSecretsImagesEmptyRenderedAndOversizedSnippets() async {
+        let lookupCallsLock = UnfairLock()
+        var lookupCallsStorage = 0
+        let lookup: @Sendable (String) -> String? = { _ in
+            lookupCallsLock.withLock { lookupCallsStorage += 1 }
+            return "expanded"
+        }
+
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(
+                maximumUTF8Bytes: 32,
+                isSecureContext: { false }
+            ),
+            snippetLookup: lookup,
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true }
+        )
+
+        // Secret snippet must be refused before rendering or lookup runs.
+        let secretSnippet = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sec",
+            replacementText: "%snippet:any%",
+            isSecret: true
+        )
+        do {
+            _ = try await coordinator.speak(snippet: secretSnippet)
+            XCTFail("Expected secretRefused")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .secretRefused)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // Image snippet must be refused before rendering or lookup runs.
+        let imageSnippet = SnippetModel(
+            title: "Diagram",
+            triggerKeyword: ";img",
+            replacementText: "%snippet:any%",
+            imagePath: "diagram.png"
+        )
+        do {
+            _ = try await coordinator.speak(snippet: imageSnippet)
+            XCTFail("Expected emptyText for image snippet")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .emptyText)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let lookupCalls = lookupCallsLock.withLock { lookupCallsStorage }
+        XCTAssertEqual(lookupCalls, 0, "Secret and image snippets must never invoke nested snippet lookup")
+
+        // Formatting-only Markdown and cursor-only plain snippets must render to empty and be refused.
+        let ruleOnlySnippet = SnippetModel(
+            title: "Rule",
+            triggerKeyword: ";hr",
+            replacementText: "---",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        do {
+            _ = try await coordinator.speak(snippet: ruleOnlySnippet)
+            XCTFail("Expected emptyText for formatting-only Markdown snippet")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .emptyText)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let cursorOnlySnippet = SnippetModel(
+            title: "Cursor",
+            triggerKeyword: ";cur",
+            replacementText: "%|%key:enter%"
+        )
+        do {
+            _ = try await coordinator.speak(snippet: cursorOnlySnippet)
+            XCTFail("Expected emptyText for non-spoken macro snippet")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .emptyText)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // Rendered output exceeding byte limit must be refused.
+        let oversizedSnippet = SnippetModel(
+            title: "Long",
+            triggerKeyword: ";long",
+            replacementText: String(repeating: "a", count: 40)
+        )
+        do {
+            _ = try await coordinator.speak(snippet: oversizedSnippet)
+            XCTFail("Expected exceedsByteLimit")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .exceedsByteLimit(byteCount: 40, limit: 32))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
 }

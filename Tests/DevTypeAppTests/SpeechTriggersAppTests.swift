@@ -174,4 +174,153 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
     }
+
+    // MARK: - Speech Macro & Markdown Rendering Pipeline
+
+    func testSnippetEditorListenAuditionsRenderedMacrosMarkdownAndNestedSnippets() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            speechSnippetLookup: { abbrev in
+                abbrev == "sig" ? "Best regards, **DevType**" : nil
+            },
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+        controller.plainChip?.isOn = false
+        controller.replacementView.string = "# Hello %filltext:name=Customer%\n\n- Check %clipboard\n- Visit [Docs](https://devtype.app)\n\n%snippet:sig%%|"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+
+        XCTAssertTrue(listenButton.isEnabled)
+        listenButton.performClick(nil)
+
+        let clipboardLabel = LocalizationManager.shared.s("voice.speech.macro.clipboard")
+        XCTAssertEqual(
+            speech.spokenTexts,
+            ["Hello Customer\nCheck \(clipboardLabel)\nVisit Docs\nBest regards, DevType"]
+        )
+    }
+
+    func testSnippetEditorDisablesListenWhenSpokenOutputIsEmpty() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            speechSnippetLookup: { _ in nil },
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+
+        // Non-spoken tokens only (`%|` and `%key:...%`) must render empty and disable Listen.
+        controller.replacementView.string = "%|%key:enter%"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertFalse(listenButton.isEnabled)
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+
+        // Formatting-only Markdown (`---`) must also render empty and disable Listen in Markdown mode.
+        controller.plainChip?.isOn = false
+        controller.replacementView.string = "---"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertFalse(listenButton.isEnabled)
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+    }
+
+    func testVoiceSpeechControllerSpeakSnippetAlignsHUDActiveTextWithRenderedSpeech() async {
+        final class CapturingSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var spokenStorage: [String] = []
+            var spokenTexts: [String] { lock.withLock { spokenStorage } }
+
+            func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+                _ = handler
+            }
+
+            func availableVoices() -> [SynthesisVoiceCandidate] {
+                [
+                    SynthesisVoiceCandidate(
+                        identifier: "com.apple.voice.compact.en-US.Samantha",
+                        name: "Samantha",
+                        language: "en-US"
+                    )
+                ]
+            }
+
+            func speak(
+                text: String,
+                voiceIdentifier: String,
+                rate: Float,
+                pitchMultiplier: Float,
+                volume: Float,
+                generation: SessionGeneration
+            ) -> Bool {
+                _ = (voiceIdentifier, rate, pitchMultiplier, volume, generation)
+                lock.withLock { spokenStorage.append(text) }
+                return true
+            }
+
+            func pause() -> Bool { true }
+            func resume() -> Bool { true }
+            func stopImmediately() -> Bool { true }
+        }
+
+        let backend = CapturingSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            speechRenderer: SnippetSpeechRenderer(
+                macroRenderer: SpeechMacroRenderer(
+                    labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
+                )
+            ),
+            snippetLookup: { abbrev in
+                abbrev == "sig" ? "Thanks, **Team**" : nil
+            },
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let snippet = SnippetModel(
+            title: "Markdown Reply",
+            triggerKeyword: ";md",
+            replacementText: "# Hello %filltext:name=Customer%\n\n- Check %clipboard\n\n%snippet:sig%",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+
+        let expected = "Hello Customer\nCheck clipboard\nThanks, Team"
+        let task = speechController.speak(snippet: snippet)
+        await task.value
+        let gen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 8), generation: gen)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(backend.spokenTexts, [expected])
+        XCTAssertEqual(hud.accessibilityValue() as? String, expected)
+    }
 }

@@ -21,7 +21,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
     private convenience init() {
         self.init(
-            coordinator: .shared,
+            coordinator: SpeechSynthesisCoordinator(
+                snippetLookup: SnippetSpeechRenderer.sharedStoreLookup()
+            ),
             hudProvider: { VoiceHUDPanel.shared },
             localization: .shared
         )
@@ -93,9 +95,10 @@ public final class VoiceSpeechController: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             await self.ensureWired()
-            if !snippet.isSecret {
+            if !snippet.isSecret && !snippet.isImageSnippet {
+                let spokenText = await self.coordinator.renderedSpeechText(for: snippet)
                 self.lock.withLock {
-                    self.activeText = snippet.replacementText
+                    self.activeText = spokenText
                 }
             }
             do {
