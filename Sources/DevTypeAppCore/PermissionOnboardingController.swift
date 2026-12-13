@@ -189,7 +189,7 @@ final class PermissionOnboardingController: NSViewController {
     private var transientHint: (text: String, color: NSColor)?
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
-    private let dragCompanion = PermissionDragCompanionController()
+    private let dragCompanion: PermissionDragCompanionController
 
     init(
         store: SnippetStore = .shared,
@@ -208,6 +208,7 @@ final class PermissionOnboardingController: NSViewController {
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.dragCompanion = PermissionDragCompanionController(probe: permissionSnapshotProvider)
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
@@ -1030,6 +1031,7 @@ final class PermissionOnboardingController: NSViewController {
     /// `refresh(presentTapFailureAlert: true)`, so N stacked settles meant N modal Tap Failed
     /// alerts queued in front of the wizard from nothing worse than an impatient double-click.
     private func performRequest(
+        kind: PermissionKind,
         logLabel: String,
         request: () -> Void,
         stillMissing: @escaping () -> Bool,
@@ -1046,6 +1048,9 @@ final class PermissionOnboardingController: NSViewController {
         pendingRequestSettle?.cancel()
         transientHint = nil
         request()
+        if kind == .accessibility || kind == .inputMonitoring {
+            dragCompanion.show(for: kind)
+        }
         render()
 
         let work = DispatchWorkItem { [weak self] in
@@ -1071,6 +1076,7 @@ final class PermissionOnboardingController: NSViewController {
     /// only remedy is re-Requesting — which makes it the easiest button to hammer.
     private func requestPostEvents() {
         performRequest(
+            kind: .postEvent,
             logLabel: "Post Events",
             request: { _ = PermissionRequester.shared.requestPostEvent() },
             stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canPostEvents ?? false) },
@@ -1107,6 +1113,7 @@ final class PermissionOnboardingController: NSViewController {
             } else {
                 didAttemptInputMonitoringRequest = true
                 performRequest(
+                    kind: .inputMonitoring,
                     logLabel: "Input Monitoring",
                     request: {
                         let result = PermissionRequester.shared.requestInputMonitoring()
@@ -1124,6 +1131,7 @@ final class PermissionOnboardingController: NSViewController {
             if !snapshot.canUseAX {
                 didAttemptAccessibilityRequest = true
                 performRequest(
+                    kind: .accessibility,
                     logLabel: "Accessibility",
                     request: {
                         let result = PermissionRequester.shared.requestAccessibility()

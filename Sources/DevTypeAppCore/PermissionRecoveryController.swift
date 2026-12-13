@@ -1035,6 +1035,9 @@ final class PermissionRecoveryController: NSViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.requestSettleInterval, execute: work)
 
         perform()
+        if kind == .accessibility || kind == .inputMonitoring {
+            dragCompanion.show(for: kind)
+        }
         refreshPermissions()
     }
 

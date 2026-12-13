@@ -346,6 +346,15 @@
 "permission.dragCompanion.status.unpackaged" = "Install in /Applications";
 "permission.dragCompanion.granted.instruction" = "Permission enabled. Closing helper…";
 "permission.dragCompanion.revealInFinder" = "Reveal in Finder";
+"permission.dragCompanion.moveToApplications" = "Move to /Applications & Relaunch";
 "permission.dragCompanion.close" = "Close";
 "permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list";
+"permission.dragCompanion.relocate.dragHelp" = "Move DevType.app to /Applications before dragging it into System Settings";
+"permission.dragCompanion.relocate.instruction.accessibility" = "Dragging is disabled outside /Applications. Move DevType to /Applications and relaunch to grant Accessibility reliably.";
+"permission.dragCompanion.relocate.instruction.inputMonitoring" = "Dragging is disabled outside /Applications. Move DevType to /Applications and relaunch to grant Input Monitoring reliably.";
+"permission.dragCompanion.status.moveToApplications" = "Move to /Applications";
+"permission.dragCompanion.relocate.error.alreadyExists" = "/Applications/DevType.app already exists. Opened Finder so you can replace or launch the installed copy.";
+"permission.dragCompanion.relocate.error.notWritable" = "/Applications requires administrator approval. Opened Finder so you can drag DevType.app into Applications manually.";
+"permission.dragCompanion.relocate.error.copyFailed" = "Could not copy DevType.app to /Applications. Opened Finder so you can move it manually.";
+"permission.dragCompanion.relocate.error.relaunchFailed" = "Copied to /Applications/DevType.app, but relaunch did not start. Opened Finder so you can launch it there.";
 "permission.dragCompanion.ax.panel" = "DevType permission helper";

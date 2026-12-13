@@ -337,6 +337,15 @@
 "permission.dragCompanion.status.unpackaged" = "/Applications にインストール";
 "permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
 "permission.dragCompanion.revealInFinder" = "Finder で表示";
+"permission.dragCompanion.moveToApplications" = "/Applications に移動して再起動";
 "permission.dragCompanion.close" = "閉じる";
 "permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグ";
+"permission.dragCompanion.relocate.dragHelp" = "システム設定へドラッグする前に DevType.app を /Applications に移動してください";
+"permission.dragCompanion.relocate.instruction.accessibility" = "/Applications 以外ではドラッグできません。アクセシビリティを確実に許可するため、DevType を /Applications に移動して再起動してください。";
+"permission.dragCompanion.relocate.instruction.inputMonitoring" = "/Applications 以外ではドラッグできません。入力監視を確実に許可するため、DevType を /Applications に移動して再起動してください。";
+"permission.dragCompanion.status.moveToApplications" = "/Applications に移動";
+"permission.dragCompanion.relocate.error.alreadyExists" = "/Applications/DevType.app はすでに存在します。インストール済みのコピーを置き換えるか起動できるよう Finder を開きました。";
+"permission.dragCompanion.relocate.error.notWritable" = "/Applications への書き込みには管理者の承認が必要です。DevType.app を手動でアプリケーションフォルダへドラッグできるよう Finder を開きました。";
+"permission.dragCompanion.relocate.error.copyFailed" = "DevType.app を /Applications にコピーできませんでした。手動で移動できるよう Finder を開きました。";
+"permission.dragCompanion.relocate.error.relaunchFailed" = "/Applications/DevType.app にコピーしましたが、再起動を開始できませんでした。そこから起動できるよう Finder を開きました。";
 "permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";

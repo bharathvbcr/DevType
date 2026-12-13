@@ -21,10 +21,19 @@ final class PermissionDragCompanionController {
         override var canBecomeMain: Bool { false }
     }
 
+    private enum RelocationError: Equatable {
+        case destinationAlreadyExists
+        case destinationNotWritable
+        case copyFailed
+        case relaunchFailed
+    }
+
     private let probe: () -> PermissionSnapshot
     private let isPackagedProvider: () -> Bool
     private let bundleURLProvider: () -> URL
+    private let isInstalledAtPreferredPathProvider: (URL) -> Bool
     private let revealInFinder: (URL) -> Void
+    private let installToApplications: (URL) -> AppBundleInstallResult
     private let pollInterval: TimeInterval
     private let autoDismissDelay: TimeInterval
     private let loc: LocalizationManager
@@ -36,13 +45,18 @@ final class PermissionDragCompanionController {
     private var titleLabel: NSTextField?
     private var closeButton: NSButton?
     private var draggableView: DraggableAppBundleView?
+    private var locationPill: PillBadgeView?
     private var instructionLabel: NSTextField?
     private var statusPill: PillBadgeView?
+    private var relocationErrorLabel: NSTextField?
+    private var moveToApplicationsButton: CapsuleButton?
     private var revealButton: CapsuleButton?
 
     private var targetKind: PermissionKind?
     private var isGranted = false
     private var isPackaged = true
+    private var isInstalledAtPreferredPath = true
+    private var relocationError: RelocationError?
     private var pollTimer: Timer?
     private var autoDismissWorkItem: DispatchWorkItem?
 
@@ -50,7 +64,13 @@ final class PermissionDragCompanionController {
         probe: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         isPackagedProvider: @escaping () -> Bool = { ProcessIdentity.shared.isPackaged },
         bundleURLProvider: @escaping () -> URL = { Bundle.main.bundleURL },
+        isInstalledAtPreferredPathProvider: @escaping (URL) -> Bool = {
+            ProcessIdentity.isInstalledAtPreferredPath(bundlePath: $0.path)
+        },
         revealInFinder: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
+        installToApplications: @escaping (URL) -> AppBundleInstallResult = {
+            AppBundleInstaller.installAndRelaunch(sourceBundleURL: $0)
+        },
         pollInterval: TimeInterval = defaultPollInterval,
         autoDismissDelay: TimeInterval = defaultAutoDismissDelay,
         loc: LocalizationManager = .shared
@@ -58,7 +78,9 @@ final class PermissionDragCompanionController {
         self.probe = probe
         self.isPackagedProvider = isPackagedProvider
         self.bundleURLProvider = bundleURLProvider
+        self.isInstalledAtPreferredPathProvider = isInstalledAtPreferredPathProvider
         self.revealInFinder = revealInFinder
+        self.installToApplications = installToApplications
         self.pollInterval = pollInterval
         self.autoDismissDelay = autoDismissDelay
         self.loc = loc
@@ -129,10 +151,13 @@ final class PermissionDragCompanionController {
         cancelAutoDismiss()
         targetKind = kind
         isGranted = false
+        relocationError = nil
+        let bundleURL = bundleURLProvider()
         isPackaged = isPackagedProvider()
+        isInstalledAtPreferredPath = isPackaged && isInstalledAtPreferredPathProvider(bundleURL)
 
         let activePanel = ensurePanel()
-        draggableView?.isDraggingEnabled = isPackaged
+        draggableView?.isDraggingEnabled = isPackaged && isInstalledAtPreferredPath
         applyCopyAndState()
         resizeAndPosition(activePanel)
 
@@ -153,6 +178,8 @@ final class PermissionDragCompanionController {
         cancelAutoDismiss()
         targetKind = nil
         isGranted = false
+        isInstalledAtPreferredPath = true
+        relocationError = nil
 
         guard let activePanel = panel else { return }
         panel = nil
@@ -162,8 +189,11 @@ final class PermissionDragCompanionController {
         titleLabel = nil
         closeButton = nil
         draggableView = nil
+        locationPill = nil
         instructionLabel = nil
         statusPill = nil
+        relocationErrorLabel = nil
+        moveToApplicationsButton = nil
         revealButton = nil
         activePanel.close()
     }
@@ -302,19 +332,41 @@ final class PermissionDragCompanionController {
         )
         dragWell.translatesAutoresizingMaskIntoConstraints = false
 
+        let dragWellStack = NSStackView()
+        dragWellStack.orientation = .vertical
+        dragWellStack.alignment = .centerX
+        dragWellStack.spacing = 8
+        dragWellStack.translatesAutoresizingMaskIntoConstraints = false
+        dragWell.addSubview(dragWellStack)
+
         let draggable = DraggableAppBundleView(
             bundleURL: bundleURLProvider(),
-            isDraggingEnabled: isPackaged
+            isDraggingEnabled: isPackaged && isInstalledAtPreferredPath
         )
         draggableView = draggable
-        dragWell.addSubview(draggable)
+
+        let location = PillBadgeView(
+            text: "",
+            tint: DevTypeTheme.textSecondary,
+            showsDot: false,
+            style: .caption2,
+            weight: .medium,
+            family: .monospaced,
+            truncates: true
+        )
+        location.maximumWidth = Self.panelWidth - 64
+        location.isHidden = true
+        locationPill = location
+
+        dragWellStack.addArrangedSubview(draggable)
+        dragWellStack.addArrangedSubview(location)
 
         NSLayoutConstraint.activate([
-            draggable.centerXAnchor.constraint(equalTo: dragWell.centerXAnchor),
-            draggable.topAnchor.constraint(equalTo: dragWell.topAnchor, constant: 12),
-            draggable.bottomAnchor.constraint(equalTo: dragWell.bottomAnchor, constant: -12),
-            draggable.leadingAnchor.constraint(greaterThanOrEqualTo: dragWell.leadingAnchor, constant: 16),
-            draggable.trailingAnchor.constraint(lessThanOrEqualTo: dragWell.trailingAnchor, constant: -16)
+            dragWellStack.centerXAnchor.constraint(equalTo: dragWell.centerXAnchor),
+            dragWellStack.topAnchor.constraint(equalTo: dragWell.topAnchor, constant: 12),
+            dragWellStack.bottomAnchor.constraint(equalTo: dragWell.bottomAnchor, constant: -12),
+            dragWellStack.leadingAnchor.constraint(greaterThanOrEqualTo: dragWell.leadingAnchor, constant: 16),
+            dragWellStack.trailingAnchor.constraint(lessThanOrEqualTo: dragWell.trailingAnchor, constant: -16)
         ])
 
         // 3. Helper Copy
@@ -343,7 +395,34 @@ final class PermissionDragCompanionController {
         pill.maximumWidth = Self.panelWidth - 32
         statusPill = pill
 
-        // 5. Bottom Reveal in Finder Action
+        // 5. Inline Relocation Error Notice (shown only when copy/relaunch fails closed)
+        let errorNotice = DevTypeTheme.makeLabel(
+            "",
+            style: .footnote,
+            weight: .medium,
+            color: DevTypeTheme.redBright,
+            wrapping: true
+        )
+        errorNotice.translatesAutoresizingMaskIntoConstraints = false
+        errorNotice.alignment = .center
+        errorNotice.preferredMaxLayoutWidth = Self.panelWidth - 36
+        errorNotice.setContentCompressionResistancePriority(.required, for: .vertical)
+        errorNotice.isHidden = true
+        relocationErrorLabel = errorNotice
+
+        // 6. Primary Move to /Applications & Relaunch Action (packaged outside /Applications only)
+        let moveButton = CapsuleButton(
+            title: loc.s("permission.dragCompanion.moveToApplications"),
+            symbol: "folder.badge.plus",
+            style: .primary,
+            target: self,
+            action: #selector(moveToApplicationsClicked)
+        )
+        moveButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        moveButton.isHidden = true
+        moveToApplicationsButton = moveButton
+
+        // 7. Secondary Reveal in Finder Action
         let reveal = CapsuleButton(
             title: loc.s("permission.dragCompanion.revealInFinder"),
             symbol: "folder",
@@ -357,6 +436,8 @@ final class PermissionDragCompanionController {
         stack.addArrangedSubview(dragWell)
         stack.addArrangedSubview(helper)
         stack.addArrangedSubview(pill)
+        stack.addArrangedSubview(errorNotice)
+        stack.addArrangedSubview(moveButton)
         stack.addArrangedSubview(reveal)
 
         NSLayoutConstraint.activate([
@@ -371,14 +452,21 @@ final class PermissionDragCompanionController {
 
             dragWell.widthAnchor.constraint(equalTo: stack.widthAnchor),
             helper.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            errorNotice.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            moveButton.widthAnchor.constraint(equalTo: stack.widthAnchor),
             reveal.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
     }
 
     // MARK: - Copy & State
 
+    private var needsRelocation: Bool {
+        isPackaged && !isInstalledAtPreferredPath
+    }
+
     private func applyCopyAndState() {
         let kind = targetKind ?? .accessibility
+        let bundleURL = bundleURLProvider()
 
         panel?.setAccessibilityTitle(loc.s("permission.dragCompanion.ax.panel"))
         titleLabel?.stringValue = titleText(for: kind)
@@ -387,13 +475,38 @@ final class PermissionDragCompanionController {
         closeButton?.toolTip = closeTitle
         closeButton?.setAccessibilityLabel(closeTitle)
 
+        moveToApplicationsButton?.title = loc.s("permission.dragCompanion.moveToApplications")
         revealButton?.title = loc.s("permission.dragCompanion.revealInFinder")
 
-        let dragHelp = isPackaged
-            ? loc.s("permission.dragCompanion.dragHelp")
-            : loc.s("permission.dragCompanion.unpackaged.instruction")
-        draggableView?.isDraggingEnabled = isPackaged && !isGranted
+        let canDrag = isPackaged && isInstalledAtPreferredPath && !isGranted
+        let dragHelp: String
+        if !isPackaged {
+            dragHelp = loc.s("permission.dragCompanion.unpackaged.instruction")
+        } else if !isInstalledAtPreferredPath {
+            dragHelp = loc.s("permission.dragCompanion.relocate.dragHelp")
+        } else {
+            dragHelp = loc.s("permission.dragCompanion.dragHelp")
+        }
+        draggableView?.isDraggingEnabled = canDrag
         draggableView?.updateAccessibility(label: titleText(for: kind), help: dragHelp)
+
+        let showRelocationCard = needsRelocation && !isGranted
+        locationPill?.isHidden = !showRelocationCard
+        if showRelocationCard {
+            locationPill?.update(
+                text: AppBundleInstaller.displayPath(for: bundleURL),
+                tint: DevTypeTheme.textSecondary
+            )
+        }
+        moveToApplicationsButton?.isHidden = !showRelocationCard
+
+        if let error = relocationError, showRelocationCard {
+            relocationErrorLabel?.stringValue = relocationErrorText(for: error)
+            relocationErrorLabel?.isHidden = false
+        } else {
+            relocationErrorLabel?.stringValue = ""
+            relocationErrorLabel?.isHidden = true
+        }
 
         if isGranted {
             headerIconBadge?.setSymbol("checkmark", tint: DevTypeTheme.statusGreen)
@@ -404,6 +517,13 @@ final class PermissionDragCompanionController {
             instructionLabel?.stringValue = loc.s("permission.dragCompanion.unpackaged.instruction")
             statusPill?.update(
                 text: loc.s("permission.dragCompanion.status.unpackaged"),
+                tint: DevTypeTheme.statusOrange
+            )
+        } else if !isInstalledAtPreferredPath {
+            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+            instructionLabel?.stringValue = relocationInstructionText(for: kind)
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.moveToApplications"),
                 tint: DevTypeTheme.statusOrange
             )
         } else {
@@ -437,6 +557,28 @@ final class PermissionDragCompanionController {
             return loc.s("permission.dragCompanion.instruction.inputMonitoring")
         default:
             return loc.s("permission.dragCompanion.instruction.accessibility")
+        }
+    }
+
+    private func relocationInstructionText(for kind: PermissionKind) -> String {
+        switch kind {
+        case .inputMonitoring:
+            return loc.s("permission.dragCompanion.relocate.instruction.inputMonitoring")
+        default:
+            return loc.s("permission.dragCompanion.relocate.instruction.accessibility")
+        }
+    }
+
+    private func relocationErrorText(for error: RelocationError) -> String {
+        switch error {
+        case .destinationAlreadyExists:
+            return loc.s("permission.dragCompanion.relocate.error.alreadyExists")
+        case .destinationNotWritable:
+            return loc.s("permission.dragCompanion.relocate.error.notWritable")
+        case .copyFailed:
+            return loc.s("permission.dragCompanion.relocate.error.copyFailed")
+        case .relaunchFailed:
+            return loc.s("permission.dragCompanion.relocate.error.relaunchFailed")
         }
     }
 
@@ -523,6 +665,42 @@ final class PermissionDragCompanionController {
         dismiss()
     }
 
+    @objc private func moveToApplicationsClicked() {
+        let bundleURL = bundleURLProvider()
+        switch installToApplications(bundleURL) {
+        case .installedAndRelaunched, .alreadyAtDestination:
+            relocationError = nil
+            dismiss()
+        case .destinationAlreadyExists:
+            presentRelocationFailure(.destinationAlreadyExists, revealURL: bundleURL)
+        case .destinationNotWritable:
+            presentRelocationFailure(.destinationNotWritable, revealURL: bundleURL)
+        case .copyFailed:
+            presentRelocationFailure(.copyFailed, revealURL: bundleURL)
+        case .relaunchFailed(let destinationURL):
+            presentRelocationFailure(.relaunchFailed, revealURL: destinationURL)
+        case .notPackagedAppBundle:
+            isPackaged = false
+            isInstalledAtPreferredPath = false
+            relocationError = nil
+            applyCopyAndState()
+            if let activePanel = panel {
+                resizeAndPosition(activePanel)
+            }
+            revealInFinder(bundleURL)
+        }
+    }
+
+    private func presentRelocationFailure(_ error: RelocationError, revealURL: URL) {
+        relocationError = error
+        applyCopyAndState()
+        if let activePanel = panel {
+            resizeAndPosition(activePanel)
+        }
+        DevTypeAccessibility.announce(relocationErrorText(for: error))
+        revealInFinder(revealURL)
+    }
+
     @objc private func revealInFinderClicked() {
         revealInFinder(bundleURLProvider())
     }
@@ -531,10 +709,14 @@ final class PermissionDragCompanionController {
 
     var panelForTesting: NSPanel? { panel }
     var draggableViewForTesting: DraggableAppBundleView? { draggableView }
+    var locationPillForTesting: PillBadgeView? { locationPill }
     var closeButtonForTesting: NSButton? { closeButton }
+    var moveToApplicationsButtonForTesting: NSButton? { moveToApplicationsButton }
     var revealButtonForTesting: NSButton? { revealButton }
     var titleTextForTesting: String { titleLabel?.stringValue ?? "" }
+    var locationTextForTesting: String { locationPill?.accessibilityValue() as? String ?? "" }
     var instructionTextForTesting: String { instructionLabel?.stringValue ?? "" }
     var statusTextForTesting: String { statusPill?.accessibilityValue() as? String ?? "" }
+    var relocationErrorTextForTesting: String { relocationErrorLabel?.stringValue ?? "" }
     var isGrantedForTesting: Bool { isGranted }
 }

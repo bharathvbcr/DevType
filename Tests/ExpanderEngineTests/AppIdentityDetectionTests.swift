@@ -331,4 +331,185 @@ final class AppIdentityDetectionTests: XCTestCase {
         XCTAssertTrue(text.contains(".build/DevType.app"))
         XCTAssertTrue(text.contains("abc123"))
     }
+
+    // MARK: - Preferred /Applications Path & Local Installer
+
+    func testIsInstalledAtPreferredPathMatchesCanonicalApplicationsBundleOnly() {
+        XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType.app"))
+        XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType.app/"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Users/me/Downloads/DevType.app"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Volumes/DevType/DevType.app"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Users/me/Code/DevType/.build/DevType.app"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/tmp/build/DevType"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: ""))
+    }
+
+    func testAppBundleInstallerDisplayPathAbbreviatesHomeDirectory() {
+        let home = "/Users/alice"
+        XCTAssertEqual(
+            AppBundleInstaller.displayPath(
+                for: URL(fileURLWithPath: "/Users/alice/Downloads/DevType.app"),
+                homeDirectoryPath: home
+            ),
+            "~/Downloads/DevType.app"
+        )
+        XCTAssertEqual(
+            AppBundleInstaller.displayPath(
+                for: URL(fileURLWithPath: "/Volumes/DevType/DevType.app"),
+                homeDirectoryPath: home
+            ),
+            "/Volumes/DevType/DevType.app"
+        )
+    }
+
+    func testAppBundleInstallerCopiesBundleAndRelaunchesFromDestination() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("devtype-install-ok-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let sourceBundle = root.appendingPathComponent("Downloads/DevType.app")
+        let sourceMarker = sourceBundle.appendingPathComponent("Contents/Info.plist")
+        try fm.createDirectory(at: sourceMarker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("test-plist".utf8).write(to: sourceMarker)
+
+        let appsDir = root.appendingPathComponent("Applications")
+        try fm.createDirectory(at: appsDir, withIntermediateDirectories: true)
+        let destinationBundle = appsDir.appendingPathComponent("DevType.app")
+
+        var relaunchedURLs: [URL] = []
+        let result = AppBundleInstaller.installAndRelaunch(
+            sourceBundleURL: sourceBundle,
+            destinationBundleURL: destinationBundle,
+            fileManager: fm,
+            relaunch: { url in
+                relaunchedURLs.append(url)
+                return true
+            }
+        )
+
+        XCTAssertEqual(result, .installedAndRelaunched(destinationURL: destinationBundle))
+        XCTAssertEqual(relaunchedURLs, [destinationBundle])
+        XCTAssertTrue(fm.fileExists(atPath: sourceMarker.path), "Source bundle must be copied, not moved")
+        XCTAssertTrue(fm.fileExists(atPath: destinationBundle.appendingPathComponent("Contents/Info.plist").path))
+    }
+
+    func testAppBundleInstallerRefusesSilentOverwriteWhenDestinationExists() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("devtype-install-exists-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let sourceBundle = root.appendingPathComponent("DMG/DevType.app")
+        try fm.createDirectory(at: sourceBundle.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try Data("new".utf8).write(to: sourceBundle.appendingPathComponent("Contents/marker"))
+
+        let destinationBundle = root.appendingPathComponent("Applications/DevType.app")
+        try fm.createDirectory(at: destinationBundle.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let existingMarker = destinationBundle.appendingPathComponent("Contents/marker")
+        try Data("existing".utf8).write(to: existingMarker)
+
+        var relaunchCalled = false
+        let result = AppBundleInstaller.installAndRelaunch(
+            sourceBundleURL: sourceBundle,
+            destinationBundleURL: destinationBundle,
+            fileManager: fm,
+            relaunch: { _ in
+                relaunchCalled = true
+                return true
+            }
+        )
+
+        XCTAssertEqual(result, .destinationAlreadyExists(destinationURL: destinationBundle))
+        XCTAssertFalse(relaunchCalled)
+        XCTAssertEqual(try String(contentsOf: existingMarker, encoding: .utf8), "existing")
+    }
+
+    func testAppBundleInstallerFailsClosedWhenDestinationNotWritable() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("devtype-install-ro-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Applications").path)
+            try? fm.removeItem(at: root)
+        }
+
+        let sourceBundle = root.appendingPathComponent("Downloads/DevType.app")
+        try fm.createDirectory(at: sourceBundle, withIntermediateDirectories: true)
+
+        let appsDir = root.appendingPathComponent("Applications")
+        try fm.createDirectory(at: appsDir, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: appsDir.path)
+
+        let destinationBundle = appsDir.appendingPathComponent("DevType.app")
+        var relaunchCalled = false
+        let result = AppBundleInstaller.installAndRelaunch(
+            sourceBundleURL: sourceBundle,
+            destinationBundleURL: destinationBundle,
+            fileManager: fm,
+            relaunch: { _ in
+                relaunchCalled = true
+                return true
+            }
+        )
+
+        XCTAssertEqual(result, .destinationNotWritable(destinationDirectory: appsDir))
+        XCTAssertFalse(relaunchCalled)
+        XCTAssertFalse(fm.fileExists(atPath: destinationBundle.path))
+    }
+
+    func testAppBundleInstallerRejectsUnpackagedAndAlreadyInstalledBundles() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("devtype-install-edge-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let rawBinary = root.appendingPathComponent("DevType")
+        try Data("bin".utf8).write(to: rawBinary)
+        let destinationBundle = root.appendingPathComponent("Applications/DevType.app")
+
+        XCTAssertEqual(
+            AppBundleInstaller.installAndRelaunch(
+                sourceBundleURL: rawBinary,
+                destinationBundleURL: destinationBundle,
+                fileManager: fm,
+                relaunch: { _ in true }
+            ),
+            .notPackagedAppBundle
+        )
+
+        try fm.createDirectory(at: destinationBundle, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AppBundleInstaller.installAndRelaunch(
+                sourceBundleURL: destinationBundle,
+                destinationBundleURL: destinationBundle,
+                fileManager: fm,
+                relaunch: { _ in true }
+            ),
+            .alreadyAtDestination
+        )
+    }
+
+    func testAppBundleInstallerReportsRelaunchFailureAfterCopy() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("devtype-install-relaunch-fail-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let sourceBundle = root.appendingPathComponent("Downloads/DevType.app")
+        try fm.createDirectory(at: sourceBundle, withIntermediateDirectories: true)
+        let appsDir = root.appendingPathComponent("Applications")
+        try fm.createDirectory(at: appsDir, withIntermediateDirectories: true)
+        let destinationBundle = appsDir.appendingPathComponent("DevType.app")
+
+        let result = AppBundleInstaller.installAndRelaunch(
+            sourceBundleURL: sourceBundle,
+            destinationBundleURL: destinationBundle,
+            fileManager: fm,
+            relaunch: { _ in false }
+        )
+
+        XCTAssertEqual(result, .relaunchFailed(destinationURL: destinationBundle))
+        XCTAssertTrue(fm.fileExists(atPath: destinationBundle.path))
+    }
 }

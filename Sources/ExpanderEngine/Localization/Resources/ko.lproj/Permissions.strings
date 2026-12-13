@@ -337,6 +337,15 @@
 "permission.dragCompanion.status.unpackaged" = "/Applications에 설치";
 "permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
 "permission.dragCompanion.revealInFinder" = "Finder에서 보기";
+"permission.dragCompanion.moveToApplications" = "/Applications로 이동 후 재시작";
 "permission.dragCompanion.close" = "닫기";
 "permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그";
+"permission.dragCompanion.relocate.dragHelp" = "시스템 설정으로 드래그하기 전에 DevType.app을 /Applications로 이동하세요";
+"permission.dragCompanion.relocate.instruction.accessibility" = "/Applications 외부에서는 드래그할 수 없습니다. 손쉬운 사용을 안정적으로 허용하려면 DevType를 /Applications로 이동한 뒤 다시 시작하세요.";
+"permission.dragCompanion.relocate.instruction.inputMonitoring" = "/Applications 외부에서는 드래그할 수 없습니다. 입력 모니터링을 안정적으로 허용하려면 DevType를 /Applications로 이동한 뒤 다시 시작하세요.";
+"permission.dragCompanion.status.moveToApplications" = "/Applications로 이동";
+"permission.dragCompanion.relocate.error.alreadyExists" = "/Applications/DevType.app이 이미 있습니다. 설치된 복사본을 교체하거나 실행할 수 있도록 Finder를 열었습니다.";
+"permission.dragCompanion.relocate.error.notWritable" = "/Applications에 쓰려면 관리자 승인이 필요합니다. DevType.app을 응용 프로그램 폴더로 직접 드래그할 수 있도록 Finder를 열었습니다.";
+"permission.dragCompanion.relocate.error.copyFailed" = "DevType.app을 /Applications로 복사하지 못했습니다. 직접 이동할 수 있도록 Finder를 열었습니다.";
+"permission.dragCompanion.relocate.error.relaunchFailed" = "/Applications/DevType.app으로 복사했지만 재시작하지 못했습니다. 해당 위치에서 실행할 수 있도록 Finder를 열었습니다.";
 "permission.dragCompanion.ax.panel" = "DevType 권한 도우미";

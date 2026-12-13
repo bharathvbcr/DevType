@@ -181,9 +181,96 @@ final class PermissionDragCompanionTests: XCTestCase {
             controller.statusTextForTesting,
             LocalizationManager.shared.s("permission.dragCompanion.status.unpackaged")
         )
+        XCTAssertEqual(controller.moveToApplicationsButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.locationPillForTesting?.isHidden, true)
 
         controller.revealButtonForTesting?.performClick(nil)
         XCTAssertEqual(revealedURLs, [fakeBinaryURL])
+    }
+
+    func testTemporaryPackagedBundleDisablesDraggingAndOffersMoveToApplicationsAndRelaunch() {
+        LocalizationManager.shared.language = .en
+        let downloadsBundleURL = URL(fileURLWithPath: "/Users/tester/Downloads/DevType.app")
+        var installedSources: [URL] = []
+        var revealedURLs: [URL] = []
+
+        let controller = PermissionDragCompanionController(
+            probe: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            isPackagedProvider: { true },
+            bundleURLProvider: { downloadsBundleURL },
+            revealInFinder: { revealedURLs.append($0) },
+            installToApplications: { sourceURL in
+                installedSources.append(sourceURL)
+                return .installedAndRelaunched(destinationURL: URL(fileURLWithPath: "/Applications/DevType.app"))
+            },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.draggableViewForTesting?.isDraggingEnabled, false)
+        XCTAssertEqual(controller.locationPillForTesting?.isHidden, false)
+        XCTAssertTrue(controller.locationTextForTesting.contains("Downloads/DevType.app"))
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.moveToApplications")
+        )
+        XCTAssertEqual(
+            controller.instructionTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocate.instruction.accessibility")
+        )
+        XCTAssertEqual(controller.moveToApplicationsButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.revealButtonForTesting?.isHidden, false)
+        XCTAssertTrue(controller.relocationErrorTextForTesting.isEmpty)
+
+        controller.moveToApplicationsButtonForTesting?.performClick(nil)
+        XCTAssertEqual(installedSources, [downloadsBundleURL])
+        XCTAssertTrue(revealedURLs.isEmpty)
+        XCTAssertFalse(controller.isVisible)
+    }
+
+    func testTemporaryPackagedBundleFallbackShowsInlineErrorAndRevealsInFinderWhenBlocked() {
+        LocalizationManager.shared.language = .en
+        let dmgBundleURL = URL(fileURLWithPath: "/Volumes/DevType/DevType.app")
+        var revealedURLs: [URL] = []
+
+        let controller = PermissionDragCompanionController(
+            probe: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            isPackagedProvider: { true },
+            bundleURLProvider: { dmgBundleURL },
+            revealInFinder: { revealedURLs.append($0) },
+            installToApplications: { _ in
+                .destinationNotWritable(destinationDirectory: URL(fileURLWithPath: "/Applications"))
+            },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .inputMonitoring)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.draggableViewForTesting?.isDraggingEnabled, false)
+
+        controller.moveToApplicationsButtonForTesting?.performClick(nil)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(revealedURLs, [dmgBundleURL])
+        XCTAssertEqual(
+            controller.relocationErrorTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocate.error.notWritable")
+        )
+
+        LocalizationManager.shared.language = .ja
+        controller.refreshLocalization()
+        XCTAssertEqual(
+            controller.relocationErrorTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocate.error.notWritable")
+        )
     }
 
     func testDraggableAppBundleViewCarriesFileURLPasteboardItem() {
@@ -232,8 +319,17 @@ final class PermissionDragCompanionTests: XCTestCase {
             "permission.dragCompanion.status.unpackaged",
             "permission.dragCompanion.granted.instruction",
             "permission.dragCompanion.revealInFinder",
+            "permission.dragCompanion.moveToApplications",
             "permission.dragCompanion.close",
             "permission.dragCompanion.dragHelp",
+            "permission.dragCompanion.relocate.dragHelp",
+            "permission.dragCompanion.relocate.instruction.accessibility",
+            "permission.dragCompanion.relocate.instruction.inputMonitoring",
+            "permission.dragCompanion.status.moveToApplications",
+            "permission.dragCompanion.relocate.error.alreadyExists",
+            "permission.dragCompanion.relocate.error.notWritable",
+            "permission.dragCompanion.relocate.error.copyFailed",
+            "permission.dragCompanion.relocate.error.relaunchFailed",
             "permission.dragCompanion.ax.panel"
         ]
         for language in AppLanguage.concreteCases {
@@ -286,11 +382,13 @@ final class PermissionDragCompanionTests: XCTestCase {
 
         let onboarding = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
         XCTAssertTrue(onboarding.contains("dragCompanion.show(for: kind)"))
+        XCTAssertTrue(onboarding.contains("if kind == .accessibility || kind == .inputMonitoring {\n            dragCompanion.show(for: kind)"))
         XCTAssertTrue(onboarding.contains("dragCompanion.dismiss()"))
         XCTAssertTrue(onboarding.contains("dragCompanion.refreshLocalization()"))
 
         let recovery = try SourceTree.text("Sources/DevTypeAppCore/PermissionRecoveryController.swift")
         XCTAssertTrue(recovery.contains("dragCompanion.show(for: kind)"))
+        XCTAssertTrue(recovery.contains("if kind == .accessibility || kind == .inputMonitoring {\n            dragCompanion.show(for: kind)"))
         XCTAssertTrue(recovery.contains("dragCompanion.dismiss()"))
         XCTAssertTrue(recovery.contains("dragCompanion.refreshLocalization()"))
     }
