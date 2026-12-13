@@ -11,6 +11,7 @@ final class HomeViewController: NSViewController {
     private let loc = LocalizationManager.shared
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let defaults: UserDefaults
     private let engine: EventTapEngine
     private let resumeTap: () -> Void
     private let openSnippetManager: () -> Void
@@ -23,10 +24,14 @@ final class HomeViewController: NSViewController {
     private let launchAISandbox: ((String, @escaping (String) -> Void) -> Void)?
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
+    private let openOnboarding: () -> Void
     private let openPermissionRecovery: () -> Void
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
+    private var setupIncompleteBanner: NSView?
+    private var resumeSetupBtn: CapsuleButton?
+    private var setupBannerRecoveryBtn: CapsuleButton?
     private var gettingStartedCard: NSView?
     private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
     private let checklistRowsStack = NSStackView()
@@ -71,6 +76,7 @@ final class HomeViewController: NSViewController {
     init(
         store: SnippetStore = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        defaults: UserDefaults = .standard,
         hotkeyManager: HotkeyManager? = nil,
         engine: EventTapEngine = .shared,
         resumeTap: @escaping () -> Void = {
@@ -102,12 +108,16 @@ final class HomeViewController: NSViewController {
             PermissionProbe().snapshot()
         },
         isTapRunningProvider: (() -> Bool)? = nil,
+        openOnboarding: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openOnboarding(nil)
+        },
         openPermissionRecovery: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
         }
     ) {
         self.store = store
         self.checklistStore = checklistStore
+        self.defaults = defaults
         self.hotkeyManager = hotkeyManager
         self.engine = engine
         self.resumeTap = resumeTap
@@ -121,6 +131,7 @@ final class HomeViewController: NSViewController {
         self.launchAISandbox = launchAISandbox
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
+        self.openOnboarding = openOnboarding
         self.openPermissionRecovery = openPermissionRecovery
         super.init(nibName: nil, bundle: nil)
     }
@@ -156,8 +167,14 @@ final class HomeViewController: NSViewController {
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
         mainStack.spacing = 16
+        mainStack.detachesHiddenViews = true
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
+
+        // Setup Incomplete Banner Card (shown while onboarding is deferred and incomplete)
+        let setupBanner = makeSetupIncompleteBanner()
+        setupIncompleteBanner = setupBanner
+        mainStack.addArrangedSubview(setupBanner)
 
         // 0. Getting Started Checklist Card (dismissible)
         let checklistCard = makeGettingStartedCard()
@@ -198,6 +215,7 @@ final class HomeViewController: NSViewController {
             mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
             root.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
 
+            setupBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             checklistCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             statusCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -236,6 +254,106 @@ final class HomeViewController: NSViewController {
     }
 
     // MARK: - Cards Construction
+
+    private func makeSetupIncompleteBanner() -> NSView {
+        let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.14))
+        card.identifier = NSUserInterfaceItemIdentifier("home.setupIncompleteBanner")
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.isHidden = true
+        let content = card.contentView
+
+        let iconBadge = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.20) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.38) },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.setAccessibilityElement(false)
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "checkmark.shield.fill",
+                size: 18,
+                weight: .semibold,
+                color: DevTypeTheme.accent
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+        iconBadge.addSubview(icon)
+
+        let title = DevTypeTheme.makeLabel(
+            loc.s("home.setupIncomplete.title"),
+            style: .body, weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        title.translatesAutoresizingMaskIntoConstraints = false
+
+        let message = DevTypeTheme.makeLabel(
+            loc.s("home.setupIncomplete.message"),
+            style: .footnote,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        message.translatesAutoresizingMaskIntoConstraints = false
+
+        let resumeBtn = CapsuleButton(
+            title: loc.s("home.setupIncomplete.resume"),
+            style: .primary,
+            target: self,
+            action: #selector(resumeSetupTapped)
+        )
+        resumeBtn.identifier = NSUserInterfaceItemIdentifier("home.setupIncomplete.resume")
+        resumeSetupBtn = resumeBtn
+
+        let recoveryBtn = CapsuleButton(
+            title: loc.s("home.setupIncomplete.recovery"),
+            style: .secondary,
+            target: self,
+            action: #selector(setupBannerRecoveryTapped)
+        )
+        recoveryBtn.identifier = NSUserInterfaceItemIdentifier("home.setupIncomplete.recovery")
+        setupBannerRecoveryBtn = recoveryBtn
+
+        let actionsRow = NSStackView(views: [resumeBtn, recoveryBtn])
+        actionsRow.orientation = .horizontal
+        actionsRow.alignment = .centerY
+        actionsRow.spacing = 8
+        actionsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let textColumn = NSStackView(views: [title, message, actionsRow])
+        textColumn.orientation = .vertical
+        textColumn.alignment = .leading
+        textColumn.spacing = 4
+        textColumn.setCustomSpacing(10, after: message)
+        textColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(iconBadge)
+        content.addSubview(textColumn)
+
+        NSLayoutConstraint.activate([
+            iconBadge.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            iconBadge.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            iconBadge.widthAnchor.constraint(equalToConstant: 36),
+            iconBadge.heightAnchor.constraint(equalToConstant: 36),
+
+            icon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+
+            textColumn.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            textColumn.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            textColumn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            textColumn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+
+            message.widthAnchor.constraint(equalTo: textColumn.widthAnchor)
+        ])
+
+        card.setAccessibilityRole(.group)
+        card.setAccessibilityLabel(loc.s("home.setupIncomplete.title"))
+        return card
+    }
 
     private func makeGettingStartedCard() -> NSView {
         let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.08))
@@ -634,6 +752,14 @@ final class HomeViewController: NSViewController {
 
     // MARK: - Actions
 
+    @objc private func resumeSetupTapped() {
+        openOnboarding()
+    }
+
+    @objc private func setupBannerRecoveryTapped() {
+        openPermissionRecovery()
+    }
+
     @objc private func statusActionTapped() {
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
@@ -870,6 +996,10 @@ final class HomeViewController: NSViewController {
         let liveExpansionReady = snapshot.canListenTap && tapRunning && engine.isEnabled
         isLiveExpansionReady = liveExpansionReady
 
+        let showSetupIncompleteBanner = ProcessIdentity.isOnboardingDeferred(defaults: defaults)
+            && !ProcessIdentity.isOnboardingCompleted(defaults: defaults)
+        setupIncompleteBanner?.isHidden = !showSetupIncompleteBanner
+
         refreshChecklist(liveListeningActive: liveExpansionReady)
         refreshStarterTriggerChips(liveListeningActive: liveExpansionReady)
         refreshShortcutPresentation()
@@ -921,6 +1051,12 @@ final class HomeViewController: NSViewController {
             emptyMessage: loc.s("home.recent.empty")
         )
     }
+
+    // MARK: - Internal test hooks
+
+    var setupIncompleteBannerForTesting: NSView? { setupIncompleteBanner }
+    var resumeSetupButtonForTesting: NSButton? { resumeSetupBtn }
+    var setupBannerRecoveryButtonForTesting: NSButton? { setupBannerRecoveryBtn }
 
     private func refreshChecklist(liveListeningActive: Bool? = nil) {
         guard !isRefreshingChecklist else { return }

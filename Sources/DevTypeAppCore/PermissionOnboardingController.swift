@@ -2,7 +2,7 @@ import AppKit
 import ExpanderEngine
 
 /// First-run guided wizard: Welcome → Input Monitoring → Accessibility+Post → Done.
-final class PermissionOnboardingController: NSViewController {
+final class PermissionOnboardingController: NSViewController, NSWindowDelegate {
     enum Step: Int, CaseIterable {
         case welcome
         case inputMonitoring
@@ -67,7 +67,11 @@ final class PermissionOnboardingController: NSViewController {
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let isTerminatingProvider: () -> Bool
+    private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let defaults: UserDefaults
+    private var allowProgrammaticWindowClose = false
+    private var isPresentingCloseSheet = false
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
     /// Set when the user navigates backwards with `backAction()` so live refresh / app activation
@@ -199,6 +203,8 @@ final class PermissionOnboardingController: NSViewController {
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        isTerminatingProvider: @escaping () -> Bool = { (NSApp.delegate as? AppDelegate)?.isTerminating ?? false },
+        closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
@@ -208,6 +214,8 @@ final class PermissionOnboardingController: NSViewController {
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.isTerminatingProvider = isTerminatingProvider
+        self.closeSheetPresenter = closeSheetPresenter
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
@@ -1173,7 +1181,7 @@ final class PermissionOnboardingController: NSViewController {
                 path: ProcessIdentity.shared.bundlePath
             )
             onFinished(true)
-            view.window?.close()
+            closeWindowProgrammatically()
             return
         }
         // Only reached on a successful step transition — the previous step's advice no longer
@@ -1246,7 +1254,73 @@ final class PermissionOnboardingController: NSViewController {
         onDeferred?()
         // Explicit deferral never reports formal wizard completion (`canFinishOnboarding`).
         onFinished(false)
+        closeWindowProgrammatically()
+    }
+
+    private func closeOnboardingToMenuBar() {
+        DevTypeLog.permission.info(
+            "[Permission] onboarding closed to menu bar (source=windowCloseSheet)"
+        )
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        onFinished(false)
+        closeWindowProgrammatically()
+    }
+
+    private func closeWindowProgrammatically() {
+        allowProgrammaticWindowClose = true
+        defer { allowProgrammaticWindowClose = false }
         view.window?.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowProgrammaticWindowClose
+            || isTerminatingProvider()
+            || ProcessIdentity.isOnboardingCompleted(defaults: defaults)
+            || ProcessIdentity.isOnboardingDeferred(defaults: defaults) {
+            return true
+        }
+        guard !isPresentingCloseSheet, sender.attachedSheet == nil else {
+            return false
+        }
+
+        isPresentingCloseSheet = true
+        let alert = makeCloseConfirmationAlert()
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            self.isPresentingCloseSheet = false
+            self.handleCloseSheetResponse(response)
+        }
+        if let closeSheetPresenter {
+            closeSheetPresenter(sender, alert, completion)
+        } else {
+            alert.beginSheetModal(for: sender, completionHandler: completion)
+        }
+        return false
+    }
+
+    private func makeCloseConfirmationAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = loc.s("onboarding.closeSheet.title")
+        alert.informativeText = loc.s("onboarding.closeSheet.message")
+        alert.addButton(withTitle: loc.s("onboarding.openHomeLimitedMode"))
+        let continueButton = alert.addButton(withTitle: loc.s("onboarding.closeSheet.continue"))
+        continueButton.keyEquivalent = "\u{1b}"
+        let closeToMenuBarButton = alert.addButton(withTitle: loc.s("onboarding.closeSheet.closeToMenuBar"))
+        closeToMenuBarButton.keyEquivalent = ""
+        return alert
+    }
+
+    private func handleCloseSheetResponse(_ response: NSApplication.ModalResponse) {
+        switch response {
+        case .alertFirstButtonReturn:
+            deferOnboardingToHome(source: "windowCloseSheet")
+        case .alertThirdButtonReturn:
+            closeOnboardingToMenuBar()
+        default:
+            // Continue Setup or Escape: dismiss the sheet and stay on the current step.
+            break
+        }
     }
 
     @objc private func utilityAction() {

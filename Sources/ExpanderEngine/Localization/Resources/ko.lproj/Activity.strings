@@ -19,6 +19,8 @@
 "menu.openAtLogin" = "로그인 시 열기";
 "menu.language" = "언어";
 "menu.troubleshooting" = "문제 해결";
+"menu.completeSetup" = "설정 완료…";
+"menu.setupWizard" = "설정 마법사…";
 "menu.recovery" = "권한 복구…";
 "menu.diagnostics" = "진단…";
 "menu.diagnoseSecure" = "보안 입력 진단";
@@ -114,6 +116,10 @@
 "lab.tap.running" = "실행 중";
 "lab.tap.stopped" = "중지됨";
 "menu.smartDictation" = "스마트 받아쓰기 (음성)";
+"home.setupIncomplete.title" = "설정 미완료";
+"home.setupIncomplete.message" = "macOS 권한이 허용될 때까지 DevType은 제한 모드로 실행됩니다.";
+"home.setupIncomplete.resume" = "설정 재개";
+"home.setupIncomplete.recovery" = "권한 복구";
 "home.status.title" = "엔진 상태";
 "home.status.active" = "DevType가 활성화되어 확장이 작동 중입니다";
 "home.status.paused" = "확장 일시 정지됨";

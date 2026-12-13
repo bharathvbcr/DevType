@@ -32,6 +32,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shown only while `AIUndoStore.hasUndo` is true.
     var undoAIMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
+    var completeSetupMenuItem: NSMenuItem?
+    var setupWizardMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
@@ -72,6 +74,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set when the user completes onboarding via Finish & Open Home so the close observer
     /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
     var openHomeAfterOnboardingClose = false
+    /// Set when DevType is quitting so Setup's close confirmation sheet never blocks termination.
+    var isTerminating = false
+    /// Defaults store queried for onboarding completion state (injectable in tests).
+    var onboardingDefaults: UserDefaults = .standard
     /// True while the Setup window is on screen. Recovery and the Tap Failed alert both defer to
     /// it rather than stacking a second permission surface over the first-run flow.
     var isOnboardingVisible: Bool {
@@ -254,6 +260,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
         VoiceDictationController.shared.cancelForTermination()
@@ -313,6 +320,8 @@ extension AppDelegate {
     var statusMenuForTesting: NSMenu? { statusMenu }
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
+    var completeSetupMenuItemForTesting: NSMenuItem? { completeSetupMenuItem }
+    var setupWizardMenuItemForTesting: NSMenuItem? { setupWizardMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }

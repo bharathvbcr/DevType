@@ -19,6 +19,8 @@
 "menu.openAtLogin" = "ログイン時に開く";
 "menu.language" = "言語";
 "menu.troubleshooting" = "トラブルシューティング";
+"menu.completeSetup" = "セットアップを完了…";
+"menu.setupWizard" = "セットアップウィザード…";
 "menu.recovery" = "権限の復旧…";
 "menu.diagnostics" = "診断…";
 "menu.diagnoseSecure" = "セキュア入力を診断";
@@ -114,6 +116,10 @@
 "lab.tap.running" = "動作中";
 "lab.tap.stopped" = "停止中";
 "menu.smartDictation" = "スマート音声入力";
+"home.setupIncomplete.title" = "セットアップ未完了";
+"home.setupIncomplete.message" = "macOS の権限が許可されるまで、DevType は制限モードで動作します。";
+"home.setupIncomplete.resume" = "セットアップを再開";
+"home.setupIncomplete.recovery" = "権限の復旧";
 "home.status.title" = "エンジンの状態";
 "home.status.active" = "DevType はアクティブで展開が機能しています";
 "home.status.paused" = "展開が一時停止中";

@@ -120,6 +120,10 @@
 "onboarding.openSettings" = "設定を開く";
 "onboarding.openAccessibility" = "アクセシビリティを開く";
 "onboarding.openHomeLimitedMode" = "ホームを開く（制限モード）";
+"onboarding.closeSheet.title" = "セットアップをいったん終了しますか？";
+"onboarding.closeSheet.message" = "権限の許可は、ホームまたはメニューバーからいつでも完了できます。";
+"onboarding.closeSheet.continue" = "セットアップを続ける";
+"onboarding.closeSheet.closeToMenuBar" = "メニューバーに閉じる";
 "onboarding.relaunch" = "DevType を再起動";
 "onboarding.testExpansion" = "展開をテスト";
 "onboarding.troubleshooting.title" = "トラブルシューティングの詳細";

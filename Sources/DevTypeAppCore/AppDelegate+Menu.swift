@@ -163,6 +163,15 @@ extension AppDelegate {
         menu.addItem(stopSpeakingItem)
         stopSpeakingMenuItem = stopSpeakingItem
 
+        let completeSetupItem = item(
+            loc.s("menu.completeSetup"),
+            "checkmark.shield",
+            #selector(openOnboarding(_:))
+        )
+        completeSetupItem.isHidden = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
+        menu.addItem(completeSetupItem)
+        completeSetupMenuItem = completeSetupItem
+
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
         menu.addItem(item(loc.s("menu.preferences"), "slider.horizontal.3", #selector(openPreferences(_:)), key: ","))
@@ -275,6 +284,14 @@ extension AppDelegate {
         let recoveryItem = item(loc.s("menu.recovery"), "checkmark.shield", #selector(openPermissionRecovery(_:)), key: "P", modifiers: [.command, .shift])
         troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
+
+        let setupWizardItem = item(
+            loc.s("menu.setupWizard"),
+            "wand.and.stars",
+            #selector(openOnboarding(_:))
+        )
+        troubleshootingMenu.addItem(setupWizardItem)
+        setupWizardMenuItem = setupWizardItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
         // walking through Status & Fix first.
@@ -503,6 +520,7 @@ extension AppDelegate {
         }()
         restartEngineMenuItem?.isHidden = !offersEngineRestart
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        completeSetupMenuItem?.isHidden = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
             display: display,
@@ -717,6 +735,7 @@ extension AppDelegate {
 
     @objc private func quitApp(_ sender: NSMenuItem) {
         DevTypeLog.app.info("[App] quit requested")
+        isTerminating = true
         SelectionMonitor.shared.stop()
         EventTapEngine.shared.stop()
         SecureInputMonitor.shared.stopMonitoring()

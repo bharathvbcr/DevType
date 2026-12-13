@@ -493,6 +493,7 @@ final class PreferencesViewController: NSViewController {
     func refreshPermissionState() {
         guard isViewLoaded else { return }
         voice.reload()
+        homeViewController?.refresh()
         refreshEngineStatus()
     }
 
