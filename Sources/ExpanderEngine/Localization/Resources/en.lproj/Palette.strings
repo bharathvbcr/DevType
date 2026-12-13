@@ -248,6 +248,7 @@
 "shortcuts.section.ai" = "AI Actions & Preview";
 "shortcuts.section.dictation" = "Smart Dictation";
 "shortcuts.section.editor" = "Snippet Editor";
+"shortcuts.section.app" = "App & Windows";
 "shortcuts.note.commandPrefix" = "Prefix a query with >";
 "shortcuts.note.mathPrefix" = "Prefix a query with =";
 "shortcuts.key.clickHUD" = "Click HUD";

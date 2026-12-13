@@ -287,6 +287,11 @@
 "ax.editor.markdownPreview" = "서식이 적용된 Markdown 미리보기";
 "editor.hint.save" = "⌘↩ 저장";
 "editor.hint.macros" = "⌘⇧/ 매크로";
+"menu.app.hide" = "DevType 가리기";
+"menu.app.hideOthers" = "기타 가리기";
+"menu.app.showAll" = "모두 보기";
+"menu.file" = "파일";
+"menu.file.close" = "닫기";
 "edit.menu" = "편집";
 "edit.undo" = "실행 취소";
 "edit.redo" = "다시 실행";
@@ -295,6 +300,9 @@
 "edit.paste" = "붙여넣기";
 "edit.delete" = "삭제";
 "edit.selectAll" = "전체 선택";
+"menu.window" = "윈도우";
+"menu.window.minimize" = "최소화";
+"menu.window.bringAllToFront" = "모두 앞으로 가져오기";
 "library.blocked.title" = "스니펫 라이브러리를 읽을 수 없습니다";
 "library.blocked.body" = "DevType는 스니펫을 대체하지 않았습니다. 디스크의 파일을 덮어쓰지 않도록 저장이 일시 중지되었습니다.\n\n%@";
 "library.blocked.banner" = "라이브러리를 읽을 수 없음 — 저장이 일시 중지되었습니다.";

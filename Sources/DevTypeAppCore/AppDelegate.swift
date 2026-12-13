@@ -104,7 +104,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         installLastResortExceptionLogger()
-        installEditMenu()
+        installMainMenu()
 
         // §4.5: one-time migration of the legacy per-snippet `usageCount` field
         // into the coalesced sidecar the stats pane reads from.
@@ -165,7 +165,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.installEditMenu(force: true)
+            self?.installMainMenu(force: true)
             self?.rebuildMenu()
             PreferencesWindowController.shared.refreshLocalization()
             self?.refreshSnippetManagerLocalization()

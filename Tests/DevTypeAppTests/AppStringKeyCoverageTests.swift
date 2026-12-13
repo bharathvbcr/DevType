@@ -291,4 +291,23 @@ final class AppStringKeyCoverageTests: XCTestCase {
             assertResolves(key, origin: "AIPreviewPanel")
         }
     }
+
+    func testMainMenuAndShortcutSectionKeysResolve() {
+        for key in [
+            "menu.app.hide",
+            "menu.app.hideOthers",
+            "menu.app.showAll",
+            "menu.file",
+            "menu.file.close",
+            "menu.window",
+            "menu.window.minimize",
+            "menu.window.bringAllToFront",
+            "shortcuts.section.app"
+        ] {
+            assertResolves(key, origin: "AppDelegate+Startup / ShortcutReferenceCatalog")
+        }
+        for command in AppMenuCommand.allCases {
+            assertResolves(command.titleKey, origin: "AppMenuCommand.\(command)")
+        }
+    }
 }

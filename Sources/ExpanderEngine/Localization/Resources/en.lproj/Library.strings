@@ -299,7 +299,12 @@
 "editor.hint.save" = "⌘↩ to save";
 "editor.hint.macros" = "⌘⇧/ for macros";
 
-/* §6.1: Edit menu (fallbacks — AppKit's own localized titles are tried first). */
+/* §6.1: Main menu (fallbacks — AppKit's own localized titles are tried first). */
+"menu.app.hide" = "Hide DevType";
+"menu.app.hideOthers" = "Hide Others";
+"menu.app.showAll" = "Show All";
+"menu.file" = "File";
+"menu.file.close" = "Close";
 "edit.menu" = "Edit";
 "edit.undo" = "Undo";
 "edit.redo" = "Redo";
@@ -308,6 +313,9 @@
 "edit.paste" = "Paste";
 "edit.delete" = "Delete";
 "edit.selectAll" = "Select All";
+"menu.window" = "Window";
+"menu.window.minimize" = "Minimize";
+"menu.window.bringAllToFront" = "Bring All to Front";
 
 /* §0.3: library health. */
 "library.blocked.title" = "Snippet Library Could Not Be Read";

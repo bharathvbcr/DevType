@@ -246,6 +246,7 @@
 "shortcuts.section.ai" = "AIアクション・プレビュー";
 "shortcuts.section.dictation" = "スマート音声入力";
 "shortcuts.section.editor" = "スニペットエディタ";
+"shortcuts.section.app" = "アプリとウインドウ";
 "shortcuts.note.commandPrefix" = "クエリの先頭に > を入力";
 "shortcuts.note.mathPrefix" = "クエリの先頭に = を入力";
 "shortcuts.key.clickHUD" = "HUDをクリック";

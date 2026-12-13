@@ -165,14 +165,8 @@ extension AppDelegate {
 
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
-        menu.addItem(item(loc.s("menu.preferences"), "slider.horizontal.3", #selector(openPreferences(_:)), key: ","))
-        menu.addItem(item(
-            loc.s("menu.manage"),
-            "square.stack.3d.up",
-            #selector(openSnippetManager(_:)),
-            key: "M",
-            modifiers: [.command, .shift]
-        ))
+        menu.addItem(AppMenuCommand.preferences.makeMenuItem(target: self, loc: loc, includeIcon: true))
+        menu.addItem(AppMenuCommand.manageSnippets.makeMenuItem(target: self, loc: loc, includeIcon: true))
         let inlineItem = item(
             loc.s("menu.inlineSearch"),
             "magnifyingglass",
@@ -272,19 +266,13 @@ extension AppDelegate {
         troubleshootingItem.image = DevTypeTheme.menuIcon("wrench.and.screwdriver")
         let troubleshootingMenu = NSMenu()
 
-        let recoveryItem = item(loc.s("menu.recovery"), "checkmark.shield", #selector(openPermissionRecovery(_:)), key: "P", modifiers: [.command, .shift])
+        let recoveryItem = AppMenuCommand.permissionRecovery.makeMenuItem(target: self, loc: loc, includeIcon: true)
         troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
         // walking through Status & Fix first.
-        let diagnosticsItem = item(
-            loc.s("menu.diagnostics"),
-            "waveform.path.ecg",
-            #selector(openDiagnostics(_:)),
-            key: "D",
-            modifiers: [.command, .shift]
-        )
+        let diagnosticsItem = AppMenuCommand.diagnostics.makeMenuItem(target: self, loc: loc, includeIcon: true)
         troubleshootingMenu.addItem(diagnosticsItem)
         diagnosticsMenuItem = diagnosticsItem
 
@@ -340,7 +328,7 @@ extension AppDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        menu.addItem(item(loc.s("menu.quit"), "power", #selector(quitApp(_:)), key: "q"))
+        menu.addItem(AppMenuCommand.quit.makeMenuItem(target: self, loc: loc, includeIcon: true))
         return menu
     }
 
@@ -715,7 +703,7 @@ extension AppDelegate {
         SelectionMonitor.shared.syncWithPreferences()
     }
 
-    @objc private func quitApp(_ sender: NSMenuItem) {
+    @objc func quitApp(_ sender: Any?) {
         DevTypeLog.app.info("[App] quit requested")
         SelectionMonitor.shared.stop()
         EventTapEngine.shared.stop()

@@ -287,6 +287,11 @@
 "ax.editor.markdownPreview" = "書式付き Markdown プレビュー";
 "editor.hint.save" = "⌘↩ で保存";
 "editor.hint.macros" = "⌘⇧/ でマクロ";
+"menu.app.hide" = "DevType を隠す";
+"menu.app.hideOthers" = "ほかを隠す";
+"menu.app.showAll" = "すべてを表示";
+"menu.file" = "ファイル";
+"menu.file.close" = "閉じる";
 "edit.menu" = "編集";
 "edit.undo" = "取り消す";
 "edit.redo" = "やり直す";
@@ -295,6 +300,9 @@
 "edit.paste" = "ペースト";
 "edit.delete" = "削除";
 "edit.selectAll" = "すべてを選択";
+"menu.window" = "ウインドウ";
+"menu.window.minimize" = "しまう";
+"menu.window.bringAllToFront" = "すべてを手前に移動";
 "library.blocked.title" = "スニペットライブラリを読み込めません";
 "library.blocked.body" = "DevType はスニペットを置き換えていません。ディスク上のファイルを上書きしないよう保存を一時停止しています。\n\n%@";
 "library.blocked.banner" = "ライブラリを読み込めません — 保存を一時停止中です。";

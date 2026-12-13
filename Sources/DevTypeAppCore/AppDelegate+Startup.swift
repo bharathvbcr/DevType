@@ -5,32 +5,84 @@ import ServiceManagement
 
 extension AppDelegate {
 
-    /// Accessory apps have no NIB-driven main menu, so ⌘Z/⌘X/⌘C/⌘V/⌘A key
-    /// equivalents are dropped before they reach text fields in borderless
-    /// panels (snippet editor, group editor, fill-in). Installing a minimal
-    /// main menu with a standard Edit submenu restores them app-wide — the
-    /// menu bar itself stays hidden under the accessory policy.
-    func installEditMenu(force: Bool = false) {
+    /// Accessory apps have no NIB-driven main menu, so standard macOS shortcuts
+    /// (⌘W, ⌘M, ⌘H, ⌘,, ⌘Q, ⌘Z/⌘X/⌘C/⌘V/⌘A, and shared app shortcuts) are dropped
+    /// before they reach focused windows or text fields. Installing a complete main
+    /// menu with App, File, Edit, and Window submenus restores native keyboard
+    /// ergonomics app-wide while keeping the menu bar hidden under `.accessory`
+    /// (and presenting a complete menu bar when Setup temporarily promotes `.regular`).
+    func installMainMenu(force: Bool = false) {
         if !force {
             guard NSApp.mainMenu == nil || NSApp.mainMenu?.numberOfItems == 0 else { return }
         }
         let mainMenu = NSMenu()
-        let editItem = NSMenuItem()
-        mainMenu.addItem(editItem)
+
+        // App menu
+        let appItem = NSMenuItem(title: "DevType", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "DevType")
+        appMenu.addItem(AppMenuCommand.preferences.makeMenuItem(target: self, loc: loc, includeIcon: false))
+        appMenu.addItem(.separator())
+        appMenu.addItem(AppMenuCommand.manageSnippets.makeMenuItem(target: self, loc: loc, includeIcon: false))
+        appMenu.addItem(AppMenuCommand.permissionRecovery.makeMenuItem(target: self, loc: loc, includeIcon: false))
+        appMenu.addItem(AppMenuCommand.diagnostics.makeMenuItem(target: self, loc: loc, includeIcon: false))
+        appMenu.addItem(.separator())
+        let hideItem = NSMenuItem(
+            title: systemMenuTitle("Hide DevType", fallback: loc.s("menu.app.hide")),
+            action: #selector(NSApplication.hide(_:)),
+            keyEquivalent: "h"
+        )
+        hideItem.keyEquivalentModifierMask = .command
+        appMenu.addItem(hideItem)
+        let hideOthersItem = NSMenuItem(
+            title: systemMenuTitle("Hide Others", fallback: loc.s("menu.app.hideOthers")),
+            action: #selector(NSApplication.hideOtherApplications(_:)),
+            keyEquivalent: "h"
+        )
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthersItem)
+        appMenu.addItem(
+            withTitle: systemMenuTitle("Show All", fallback: loc.s("menu.app.showAll")),
+            action: #selector(NSApplication.unhideAllApplications(_:)),
+            keyEquivalent: ""
+        )
+        appMenu.addItem(.separator())
+        appMenu.addItem(AppMenuCommand.quit.makeMenuItem(target: self, loc: loc, includeIcon: false))
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        // File menu
+        let fileTitle = systemMenuTitle("File", fallback: loc.s("menu.file"))
+        let fileItem = NSMenuItem(title: fileTitle, action: nil, keyEquivalent: "")
+        let fileMenu = NSMenu(title: fileTitle)
+        let closeItem = NSMenuItem(
+            title: systemMenuTitle("Close", fallback: loc.s("menu.file.close")),
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        )
+        closeItem.keyEquivalentModifierMask = .command
+        fileMenu.addItem(closeItem)
+        fileItem.submenu = fileMenu
+        mainMenu.addItem(fileItem)
+
+        // Edit menu
         // §6.1: these were English literals. Prefer AppKit's own already-localized
         // menu titles (so they read exactly like every other Mac app in the user's
         // language) and fall back to our tables when the lookup misses.
-        let editMenu = NSMenu(title: systemMenuTitle("Edit", fallback: loc.s("edit.menu")))
+        let editTitle = systemMenuTitle("Edit", fallback: loc.s("edit.menu"))
+        let editItem = NSMenuItem(title: editTitle, action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: editTitle)
         editMenu.addItem(
             withTitle: systemMenuTitle("Undo", fallback: loc.s("edit.undo")),
             action: Selector(("undo:")),
             keyEquivalent: "z"
         )
-        editMenu.addItem(
-            withTitle: systemMenuTitle("Redo", fallback: loc.s("edit.redo")),
+        let redoItem = NSMenuItem(
+            title: systemMenuTitle("Redo", fallback: loc.s("edit.redo")),
             action: Selector(("redo:")),
             keyEquivalent: "Z"
         )
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
         editMenu.addItem(.separator())
         editMenu.addItem(
             withTitle: systemMenuTitle("Cut", fallback: loc.s("edit.cut")),
@@ -59,14 +111,46 @@ extension AppDelegate {
             keyEquivalent: "a"
         )
         editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        // Window menu
+        let windowTitle = systemMenuTitle("Window", fallback: loc.s("menu.window"))
+        let windowItem = NSMenuItem(title: windowTitle, action: nil, keyEquivalent: "")
+        let windowMenu = NSMenu(title: windowTitle)
+        let minimizeItem = NSMenuItem(
+            title: systemMenuTitle("Minimize", fallback: loc.s("menu.window.minimize")),
+            action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m"
+        )
+        minimizeItem.keyEquivalentModifierMask = .command
+        windowMenu.addItem(minimizeItem)
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(
+            withTitle: systemMenuTitle("Bring All to Front", fallback: loc.s("menu.window.bringAllToFront")),
+            action: #selector(NSApplication.arrangeInFront(_:)),
+            keyEquivalent: ""
+        )
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
         NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 
     /// §6.1: AppKit ships localized menu-command strings. `localizedString(forKey:
     /// value:table:)` returns `value` when the key is absent, so a miss quietly
-    /// falls through to DevType's own translation rather than to English.
+    /// falls through to DevType's own translation rather than to English. When the
+    /// user selects an explicit in-app language, look up AppKit's matching `.lproj`
+    /// bundle so runtime language changes update standard menu titles too.
     private func systemMenuTitle(_ key: String, fallback: String) -> String {
         guard let appKit = Bundle(identifier: "com.apple.AppKit") else { return fallback }
+        if loc.language != .system {
+            guard let lprojPath = appKit.path(forResource: loc.language.rawValue, ofType: "lproj"),
+                  let localizedBundle = Bundle(path: lprojPath) else {
+                return fallback
+            }
+            return localizedBundle.localizedString(forKey: key, value: fallback, table: "Menus")
+        }
         return appKit.localizedString(forKey: key, value: fallback, table: "Menus")
     }
 

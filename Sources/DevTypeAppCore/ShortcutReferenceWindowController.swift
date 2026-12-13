@@ -97,7 +97,17 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.ai"), title: loc.s("common.cancel"), keyCaps: ["⎋"], note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.save"), keyCaps: ["⌘", "↩"], note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.macroGuide"), keyCaps: ["⇧", "⌘", "/"], note: loc.s("shortcuts.note.dynamicMacro"))
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.macroGuide"), keyCaps: ["⇧", "⌘", "/"], note: loc.s("shortcuts.note.dynamicMacro")),
+
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s(AppMenuCommand.preferences.titleKey), keyCaps: AppMenuCommand.preferences.keyCaps, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s(AppMenuCommand.manageSnippets.titleKey), keyCaps: AppMenuCommand.manageSnippets.keyCaps, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s(AppMenuCommand.permissionRecovery.titleKey), keyCaps: AppMenuCommand.permissionRecovery.keyCaps, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s(AppMenuCommand.diagnostics.titleKey), keyCaps: AppMenuCommand.diagnostics.keyCaps, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s("menu.file.close"), keyCaps: ["⌘", "W"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s("menu.window.minimize"), keyCaps: ["⌘", "M"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s("menu.app.hide"), keyCaps: ["⌘", "H"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s("menu.app.hideOthers"), keyCaps: ["⌥", "⌘", "H"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.app"), title: loc.s(AppMenuCommand.quit.titleKey), keyCaps: AppMenuCommand.quit.keyCaps, note: nil)
         ]
     }
 }
