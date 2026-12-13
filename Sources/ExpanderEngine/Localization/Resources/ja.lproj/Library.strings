@@ -28,6 +28,17 @@
 "secrets.lockStatus.disabled" = "認証オフ";
 "secrets.lockStatus.unavailable" = "認証を利用できません";
 "secrets.lockStatus.axLabel" = "認証ステータス";
+"secrets.protection.title" = "ボールト保護";
+"secrets.protection.openPreferences" = "環境設定を開く…";
+"secrets.setup.title" = "ボールトのセットアップを完了";
+"secrets.setup.step.biometry" = "1. %@ 保護をオンにする";
+"secrets.setup.step.password" = "1. パスワード保護をオンにする";
+"secrets.setup.step.unavailable" = "1. 生体認証保護（この Mac では不要）";
+"secrets.setup.step.addSecret" = "2. 最初のシークレットを追加";
+"secrets.setup.action.turnOnBiometry" = "%@ をオンにする";
+"secrets.setup.action.turnOn" = "オンにする";
+"secrets.setup.done" = "完了";
+"secrets.setup.notRequired" = "不要";
 "secrets.add" = "シークレットを追加";
 "secrets.edit" = "シークレットを編集";
 "secrets.save" = "シークレットを保存";

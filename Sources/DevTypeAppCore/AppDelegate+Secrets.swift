@@ -146,14 +146,25 @@ extension AppDelegate {
     }
 
     @objc func openSecretManager(_ sender: Any?) {
+        openSecretManager(highlightSetup: false)
+    }
+
+    func openSecretManager(highlightSetup: Bool) {
         if secretWindowController == nil {
             let controller = SecretManagerViewController(
                 secretClipboard: secretClipboard,
+                highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
                 },
                 onRepair: { [weak self] in
                     self?.openPreferences(nil, tab: .advanced)
+                },
+                onOpenPreferences: { [weak self] in
+                    self?.openPreferences(nil, tab: .snippets)
+                },
+                onBiometryPreferenceChanged: { [weak self] in
+                    self?.syncBiometryPreferenceChange()
                 },
                 onClearClipboard: { [weak self] in
                     self?.clearSecretClipboard(nil)
@@ -166,6 +177,9 @@ extension AppDelegate {
             window.minSize = NSSize(width: 620, height: 470)
             window.dtRestoreFrame(named: "DevTypeSecretsWindow")
             secretWindowController = NSWindowController(window: window)
+        } else if highlightSetup,
+                  let controller = secretWindowController?.contentViewController as? SecretManagerViewController {
+            controller.setHighlightSetup(true)
         }
         NSApp.activate(ignoringOtherApps: true)
         WindowOrdering.makeKeyAndOrderFront(secretWindowController?.window, context: "Secrets")
@@ -206,6 +220,15 @@ extension AppDelegate {
         menu.addItem(item)
     }
 
+    func syncBiometryPreferenceChange() {
+        rebuildSecretsMenu()
+        // The same switch lives in Preferences; an open window must not show the opposite of
+        // what is now in force.
+        if PreferencesWindowController.shared.window?.isVisible == true {
+            PreferencesWindowController.shared.refreshSecretsCard()
+        }
+    }
+
     @objc private func toggleRequireBiometry(_ sender: NSMenuItem) {
         let availability = BiometricGate.shared.availability()
         let enabled = !SecretPreferences.requireBiometry(availability: availability)
@@ -213,12 +236,8 @@ extension AppDelegate {
         // menu is rebuilt from what ended up in force rather than from what was clicked.
         SecretPreferences.requestRequireBiometry(enabled) { [weak self] _ in
             guard let self else { return }
-            self.rebuildSecretsMenu()
-            // The same switch lives in Preferences; an open window must not show the opposite of
-            // what is now in force.
-            if PreferencesWindowController.shared.window?.isVisible == true {
-                PreferencesWindowController.shared.refreshSecretsCard()
-            }
+            self.syncBiometryPreferenceChange()
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
 

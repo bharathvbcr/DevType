@@ -28,6 +28,17 @@
 "secrets.lockStatus.disabled" = "Auth off";
 "secrets.lockStatus.unavailable" = "Auth unavailable";
 "secrets.lockStatus.axLabel" = "Authentication status";
+"secrets.protection.title" = "Vault Protection";
+"secrets.protection.openPreferences" = "Open Preferences…";
+"secrets.setup.title" = "Finish Vault Setup";
+"secrets.setup.step.biometry" = "1. Turn on %@ protection";
+"secrets.setup.step.password" = "1. Turn on password protection";
+"secrets.setup.step.unavailable" = "1. Biometric protection (not required on this Mac)";
+"secrets.setup.step.addSecret" = "2. Add your first secret";
+"secrets.setup.action.turnOnBiometry" = "Turn On %@";
+"secrets.setup.action.turnOn" = "Turn On";
+"secrets.setup.done" = "Done";
+"secrets.setup.notRequired" = "Not required";
 "secrets.add" = "Add Secret";
 "secrets.edit" = "Edit Secret";
 "secrets.save" = "Save Secret";
