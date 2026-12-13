@@ -492,6 +492,7 @@ final class SelectionGateTests: XCTestCase {
             .noSourceSelection,
             .emptySelection,
             .selectionTooLarge(999_999),
+            .concealedClipboard
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)

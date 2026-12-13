@@ -1892,14 +1892,17 @@ public final class PasteboardBroker {
     /// What a `captureSelectionViaCopy` attempt produced. The label is recorded in the selection
     /// diagnostics — a fallback that ran and found the board untouched is a different bug report
     /// from one that never posted.
-    public enum CopyCaptureOutcome: Equatable {
+    public enum CopyCaptureOutcome: Equatable, Sendable {
         /// The app answered ⌘C with a string. May still be blank — the *reader* owns blankness.
-        case captured(String)
+        case captured(String, markers: ClipboardPrivacyMarkers = [])
         /// ⌘C was posted and the pasteboard never changed: nothing selected, or the app ignores
         /// the chord. Indistinguishable from outside, and both mean "no selection to use".
         case boardUnchanged
         /// The app wrote the board but with no string representation (an image, a file).
         case noStringOnBoard
+        /// The copied payload carried `org.nspasteboard.ConcealedType` and was refused before
+        /// reading `.string` bytes into memory.
+        case concealedPayload
         /// The key events could not be posted (Post Events revoked mid-session).
         case postFailed
         /// The app that owned the selection lost focus before ⌘C could be posted.
@@ -1914,6 +1917,7 @@ public final class PasteboardBroker {
             case .captured: return "captured"
             case .boardUnchanged: return "unchanged"
             case .noStringOnBoard: return "noString"
+            case .concealedPayload: return "concealed"
             case .postFailed: return "postFailed"
             case .sourceAppChanged: return "sourceChanged"
             case .secureInputActive: return "secureInput"
@@ -2042,10 +2046,19 @@ public final class PasteboardBroker {
             expectedChangeCount: afterCopy,
             currentChangeCount: { pasteboard.changeCount },
             boundaryFailure: boundaryFailure,
+            readTypes: {
+                var types = pasteboard.types ?? []
+                if let items = pasteboard.pasteboardItems {
+                    for item in items {
+                        types.append(contentsOf: item.types)
+                    }
+                }
+                return types
+            },
             readString: { pasteboard.string(forType: .string) }
         )
         switch capture {
-        case .captured, .noStringOnBoard: break
+        case .captured, .noStringOnBoard, .concealedPayload: break
         default: return capture
         }
 
@@ -2073,21 +2086,30 @@ public final class PasteboardBroker {
         return capture
     }
 
-    /// A lazy string read can run target-app code. Check origin and clipboard ownership on
-    /// both sides of that I/O; text from a superseding writer is never attributed to the source.
+    /// A lazy string read can run target-app code. Check origin, clipboard ownership, and
+    /// nspasteboard.org privacy markers before touching `.string` so concealed payloads are
+    /// refused before any bytes enter memory; re-check origin and ownership after the read so
+    /// text from a superseding writer is never attributed to the source.
     static func readObservedCopy(
         expectedChangeCount: Int,
         currentChangeCount: () -> Int,
         boundaryFailure: () -> CopyCaptureOutcome?,
+        readTypes: () -> [NSPasteboard.PasteboardType]? = { nil },
         readString: () -> String?
     ) -> CopyCaptureOutcome {
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
+        let markers = ClipboardPrivacyMarkers.from(types: readTypes())
+        if let failure = boundaryFailure() { return failure }
+        guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
+        if markers.isConcealed {
+            return .concealedPayload
+        }
         let text = readString()
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
         guard let text else { return .noStringOnBoard }
-        return .captured(text)
+        return .captured(text, markers: markers)
     }
 
     /// §1.7: bounded pasteboard snapshot. See `snapshotMaxItems` for the tradeoff.

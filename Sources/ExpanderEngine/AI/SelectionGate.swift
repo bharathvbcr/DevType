@@ -36,6 +36,8 @@ public extension SelectionReader {
         case emptySelection
         /// The selection is past `SelectionReader.maxSelectionCharacters`. Carries its length.
         case selectionTooLarge(Int)
+        /// Clipboard capture observed `org.nspasteboard.ConcealedType` and failed closed.
+        case concealedClipboard
 
         /// Stable, non-localized label for logs and the diagnostic report.
         public var diagnosticLabel: String {
@@ -47,6 +49,7 @@ public extension SelectionReader {
             case .noSourceSelection: return "noSource"
             case .emptySelection: return "emptySelection"
             case .selectionTooLarge: return "tooLarge"
+            case .concealedClipboard: return "concealedClipboard"
             }
         }
 
@@ -54,7 +57,7 @@ public extension SelectionReader {
             switch self {
             case .emptySelection: return "ai.alert.noSelection.title"
             case .accessibilityUntrusted, .secureInputActive, .appMuted, .noFocusedElement,
-                 .noSourceSelection, .selectionTooLarge:
+                 .noSourceSelection, .selectionTooLarge, .concealedClipboard:
                 return "ai.selection.unavailable.title"
             }
         }
@@ -68,6 +71,7 @@ public extension SelectionReader {
             case .noSourceSelection: return "ai.selection.fail.noSource"
             case .emptySelection: return "ai.alert.noSelection.message"
             case .selectionTooLarge: return "ai.selection.fail.tooLarge"
+            case .concealedClipboard: return "ai.selection.fail.concealed"
             }
         }
 
@@ -86,7 +90,7 @@ public extension SelectionReader {
                     "\(SelectionReader.maxSelectionCharacters)"
                 )
             case .accessibilityUntrusted, .secureInputActive, .noFocusedElement,
-                 .noSourceSelection, .emptySelection:
+                 .noSourceSelection, .emptySelection, .concealedClipboard:
                 return loc.s(messageKey)
             }
         }
@@ -152,7 +156,7 @@ public extension SelectionReader {
         case clipboard
     }
 
-    enum Outcome: Equatable {
+    enum Outcome: Equatable, Sendable {
         case selection(Result)
         case failure(Failure)
 
@@ -595,8 +599,12 @@ public extension SelectionReader {
     static func outcomeForClipboardCapture(
         text: String?,
         bundleID: String?,
+        clipboardPrivacyMarkers: ClipboardPrivacyMarkers = [],
         isWeakAX: (String) -> Bool = { SelectionReader.isWeakAXApp(bundleID: $0) }
     ) -> Outcome? {
+        if clipboardPrivacyMarkers.isConcealed {
+            return .failure(.concealedClipboard)
+        }
         guard let text, !isBlankSelection(text) else { return nil }
         guard text.count <= SelectionReader.maxSelectionCharacters else {
             return .failure(.selectionTooLarge(text.count))
@@ -607,7 +615,8 @@ public extension SelectionReader {
                 bundleID: bundleID,
                 isWeakAX: bundleID.map(isWeakAX) ?? false,
                 source: .clipboard,
-                via: .clipboardCopy
+                via: .clipboardCopy,
+                clipboardPrivacyMarkers: clipboardPrivacyMarkers
             )
         )
     }

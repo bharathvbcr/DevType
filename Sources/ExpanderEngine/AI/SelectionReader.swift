@@ -83,7 +83,7 @@ public enum SelectionReader {
     /// rather than taken from the header so the ladder reads as one list of attribute names.
     private static let selectedTextRangesAttribute = "AXSelectedTextRanges"
 
-    public struct Result: Equatable {
+    public struct Result: Equatable, Sendable {
         public let text: String
         public let bundleID: String?
         /// True when `AXWriteCapabilityStore.seedVerdict` marks this app as unreliable AX.
@@ -95,7 +95,10 @@ public enum SelectionReader {
         /// The AX element the text was read from. Nil for a cache recovery or a ⌘C capture, which
         /// never touched one. Carried so the replace guard can confirm against the element that
         /// is known to have held the selection when focus later resolves to something else.
-        public let element: AXUIElement?
+        public var element: AXUIElement? { elementHandle?.element }
+        private let elementHandle: AXElementHandle?
+        /// nspasteboard.org privacy markers observed during clipboard capture. Empty for AX reads.
+        public let clipboardPrivacyMarkers: ClipboardPrivacyMarkers
 
         public init(
             text: String,
@@ -103,24 +106,26 @@ public enum SelectionReader {
             isWeakAX: Bool,
             source: Source = .live,
             via: ReadVia = .unknown,
-            element: AXUIElement? = nil
+            element: AXUIElement? = nil,
+            clipboardPrivacyMarkers: ClipboardPrivacyMarkers = []
         ) {
             self.text = text
             self.bundleID = bundleID
             self.isWeakAX = isWeakAX
             self.source = source
             self.via = via
-            self.element = element
+            self.elementHandle = element.map(AXElementHandle.init)
+            self.clipboardPrivacyMarkers = clipboardPrivacyMarkers
         }
 
         public static func == (lhs: Self, rhs: Self) -> Bool {
-            guard lhs.text == rhs.text, lhs.bundleID == rhs.bundleID, lhs.isWeakAX == rhs.isWeakAX,
-                  lhs.source == rhs.source, lhs.via == rhs.via else { return false }
-            switch (lhs.element, rhs.element) {
-            case (nil, nil): return true
-            case let (left?, right?): return CFEqual(left, right)
-            default: return false
-            }
+            lhs.text == rhs.text
+                && lhs.bundleID == rhs.bundleID
+                && lhs.isWeakAX == rhs.isWeakAX
+                && lhs.source == rhs.source
+                && lhs.via == rhs.via
+                && lhs.elementHandle == rhs.elementHandle
+                && lhs.clipboardPrivacyMarkers == rhs.clipboardPrivacyMarkers
         }
 
         /// What a delivery that replaces this selection must still find selected when it pastes.
@@ -529,9 +534,23 @@ public enum SelectionReader {
                     secureInputProvider: platform.isSecureInputActive
                 )
             probeSummary += " clipboard:\(capture.diagnosticLabel)"
-            if case .captured(let text) = capture,
-               let rescued = outcomeForClipboardCapture(text: text, bundleID: frontmostBundleID) {
-                outcome = rescued
+            switch capture {
+            case .captured(let text, let markers):
+                if !markers.isEmpty {
+                    probeSummary += " clipboardMarkers:\(markers.diagnosticLabel)"
+                }
+                if let rescued = outcomeForClipboardCapture(
+                    text: text,
+                    bundleID: frontmostBundleID,
+                    clipboardPrivacyMarkers: markers
+                ) {
+                    outcome = rescued
+                }
+            case .concealedPayload:
+                outcome = .failure(.concealedClipboard)
+            case .boardUnchanged, .noStringOnBoard, .postFailed,
+                 .sourceAppChanged, .secureInputActive, .clipboardChanged:
+                break
             }
         }
 
