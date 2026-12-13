@@ -67,6 +67,7 @@ final class PermissionOnboardingController: NSViewController {
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let relaunchHandler: (() -> Bool)?
     private let defaults: UserDefaults
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
@@ -95,6 +96,7 @@ final class PermissionOnboardingController: NSViewController {
         observesDisplayOptions: true
     )
     private let limitedModeLabel = NSTextField(wrappingLabelWithString: "")
+    private let limitedModeActionButton = CapsuleButton(title: "", style: .secondary)
     private let anomalyBanner = ThemedSurfaceView(
         background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
         border: { DevTypeTheme.statusOrange.withAlphaComponent(0.35) },
@@ -199,6 +201,7 @@ final class PermissionOnboardingController: NSViewController {
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        relaunchHandler: (() -> Bool)? = nil,
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
@@ -208,6 +211,7 @@ final class PermissionOnboardingController: NSViewController {
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.relaunchHandler = relaunchHandler
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
@@ -311,8 +315,16 @@ final class PermissionOnboardingController: NSViewController {
         limitedModeLabel.preferredMaxLayoutWidth = 450
         limitedModeLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
+        limitedModeActionButton.target = self
+        limitedModeActionButton.action = #selector(openHomeLimitedModeAction)
+        limitedModeActionButton.controlSize = .small
+        limitedModeActionButton.keyEquivalent = ""
+        limitedModeActionButton.isHidden = true
+
         limitedModeBanner.addSubview(limitedModeIcon)
         limitedModeBanner.addSubview(limitedModeLabel)
+        limitedModeBanner.addSubview(limitedModeActionButton)
         NSLayoutConstraint.activate([
             limitedModeIcon.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 10),
             limitedModeIcon.leadingAnchor.constraint(equalTo: limitedModeBanner.leadingAnchor, constant: 12),
@@ -322,7 +334,11 @@ final class PermissionOnboardingController: NSViewController {
             limitedModeLabel.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 9),
             limitedModeLabel.leadingAnchor.constraint(equalTo: limitedModeIcon.trailingAnchor, constant: 8),
             limitedModeLabel.trailingAnchor.constraint(equalTo: limitedModeBanner.trailingAnchor, constant: -12),
-            limitedModeLabel.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -9)
+
+            limitedModeActionButton.topAnchor.constraint(equalTo: limitedModeLabel.bottomAnchor, constant: 8),
+            limitedModeActionButton.leadingAnchor.constraint(equalTo: limitedModeLabel.leadingAnchor),
+            limitedModeActionButton.trailingAnchor.constraint(lessThanOrEqualTo: limitedModeBanner.trailingAnchor, constant: -12),
+            limitedModeActionButton.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -10)
         ])
 
         // Calm inline anomaly banner — only shown when an actual install anomaly is detected
@@ -796,6 +812,9 @@ final class PermissionOnboardingController: NSViewController {
         // step means anything — everything between them is revisitable.
         backButton?.isHidden = (step == .welcome || step == .done)
         limitedModeBanner.isHidden = true
+        limitedModeActionButton.isHidden = true
+        limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
+        limitedModeActionButton.keyEquivalent = ""
         statusLabel.isHidden = false
 
         switch step {
@@ -889,10 +908,10 @@ final class PermissionOnboardingController: NSViewController {
             if isLimitedModeOfferAvailable(snapshot: snapshot) {
                 limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
                 limitedModeBanner.isHidden = false
-                utilityButton.title = loc.s("onboarding.openHomeLimitedMode")
-                utilityButton.isEnabled = true
-                utilityButton.isHidden = false
-            } else if !snapshot.canUseAX || !snapshot.canPostEvents {
+                limitedModeActionButton.isHidden = false
+                limitedModeActionButton.isEnabled = true
+            }
+            if !snapshot.canUseAX || !snapshot.canPostEvents {
                 utilityButton.title = loc.s("onboarding.relaunch")
                 utilityButton.isHidden = false
             }
@@ -1238,6 +1257,10 @@ final class PermissionOnboardingController: NSViewController {
         deferOnboardingToHome(source: "skip")
     }
 
+    @objc private func openHomeLimitedModeAction() {
+        deferOnboardingToHome(source: "limitedModeButton")
+    }
+
     private func deferOnboardingToHome(source: String) {
         DevTypeLog.permission.info(
             "[Permission] onboarding deferred to Home (source=\(source, privacy: .public))"
@@ -1257,9 +1280,7 @@ final class PermissionOnboardingController: NSViewController {
                 relaunchApp()
             }
         case .accessibilityAndPost:
-            if isLimitedModeOfferAvailable(snapshot: snapshot) {
-                deferOnboardingToHome(source: "limitedModeButton")
-            } else if !snapshot.canUseAX || !snapshot.canPostEvents {
+            if !snapshot.canUseAX || !snapshot.canPostEvents {
                 relaunchApp()
             }
         case .done:
@@ -1586,7 +1607,8 @@ final class PermissionOnboardingController: NSViewController {
     private func relaunchApp() {
         DevTypeLog.app.info("[App] relaunch from onboarding")
         // A failed spawn must not become an unrequested quit — say so and stay in the wizard.
-        guard AppRelauncher.relaunch() else {
+        let didRelaunch = relaunchHandler?() ?? AppRelauncher.relaunch()
+        guard didRelaunch else {
             setTransientHint(loc.s("onboarding.relaunchFailed"), color: DevTypeTheme.redBright)
             return
         }
@@ -1614,6 +1636,7 @@ final class PermissionOnboardingController: NSViewController {
     var sandboxOpenSettingsButtonForTesting: NSButton { sandboxOpenSettingsButton }
     var sandboxActionsStackForTesting: NSStackView { sandboxActionsStack }
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
+    var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
 
@@ -1636,6 +1659,11 @@ final class PermissionOnboardingController: NSViewController {
 
     func setDidAttemptAccessibilityRequestForTesting(_ attempted: Bool) {
         didAttemptAccessibilityRequest = attempted
+        render()
+    }
+
+    func setRequestInFlightForTesting(_ inFlight: Bool) {
+        requestInFlight = inFlight
         render()
     }
 }
