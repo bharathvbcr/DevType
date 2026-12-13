@@ -157,6 +157,12 @@ extension AppDelegate {
                 },
                 onClearClipboard: { [weak self] in
                     self?.clearSecretClipboard(nil)
+                },
+                onOfferKeychainUnlock: { [weak self] retry in
+                    self?.offerKeychainUnlock(thenRetry: retry)
+                },
+                onOfferSecretMigration: { [weak self] snippet, pendingCount, retry in
+                    self?.offerSecretMigration(for: snippet, pendingCount: pendingCount, thenRetry: retry)
                 }
             )
             let window = NSWindow(contentViewController: controller)

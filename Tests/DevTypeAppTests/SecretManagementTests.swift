@@ -484,11 +484,31 @@ final class SecretManagementTests: XCTestCase {
             "a delete key equivalent would fire while typing in \(search.className)")
     }
 
-    private func key(_ code: UInt16) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+    private func key(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
                                        timestamp: 0, windowNumber: 0, context: nil,
                                        characters: "\r", charactersIgnoringModifiers: "\r",
                                        isARepeat: false, keyCode: code))
+    }
+
+    private func walkKeyViewLoop(startingAt start: NSView, limit: Int = 32) -> [NSView] {
+        var visited: [NSView] = [start]
+        var current = start.nextKeyView
+        while let next = current, visited.count < limit {
+            if visited.contains(where: { $0 === next }) {
+                break
+            }
+            visited.append(next)
+            current = next.nextKeyView
+        }
+        return visited
+    }
+
+    private func waitUntil(timeout: TimeInterval = 5, condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
     }
 
     /// The shared empty state caps its subtitle at two lines and 280pt. A string that needs
@@ -836,5 +856,348 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
         XCTAssertEqual(toasts.count, 2)
         XCTAssertEqual(toasts.last?.0, LocalizationManager.shared.s("secret.clipboard.cleared.toast"))
+    }
+
+    // MARK: - Touch ID re-auth on resign active & inline secret recovery
+
+    func testEditorPurgesUnmodifiedStoredSecretAndReauthenticatesAfterResignActive() throws {
+        let secret = SecretModel(title: "Work login")
+        let center = NotificationCenter()
+        var reads = 0
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                reads += 1
+                completion(.success("synthetic-stored-value"))
+            },
+            announce: { _, _ in },
+            notificationCenter: center,
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let labels = descendants(editor.view).compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+        let unchangedHint = try XCTUnwrap(labels.first { $0.stringValue == LocalizationManager.shared.s("secrets.value.keep") })
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+        XCTAssertTrue(unchangedHint.isHidden)
+
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.secretValue, "")
+        XCTAssertFalse(unchangedHint.isHidden, "unchangedHint must be restored after purging unmodified stored value")
+        let editable = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editable.count, 3)
+        XCTAssertTrue(editable.contains { $0 is NSSecureTextField })
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 2, "next Show click after resignActive must require fresh Touch ID authentication")
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+
+        // Also purge if the user manually hid an unmodified stored value before resigning active.
+        let hideButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.title == LocalizationManager.shared.s("secrets.value.hide") })
+        hideButton.performClick(nil)
+        XCTAssertEqual(editor.valueField.stringValue, "synthetic-stored-value")
+
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertFalse(unchangedHint.isHidden)
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 3)
+    }
+
+    func testEditorPreservesEditedStoredSecretAsConcealedOnResignActive() throws {
+        let secret = SecretModel(title: "Work login")
+        let center = NotificationCenter()
+        var reads = 0
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                reads += 1
+                completion(.success("synthetic-stored-value"))
+            },
+            announce: { _, _ in },
+            notificationCenter: center,
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1)
+
+        editor.revealedField.stringValue = "synthetic-edited-draft"
+        editor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: editor.revealedField))
+
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(editor.valueField.stringValue, "synthetic-edited-draft")
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.secretValue, "synthetic-edited-draft")
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1, "unsaved user edits must be preserved without re-fetching stored value")
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-edited-draft")
+    }
+
+    func testEditorKeychainLockedRecoveryButtonInvokesCallbackAndRetriesReveal() throws {
+        let secret = SecretModel(title: "Work login")
+        var reads = 0
+        var unlockRequests = 0
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                reads += 1
+                if reads == 1 {
+                    completion(.failure(.keychainLocked))
+                } else {
+                    completion(.success("synthetic-unlocked-value"))
+                }
+            },
+            onOfferKeychainUnlock: { retry in
+                unlockRequests += 1
+                retry()
+            },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let recoveryButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secret.reveal.recovery" })
+        XCTAssertTrue(recoveryButton.isHidden)
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(try errorText(editor), LocalizationManager.shared.s("secret.keychainLocked.message"))
+        XCTAssertFalse(recoveryButton.isHidden)
+        XCTAssertEqual(recoveryButton.title, LocalizationManager.shared.s("secret.keychainLocked.unlock"))
+
+        let loopWithRecovery = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertTrue(loopWithRecovery.contains { $0 === recoveryButton }, "visible recovery button must be in Tab loop")
+        XCTAssertTrue(loopWithRecovery.last?.nextKeyView === editor.nameField)
+
+        recoveryButton.performClick(nil)
+        XCTAssertEqual(unlockRequests, 1)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-unlocked-value")
+        XCTAssertTrue(recoveryButton.isHidden, "recovery button must hide after reveal succeeds")
+        XCTAssertEqual(try errorText(editor), "")
+
+        let loopAfterSuccess = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertFalse(loopAfterSuccess.contains { $0 === recoveryButton })
+        XCTAssertTrue(loopAfterSuccess.last?.nextKeyView === editor.nameField)
+    }
+
+    func testEditorMigrationRequiredRecoveryButtonInvokesCallbackAndRetriesReveal() throws {
+        let secret = SecretModel(title: "Legacy login")
+        var reads = 0
+        var migrationCalls: [(UUID, Int)] = []
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                reads += 1
+                if reads == 1 {
+                    completion(.failure(.migrationRequired(pendingCount: 3)))
+                } else {
+                    completion(.success("synthetic-migrated-value"))
+                }
+            },
+            onOfferSecretMigration: { snippet, pendingCount, retry in
+                migrationCalls.append((snippet.id, pendingCount))
+                retry()
+            },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        let recoveryButton = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secret.reveal.recovery" })
+        XCTAssertTrue(recoveryButton.isHidden)
+
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(try errorText(editor), LocalizationManager.shared.s("secret.migrate.message", "3"))
+        XCTAssertFalse(recoveryButton.isHidden)
+        XCTAssertEqual(recoveryButton.title, LocalizationManager.shared.s("secret.migrate.continue"))
+
+        let loopWithRecovery = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertTrue(loopWithRecovery.contains { $0 === recoveryButton })
+
+        recoveryButton.performClick(nil)
+        XCTAssertEqual(migrationCalls.count, 1)
+        XCTAssertEqual(migrationCalls.first?.0, secret.id)
+        XCTAssertEqual(migrationCalls.first?.1, 3)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-migrated-value")
+        XCTAssertTrue(recoveryButton.isHidden)
+        XCTAssertEqual(try errorText(editor), "")
+    }
+
+    // MARK: - SecretManagerViewController ergonomics
+
+    func testSecretManagerAnnouncesSearchCountsEmptyStatesAndDeletionOutcomes() throws {
+        let alpha = SecretModel(title: "Alpha")
+        let beta = SecretModel(title: "Beta")
+        let store = try store(secrets: [alpha, beta])
+        var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0,
+            post: { message, priority, _ in announcements.append((message, priority)) },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { _ in },
+            onRepair: {},
+            announcementCoordinator: coordinator
+        )
+        _ = manager.view
+        XCTAssertTrue(announcements.isEmpty, "initial load must not post an unsolicited announcement")
+
+        let views = descendants(manager.view)
+        let search = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+        let table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+
+        search.stringValue = "Alpha"
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(
+            announcements.last?.0,
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(1, localization: .shared)
+        )
+
+        search.stringValue = "nothing-matches"
+        search.sendAction(search.action, to: search.target)
+        let expectedEmpty = "\(LocalizationManager.shared.s("secrets.empty.noMatch.title")). \(LocalizationManager.shared.s("secrets.empty.noMatch.subtitle"))"
+        XCTAssertEqual(announcements.last?.0, expectedEmpty)
+
+        search.stringValue = ""
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(
+            announcements.last?.0,
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(2, localization: .shared)
+        )
+
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in handler?(0) }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        table.keyDown(with: try key(51))
+        let expectedDeleted = LocalizationManager.shared.s("palette.snippet.deleted.toast", "Alpha")
+        waitUntil { announcements.contains { $0.0 == expectedDeleted } }
+        XCTAssertTrue(
+            announcements.contains { $0.0 == expectedDeleted },
+            "deleting a secret must post immediate deletion feedback"
+        )
+    }
+
+    func testSecretManagerClampsSelectionAfterDeletionButNotOnSearchFilter() throws {
+        let alpha = SecretModel(title: "Alpha")
+        let beta = SecretModel(title: "Beta")
+        let gamma = SecretModel(title: "Gamma")
+        let store = try store(secrets: [alpha, beta, gamma])
+        let manager = SecretManagerViewController(store: store, onCopy: { _ in }, onRepair: {})
+        _ = manager.view
+
+        let views = descendants(manager.view)
+        let table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+        let search = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+        XCTAssertEqual(table.numberOfRows, 3)
+
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in handler?(0) }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        table.keyDown(with: try key(51))
+        waitUntil { table.numberOfRows == 2 && table.selectedRow == 1 }
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, 1, "deleting the last row must clamp selection to the nearest surviving row")
+
+        search.stringValue = "Alpha"
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertEqual(table.selectedRow, -1, "filtering out the selected row must clear selection rather than clamp")
+    }
+
+    func testSecretManagerKeyViewLoopIncludesEmptyStateCTAOnlyWhenVisible() throws {
+        let emptyManager = SecretManagerViewController(store: try store(), onCopy: { _ in }, onRepair: {})
+        _ = emptyManager.view
+        let emptyViews = descendants(emptyManager.view)
+        let emptySearch = try XCTUnwrap(emptyViews.compactMap { $0 as? NSSearchField }.first)
+        let emptyCTA = try XCTUnwrap(emptyViews.compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secrets.empty.cta" })
+
+        let emptyLoop = walkKeyViewLoop(startingAt: emptySearch)
+        XCTAssertTrue(emptyLoop.contains { $0 === emptyCTA }, "empty-state CTA must be reachable via Tab")
+        XCTAssertTrue(emptyLoop.last?.nextKeyView === emptySearch)
+
+        let populatedManager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Bank login")]),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = populatedManager.view
+        let populatedViews = descendants(populatedManager.view)
+        let populatedSearch = try XCTUnwrap(populatedViews.compactMap { $0 as? NSSearchField }.first)
+        let populatedCTA = try XCTUnwrap(populatedViews.compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secrets.empty.cta" })
+
+        let populatedLoop = walkKeyViewLoop(startingAt: populatedSearch)
+        XCTAssertFalse(populatedLoop.contains { $0 === populatedCTA }, "hidden empty-state CTA must not be in Tab loop")
+
+        populatedSearch.stringValue = "no-match"
+        populatedSearch.sendAction(populatedSearch.action, to: populatedSearch.target)
+        let noMatchLoop = walkKeyViewLoop(startingAt: populatedSearch)
+        XCTAssertFalse(noMatchLoop.contains { $0 === populatedCTA }, "hidden CTA during unmatched search must not be in Tab loop")
+    }
+
+    func testSecretTableViewIgnoresModifiedReturnAndDeleteKeystrokes() throws {
+        let secret = SecretModel(title: "Bank login")
+        let store = try store(secrets: [secret])
+        var copied: [UUID] = []
+        var deleteAlerts = 0
+        let manager = SecretManagerViewController(store: store, onCopy: { copied.append($0.id) }, onRepair: {})
+        _ = manager.view
+
+        let table = try XCTUnwrap(descendants(manager.view).compactMap { $0 as? NSTableView }.first)
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            deleteAlerts += 1
+            handler?(1)
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        let modifiers: [NSEvent.ModifierFlags] = [.command, .option, .control, .shift]
+        for flag in modifiers {
+            table.keyDown(with: try key(36, modifiers: flag))
+            table.keyDown(with: try key(76, modifiers: flag))
+            table.keyDown(with: try key(51, modifiers: flag))
+            table.keyDown(with: try key(117, modifiers: flag))
+        }
+        XCTAssertTrue(copied.isEmpty, "modified Return/Enter must not trigger copy")
+        XCTAssertEqual(deleteAlerts, 0, "modified Delete/Forward Delete must not trigger delete")
+
+        table.keyDown(with: try key(36))
+        XCTAssertEqual(copied, [secret.id])
+
+        table.keyDown(with: try key(51))
+        XCTAssertEqual(deleteAlerts, 1)
     }
 }

@@ -33,6 +33,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     typealias GatedSecretRead =
         (SnippetModel, @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void) -> Void
     typealias AccessibilityAnnouncer = (String, NSAccessibilityPriorityLevel) -> Void
+    typealias KeychainUnlockRecovery = (_ thenRetry: @escaping () -> Void) -> Void
+    typealias SecretMigrationRecovery = (_ snippet: SnippetModel, _ pendingCount: Int, _ thenRetry: @escaping () -> Void) -> Void
 
     let nameField = NSTextField()
     /// The concealed field. `revealedField` is its plain-text twin; exactly one of the two is in
@@ -48,6 +50,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     private let revealNotice = NSTextField(wrappingLabelWithString: "")
     private let unchangedHint = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let recoveryButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
     private let enabledButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let existing: SecretModel?
     private let draft: SecretModel
@@ -56,13 +59,20 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
+    private let onOfferKeychainUnlock: KeychainUnlockRecovery?
+    private let onOfferSecretMigration: SecretMigrationRecovery?
     private let announce: AccessibilityAnnouncer
     private let notificationCenter: NotificationCenter
     private let onDismiss: () -> Void
     private var resignActiveObserver: NSObjectProtocol?
-    /// Fetched at most once per editor: a second Show must not ask for Touch ID again, and
-    /// clearing the field is an edit rather than a request to re-read what is stored.
+    /// Fetched at most once per active session: a second Show while active does not ask for
+    /// Touch ID again, while resigning active purges an unmodified stored value so returning
+    /// requires fresh authentication.
     private var hasLoadedStoredValue = false
+    /// Tracks whether the user has typed into the value field so resigning active preserves
+    /// unsaved draft edits while still purging unmodified stored values.
+    private var hasUserEditedValue = false
+    private var pendingRecoveryAction: (() -> Void)?
     /// A prompt is already on screen; a second click must not stack another one behind it.
     private var isAuthenticating = false
     /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
@@ -73,6 +83,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
+         onOfferKeychainUnlock: KeychainUnlockRecovery? = nil,
+         onOfferSecretMigration: SecretMigrationRecovery? = nil,
          checklistStore: OnboardingChecklistStore = .shared,
          announce: @escaping AccessibilityAnnouncer = { DevTypeAccessibility.announce($0, priority: $1) },
          notificationCenter: NotificationCenter = .default,
@@ -84,6 +96,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
+        self.onOfferKeychainUnlock = onOfferKeychainUnlock
+        self.onOfferSecretMigration = onOfferSecretMigration
         self.announce = announce
         self.notificationCenter = notificationCenter
         self.onDismiss = onDismiss
@@ -121,6 +135,15 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         errorLabel.textColor = .systemRed
         errorLabel.dtBindFont(style: .caption2)
         errorLabel.maximumNumberOfLines = 3
+        errorLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        recoveryButton.identifier = .init("secret.reveal.recovery")
+        recoveryButton.target = self
+        recoveryButton.action = #selector(recoveryTapped)
+        recoveryButton.isHidden = true
+        recoveryButton.setContentHuggingPriority(.required, for: .horizontal)
+        recoveryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         // Shown only while the value is on screen, so the state is never ambiguous.
         revealNotice.stringValue = loc.s("secrets.value.revealed")
@@ -219,9 +242,14 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         stack.addArrangedSubview(tagsField)
         stack.setCustomSpacing(14, after: tagsField)
 
+        let errorRow = NSStackView(views: [errorLabel, recoveryButton])
+        errorRow.orientation = .horizontal
+        errorRow.alignment = .centerY
+        errorRow.spacing = 8
+
         stack.addArrangedSubview(enabledButton)
-        stack.addArrangedSubview(errorLabel)
-        stack.setCustomSpacing(14, after: errorLabel)
+        stack.addArrangedSubview(errorRow)
+        stack.setCustomSpacing(14, after: errorRow)
         stack.addArrangedSubview(buttons)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -234,7 +262,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             nameField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             tagsField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             valueRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            errorRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
         ])
         rebuildKeyViewLoop()
@@ -247,7 +275,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.concealIfRevealed()
+            self?.handleDidResignActive()
         }
     }
 
@@ -258,15 +286,29 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        if let field = obj.object as? NSTextField {
+            if field === valueField || field === revealedField {
+                hasUserEditedValue = true
+            }
+        } else if obj.object == nil {
+            hasUserEditedValue = true
+        }
         applyRevealState()
     }
 
-    private func concealIfRevealed() {
-        guard isRevealed else { return }
-        swapValueTwins()
+    private func handleDidResignActive() {
+        if isRevealed {
+            swapValueTwins()
+        }
+        if existing != nil && hasLoadedStoredValue && !hasUserEditedValue {
+            clearValueFields()
+            hasLoadedStoredValue = false
+            applyRevealState()
+        }
     }
 
     private func setError(_ message: String) {
+        clearRecoveryAction()
         errorLabel.stringValue = message
         if !message.isEmpty {
             announce(message, .high)
@@ -303,7 +345,9 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             self.isAuthenticating = false
             switch result {
             case .success(let value):
+                self.clearRecoveryAction()
                 self.hasLoadedStoredValue = true
+                self.hasUserEditedValue = false
                 // The concealed twin is the installed one here, so the swap carries it across.
                 self.valueField.stringValue = value
                 self.swapValueTwins()
@@ -312,8 +356,56 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
                 // A dismissed prompt is the user's own decision, already visible to them.
                 guard !failure.isSilent else { return }
                 self.setError(self.revealFailureMessage(failure))
+                self.configureRecovery(for: failure, snippet: existing.snippetAdapter)
             }
         }
+    }
+
+    private func configureRecovery(for failure: SecretMenuFlow.ResolveFailure, snippet: SnippetModel) {
+        switch failure {
+        case .keychainLocked:
+            guard let onOfferKeychainUnlock else {
+                clearRecoveryAction()
+                return
+            }
+            recoveryButton.title = loc.s("secret.keychainLocked.unlock")
+            pendingRecoveryAction = { [weak self] in
+                onOfferKeychainUnlock {
+                    self?.authenticateThenReveal()
+                }
+            }
+            recoveryButton.isHidden = false
+            rebuildKeyViewLoop()
+        case .migrationRequired(let pendingCount):
+            guard let onOfferSecretMigration else {
+                clearRecoveryAction()
+                return
+            }
+            recoveryButton.title = loc.s("secret.migrate.continue")
+            pendingRecoveryAction = { [weak self] in
+                onOfferSecretMigration(snippet, pendingCount) {
+                    self?.authenticateThenReveal()
+                }
+            }
+            recoveryButton.isHidden = false
+            rebuildKeyViewLoop()
+        default:
+            clearRecoveryAction()
+        }
+    }
+
+    private func clearRecoveryAction() {
+        let wasVisible = !recoveryButton.isHidden
+        pendingRecoveryAction = nil
+        recoveryButton.isHidden = true
+        recoveryButton.nextKeyView = nil
+        if wasVisible {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    @objc private func recoveryTapped() {
+        pendingRecoveryAction?()
     }
 
     /// Why the value could not be shown, in the words the copy flow already uses for the same
@@ -366,7 +458,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     }
 
     private func rebuildKeyViewLoop() {
-        var chain: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton]
+        var chain: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton, recoveryButton]
         if let cancelButton { chain.append(cancelButton) }
         if let saveButton { chain.append(saveButton) }
         KeyViewLoop.connect(chain)
@@ -470,11 +562,22 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
 }
 
 enum SecretEditorSheet {
-    static func present(from host: NSWindow, existing: SecretModel?, store: SnippetStore = .shared) {
+    static func present(
+        from host: NSWindow,
+        existing: SecretModel?,
+        store: SnippetStore = .shared,
+        onOfferKeychainUnlock: SecretEditorController.KeychainUnlockRecovery? = nil,
+        onOfferSecretMigration: SecretEditorController.SecretMigrationRecovery? = nil
+    ) {
         guard host.attachedSheet == nil else { return }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
                             styleMask: [.titled], backing: .buffered, defer: false)
-        let controller = SecretEditorController(existing: existing, store: store) { [weak host, weak panel] in
+        let controller = SecretEditorController(
+            existing: existing,
+            store: store,
+            onOfferKeychainUnlock: onOfferKeychainUnlock,
+            onOfferSecretMigration: onOfferSecretMigration
+        ) { [weak host, weak panel] in
             guard let panel else { return }
             host?.endSheet(panel)
             panel.close()
