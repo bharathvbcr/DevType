@@ -399,6 +399,17 @@ enum FloatingPanelChrome {
         }
     }
 
+    /// Returns a window level strictly above `window` (and above `.modalPanel`) when a
+    /// floating panel is presented over a window-modal sheet, or `defaultLevel` otherwise.
+    static func elevatedLevel(
+        above window: NSWindow?,
+        defaultLevel: NSWindow.Level = .floating
+    ) -> NSWindow.Level {
+        guard let window else { return defaultLevel }
+        let minimumBase = max(defaultLevel.rawValue, NSWindow.Level.modalPanel.rawValue)
+        return NSWindow.Level(rawValue: max(minimumBase, window.level.rawValue) + 1)
+    }
+
     /// Upper third of whichever screen the pointer is on — Spotlight's placement, and the
     /// one place the user is already looking. Falls back to centering when no screen
     /// answers, which is the state during a display reconfiguration.

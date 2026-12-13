@@ -718,41 +718,28 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func tryAISandboxTapped() {
-        // The scratchpad only takes input while keyboard listening is live (main's rule); the
-        // AI sandbox writes into it, so it follows the same gate and routes to recovery instead.
-        guard isLiveExpansionReady else {
-            recoverLiveListening()
-            return
-        }
-        let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inputText: String
-        if trimmed.isEmpty {
-            let sample = loc.s("home.try.aiSample")
-            scratchField.stringValue = sample
-            inputText = sample
-        } else {
-            inputText = scratchField.stringValue
-        }
-        view.window?.makeFirstResponder(scratchField)
+        let scratchTrimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initialText = (isLiveExpansionReady && !scratchTrimmed.isEmpty)
+            ? scratchField.stringValue
+            : loc.s("home.try.aiSample")
 
-        let applyResult: (String) -> Void = { [weak self] transformed in
-            guard let self else { return }
-            self.scratchField.stringValue = transformed
-            self.view.window?.makeFirstResponder(self.scratchField)
-            self.checklistStore.markAITransformCompleted()
-            self.refreshChecklist()
+        let customRunner: AISandboxSheet.SandboxTransformRunner? = launchAISandbox.map { launcher in
+            { input, _, onComplete, _ in
+                launcher(input, onComplete)
+            }
         }
 
-        if let launchAISandbox {
-            launchAISandbox(inputText, applyResult)
-        } else {
-            AITransformFlow.presentFromSandbox(
-                input: inputText,
-                loc: loc,
-                checklistStore: checklistStore,
-                onComplete: applyResult
-            )
-        }
+        AISandboxSheet.present(
+            from: view.window,
+            initialText: initialText,
+            readinessText: aiReadinessSubtitle(),
+            loc: loc,
+            checklistStore: checklistStore,
+            launchTransform: customRunner,
+            onTransformCompleted: { [weak self] in
+                self?.refreshChecklist()
+            }
+        )
     }
 
     @objc private func openSecretVaultTapped() {
@@ -994,11 +981,7 @@ final class HomeViewController: NSViewController {
             subtitle: nil,
             detailSubtitle: aiReadinessSubtitle(),
             completed: aiDone,
-            actionBadgeTitle: aiDone
-                ? nil
-                : (isActive
-                    ? loc.s("home.checklist.action.tryNow")
-                    : loc.s("home.try.action.enableListening")),
+            actionBadgeTitle: aiDone ? nil : loc.s("home.checklist.action.tryNow"),
             actionBadgeTint: DevTypeTheme.textSecondary,
             actionBadgeFont: DevTypeTheme.font(.caption, .medium),
             rowAction: #selector(tryAISandboxTapped)

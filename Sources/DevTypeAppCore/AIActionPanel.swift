@@ -82,6 +82,7 @@ enum AIActionPanel {
     /// both harmless — see `EventTapEngine.MatchingSuspension`.
     private static var suspension: EventTapEngine.MatchingSuspension?
     private static let dismissWatchers = PanelDismissWatchers()
+    private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
 
@@ -93,6 +94,7 @@ enum AIActionPanel {
         source: SelectionReader.Source,
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
+        aboveWindow: NSWindow? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
@@ -102,12 +104,14 @@ enum AIActionPanel {
             source: source,
             loc: loc,
             modelUnavailable: modelUnavailable,
+            aboveWindow: aboveWindow,
             onPick: onPick,
             onCancel: onCancel
         )
     }
 
     static func close(resumeMatching: Bool = true) {
+        pendingOnCancel = nil
         removeDismissWatchers()
         panel?.close()
         panel = nil
@@ -126,10 +130,12 @@ enum AIActionPanel {
         source: SelectionReader.Source,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
+        aboveWindow: NSWindow?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)?
     ) {
         let sourceApp = NSWorkspace.shared.frontmostApplication
+        pendingOnCancel = onCancel
         // Assigning over a live token releases the old one (ARC → `deinit` → `release`), so a
         // second `open()` — reachable because `isOpen` reads `panel?.isVisible`, already false
         // while the panel animates out — cannot leave a suspension stranded.
@@ -150,6 +156,10 @@ enum AIActionPanel {
         )
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
+        if let aboveWindow {
+            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        }
 
         let controller = AIActionController(
             input: input,
@@ -161,9 +171,12 @@ enum AIActionPanel {
                 onPick(selection, sourceApp)
             },
             onCancel: {
+                let cancelCallback = pendingOnCancel
                 close(resumeMatching: true)
-                sourceApp?.activate()
-                onCancel?()
+                if aboveWindow == nil {
+                    sourceApp?.activate()
+                }
+                cancelCallback?()
             }
         )
         panel.contentView = controller.view
@@ -193,7 +206,9 @@ enum AIActionPanel {
 
     private static func dismissFromOutsideInteraction() {
         guard panel != nil else { return }
+        let cancelCallback = pendingOnCancel
         close()
+        cancelCallback?()
     }
 }
 

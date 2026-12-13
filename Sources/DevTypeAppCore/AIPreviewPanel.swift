@@ -36,6 +36,7 @@ enum AIPreviewPanel {
     /// Erased typed trigger to reinject when the panel is cancelled / dismissed.
     private static var pendingRestoreOnCancel: String?
     private static var pendingRestoreSourceApp: NSRunningApplication?
+    private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
 
@@ -51,10 +52,12 @@ enum AIPreviewPanel {
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
         loc: LocalizationManager = .shared,
+        aboveWindow: NSWindow? = nil,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
         },
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
+        onCancel: (() -> Void)? = nil,
         generationRunner: AIPreviewGenerationRunner? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
@@ -66,8 +69,10 @@ enum AIPreviewPanel {
             customInstructions: customInstructions,
             restoreOnCancel: restoreOnCancel,
             loc: loc,
+            aboveWindow: aboveWindow,
             clipboardWriter: clipboardWriter,
             onReplace: onReplace,
+            onCancel: onCancel,
             generationRunner: generationRunner,
             onAnnouncement: onAnnouncement
         )
@@ -79,6 +84,7 @@ enum AIPreviewPanel {
     /// next transform the user asked for was refused `.busy`. Once the user has taken an
     /// answer, the rest of that generation is dead work in every case.
     static func close(resumeMatching: Bool = true) {
+        pendingOnCancel = nil
         let token = UUID()
         generationToken = token
         if let abandoned = controller?.teardown() {
@@ -101,8 +107,10 @@ enum AIPreviewPanel {
         customInstructions: String?,
         restoreOnCancel: String?,
         loc: LocalizationManager,
+        aboveWindow: NSWindow?,
         clipboardWriter: @escaping (String) -> Bool,
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
+        onCancel: (() -> Void)?,
         generationRunner: AIPreviewGenerationRunner?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
@@ -111,6 +119,7 @@ enum AIPreviewPanel {
         generationToken = token
         pendingRestoreOnCancel = restoreOnCancel
         pendingRestoreSourceApp = sourceApp
+        pendingOnCancel = onCancel
 
         let panel = KeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
@@ -120,6 +129,10 @@ enum AIPreviewPanel {
         )
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
+        if let aboveWindow {
+            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        }
 
         // Consumed once: the request the previous panel abandoned, so this one queues
         // behind its unwind instead of colliding with it.
@@ -139,6 +152,7 @@ enum AIPreviewPanel {
                 // Successful replace — do not reinject the typed trigger.
                 pendingRestoreOnCancel = nil
                 pendingRestoreSourceApp = nil
+                pendingOnCancel = nil
                 AIUndoStore.stash(input, sourcePID: (app ?? sourceApp)?.processIdentifier)
                 ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 close(resumeMatching: true)
@@ -170,8 +184,10 @@ enum AIPreviewPanel {
     private static func restoreErasedTriggerAndClose() {
         let trigger = pendingRestoreOnCancel
         let app = pendingRestoreSourceApp
+        let cancelCallback = pendingOnCancel
         pendingRestoreOnCancel = nil
         pendingRestoreSourceApp = nil
+        pendingOnCancel = nil
         close(resumeMatching: true)
         if let trigger, !trigger.isEmpty {
             EventTapEngine.shared.injectAITransformResult(
@@ -183,6 +199,7 @@ enum AIPreviewPanel {
         } else {
             app?.activate()
         }
+        cancelCallback?()
     }
 
     private static func installDismissWatchers(for panel: NSPanel) {
