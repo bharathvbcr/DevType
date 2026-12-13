@@ -1,6 +1,240 @@
 import AppKit
 import ExpanderEngine
 
+/// Every actionable command emitted by the onboarding wizard's two-tier footer.
+enum OnboardingFooterAction: Equatable {
+    case advance
+    case requestInputMonitoring
+    case requestAccessibility
+    case requestPostEvents
+    case openSettings(PermissionKind)
+    case relaunchApp
+    case openHomeLimitedMode
+    case testExpansion
+    case finish
+}
+
+/// Pure visual and behavioral specification for a single footer button.
+struct OnboardingFooterButtonModel: Equatable {
+    let titleKey: String
+    let action: OnboardingFooterAction
+    let isEnabled: Bool
+}
+
+/// Pure, deterministic action state model for the onboarding wizard's two-tier footer.
+///
+/// Keeping title keys, enabled states, visibility, and dispatched actions in one pure value
+/// eliminates slot collisions between recovery/deferral controls and guarantees that a button's
+/// displayed label and click behavior can never diverge.
+struct OnboardingStepActionModel: Equatable {
+    let showsBack: Bool
+    let primary: OnboardingFooterButtonModel
+    let secondary: OnboardingFooterButtonModel?
+    let relaunch: OnboardingFooterButtonModel?
+    let limitedMode: OnboardingFooterButtonModel?
+    let postEventsRecovery: OnboardingFooterButtonModel?
+
+    /// Action rendered on the trailing side of the upper recovery row.
+    var trailingRecovery: OnboardingFooterButtonModel? {
+        limitedMode ?? postEventsRecovery
+    }
+
+    var showsLimitedModeBanner: Bool {
+        limitedMode != nil
+    }
+
+    var showsRecoveryRow: Bool {
+        relaunch != nil || trailingRecovery != nil
+    }
+
+    static func resolve(
+        step: PermissionOnboardingController.Step,
+        snapshot: PermissionSnapshot,
+        isTapRunning: Bool,
+        didAttemptInputMonitoringRequest: Bool,
+        didAttemptAccessibilityRequest: Bool,
+        requestInFlight: Bool,
+        cdHashLoadFinished: Bool
+    ) -> OnboardingStepActionModel {
+        switch step {
+        case .welcome:
+            return OnboardingStepActionModel(
+                showsBack: false,
+                primary: OnboardingFooterButtonModel(
+                    titleKey: "onboarding.continue",
+                    action: .advance,
+                    isEnabled: true
+                ),
+                secondary: nil,
+                relaunch: nil,
+                limitedMode: nil,
+                postEventsRecovery: nil
+            )
+
+        case .inputMonitoring:
+            let primary: OnboardingFooterButtonModel
+            if snapshot.canListenTap {
+                primary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.continue",
+                    action: .advance,
+                    isEnabled: !requestInFlight
+                )
+            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
+                canListenTap: false,
+                didAttemptRequest: didAttemptInputMonitoringRequest
+            ) {
+                primary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.continueWithoutListen",
+                    action: .advance,
+                    isEnabled: !requestInFlight
+                )
+            } else {
+                primary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.request",
+                    action: .requestInputMonitoring,
+                    isEnabled: !requestInFlight
+                )
+            }
+
+            let relaunch: OnboardingFooterButtonModel? = snapshot.canListenTap
+                ? nil
+                : OnboardingFooterButtonModel(
+                    titleKey: "onboarding.relaunch",
+                    action: .relaunchApp,
+                    isEnabled: true
+                )
+
+            return OnboardingStepActionModel(
+                showsBack: true,
+                primary: primary,
+                secondary: OnboardingFooterButtonModel(
+                    titleKey: "onboarding.openSettings",
+                    action: .openSettings(.inputMonitoring),
+                    isEnabled: true
+                ),
+                relaunch: relaunch,
+                limitedMode: nil,
+                postEventsRecovery: nil
+            )
+
+        case .accessibilityAndPost:
+            let primary: OnboardingFooterButtonModel
+            if !snapshot.canUseAX {
+                primary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.requestAccessibility",
+                    action: .requestAccessibility,
+                    isEnabled: !requestInFlight
+                )
+            } else if !snapshot.canPostEvents {
+                primary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.continueAXOnly",
+                    action: .advance,
+                    isEnabled: !requestInFlight
+                )
+            } else {
+                primary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.continue",
+                    action: .advance,
+                    isEnabled: !requestInFlight
+                )
+            }
+
+            let secondary: OnboardingFooterButtonModel
+            if snapshot.canUseAX && !snapshot.canPostEvents {
+                secondary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.requestPostEvents",
+                    action: .requestPostEvents,
+                    isEnabled: !requestInFlight
+                )
+            } else {
+                secondary = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.openAccessibility",
+                    action: .openSettings(.accessibility),
+                    isEnabled: !requestInFlight
+                )
+            }
+
+            let relaunch: OnboardingFooterButtonModel? = (!snapshot.canUseAX || !snapshot.canPostEvents)
+                ? OnboardingFooterButtonModel(
+                    titleKey: "onboarding.relaunch",
+                    action: .relaunchApp,
+                    isEnabled: true
+                )
+                : nil
+
+            // Offered on Step 3 only once an Accessibility request was attempted and Text
+            // Replacement is still denied, and only while no request is settling.
+            let isLimitedModeAvailable = !snapshot.canUseAX
+                && didAttemptAccessibilityRequest
+                && !requestInFlight
+            let limitedMode: OnboardingFooterButtonModel? = isLimitedModeAvailable
+                ? OnboardingFooterButtonModel(
+                    titleKey: "onboarding.openHomeLimitedMode",
+                    action: .openHomeLimitedMode,
+                    isEnabled: true
+                )
+                : nil
+
+            return OnboardingStepActionModel(
+                showsBack: true,
+                primary: primary,
+                secondary: secondary,
+                relaunch: relaunch,
+                limitedMode: limitedMode,
+                postEventsRecovery: nil
+            )
+
+        case .done:
+            let canFinish = ProcessIdentity.canFinishOnboarding(
+                canListenTap: snapshot.canListenTap,
+                tapRunning: isTapRunning,
+                canUseAX: snapshot.canUseAX,
+                cdHash: nil,
+                cdHashLoadFinished: cdHashLoadFinished
+            )
+            let liveListeningActive = snapshot.canListenTap && isTapRunning
+            let relaunch: OnboardingFooterButtonModel?
+            let postEventsRecovery: OnboardingFooterButtonModel?
+
+            if !snapshot.canUseAX || !liveListeningActive {
+                relaunch = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.relaunch",
+                    action: .relaunchApp,
+                    isEnabled: true
+                )
+                postEventsRecovery = nil
+            } else if !snapshot.canPostEvents {
+                relaunch = nil
+                postEventsRecovery = OnboardingFooterButtonModel(
+                    titleKey: "onboarding.requestPostEvents",
+                    action: .requestPostEvents,
+                    isEnabled: !requestInFlight
+                )
+            } else {
+                relaunch = nil
+                postEventsRecovery = nil
+            }
+
+            return OnboardingStepActionModel(
+                showsBack: false,
+                primary: OnboardingFooterButtonModel(
+                    titleKey: "onboarding.finish",
+                    action: .finish,
+                    isEnabled: canFinish
+                ),
+                secondary: OnboardingFooterButtonModel(
+                    titleKey: "onboarding.testExpansion",
+                    action: .testExpansion,
+                    isEnabled: true
+                ),
+                relaunch: relaunch,
+                limitedMode: nil,
+                postEventsRecovery: postEventsRecovery
+            )
+        }
+    }
+}
+
 /// First-run guided wizard: Welcome → Input Monitoring → Accessibility+Post → Done.
 final class PermissionOnboardingController: NSViewController {
     enum Step: Int, CaseIterable {
@@ -67,6 +301,7 @@ final class PermissionOnboardingController: NSViewController {
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let relaunchHandler: (() -> Bool)?
     private let defaults: UserDefaults
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
@@ -145,7 +380,10 @@ final class PermissionOnboardingController: NSViewController {
     private var sandboxTextObserver: NSObjectProtocol?
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
-    private var utilityButton: CapsuleButton?
+    private var relaunchButton: CapsuleButton?
+    private var limitedModeButton: CapsuleButton?
+    private var recoveryRowContainer: ThemedSurfaceView?
+    private var currentActionModel: OnboardingStepActionModel
     private let cancelButton = NSButton(
         title: LocalizationManager.shared.s("onboarding.skip"),
         target: nil,
@@ -199,6 +437,7 @@ final class PermissionOnboardingController: NSViewController {
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        relaunchHandler: (() -> Bool)? = nil,
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
@@ -208,9 +447,20 @@ final class PermissionOnboardingController: NSViewController {
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.relaunchHandler = relaunchHandler
         let initialSnapshot = permissionSnapshotProvider()
+        let initialStep = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
         self.lastObservedSnapshot = initialSnapshot
-        self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
+        self.step = initialStep
+        self.currentActionModel = OnboardingStepActionModel.resolve(
+            step: initialStep,
+            snapshot: initialSnapshot,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: false,
+            cdHashLoadFinished: false
+        )
         self.defaults = defaults
         self.onDeferred = onDeferred
         self.onFinished = onFinished
@@ -235,6 +485,7 @@ final class PermissionOnboardingController: NSViewController {
         let mainView = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
 
         // MARK: Header + step indicator
+
         let header = DevTypeTheme.makeBrandHeader(
             title: loc.s("onboarding.title"),
             subtitle: loc.s("onboarding.subtitle"),
@@ -265,6 +516,7 @@ final class PermissionOnboardingController: NSViewController {
         mainView.addSubview(progressStack)
 
         // MARK: Content card (scrollable — step text varies in length)
+
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
@@ -411,11 +663,12 @@ final class PermissionOnboardingController: NSViewController {
             card.topAnchor.constraint(equalTo: document.topAnchor),
             card.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 20),
             card.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -20),
-            card.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+            card.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -12),
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor)
         ])
 
-        // MARK: Buttons
+        // MARK: Two-tier pinned footer
+
         let primary = CapsuleButton(
             title: loc.s("onboarding.continue"),
             style: .primary,
@@ -430,13 +683,21 @@ final class PermissionOnboardingController: NSViewController {
             action: #selector(secondaryAction)
         )
         secondaryButton = secondary
-        let utility = CapsuleButton(
+        let relaunch = CapsuleButton(
             title: loc.s("onboarding.relaunch"),
+            symbol: "arrow.clockwise",
             style: .secondary,
             target: self,
-            action: #selector(utilityAction)
+            action: #selector(relaunchAction)
         )
-        utilityButton = utility
+        relaunchButton = relaunch
+        let limitedMode = CapsuleButton(
+            title: loc.s("onboarding.openHomeLimitedMode"),
+            style: .secondary,
+            target: self,
+            action: #selector(limitedModeAction)
+        )
+        limitedModeButton = limitedMode
 
         let back = CapsuleButton(
             title: loc.s("onboarding.back"),
@@ -450,7 +711,8 @@ final class PermissionOnboardingController: NSViewController {
         // ("Skip for now") on every step and never triggers relaunch or System Settings.
         primary.keyEquivalent = "\r"
         secondary.keyEquivalent = ""
-        utility.keyEquivalent = ""
+        relaunch.keyEquivalent = ""
+        limitedMode.keyEquivalent = ""
         back.keyEquivalent = ""
         cancelButton.keyEquivalent = "\u{1b}"
 
@@ -461,6 +723,45 @@ final class PermissionOnboardingController: NSViewController {
         cancelButton.contentTintColor = DevTypeTheme.textTertiary
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
+        let footerContainer = ThemedSurfaceView(
+            background: { DevTypeTheme.windowBackground },
+            observesDisplayOptions: true
+        )
+        footerContainer.translatesAutoresizingMaskIntoConstraints = false
+        mainView.addSubview(footerContainer)
+
+        let footerTopHairline = DevTypeTheme.makeHairline()
+
+        // Upper recovery row — holds Relaunch DevType (leading) and Open Home (Limited Mode)
+        // or optional Post Events recovery (trailing). Hidden completely when inactive so the
+        // scroll view reclaims vertical space.
+        let recoveryRow = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            observesDisplayOptions: true
+        )
+        recoveryRow.translatesAutoresizingMaskIntoConstraints = false
+        recoveryRowContainer = recoveryRow
+
+        let recoverySpacer = NSView()
+        recoverySpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        recoverySpacer.translatesAutoresizingMaskIntoConstraints = false
+
+        let recoveryStack = NSStackView(views: [relaunch, recoverySpacer, limitedMode])
+        recoveryStack.orientation = .horizontal
+        recoveryStack.alignment = .centerY
+        recoveryStack.spacing = 8
+        recoveryStack.detachesHiddenViews = true
+        recoveryStack.translatesAutoresizingMaskIntoConstraints = false
+        recoveryRow.addSubview(recoveryStack)
+
+        let recoveryBottomHairline = DevTypeTheme.makeHairline()
+        recoveryRow.addSubview(recoveryBottomHairline)
+
+        // Lower primary row — keeps Back, Skip for now, secondary action, and primary action
+        // in stable positions across every step.
+        let primaryRow = NSView()
+        primaryRow.translatesAutoresizingMaskIntoConstraints = false
+
         let leftStack = NSStackView(views: [back, cancelButton])
         leftStack.orientation = .horizontal
         leftStack.alignment = .centerY
@@ -468,15 +769,23 @@ final class PermissionOnboardingController: NSViewController {
         leftStack.detachesHiddenViews = true
         leftStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let rightStack = NSStackView(views: [utility, secondary, primary])
+        let rightStack = NSStackView(views: [secondary, primary])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
         rightStack.spacing = 8
         rightStack.detachesHiddenViews = true
         rightStack.translatesAutoresizingMaskIntoConstraints = false
 
-        mainView.addSubview(leftStack)
-        mainView.addSubview(rightStack)
+        primaryRow.addSubview(leftStack)
+        primaryRow.addSubview(rightStack)
+
+        let footerStack = NSStackView(views: [footerTopHairline, recoveryRow, primaryRow])
+        footerStack.orientation = .vertical
+        footerStack.alignment = .width
+        footerStack.spacing = 0
+        footerStack.detachesHiddenViews = true
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
+        footerContainer.addSubview(footerStack)
 
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 44),
@@ -494,14 +803,33 @@ final class PermissionOnboardingController: NSViewController {
             scrollView.topAnchor.constraint(equalTo: progressStack.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: rightStack.topAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: footerContainer.topAnchor),
 
-            leftStack.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
+            footerContainer.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
+            footerContainer.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
+            footerContainer.bottomAnchor.constraint(equalTo: mainView.bottomAnchor),
+
+            footerStack.topAnchor.constraint(equalTo: footerContainer.topAnchor),
+            footerStack.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor),
+            footerStack.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor),
+            footerStack.bottomAnchor.constraint(equalTo: footerContainer.bottomAnchor),
+
+            recoveryStack.topAnchor.constraint(equalTo: recoveryRow.topAnchor, constant: 8),
+            recoveryStack.leadingAnchor.constraint(equalTo: recoveryRow.leadingAnchor, constant: 22),
+            recoveryStack.trailingAnchor.constraint(equalTo: recoveryRow.trailingAnchor, constant: -22),
+            recoveryStack.bottomAnchor.constraint(equalTo: recoveryBottomHairline.topAnchor, constant: -8),
+
+            recoveryBottomHairline.leadingAnchor.constraint(equalTo: recoveryRow.leadingAnchor),
+            recoveryBottomHairline.trailingAnchor.constraint(equalTo: recoveryRow.trailingAnchor),
+            recoveryBottomHairline.bottomAnchor.constraint(equalTo: recoveryRow.bottomAnchor),
+
+            leftStack.leadingAnchor.constraint(equalTo: primaryRow.leadingAnchor, constant: 22),
             leftStack.centerYAnchor.constraint(equalTo: rightStack.centerYAnchor),
             leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
 
-            rightStack.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
-            rightStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
+            rightStack.topAnchor.constraint(equalTo: primaryRow.topAnchor, constant: 10),
+            rightStack.trailingAnchor.constraint(equalTo: primaryRow.trailingAnchor, constant: -22),
+            rightStack.bottomAnchor.constraint(equalTo: primaryRow.bottomAnchor, constant: -16)
         ])
 
         self.view = mainView
@@ -644,6 +972,7 @@ final class PermissionOnboardingController: NSViewController {
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
             String(requestInFlight),
+            String(didAttemptInputMonitoringRequest),
             String(didAttemptAccessibilityRequest)
         ].joined(separator: "|")
     }
@@ -775,27 +1104,79 @@ final class PermissionOnboardingController: NSViewController {
             anomalyLabel.stringValue = loc.s("onboarding.anomaly.notice")
         }
 
-        guard let primaryButton, let secondaryButton, let utilityButton else { return }
+        guard let primaryButton,
+              let secondaryButton,
+              let relaunchButton,
+              let limitedModeButton
+        else { return }
+
+        if step == .done {
+            PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
+        }
+        let tapRunning = isTapRunningProvider()
+        let actionModel = OnboardingStepActionModel.resolve(
+            step: step,
+            snapshot: snapshot,
+            isTapRunning: tapRunning,
+            didAttemptInputMonitoringRequest: didAttemptInputMonitoringRequest,
+            didAttemptAccessibilityRequest: didAttemptAccessibilityRequest,
+            requestInFlight: requestInFlight,
+            cdHashLoadFinished: cdHashLoadFinished
+        )
+        currentActionModel = actionModel
+
         let isDone = (step == .done)
         sandboxContainer.isHidden = !isDone
         if !isDone {
             hasPreparedDoneSandbox = false
             lastSandboxLiveListeningActive = nil
         }
-        secondaryButton.isHidden = false
-        secondaryButton.isEnabled = true
-        utilityButton.isHidden = true
-        utilityButton.isEnabled = true
-        utilityButton.keyEquivalent = ""
+
+        // Apply footer state from the single pure action model.
         cancelButton.isHidden = false
         cancelButton.title = loc.s("onboarding.skip")
         cancelButton.keyEquivalent = "\u{1b}"
         backButton?.title = loc.s("onboarding.back")
-        primaryButton.isEnabled = true
-        // Welcome is the first step, and Done is past the point where re-answering an earlier
-        // step means anything — everything between them is revisitable.
-        backButton?.isHidden = (step == .welcome || step == .done)
-        limitedModeBanner.isHidden = true
+        backButton?.keyEquivalent = ""
+        backButton?.isHidden = !actionModel.showsBack
+
+        primaryButton.title = loc.s(actionModel.primary.titleKey)
+        primaryButton.isEnabled = actionModel.primary.isEnabled
+        primaryButton.keyEquivalent = "\r"
+
+        if let secondary = actionModel.secondary {
+            secondaryButton.title = loc.s(secondary.titleKey)
+            secondaryButton.isEnabled = secondary.isEnabled
+            secondaryButton.isHidden = false
+        } else {
+            secondaryButton.isHidden = true
+        }
+        secondaryButton.keyEquivalent = ""
+
+        if let relaunch = actionModel.relaunch {
+            relaunchButton.title = loc.s(relaunch.titleKey)
+            relaunchButton.isEnabled = relaunch.isEnabled
+            relaunchButton.isHidden = false
+        } else {
+            relaunchButton.isHidden = true
+        }
+        relaunchButton.keyEquivalent = ""
+
+        if let trailing = actionModel.trailingRecovery {
+            limitedModeButton.title = loc.s(trailing.titleKey)
+            limitedModeButton.isEnabled = trailing.isEnabled
+            limitedModeButton.isHidden = false
+        } else {
+            limitedModeButton.isHidden = true
+        }
+        limitedModeButton.keyEquivalent = ""
+
+        recoveryRowContainer?.isHidden = !actionModel.showsRecoveryRow
+
+        limitedModeBanner.isHidden = !actionModel.showsLimitedModeBanner
+        if actionModel.showsLimitedModeBanner {
+            limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
+        }
         statusLabel.isHidden = false
 
         switch step {
@@ -814,9 +1195,6 @@ final class PermissionOnboardingController: NSViewController {
                 statusLabel.textColor = DevTypeTheme.statusOrange
             }
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
-            primaryButton.title = loc.s("onboarding.continue")
-            secondaryButton.isHidden = true
-            primaryButton.isEnabled = true
 
         case .inputMonitoring:
             DevTypeLog.permission.debug("[Permission] onboarding step=inputMonitoring")
@@ -833,25 +1211,6 @@ final class PermissionOnboardingController: NSViewController {
             }
             statusLabel.textColor = snapshot.canListenTap ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
-            if snapshot.canListenTap {
-                primaryButton.title = loc.s("onboarding.continue")
-            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
-                canListenTap: false,
-                didAttemptRequest: didAttemptInputMonitoringRequest
-            ) {
-                // Requested and still denied: offer to move on rather than trap the user here.
-                // Verify and Done already treat a missing Listen as non-blocking.
-                primaryButton.title = loc.s("onboarding.continueWithoutListen")
-            } else {
-                primaryButton.title = loc.s("onboarding.request")
-            }
-            primaryButton.isEnabled = !requestInFlight
-            secondaryButton.title = loc.s("onboarding.openSettings")
-            secondaryButton.isHidden = false
-            if !snapshot.canListenTap {
-                utilityButton.title = loc.s("onboarding.relaunch")
-                utilityButton.isHidden = false
-            }
 
         case .accessibilityAndPost:
             DevTypeLog.permission.debug("[Permission] onboarding step=accessibilityAndPost")
@@ -872,44 +1231,12 @@ final class PermissionOnboardingController: NSViewController {
             statusLabel.textColor = snapshot.canUseAX
                 ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
-            if !snapshot.canUseAX {
-                primaryButton.title = loc.s("onboarding.requestAccessibility")
-            } else if !snapshot.canPostEvents {
-                // Allow advance without Post (basic mode).
-                primaryButton.title = loc.s("onboarding.continueAXOnly")
-            } else {
-                primaryButton.title = loc.s("onboarding.continue")
-            }
-            primaryButton.isEnabled = !requestInFlight
-            secondaryButton.title = snapshot.canUseAX && !snapshot.canPostEvents
-                ? loc.s("onboarding.requestPostEvents")
-                : loc.s("onboarding.openAccessibility")
-            secondaryButton.isEnabled = !requestInFlight
-            secondaryButton.isHidden = false
-            if isLimitedModeOfferAvailable(snapshot: snapshot) {
-                limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
-                limitedModeBanner.isHidden = false
-                utilityButton.title = loc.s("onboarding.openHomeLimitedMode")
-                utilityButton.isEnabled = true
-                utilityButton.isHidden = false
-            } else if !snapshot.canUseAX || !snapshot.canPostEvents {
-                utilityButton.title = loc.s("onboarding.relaunch")
-                utilityButton.isHidden = false
-            }
 
         case .done:
             DevTypeLog.permission.debug("[Permission] onboarding step=done")
             titleLabel.stringValue = loc.s("onboarding.done.title")
-            PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
-            let tap = isTapRunningProvider()
-            let canFinish = ProcessIdentity.canFinishOnboarding(
-                canListenTap: snapshot.canListenTap,
-                tapRunning: tap,
-                canUseAX: snapshot.canUseAX,
-                cdHash: cdHash,
-                cdHashLoadFinished: cdHashLoadFinished
-            )
-            let liveListeningActive = snapshot.canListenTap && tap
+            let canFinish = actionModel.primary.isEnabled
+            let liveListeningActive = snapshot.canListenTap && tapRunning
             let listenTapIncomplete = !liveListeningActive
             if !snapshot.canUseAX {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.blocked")
@@ -950,20 +1277,6 @@ final class PermissionOnboardingController: NSViewController {
                     ? DevTypeTheme.greenStatus : DevTypeTheme.statusOrange)
                 : DevTypeTheme.redBright
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
-            primaryButton.title = loc.s("onboarding.finish")
-            primaryButton.isEnabled = canFinish
-            secondaryButton.title = loc.s("onboarding.testExpansion")
-            secondaryButton.isHidden = false
-            if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
-                utilityButton.title = loc.s("onboarding.requestPostEvents")
-                utilityButton.isEnabled = !requestInFlight
-                utilityButton.isHidden = false
-            } else if !snapshot.canUseAX || listenTapIncomplete {
-                utilityButton.title = loc.s("onboarding.relaunch")
-                utilityButton.isHidden = false
-            } else {
-                utilityButton.isHidden = true
-            }
         }
 
         // Re-applied after the step branch, which owns `statusLabel` outright.
@@ -1079,67 +1392,113 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     @objc private func primaryAction() {
-        let snapshot = permissionSnapshotProvider()
-        autoAdvancePausedStep = nil
-        switch step {
-        case .welcome:
-            let next = Self.nextActionableStep(after: .welcome, snapshot: snapshot)
-            skippedInputMonitoringAutomatically = (next == .accessibilityAndPost && snapshot.canListenTap)
-            step = next
-            lastObservedSnapshot = snapshot
-        case .inputMonitoring:
-            if snapshot.canListenTap {
+        perform(currentActionModel.primary.action)
+    }
+
+    @objc private func secondaryAction() {
+        guard let action = currentActionModel.secondary?.action else { return }
+        perform(action)
+    }
+
+    @objc private func relaunchAction() {
+        guard let action = currentActionModel.relaunch?.action else { return }
+        perform(action)
+    }
+
+    @objc private func limitedModeAction() {
+        guard let action = currentActionModel.trailingRecovery?.action else { return }
+        perform(action)
+    }
+
+    /// Single action dispatcher for all footer buttons so displayed titles and behaviors stay
+    /// bound to the same `OnboardingStepActionModel`.
+    private func perform(_ action: OnboardingFooterAction) {
+        switch action {
+        case .advance:
+            let snapshot = permissionSnapshotProvider()
+            autoAdvancePausedStep = nil
+            switch step {
+            case .welcome:
+                let next = Self.nextActionableStep(after: .welcome, snapshot: snapshot)
+                skippedInputMonitoringAutomatically = (next == .accessibilityAndPost && snapshot.canListenTap)
+                step = next
+                lastObservedSnapshot = snapshot
+            case .inputMonitoring:
+                if !snapshot.canListenTap {
+                    // Requested once and still denied — continue to Accessibility rather than dead-end.
+                    // Done surfaces the missing Listen and the menu stays honest about it.
+                    DevTypeLog.permission.notice(
+                        "[Permission] onboarding advancing past Input Monitoring without a grant (request already attempted)"
+                    )
+                }
                 skippedInputMonitoringAutomatically = false
                 step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
                 lastObservedSnapshot = snapshot
-            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
-                canListenTap: false,
-                didAttemptRequest: didAttemptInputMonitoringRequest
-            ) {
-                // Requested once and still denied — continue to Accessibility rather than dead-end.
-                // Done surfaces the missing Listen and the menu stays honest about it.
-                DevTypeLog.permission.notice(
-                    "[Permission] onboarding advancing past Input Monitoring without a grant (request already attempted)"
-                )
-                skippedInputMonitoringAutomatically = false
-                step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
+            case .accessibilityAndPost:
+                // AX granted — advance even without Post (degraded AX-only).
+                step = Self.nextActionableStep(after: .accessibilityAndPost, snapshot: snapshot)
                 lastObservedSnapshot = snapshot
+            case .done:
+                return
+            }
+            // Only reached on a successful step transition — the previous step's advice no longer
+            // describes what is on screen.
+            transientHint = nil
+            render()
+            PermissionCoordinator.shared.refresh()
+
+        case .requestInputMonitoring:
+            autoAdvancePausedStep = nil
+            didAttemptInputMonitoringRequest = true
+            performRequest(
+                logLabel: "Input Monitoring",
+                request: {
+                    let result = PermissionRequester.shared.requestInputMonitoring()
+                    PermissionCoordinator.shared.noteListenRequestResult(
+                        preflightGranted: result.preflightGranted
+                    )
+                },
+                // Offer Open after settle if still denied — do not auto-open.
+                stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
+                stillMissingHint: { [loc] in loc.s("onboarding.im.stillMissing") }
+            )
+
+        case .requestAccessibility:
+            autoAdvancePausedStep = nil
+            didAttemptAccessibilityRequest = true
+            performRequest(
+                logLabel: "Accessibility",
+                request: {
+                    let result = PermissionRequester.shared.requestAccessibility()
+                    PermissionCoordinator.shared.noteAccessibilityRequestResult(
+                        preflightGranted: result.preflightGranted
+                    )
+                },
+                stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
+                stillMissingHint: { [loc] in loc.s("onboarding.ax.stillMissing") }
+            )
+
+        case .requestPostEvents:
+            requestPostEvents()
+
+        case .openSettings(let kind):
+            if let openSettingsHandler {
+                openSettingsHandler(kind)
             } else {
-                didAttemptInputMonitoringRequest = true
-                performRequest(
-                    logLabel: "Input Monitoring",
-                    request: {
-                        let result = PermissionRequester.shared.requestInputMonitoring()
-                        PermissionCoordinator.shared.noteListenRequestResult(
-                            preflightGranted: result.preflightGranted
-                        )
-                    },
-                    // Offer Open after settle if still denied — do not auto-open.
-                    stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
-                    stillMissingHint: { [loc] in loc.s("onboarding.im.stillMissing") }
-                )
-                return
+                presentOpenSettings(for: kind)
             }
-        case .accessibilityAndPost:
-            if !snapshot.canUseAX {
-                didAttemptAccessibilityRequest = true
-                performRequest(
-                    logLabel: "Accessibility",
-                    request: {
-                        let result = PermissionRequester.shared.requestAccessibility()
-                        PermissionCoordinator.shared.noteAccessibilityRequestResult(
-                            preflightGranted: result.preflightGranted
-                        )
-                    },
-                    stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
-                    stillMissingHint: { [loc] in loc.s("onboarding.ax.stillMissing") }
-                )
-                return
-            }
-            // AX granted — advance even without Post (degraded AX-only).
-            step = Self.nextActionableStep(after: .accessibilityAndPost, snapshot: snapshot)
-            lastObservedSnapshot = snapshot
-        case .done:
+
+        case .relaunchApp:
+            relaunchApp()
+
+        case .openHomeLimitedMode:
+            deferOnboardingToHome(source: "limitedModeButton")
+
+        case .testExpansion:
+            runTestExpansion()
+
+        case .finish:
+            autoAdvancePausedStep = nil
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             let tap = isTapRunningProvider()
             let latest = permissionSnapshotProvider()
@@ -1174,35 +1533,7 @@ final class PermissionOnboardingController: NSViewController {
             )
             onFinished(true)
             view.window?.close()
-            return
         }
-        // Only reached on a successful step transition — the previous step's advice no longer
-        // describes what is on screen.
-        transientHint = nil
-        render()
-        PermissionCoordinator.shared.refresh()
-    }
-
-    @objc private func secondaryAction() {
-        let snapshot = permissionSnapshotProvider()
-        switch step {
-        case .inputMonitoring:
-            presentOpenSettings(for: .inputMonitoring)
-            return
-        case .accessibilityAndPost:
-            if snapshot.canUseAX && !snapshot.canPostEvents {
-                requestPostEvents()
-                return
-            }
-            presentOpenSettings(for: .accessibility)
-            return
-        case .done:
-            runTestExpansion()
-            return
-        case .welcome:
-            break
-        }
-        render()
     }
 
     /// In-app Test Expansion: real inject into a controlled NSTextView lab.
@@ -1226,14 +1557,6 @@ final class PermissionOnboardingController: NSViewController {
         }
     }
 
-    /// The limited-mode deferral (banner + "Open Home (Limited Mode)") is offered on Step 3 only
-    /// once an Accessibility request was attempted and Text Replacement is still denied, and only
-    /// while no request is settling: a settling request can still auto-advance the wizard, so the
-    /// offer would flash and vanish.
-    private func isLimitedModeOfferAvailable(snapshot: PermissionSnapshot) -> Bool {
-        !snapshot.canUseAX && didAttemptAccessibilityRequest && !requestInFlight
-    }
-
     @objc private func dismissOnboarding() {
         deferOnboardingToHome(source: "skip")
     }
@@ -1247,33 +1570,6 @@ final class PermissionOnboardingController: NSViewController {
         // Explicit deferral never reports formal wizard completion (`canFinishOnboarding`).
         onFinished(false)
         view.window?.close()
-    }
-
-    @objc private func utilityAction() {
-        let snapshot = permissionSnapshotProvider()
-        switch step {
-        case .inputMonitoring:
-            if !snapshot.canListenTap {
-                relaunchApp()
-            }
-        case .accessibilityAndPost:
-            if isLimitedModeOfferAvailable(snapshot: snapshot) {
-                deferOnboardingToHome(source: "limitedModeButton")
-            } else if !snapshot.canUseAX || !snapshot.canPostEvents {
-                relaunchApp()
-            }
-        case .done:
-            let tap = isTapRunningProvider()
-            if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
-                requestPostEvents()
-                return
-            }
-            if !snapshot.canUseAX || !snapshot.canListenTap || !tap {
-                relaunchApp()
-            }
-        case .welcome:
-            break
-        }
     }
 
     // MARK: - Inline Live Expansion Sandbox
@@ -1585,8 +1881,14 @@ final class PermissionOnboardingController: NSViewController {
 
     private func relaunchApp() {
         DevTypeLog.app.info("[App] relaunch from onboarding")
+        let relaunched: Bool
+        if let relaunchHandler {
+            relaunched = relaunchHandler()
+        } else {
+            relaunched = AppRelauncher.relaunch()
+        }
         // A failed spawn must not become an unrequested quit — say so and stay in the wizard.
-        guard AppRelauncher.relaunch() else {
+        guard relaunched else {
             setTransientHint(loc.s("onboarding.relaunchFailed"), color: DevTypeTheme.redBright)
             return
         }
@@ -1597,7 +1899,10 @@ final class PermissionOnboardingController: NSViewController {
     var currentStepForTesting: Step { step }
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
-    var utilityButtonForTesting: NSButton? { utilityButton }
+    var relaunchButtonForTesting: NSButton? { relaunchButton }
+    var limitedModeButtonForTesting: NSButton? { limitedModeButton }
+    var recoveryRowForTesting: NSView? { recoveryRowContainer }
+    var currentActionModelForTesting: OnboardingStepActionModel { currentActionModel }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
     var backButtonForTesting: NSButton? { backButton }
@@ -1610,6 +1915,7 @@ final class PermissionOnboardingController: NSViewController {
     var sandboxChipsForTesting: [StarterTriggerChipButton] {
         sandboxChipsStack.arrangedSubviews.compactMap { $0 as? StarterTriggerChipButton }
     }
+
     var sandboxTestExpansionButtonForTesting: NSButton { sandboxTestExpansionButton }
     var sandboxOpenSettingsButtonForTesting: NSButton { sandboxOpenSettingsButton }
     var sandboxActionsStackForTesting: NSStackView { sandboxActionsStack }

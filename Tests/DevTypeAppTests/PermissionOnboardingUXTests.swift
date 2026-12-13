@@ -26,11 +26,15 @@ final class PermissionOnboardingUXTests: XCTestCase {
 
     private func makeControllerInWindow(
         snapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        isTapRunningProvider: @escaping () -> Bool = { false },
+        relaunchHandler: (() -> Bool)? = nil,
         onFinished: @escaping (Bool) -> Void = { _ in }
     ) -> (PermissionOnboardingController, NSWindow) {
         _ = NSApplication.shared
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: snapshotProvider,
+            isTapRunningProvider: isTapRunningProvider,
+            relaunchHandler: relaunchHandler,
             onFinished: onFinished
         )
         let window = NSWindow(contentViewController: controller)
@@ -110,7 +114,8 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 LocalizationManager.shared.s("onboarding.skip"),
                 "cancelButton must never be relabeled on \(step)"
             )
-            XCTAssertEqual(controller.utilityButtonForTesting?.keyEquivalent, "", "utilityButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.relaunchButtonForTesting?.keyEquivalent, "", "relaunchButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.limitedModeButtonForTesting?.keyEquivalent, "", "limitedModeButton must have empty keyEquivalent on \(step)")
             XCTAssertEqual(controller.secondaryButtonForTesting?.keyEquivalent, "", "secondaryButton must have empty keyEquivalent on \(step)")
             XCTAssertEqual(controller.backButtonForTesting?.keyEquivalent, "", "backButton must have empty keyEquivalent on \(step)")
             XCTAssertEqual(controller.primaryButtonForTesting?.keyEquivalent, "\r", "primaryButton must keep Return on \(step)")
@@ -335,20 +340,51 @@ final class PermissionOnboardingUXTests: XCTestCase {
 
     func testRelaunchUtilityButtonAppearsOnPermissionAndDoneStepsWhenNeeded() {
         let missingAll = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
-        let (controller, _) = makeControllerInWindow(snapshotProvider: { missingAll })
+        var relaunchCalls = 0
+        let (controller, _) = makeControllerInWindow(
+            snapshotProvider: { missingAll },
+            relaunchHandler: {
+                relaunchCalls += 1
+                return true
+            }
+        )
         let relaunchTitle = LocalizationManager.shared.s("onboarding.relaunch")
 
+        controller.setStepForTesting(.welcome)
+        XCTAssertEqual(controller.recoveryRowForTesting?.isHidden, true)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.limitedModeButtonForTesting?.isHidden, true)
+
         controller.setStepForTesting(.inputMonitoring)
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+        XCTAssertEqual(controller.recoveryRowForTesting?.isHidden, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, relaunchTitle)
+        controller.relaunchButtonForTesting?.performClick(nil)
+        XCTAssertEqual(relaunchCalls, 1)
 
         controller.setStepForTesting(.accessibilityAndPost)
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+        XCTAssertEqual(controller.recoveryRowForTesting?.isHidden, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, relaunchTitle)
+        controller.relaunchButtonForTesting?.performClick(nil)
+        XCTAssertEqual(relaunchCalls, 2)
 
         controller.setStepForTesting(.done)
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+        XCTAssertEqual(controller.recoveryRowForTesting?.isHidden, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, relaunchTitle)
+        controller.relaunchButtonForTesting?.performClick(nil)
+        XCTAssertEqual(relaunchCalls, 3)
+
+        let allGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        let (readyController, _) = makeControllerInWindow(
+            snapshotProvider: { allGranted },
+            isTapRunningProvider: { true }
+        )
+        readyController.setStepForTesting(.done)
+        XCTAssertEqual(readyController.recoveryRowForTesting?.isHidden, true)
+        XCTAssertEqual(readyController.relaunchButtonForTesting?.isHidden, true)
+        XCTAssertEqual(readyController.limitedModeButtonForTesting?.isHidden, true)
     }
 
     func testStep3RevealsOpenHomeLimitedModeAfterAccessibilityDeclineAndPersistsDeferredState() throws {
@@ -358,6 +394,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         var deferredCount = 0
+        var relaunchCount = 0
         var completedFlags: [Bool] = []
         let deniedSnapshot = PermissionSnapshot(
             canListenTap: false,
@@ -367,6 +404,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let controller = PermissionOnboardingController(
             defaults: defaults,
             permissionSnapshotProvider: { deniedSnapshot },
+            relaunchHandler: {
+                relaunchCount += 1
+                return true
+            },
             onDeferred: { deferredCount += 1 },
             onFinished: { completed in completedFlags.append(completed) }
         )
@@ -377,32 +418,303 @@ final class PermissionOnboardingUXTests: XCTestCase {
         controller.view.layoutSubtreeIfNeeded()
 
         controller.setStepForTesting(.accessibilityAndPost)
-        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
-        // PR #108 shows Relaunch DevType in the utility slot on Step 3 while Accessibility is
-        // missing, so before a request attempt the slot is not empty: it must just not be the
-        // limited-mode deferral.
-        XCTAssertNotEqual(
-            utility.title,
-            LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
+        let relaunchButton = try XCTUnwrap(controller.relaunchButtonForTesting)
+        let limitedModeButton = try XCTUnwrap(controller.limitedModeButtonForTesting)
+        let recoveryRow = try XCTUnwrap(controller.recoveryRowForTesting)
+
+        XCTAssertFalse(recoveryRow.isHidden)
+        XCTAssertFalse(relaunchButton.isHidden)
+        XCTAssertEqual(relaunchButton.title, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertTrue(
+            limitedModeButton.isHidden,
             "Open Home (Limited Mode) stays hidden before an Accessibility request attempt"
         )
-        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
         XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
 
         controller.setDidAttemptAccessibilityRequestForTesting(true)
-        XCTAssertFalse(utility.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
-        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
-        XCTAssertTrue(utility.keyEquivalent.isEmpty, "utilityButton must keep an empty keyEquivalent")
+        XCTAssertFalse(recoveryRow.isHidden)
+        XCTAssertFalse(
+            relaunchButton.isHidden,
+            "Relaunch DevType must remain visible alongside Open Home (Limited Mode) on Step 3"
+        )
+        XCTAssertEqual(relaunchButton.title, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertTrue(relaunchButton.keyEquivalent.isEmpty)
+        XCTAssertFalse(limitedModeButton.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
+        XCTAssertEqual(limitedModeButton.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(limitedModeButton.keyEquivalent.isEmpty, "limitedModeButton must keep an empty keyEquivalent")
         XCTAssertEqual(controller.primaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.requestAccessibility"))
         XCTAssertEqual(controller.secondaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.openAccessibility"))
         XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertEqual(controller.limitedModeTextForTesting, LocalizationManager.shared.s("onboarding.ax.limitedModeNote"))
 
-        utility.performClick(nil)
+        // Clicking Relaunch DevType invokes relaunch without deferring onboarding.
+        relaunchButton.performClick(nil)
+        XCTAssertEqual(relaunchCount, 1)
+        XCTAssertEqual(deferredCount, 0)
+        XCTAssertEqual(completedFlags, [])
+
+        // Clicking Open Home (Limited Mode) defers onboarding without invoking relaunch.
+        limitedModeButton.performClick(nil)
+        XCTAssertEqual(relaunchCount, 1)
         XCTAssertEqual(deferredCount, 1)
         XCTAssertEqual(completedFlags, [false])
         XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
         XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+    }
+
+    func testStepActionModelResolvesEveryStepAndPermissionStateDeterministically() {
+        let noneGranted = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        let listenAndAX = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        let allGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+
+        // Step 1: Welcome always hides the recovery row and Back button.
+        for snapshot in [noneGranted, listenOnly, axOnly, allGranted] {
+            let model = OnboardingStepActionModel.resolve(
+                step: .welcome,
+                snapshot: snapshot,
+                isTapRunning: false,
+                didAttemptInputMonitoringRequest: true,
+                didAttemptAccessibilityRequest: true,
+                requestInFlight: true,
+                cdHashLoadFinished: false
+            )
+            XCTAssertFalse(model.showsBack)
+            XCTAssertEqual(
+                model.primary,
+                OnboardingFooterButtonModel(titleKey: "onboarding.continue", action: .advance, isEnabled: true)
+            )
+            XCTAssertNil(model.secondary)
+            XCTAssertNil(model.relaunch)
+            XCTAssertNil(model.limitedMode)
+            XCTAssertNil(model.trailingRecovery)
+            XCTAssertFalse(model.showsRecoveryRow)
+            XCTAssertFalse(model.showsLimitedModeBanner)
+        }
+
+        // Step 2: Input Monitoring
+        let imInitial = OnboardingStepActionModel.resolve(
+            step: .inputMonitoring,
+            snapshot: noneGranted,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertTrue(imInitial.showsBack)
+        XCTAssertEqual(
+            imInitial.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.request", action: .requestInputMonitoring, isEnabled: true)
+        )
+        XCTAssertEqual(
+            imInitial.secondary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.openSettings", action: .openSettings(.inputMonitoring), isEnabled: true)
+        )
+        XCTAssertEqual(
+            imInitial.relaunch,
+            OnboardingFooterButtonModel(titleKey: "onboarding.relaunch", action: .relaunchApp, isEnabled: true)
+        )
+        XCTAssertTrue(imInitial.showsRecoveryRow)
+
+        let imAttemptedInFlight = OnboardingStepActionModel.resolve(
+            step: .inputMonitoring,
+            snapshot: noneGranted,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: true,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: true,
+            cdHashLoadFinished: true
+        )
+        XCTAssertEqual(
+            imAttemptedInFlight.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.continueWithoutListen", action: .advance, isEnabled: false)
+        )
+        XCTAssertEqual(imAttemptedInFlight.relaunch?.action, .relaunchApp)
+
+        let imGranted = OnboardingStepActionModel.resolve(
+            step: .inputMonitoring,
+            snapshot: listenOnly,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertEqual(
+            imGranted.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.continue", action: .advance, isEnabled: true)
+        )
+        XCTAssertNil(imGranted.relaunch)
+        XCTAssertFalse(imGranted.showsRecoveryRow)
+
+        // Step 3: Accessibility & Post Events
+        let axBeforeAttempt = OnboardingStepActionModel.resolve(
+            step: .accessibilityAndPost,
+            snapshot: noneGranted,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertTrue(axBeforeAttempt.showsBack)
+        XCTAssertEqual(
+            axBeforeAttempt.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.requestAccessibility", action: .requestAccessibility, isEnabled: true)
+        )
+        XCTAssertEqual(
+            axBeforeAttempt.secondary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.openAccessibility", action: .openSettings(.accessibility), isEnabled: true)
+        )
+        XCTAssertEqual(
+            axBeforeAttempt.relaunch,
+            OnboardingFooterButtonModel(titleKey: "onboarding.relaunch", action: .relaunchApp, isEnabled: true)
+        )
+        XCTAssertNil(axBeforeAttempt.limitedMode)
+        XCTAssertFalse(axBeforeAttempt.showsLimitedModeBanner)
+        XCTAssertTrue(axBeforeAttempt.showsRecoveryRow)
+
+        let axAfterDecline = OnboardingStepActionModel.resolve(
+            step: .accessibilityAndPost,
+            snapshot: noneGranted,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: true,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertEqual(
+            axAfterDecline.relaunch,
+            OnboardingFooterButtonModel(titleKey: "onboarding.relaunch", action: .relaunchApp, isEnabled: true)
+        )
+        XCTAssertEqual(
+            axAfterDecline.limitedMode,
+            OnboardingFooterButtonModel(titleKey: "onboarding.openHomeLimitedMode", action: .openHomeLimitedMode, isEnabled: true)
+        )
+        XCTAssertEqual(axAfterDecline.trailingRecovery, axAfterDecline.limitedMode)
+        XCTAssertTrue(axAfterDecline.showsLimitedModeBanner)
+        XCTAssertTrue(axAfterDecline.showsRecoveryRow)
+
+        let axInFlight = OnboardingStepActionModel.resolve(
+            step: .accessibilityAndPost,
+            snapshot: noneGranted,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: true,
+            requestInFlight: true,
+            cdHashLoadFinished: true
+        )
+        XCTAssertFalse(axInFlight.primary.isEnabled)
+        XCTAssertEqual(axInFlight.secondary?.isEnabled, false)
+        XCTAssertEqual(axInFlight.relaunch?.action, .relaunchApp)
+        XCTAssertNil(axInFlight.limitedMode)
+        XCTAssertFalse(axInFlight.showsLimitedModeBanner)
+
+        let axWithoutPost = OnboardingStepActionModel.resolve(
+            step: .accessibilityAndPost,
+            snapshot: axOnly,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: true,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertEqual(
+            axWithoutPost.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.continueAXOnly", action: .advance, isEnabled: true)
+        )
+        XCTAssertEqual(
+            axWithoutPost.secondary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.requestPostEvents", action: .requestPostEvents, isEnabled: true)
+        )
+        XCTAssertEqual(axWithoutPost.relaunch?.action, .relaunchApp)
+        XCTAssertNil(axWithoutPost.limitedMode)
+
+        let axAllGranted = OnboardingStepActionModel.resolve(
+            step: .accessibilityAndPost,
+            snapshot: allGranted,
+            isTapRunning: true,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: true,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertEqual(
+            axAllGranted.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.continue", action: .advance, isEnabled: true)
+        )
+        XCTAssertNil(axAllGranted.relaunch)
+        XCTAssertNil(axAllGranted.limitedMode)
+        XCTAssertFalse(axAllGranted.showsRecoveryRow)
+
+        // Step 4: Done
+        let doneBlocked = OnboardingStepActionModel.resolve(
+            step: .done,
+            snapshot: noneGranted,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: true,
+            requestInFlight: false,
+            cdHashLoadFinished: false
+        )
+        XCTAssertFalse(doneBlocked.showsBack)
+        XCTAssertEqual(
+            doneBlocked.primary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.finish", action: .finish, isEnabled: false)
+        )
+        XCTAssertEqual(
+            doneBlocked.secondary,
+            OnboardingFooterButtonModel(titleKey: "onboarding.testExpansion", action: .testExpansion, isEnabled: true)
+        )
+        XCTAssertEqual(doneBlocked.relaunch?.action, .relaunchApp)
+        XCTAssertNil(doneBlocked.trailingRecovery)
+        XCTAssertTrue(doneBlocked.showsRecoveryRow)
+
+        let doneTapStopped = OnboardingStepActionModel.resolve(
+            step: .done,
+            snapshot: listenAndAX,
+            isTapRunning: false,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertTrue(doneTapStopped.primary.isEnabled)
+        XCTAssertEqual(doneTapStopped.relaunch?.action, .relaunchApp)
+        XCTAssertNil(doneTapStopped.postEventsRecovery)
+
+        let doneMissingPost = OnboardingStepActionModel.resolve(
+            step: .done,
+            snapshot: listenAndAX,
+            isTapRunning: true,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: true,
+            cdHashLoadFinished: true
+        )
+        XCTAssertTrue(doneMissingPost.primary.isEnabled)
+        XCTAssertNil(doneMissingPost.relaunch)
+        XCTAssertEqual(
+            doneMissingPost.trailingRecovery,
+            OnboardingFooterButtonModel(titleKey: "onboarding.requestPostEvents", action: .requestPostEvents, isEnabled: false)
+        )
+        XCTAssertTrue(doneMissingPost.showsRecoveryRow)
+
+        let doneFullyReady = OnboardingStepActionModel.resolve(
+            step: .done,
+            snapshot: allGranted,
+            isTapRunning: true,
+            didAttemptInputMonitoringRequest: false,
+            didAttemptAccessibilityRequest: false,
+            requestInFlight: false,
+            cdHashLoadFinished: true
+        )
+        XCTAssertTrue(doneFullyReady.primary.isEnabled)
+        XCTAssertNil(doneFullyReady.relaunch)
+        XCTAssertNil(doneFullyReady.trailingRecovery)
+        XCTAssertFalse(doneFullyReady.showsRecoveryRow)
     }
 
     func testStep3LimitedModeCalloutFitsAtFixed620x640GeometryAcrossLanguages() {
@@ -427,6 +739,24 @@ final class PermissionOnboardingUXTests: XCTestCase {
             controller.view.layoutSubtreeIfNeeded()
 
             XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            XCTAssertEqual(controller.recoveryRowForTesting?.isHidden, false)
+            XCTAssertEqual(controller.relaunchButtonForTesting?.isHidden, false)
+            XCTAssertEqual(controller.limitedModeButtonForTesting?.isHidden, false)
+            if let relaunch = controller.relaunchButtonForTesting,
+               let limitedMode = controller.limitedModeButtonForTesting {
+                let relaunchFrame = relaunch.convert(relaunch.bounds, to: controller.view)
+                let limitedModeFrame = limitedMode.convert(limitedMode.bounds, to: controller.view)
+                XCTAssertLessThan(
+                    relaunchFrame.maxX,
+                    limitedModeFrame.minX,
+                    "[\(language.rawValue)] Recovery row buttons must not overlap at 620x640"
+                )
+                XCTAssertLessThanOrEqual(
+                    limitedModeFrame.maxX,
+                    controller.view.bounds.width,
+                    "[\(language.rawValue)] Open Home (Limited Mode) must fit within 620pt width"
+                )
+            }
             let visibleLabels = descendants(of: controller.view)
                 .compactMap { $0 as? NSTextField }
                 .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
