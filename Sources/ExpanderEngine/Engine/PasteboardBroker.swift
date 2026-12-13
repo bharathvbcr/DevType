@@ -1908,6 +1908,8 @@ public final class PasteboardBroker {
         case secureInputActive
         /// A second clipboard publication superseded the observed copy before its text was read.
         case clipboardChanged
+        /// The target app marked its copy with `org.nspasteboard.ConcealedType` (password/secret).
+        case concealedPayload
 
         public var diagnosticLabel: String {
             switch self {
@@ -1918,6 +1920,7 @@ public final class PasteboardBroker {
             case .sourceAppChanged: return "sourceChanged"
             case .secureInputActive: return "secureInput"
             case .clipboardChanged: return "clipboardChanged"
+            case .concealedPayload: return "concealed"
             }
         }
     }
@@ -2042,10 +2045,11 @@ public final class PasteboardBroker {
             expectedChangeCount: afterCopy,
             currentChangeCount: { pasteboard.changeCount },
             boundaryFailure: boundaryFailure,
+            hasConcealedType: { Self.hasConcealedPayload(on: pasteboard) },
             readString: { pasteboard.string(forType: .string) }
         )
         switch capture {
-        case .captured, .noStringOnBoard: break
+        case .captured, .noStringOnBoard, .concealedPayload: break
         default: return capture
         }
 
@@ -2073,19 +2077,46 @@ public final class PasteboardBroker {
         return capture
     }
 
-    /// A lazy string read can run target-app code. Check origin and clipboard ownership on
-    /// both sides of that I/O; text from a superseding writer is never attributed to the source.
+    /// Pure check: true when `org.nspasteboard.ConcealedType` appears either in top-level board
+    /// types or on any individual item of a multi-item board. Inspects declared types only so
+    /// lazy data providers are never materialized.
+    static func hasConcealedPayload(
+        types: [NSPasteboard.PasteboardType]?,
+        itemTypes: [[NSPasteboard.PasteboardType]]? = nil
+    ) -> Bool {
+        if let types, types.contains(concealedType) {
+            return true
+        }
+        if let itemTypes, itemTypes.contains(where: { $0.contains(concealedType) }) {
+            return true
+        }
+        return false
+    }
+
+    static func hasConcealedPayload(on pasteboard: NSPasteboard) -> Bool {
+        hasConcealedPayload(
+            types: pasteboard.types,
+            itemTypes: pasteboard.pasteboardItems?.map(\.types)
+        )
+    }
+
+    /// A lazy string read can run target-app code. Check origin, concealed markers, and clipboard
+    /// ownership on both sides of that I/O; text from a superseding writer or concealed payload
+    /// is never attributed to the source.
     static func readObservedCopy(
         expectedChangeCount: Int,
         currentChangeCount: () -> Int,
         boundaryFailure: () -> CopyCaptureOutcome?,
+        hasConcealedType: () -> Bool = { false },
         readString: () -> String?
     ) -> CopyCaptureOutcome {
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
+        if hasConcealedType() { return .concealedPayload }
         let text = readString()
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
+        if hasConcealedType() { return .concealedPayload }
         guard let text else { return .noStringOnBoard }
         return .captured(text)
     }
