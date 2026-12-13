@@ -32,36 +32,63 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case translated = 3
     }
 
+    private static let presenter = ModalSheetPresenter(context: "SnippetImportPreview")
+
+    static var isOpen: Bool { presenter.isOpen }
+
     public static func present(
         from window: NSWindow?,
         preview: SnippetStore.ImportPreview,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
+        if presenter.isOpen { return }
+
         let vc = SnippetImportPreviewSheet(
             preview: preview,
             onConfirm: onConfirm,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onDismiss: { afterDismiss in
+                presenter.dismiss(afterDismiss: afterDismiss)
+            }
         )
-        let sheetWindow = NSWindow(contentViewController: vc)
-        sheetWindow.title = LocalizationManager.shared.s("import.preview.title")
+        let sheetWindow = ModalSheetWindow(contentViewController: vc)
+        sheetWindow.keyboardPolicy = .form
+        let title = LocalizationManager.shared.s("import.preview.title")
+        sheetWindow.title = title
         sheetWindow.styleMask = [.titled, .closable, .resizable]
         sheetWindow.setContentSize(NSSize(width: 700, height: 540))
         sheetWindow.minSize = NSSize(width: 560, height: 420)
-        DevTypeTheme.styleWindow(sheetWindow, title: LocalizationManager.shared.s("import.preview.title"))
-
-        if let window {
-            window.beginSheet(sheetWindow)
-        } else {
-            sheetWindow.center()
-            WindowOrdering.makeKeyAndOrderFront(sheetWindow, context: "SnippetImportPreview")
-            NSApp.activate(ignoringOtherApps: true)
+        DevTypeTheme.styleWindow(sheetWindow, title: title)
+        sheetWindow.submitHandler = { [weak vc] in
+            vc?.confirmFromKeyboard()
         }
+        sheetWindow.cancelHandler = { [weak vc] in
+            vc?.cancelFromKeyboard()
+        }
+        vc.rebuildKeyViewLoop(in: sheetWindow)
+
+        presenter.present(
+            window: sheetWindow,
+            controller: vc,
+            from: window,
+            onExternalClose: { [weak vc] in
+                vc?.finishCancelledIfNeeded()
+            },
+            initialFocus: {
+                vc.focusInitialControl()
+            }
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 
     private let preview: SnippetStore.ImportPreview
     private let onConfirm: (SnippetImportMode) -> Void
     private let onCancel: (() -> Void)?
+    private let onDismiss: (((() -> Void)?) -> Void)?
     private let loc = LocalizationManager.shared
 
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -69,6 +96,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private let filterStack = NSStackView()
     private var filterButtons: [(filter: DiagnosticFilter, button: NSButton)] = []
     private let tableView = NSTableView()
+    private var exportButton: CapsuleButton?
+    private var cancelButton: CapsuleButton?
+    private var confirmButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let emptyDiagnosticsLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
     private let bottomDivider = DevTypeTheme.makeHairline()
@@ -83,11 +114,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     init(
         preview: SnippetStore.ImportPreview,
         onConfirm: @escaping (SnippetImportMode) -> Void,
-        onCancel: (() -> Void)?
+        onCancel: (() -> Void)?,
+        onDismiss: (((() -> Void)?) -> Void)? = nil
     ) {
         self.preview = preview
         self.onConfirm = onConfirm
         self.onCancel = onCancel
+        self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -252,6 +285,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             action: #selector(exportReportTapped)
         )
         exportBtn.setAccessibilityLabel(loc.s("import.preview.exportReport"))
+        exportButton = exportBtn
 
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
@@ -260,6 +294,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             action: #selector(cancelTapped)
         )
         cancelBtn.keyEquivalent = "\u{1b}"
+        cancelButton = cancelBtn
 
         let confirmBtn = CapsuleButton(
             title: loc.s("import.preview.confirm"),
@@ -268,6 +303,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             action: #selector(confirmTapped)
         )
         confirmBtn.keyEquivalent = "\r"
+        confirmButton = confirmBtn
 
         let actionButtonsRow = NSStackView(views: [cancelBtn, confirmBtn])
         actionButtonsRow.orientation = .horizontal
@@ -421,6 +457,28 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         emptyDiagnosticsLabel.isHidden = !(showingDiagnostics && filteredDiagnostics.isEmpty)
         updateFilterChipStyles()
         tableView.reloadData()
+        rebuildKeyViewLoop()
+    }
+
+    func focusInitialControl() {
+        view.window?.makeFirstResponder(tableView)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let toolbarSection: [NSView] = [tabControl] + filterButtons.map(\.button)
+        let footerSection: [NSView] = [exportButton, cancelButton, confirmButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [modePopup],
+                toolbarSection,
+                [tableView],
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: tableView
+        )
     }
 
     /// Surfaces, bars and hairlines track appearance through the shared theme primitives;
@@ -559,9 +617,23 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         return container
     }
 
+    func cancelFromKeyboard() {
+        cancelTapped()
+    }
+
+    func confirmFromKeyboard() {
+        confirmTapped()
+    }
+
     @objc private func cancelTapped() {
-        finishCancelledIfNeeded()
-        closeSheet()
+        if let onDismiss {
+            onDismiss { [weak self] in
+                self?.finishCancelledIfNeeded()
+            }
+        } else {
+            finishCancelledIfNeeded()
+            closeSheet()
+        }
     }
 
     @objc private func confirmTapped() {
@@ -572,8 +644,14 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case 2: mode = .intoNewGroup
         default: mode = .merge
         }
-        closeSheet()
-        onConfirm(mode)
+        if let onDismiss {
+            onDismiss { [onConfirm] in
+                onConfirm(mode)
+            }
+        } else {
+            closeSheet()
+            onConfirm(mode)
+        }
     }
 
     private func finishCancelledIfNeeded() {

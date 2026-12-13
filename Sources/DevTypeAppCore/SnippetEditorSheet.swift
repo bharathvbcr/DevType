@@ -845,6 +845,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         guard enabledChip != nil else { return [] }
         let headerSection: [NSView] = [helpButton].compactMap { $0 }
+        var guideSection: [NSView] = []
+        if let guideView {
+            guideSection.append(guideView.hideButton)
+            guideSection.append(contentsOf: guideView.starterButtons)
+        }
         let formTopSection: [NSView] = [titleField, triggerField, groupPopup, aiTransformPopup]
         var composerSection: [NSView] = []
         composerSection.append(contentsOf: markdownFormatButtons)
@@ -870,6 +875,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         return keyViewLoopCoordinator.update(
             sections: [
                 headerSection,
+                guideSection,
                 formTopSection,
                 composerSection,
                 delimiterSection,

@@ -113,7 +113,8 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
     private let onDismiss: () -> Void
 
     private let ruleLabel: NSTextField
-    private var starterButtons: [NSButton] = []
+    let hideButton: NSButton
+    private(set) var starterButtons: [NSButton] = []
 
     init(
         loc: LocalizationManager,
@@ -129,6 +130,12 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
             weight: .medium,
             color: DevTypeTheme.textSecondary,
             wrapping: true
+        )
+        self.hideButton = Self.makeGhostButton(
+            title: loc.s("guide.hide"),
+            symbol: "xmark",
+            target: nil,
+            action: nil
         )
         super.init(frame: .zero)
 
@@ -153,12 +160,8 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let hideButton = Self.makeGhostButton(
-            title: loc.s("guide.hide"),
-            symbol: "xmark",
-            target: self,
-            action: #selector(dismissTapped)
-        )
+        hideButton.target = self
+        hideButton.action = #selector(dismissTapped)
         hideButton.toolTip = loc.s("guide.hide")
         hideButton.setAccessibilityLabel(loc.s("guide.hide"))
 

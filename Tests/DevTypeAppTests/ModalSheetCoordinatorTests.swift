@@ -25,6 +25,8 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         GroupEditorSheet.dismiss()
         MacroPalettePanel.dismiss()
         SnippetConflictResolverSheet.dismiss()
+        SnippetImportPreviewSheet.dismiss()
+        SnippetTemplatePanel.dismiss()
         super.tearDown()
     }
 
@@ -67,6 +69,23 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         host.makeKeyAndOrderFront(nil)
         host.makeFirstResponder(focusView)
         return host
+    }
+
+    private func makeImportPreview() throws -> SnippetStore.ImportPreview {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-import-preview-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let yaml = """
+        matches:
+          - trigger: ":hello"
+            replace: "Hello world"
+        """
+        let source = dir.appendingPathComponent("sample.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: source)
+        return SnippetStore.previewImport(plan, against: [])
     }
 
     // MARK: - ModalSheetKeyboardPolicy unit tests
@@ -227,6 +246,105 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r", modifiers: .command)))
         XCTAssertEqual(submitCount, 1)
+    }
+
+    func testFormTextViewTabCommandNavigatesLoopInsertsOptionTabAndDefersToIME() {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let firstField = NSTextField(frame: NSRect(x: 0, y: 180, width: 200, height: 24))
+        let editor = MarkedTextStubView(frame: NSRect(x: 0, y: 60, width: 200, height: 100))
+        editor.isEditable = true
+        editor.string = "Hello"
+        let lastField = NSTextField(frame: NSRect(x: 0, y: 10, width: 200, height: 24))
+
+        root.addSubview(firstField)
+        root.addSubview(editor)
+        root.addSubview(lastField)
+
+        let coordinator = KeyViewLoopCoordinator()
+        coordinator.update(sections: [[firstField, editor, lastField]], in: panel, preferredInitialFirstResponder: firstField)
+
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+
+        // Active IME composition takes precedence over Tab, Shift-Tab, and Option-Tab.
+        editor.simulatedHasMarkedText = true
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: []
+            )
+        )
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertBacktab(_:)),
+                in: editor,
+                modifierFlags: .shift
+            )
+        )
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+                in: editor,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertTrue(panel.firstResponder === editor)
+        XCTAssertEqual(editor.string, "Hello")
+
+        // Plain Tab advances to lastField without inserting a tab character.
+        editor.simulatedHasMarkedText = false
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === lastField)
+        XCTAssertEqual(editor.string, "Hello")
+
+        // Shift-Tab reverses to firstField.
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertBacktab(_:)),
+                in: editor,
+                modifierFlags: .shift
+            )
+        )
+        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === firstField)
+        XCTAssertEqual(editor.string, "Hello")
+
+        // Option-Tab inserts a literal tab character.
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+                in: editor,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(editor.string, "Hello\t")
+
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(editor.string, "Hello\t\t")
     }
 
     // MARK: - ModalSheetPresenter focus capture & restoration
@@ -488,6 +606,193 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(host.firstResponder === replacementView, "Cancelling MacroPalettePanel must restore host focus")
     }
 
+    func testFillInPanelMultilineTabNavigationAndEscapeReleasesSuspension() throws {
+        let fields = [
+            FillField(id: 1, name: "Name", kind: .text, defaultValue: "Alex"),
+            FillField(id: 2, name: "Notes", kind: .area, defaultValue: "Body"),
+            FillField(id: 3, name: "Email", kind: .text, defaultValue: "alex@example.com")
+        ]
+        var completionValues: [[Int: String]?] = []
+        let panel = FillInPanel.present(title: "Fill Test", fields: fields) { values in
+            completionValues.append(values)
+        }
+        defer { panel.close() }
+
+        XCTAssertTrue(EventTapEngine.shared.matchingSuspended)
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let textFields = views.compactMap { $0 as? GlassTextField }
+        XCTAssertEqual(textFields.count, 2)
+        let nameField = textFields[0]
+        let emailField = textFields[1]
+        let notesView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
+
+        XCTAssertTrue(panel.makeFirstResponder(notesView))
+        notesView.setSelectedRange(NSRange(location: 4, length: 0))
+        notesView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === emailField,
+            "Tab inside FillInPanel multiline area must advance to the next field"
+        )
+        XCTAssertEqual(notesView.string, "Body")
+
+        XCTAssertTrue(panel.makeFirstResponder(notesView))
+        notesView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nameField,
+            "Shift-Tab inside FillInPanel multiline area must reverse to the previous field"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(notesView))
+        notesView.setSelectedRange(NSRange(location: 4, length: 0))
+        notesView.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertEqual(notesView.string, "Body\t", "Option-Tab must insert a literal tab")
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(EventTapEngine.shared.matchingSuspended, "Escape in FillInPanel must release EventTapEngine suspension")
+        XCTAssertEqual(completionValues.count, 1)
+        XCTAssertNil(completionValues[0])
+    }
+
+    func testFillInBuilderSheetMultilineEditorsTabWithoutTrapping() throws {
+        FillInBuilderSheet.present(
+            from: nil,
+            initial: FillInSpec(kind: .popup, name: "Priority", defaultValue: "Low", options: ["Low", "High"]),
+            isEditing: false,
+            onSave: { _ in }
+        )
+        defer { FillInBuilderSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let optionsView = try XCTUnwrap(
+            views.compactMap { $0 as? FormMultilineTextView }.first { $0.string == "Low\nHigh" }
+        )
+        let fields = views.compactMap { $0 as? GlassTextField }
+        let nameField = try XCTUnwrap(fields.first { $0.stringValue == "Priority" })
+        let popupDefaultField = try XCTUnwrap(fields.first { $0.stringValue == "Low" })
+
+        XCTAssertTrue(panel.makeFirstResponder(optionsView))
+        optionsView.setSelectedRange(NSRange(location: optionsView.string.count, length: 0))
+        optionsView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === popupDefaultField,
+            "Tab inside popupOptionsView must advance to popupDefaultField"
+        )
+        XCTAssertEqual(optionsView.string, "Low\nHigh")
+
+        XCTAssertTrue(panel.makeFirstResponder(optionsView))
+        optionsView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nameField,
+            "Shift-Tab inside popupOptionsView must reverse to nameField"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(optionsView))
+        optionsView.setSelectedRange(NSRange(location: optionsView.string.count, length: 0))
+        optionsView.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertEqual(optionsView.string, "Low\nHigh\t")
+    }
+
+    func testFourModalSheetsSetImmediateInitialFirstResponderOnPresent() throws {
+        // 1. SnippetAppScopeSheet
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped) { _ in }
+        let appScopePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+        )
+        XCTAssertNotNil(
+            ModalSheetKeyboardPolicy.focusedControl(in: appScopePanel),
+            "SnippetAppScopeSheet must set initial first responder immediately"
+        )
+        SnippetAppScopeSheet.dismiss()
+
+        // 2. SnippetConflictResolverSheet
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-focus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        SnippetConflictResolverSheet.present(from: nil, store: store)
+        let conflictWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetConflictResolverSheet }
+        )
+        XCTAssertTrue(
+            conflictWindow.firstResponder is NSTableView,
+            "SnippetConflictResolverSheet must focus its table immediately"
+        )
+        SnippetConflictResolverSheet.dismiss()
+
+        // 3. SnippetImportPreviewSheet
+        let preview = try makeImportPreview()
+        SnippetImportPreviewSheet.present(from: nil, preview: preview, onConfirm: { _ in })
+        let importWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
+        )
+        XCTAssertTrue(
+            importWindow.firstResponder is NSTableView,
+            "SnippetImportPreviewSheet must focus its table immediately"
+        )
+        SnippetImportPreviewSheet.dismiss()
+
+        // 4. SnippetTemplatePanel
+        SnippetTemplatePanel.present(from: nil) { _ in }
+        let templatePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SnippetTemplateKeyablePanel }.first
+        )
+        XCTAssertTrue(
+            templatePanel.firstResponder is NSTableView,
+            "SnippetTemplatePanel must focus its table immediately"
+        )
+        SnippetTemplatePanel.dismiss()
+    }
+
+    func testImportPreviewAndTemplatePanelRestoreHostFocusOnDismiss() throws {
+        let hostFocusView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 160))
+        hostFocusView.isEditable = true
+        let host = makeHostWindow(withFocusView: hostFocusView)
+        defer { host.close() }
+
+        // SnippetImportPreviewSheet
+        let preview = try makeImportPreview()
+        var cancelCount = 0
+        SnippetImportPreviewSheet.present(
+            from: host,
+            preview: preview,
+            onConfirm: { _ in },
+            onCancel: { cancelCount += 1 }
+        )
+        defer { SnippetImportPreviewSheet.dismiss() }
+
+        let importWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
+        )
+        host.makeFirstResponder(host)
+        XCTAssertTrue(importWindow.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(SnippetImportPreviewSheet.isOpen)
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertTrue(
+            host.firstResponder === hostFocusView,
+            "Dismissing SnippetImportPreviewSheet must restore host focus"
+        )
+
+        // SnippetTemplatePanel
+        SnippetTemplatePanel.present(from: host) { _ in }
+        defer { SnippetTemplatePanel.dismiss() }
+
+        let templatePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SnippetTemplateKeyablePanel }.first
+        )
+        host.makeFirstResponder(host)
+        XCTAssertTrue(templatePanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(SnippetTemplatePanel.isOpen)
+        XCTAssertTrue(
+            host.firstResponder === hostFocusView,
+            "Dismissing SnippetTemplatePanel must restore host focus"
+        )
+    }
+
     // MARK: - Source-contract tests
 
     func testAllFiveModalSheetsEnforceSharedKeyboardPolicyAndPresenterContract() throws {
@@ -496,7 +801,9 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             "Sources/DevTypeAppCore/SnippetAppScopeSheet.swift",
             "Sources/DevTypeAppCore/GroupEditorSheet.swift",
             "Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift",
-            "Sources/DevTypeAppCore/MacroPalettePanel.swift"
+            "Sources/DevTypeAppCore/MacroPalettePanel.swift",
+            "Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift",
+            "Sources/DevTypeAppCore/SnippetTemplatePanel.swift"
         ]
 
         for path in modalSheetFiles {

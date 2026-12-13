@@ -74,8 +74,11 @@ enum SnippetAppScopeSheet {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelFromKeyboard()
         }
+        controller.rebuildKeyViewLoop(in: panel)
 
-        presenter.present(window: panel, controller: controller, from: hostWindow)
+        presenter.present(window: panel, controller: controller, from: hostWindow) {
+            controller.focusInitialControl()
+        }
     }
 
     static func dismiss() {
@@ -108,7 +111,11 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private let summaryLabel = DevTypeTheme.makeLabel(
         "", style: .micro, color: DevTypeTheme.textTertiary, wrapping: true
     )
+    private var chooseButton: NSButton?
     private var removeButton: NSButton?
+    private var cancelButton: NSButton?
+    private var doneButton: CapsuleButton?
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
     init(
         scope: SnippetAppScope,
@@ -205,6 +212,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         )
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
         chooseButton.bezelStyle = .rounded
+        self.chooseButton = chooseButton
 
         let remove = NSButton(title: loc.s("appscope.remove"), target: self, action: #selector(removeSelected))
         remove.translatesAutoresizingMaskIntoConstraints = false
@@ -216,10 +224,12 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         cancel.translatesAutoresizingMaskIntoConstraints = false
         cancel.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
+        cancelButton = cancel
 
         let done = CapsuleButton(title: loc.s("common.done"), target: self, action: #selector(doneTapped))
         done.translatesAutoresizingMaskIntoConstraints = false
         done.keyEquivalent = "\r"
+        doneButton = done
 
         for view in [badge, title, modeControl, summaryLabel, scroll, bundleField, chooseButton, remove, cancel, done] {
             root.addSubview(view)
@@ -264,6 +274,29 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
         view = glass
         refresh()
+    }
+
+    func focusInitialControl() {
+        view.window?.makeFirstResponder(bundleField)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let entrySection: [NSView] = [bundleField, chooseButton].compactMap { $0 }
+        let removeSection: [NSView] = [removeButton].compactMap { $0 }
+        let footerSection: [NSView] = [cancelButton, doneButton].compactMap { $0 as NSView? }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [modeControl],
+                [tableView],
+                entrySection,
+                removeSection,
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: bundleField
+        )
     }
 
     // MARK: - Actions
@@ -346,6 +379,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             summaryLabel.setAccessibilityLabel(explanation)
             summaryLabel.setAccessibilityHelp(nil)
         }
+        rebuildKeyViewLoop()
     }
 
     // MARK: - Table
@@ -363,6 +397,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         removeButton?.isEnabled = !tableView.selectedRowIndexes.isEmpty
+        rebuildKeyViewLoop()
     }
 }
 

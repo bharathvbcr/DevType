@@ -231,6 +231,77 @@ struct ModalSheetKeyboardPolicy: Equatable {
         }
         return false
     }
+
+    /// Shared Tab / Shift-Tab / Option-Tab handler for multi-line form `NSTextView` editors.
+    ///
+    /// - Tab advances focus along the window's key-view loop without inserting a tab character.
+    /// - Shift-Tab reverses focus along the window's key-view loop.
+    /// - Option-Tab (`insertTabIgnoringFieldEditor(_:)`, or `insertTab(_:)` with `.option`)
+    ///   inserts a literal tab character.
+    /// - Active IME marked text (`hasMarkedText()`) always takes precedence and returns `false`.
+    @discardableResult
+    static func handleFormTextViewTabCommand(
+        _ commandSelector: Selector,
+        in textView: NSTextView,
+        modifierFlags: NSEvent.ModifierFlags? = NSApp.currentEvent?.modifierFlags
+    ) -> Bool {
+        if textView.hasMarkedText() {
+            return false
+        }
+        let significant = (modifierFlags ?? []).intersection([.command, .option, .control, .shift])
+
+        if commandSelector == #selector(NSResponder.insertTabIgnoringFieldEditor(_:)) {
+            textView.insertText("\t", replacementRange: textView.selectedRange())
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if significant == .option {
+                textView.insertText("\t", replacementRange: textView.selectedRange())
+                return true
+            }
+            textView.window?.selectNextKeyView(textView)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+            textView.window?.selectPreviousKeyView(textView)
+            return true
+        }
+        return false
+    }
+}
+
+/// Multi-line form `NSTextView` that traverses the window's key-view loop on Tab / Shift-Tab,
+/// inserts a literal tab on Option-Tab, and defers to active IME marked text.
+class FormMultilineTextView: NSTextView {
+    override func insertTab(_ sender: Any?) {
+        if ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+            #selector(NSResponder.insertTab(_:)),
+            in: self
+        ) {
+            return
+        }
+        super.insertTab(sender)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        if ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+            #selector(NSResponder.insertBacktab(_:)),
+            in: self
+        ) {
+            return
+        }
+        super.insertBacktab(sender)
+    }
+
+    override func insertTabIgnoringFieldEditor(_ sender: Any?) {
+        if ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+            #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+            in: self
+        ) {
+            return
+        }
+        super.insertTabIgnoringFieldEditor(sender)
+    }
 }
 
 /// Weak box used by policy-backed windows and panels to track inline-action controls without

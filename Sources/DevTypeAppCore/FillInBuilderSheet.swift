@@ -57,6 +57,7 @@ enum FillInBuilderSheet {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelTapped()
         }
+        controller.updateKeyViewLoop(in: panel)
 
         presenter.present(window: panel, controller: controller, from: hostWindow) {
             DispatchQueue.main.async { controller.focusNameField() }
@@ -82,11 +83,12 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     let kindControl = NSSegmentedControl()
     let nameField = GlassTextField()
     let defaultTextField = GlassTextField()
-    let defaultAreaView = NSTextView()
-    let popupOptionsView = NSTextView()
+    let defaultAreaView = FormMultilineTextView()
+    let popupOptionsView = FormMultilineTextView()
     let popupDefaultField = GlassTextField()
     let partIncludeSwitch = NSSwitch()
-    let partContentView = NSTextView()
+    let partContentView = FormMultilineTextView()
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     let warningLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2, weight: .medium,
@@ -535,22 +537,22 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         updateKeyViewLoop()
     }
 
-    private func updateKeyViewLoop() {
-        var chain: [NSView] = [kindControl, nameField]
-        switch selectedKind {
-        case .text:
-            chain.append(defaultTextField)
-        case .area:
-            chain.append(defaultAreaView)
-        case .popup:
-            chain.append(contentsOf: [popupOptionsView, popupDefaultField])
-        case .part:
-            chain.append(contentsOf: [partIncludeSwitch, partContentView])
-        }
-        chain.append(contentsOf: [cancelButton, saveButton])
-        for index in chain.indices {
-            chain[index].nextKeyView = chain[(index + 1) % chain.count]
-        }
+    @discardableResult
+    func updateKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        guard cancelButton != nil, saveButton != nil else { return [] }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [kindControl, nameField],
+                [defaultTextField],
+                [defaultAreaView],
+                [popupOptionsView, popupDefaultField],
+                [partIncludeSwitch, partContentView],
+                [cancelButton, saveButton]
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: nameField
+        )
     }
 
     func refreshState() {
@@ -565,12 +567,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             saveButton.isEnabled = false
             tokenPreviewLabel.stringValue = warning
             tokenPreviewLabel.textColor = DevTypeTheme.accentBright
+            updateKeyViewLoop()
             return
         }
 
         warningLabel.stringValue = ""
         warningLabel.isHidden = true
         saveButton.isEnabled = true
+        updateKeyViewLoop()
 
         if let token = try? spec.buildToken() {
             tokenPreviewLabel.stringValue = token
@@ -611,5 +615,9 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     func textDidChange(_ notification: Notification) {
         refreshState()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 }
