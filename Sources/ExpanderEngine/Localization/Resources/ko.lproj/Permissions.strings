@@ -330,13 +330,16 @@
 "permission.dragCompanion.instruction.accessibility" = "이 아이콘을 손쉬운 사용 목록으로 드래그한 다음 DevType를 켜세요.";
 "permission.dragCompanion.instruction.inputMonitoring" = "이 아이콘을 입력 모니터링 목록으로 드래그한 다음 DevType를 켜세요.";
 "permission.dragCompanion.unpackaged.instruction" = "패키지되지 않은 빌드에서는 드래그할 수 없습니다. DevType.app을 /Applications로 이동하거나 Finder에서 보기를 클릭해 이 바이너리를 확인하세요.";
+"permission.dragCompanion.relocated.instruction" = "DevType이 /Applications 외부에서 실행 중입니다. macOS 권한이 유지되도록 드래그하기 전에 DevType.app을 /Applications로 이동한 뒤 다시 실행하세요.";
 "permission.dragCompanion.status.waiting.accessibility" = "손쉬운 사용 대기 중…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "입력 모니터링 대기 중…";
 "permission.dragCompanion.status.granted.accessibility" = "손쉬운 사용 허용됨";
 "permission.dragCompanion.status.granted.inputMonitoring" = "입력 모니터링 허용됨";
 "permission.dragCompanion.status.unpackaged" = "/Applications에 설치";
+"permission.dragCompanion.status.relocated" = "/Applications에 설치";
 "permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
 "permission.dragCompanion.revealInFinder" = "Finder에서 보기";
 "permission.dragCompanion.close" = "닫기";
 "permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그";
+"permission.dragCompanion.relocated.dragHelp" = "드래그를 사용하려면 DevType.app을 /Applications로 이동한 뒤 다시 실행하세요";
 "permission.dragCompanion.ax.panel" = "DevType 권한 도우미";

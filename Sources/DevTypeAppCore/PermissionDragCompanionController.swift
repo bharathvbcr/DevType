@@ -15,6 +15,12 @@ final class PermissionDragCompanionController {
     static let defaultPollInterval: TimeInterval = 1.0
     static let defaultAutoDismissDelay: TimeInterval = 1.2
 
+    enum BundleState: Equatable {
+        case installedAtPreferredPath
+        case relocatedAppBundle
+        case unpackaged
+    }
+
     private final class CompanionPanel: NSPanel {
         // Never key, never main: System Settings must keep keyboard focus.
         override var canBecomeKey: Bool { false }
@@ -42,9 +48,13 @@ final class PermissionDragCompanionController {
 
     private var targetKind: PermissionKind?
     private var isGranted = false
-    private var isPackaged = true
+    private var bundleState: BundleState = .installedAtPreferredPath
     private var pollTimer: Timer?
     private var autoDismissWorkItem: DispatchWorkItem?
+
+    private var isDraggingAllowed: Bool {
+        bundleState == .installedAtPreferredPath && !isGranted
+    }
 
     init(
         probe: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
@@ -67,6 +77,16 @@ final class PermissionDragCompanionController {
     deinit {
         pollTimer?.invalidate()
         autoDismissWorkItem?.cancel()
+    }
+
+    /// Classifies the running bundle into canonical `/Applications/DevType.app`,
+    /// a packaged `.app` running from another path (DMG, Downloads, `.build`, etc.),
+    /// or an unpackaged binary.
+    static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleState {
+        guard isPackaged else { return .unpackaged }
+        return ProcessIdentity.isInstalledAtPreferredPath(bundlePath: bundlePath)
+            ? .installedAtPreferredPath
+            : .relocatedAppBundle
     }
 
     /// True only for Accessibility or Input Monitoring when that permission is still missing.
@@ -129,10 +149,13 @@ final class PermissionDragCompanionController {
         cancelAutoDismiss()
         targetKind = kind
         isGranted = false
-        isPackaged = isPackagedProvider()
+        bundleState = Self.classifyBundleState(
+            isPackaged: isPackagedProvider(),
+            bundlePath: bundleURLProvider().path
+        )
 
         let activePanel = ensurePanel()
-        draggableView?.isDraggingEnabled = isPackaged
+        draggableView?.isDraggingEnabled = isDraggingAllowed
         applyCopyAndState()
         resizeAndPosition(activePanel)
 
@@ -304,7 +327,7 @@ final class PermissionDragCompanionController {
 
         let draggable = DraggableAppBundleView(
             bundleURL: bundleURLProvider(),
-            isDraggingEnabled: isPackaged
+            isDraggingEnabled: isDraggingAllowed
         )
         draggableView = draggable
         dragWell.addSubview(draggable)
@@ -389,27 +412,43 @@ final class PermissionDragCompanionController {
 
         revealButton?.title = loc.s("permission.dragCompanion.revealInFinder")
 
-        let dragHelp = isPackaged
-            ? loc.s("permission.dragCompanion.dragHelp")
-            : loc.s("permission.dragCompanion.unpackaged.instruction")
-        draggableView?.isDraggingEnabled = isPackaged && !isGranted
+        let dragHelp: String
+        switch bundleState {
+        case .installedAtPreferredPath:
+            dragHelp = loc.s("permission.dragCompanion.dragHelp")
+        case .relocatedAppBundle:
+            dragHelp = loc.s("permission.dragCompanion.relocated.dragHelp")
+        case .unpackaged:
+            dragHelp = loc.s("permission.dragCompanion.unpackaged.instruction")
+        }
+        draggableView?.isDraggingEnabled = isDraggingAllowed
         draggableView?.updateAccessibility(label: titleText(for: kind), help: dragHelp)
 
         if isGranted {
             headerIconBadge?.setSymbol("checkmark", tint: DevTypeTheme.statusGreen)
             instructionLabel?.stringValue = loc.s("permission.dragCompanion.granted.instruction")
             statusPill?.update(text: grantedStatusText(for: kind), tint: DevTypeTheme.statusGreen)
-        } else if !isPackaged {
-            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
-            instructionLabel?.stringValue = loc.s("permission.dragCompanion.unpackaged.instruction")
-            statusPill?.update(
-                text: loc.s("permission.dragCompanion.status.unpackaged"),
-                tint: DevTypeTheme.statusOrange
-            )
         } else {
-            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.accent)
-            instructionLabel?.stringValue = instructionText(for: kind)
-            statusPill?.update(text: waitingStatusText(for: kind), tint: DevTypeTheme.accent)
+            switch bundleState {
+            case .installedAtPreferredPath:
+                headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.accent)
+                instructionLabel?.stringValue = instructionText(for: kind)
+                statusPill?.update(text: waitingStatusText(for: kind), tint: DevTypeTheme.accent)
+            case .relocatedAppBundle:
+                headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+                instructionLabel?.stringValue = loc.s("permission.dragCompanion.relocated.instruction")
+                statusPill?.update(
+                    text: loc.s("permission.dragCompanion.status.relocated"),
+                    tint: DevTypeTheme.statusOrange
+                )
+            case .unpackaged:
+                headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+                instructionLabel?.stringValue = loc.s("permission.dragCompanion.unpackaged.instruction")
+                statusPill?.update(
+                    text: loc.s("permission.dragCompanion.status.unpackaged"),
+                    tint: DevTypeTheme.statusOrange
+                )
+            }
         }
     }
 
@@ -536,5 +575,7 @@ final class PermissionDragCompanionController {
     var titleTextForTesting: String { titleLabel?.stringValue ?? "" }
     var instructionTextForTesting: String { instructionLabel?.stringValue ?? "" }
     var statusTextForTesting: String { statusPill?.accessibilityValue() as? String ?? "" }
+    var dragHelpForTesting: String { draggableView?.accessibilityHelp() ?? "" }
+    var bundleStateForTesting: BundleState { bundleState }
     var isGrantedForTesting: Bool { isGranted }
 }

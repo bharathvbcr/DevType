@@ -186,6 +186,82 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertEqual(revealedURLs, [fakeBinaryURL])
     }
 
+    func testRelocatedAppBundlesDisableDraggingShowInstallWarningAndRevealInFinder() {
+        LocalizationManager.shared.language = .en
+        let relocatedPaths = [
+            "/Volumes/DevType/DevType.app",
+            "/Users/tester/Downloads/DevType.app",
+            "/Users/tester/DevType/.build/DevType.app"
+        ]
+
+        for path in relocatedPaths {
+            let relocatedURL = URL(fileURLWithPath: path)
+            var revealedURLs: [URL] = []
+            let controller = PermissionDragCompanionController(
+                probe: {
+                    PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+                },
+                isPackagedProvider: { true },
+                bundleURLProvider: { relocatedURL },
+                revealInFinder: { revealedURLs.append($0) },
+                pollInterval: 0,
+                autoDismissDelay: 0
+            )
+            defer { controller.dismiss() }
+
+            controller.show(for: .accessibility)
+            XCTAssertTrue(controller.isVisible, "Expected helper visible for \(path)")
+            XCTAssertEqual(controller.bundleStateForTesting, .relocatedAppBundle)
+            XCTAssertEqual(
+                controller.draggableViewForTesting?.isDraggingEnabled,
+                false,
+                "Dragging must be disabled for relocated bundle \(path)"
+            )
+            XCTAssertEqual(
+                controller.instructionTextForTesting,
+                LocalizationManager.shared.s("permission.dragCompanion.relocated.instruction")
+            )
+            XCTAssertEqual(
+                controller.statusTextForTesting,
+                LocalizationManager.shared.s("permission.dragCompanion.status.relocated")
+            )
+            XCTAssertEqual(
+                controller.dragHelpForTesting,
+                LocalizationManager.shared.s("permission.dragCompanion.relocated.dragHelp")
+            )
+
+            controller.revealButtonForTesting?.performClick(nil)
+            XCTAssertEqual(revealedURLs, [relocatedURL])
+        }
+    }
+
+    func testPreferredApplicationsInstallEnablesDraggingAndCarriesCanonicalURL() {
+        let canonicalURL = URL(fileURLWithPath: "/Applications/DevType.app")
+        let controller = PermissionDragCompanionController(
+            probe: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            isPackagedProvider: { true },
+            bundleURLProvider: { canonicalURL },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(controller.bundleStateForTesting, .installedAtPreferredPath)
+        XCTAssertEqual(controller.draggableViewForTesting?.isDraggingEnabled, true)
+
+        guard let draggable = controller.draggableViewForTesting else {
+            return XCTFail("Expected DraggableAppBundleView to exist")
+        }
+        let item = draggable.makeDraggingItem()
+        let draggedURL = (item.item as? URL) ?? (item.item as? NSURL).map { $0 as URL }
+        XCTAssertEqual(draggedURL, canonicalURL)
+    }
+
     func testDraggableAppBundleViewCarriesFileURLPasteboardItem() {
         let bundleURL = URL(fileURLWithPath: "/Applications/DevType.app")
         let view = DraggableAppBundleView(bundleURL: bundleURL, isDraggingEnabled: true)
@@ -225,15 +301,18 @@ final class PermissionDragCompanionTests: XCTestCase {
             "permission.dragCompanion.instruction.accessibility",
             "permission.dragCompanion.instruction.inputMonitoring",
             "permission.dragCompanion.unpackaged.instruction",
+            "permission.dragCompanion.relocated.instruction",
             "permission.dragCompanion.status.waiting.accessibility",
             "permission.dragCompanion.status.waiting.inputMonitoring",
             "permission.dragCompanion.status.granted.accessibility",
             "permission.dragCompanion.status.granted.inputMonitoring",
             "permission.dragCompanion.status.unpackaged",
+            "permission.dragCompanion.status.relocated",
             "permission.dragCompanion.granted.instruction",
             "permission.dragCompanion.revealInFinder",
             "permission.dragCompanion.close",
             "permission.dragCompanion.dragHelp",
+            "permission.dragCompanion.relocated.dragHelp",
             "permission.dragCompanion.ax.panel"
         ]
         for language in AppLanguage.concreteCases {
@@ -250,6 +329,7 @@ final class PermissionDragCompanionTests: XCTestCase {
                 PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
             },
             isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Users/tester/Downloads/DevType.app") },
             pollInterval: 0,
             autoDismissDelay: 0
         )
@@ -257,6 +337,7 @@ final class PermissionDragCompanionTests: XCTestCase {
 
         controller.show(for: .accessibility)
         let englishTitle = controller.titleTextForTesting
+        let englishRelocatedInstruction = controller.instructionTextForTesting
 
         LocalizationManager.shared.language = .ja
         controller.refreshLocalization()
@@ -266,6 +347,19 @@ final class PermissionDragCompanionTests: XCTestCase {
             japaneseTitle,
             LocalizationManager.shared.s("permission.dragCompanion.title.accessibility")
         )
+        XCTAssertNotEqual(controller.instructionTextForTesting, englishRelocatedInstruction)
+        XCTAssertEqual(
+            controller.instructionTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocated.instruction")
+        )
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.relocated")
+        )
+        XCTAssertEqual(
+            controller.dragHelpForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocated.dragHelp")
+        )
 
         LocalizationManager.shared.language = .ko
         controller.refreshLocalization()
@@ -273,6 +367,151 @@ final class PermissionDragCompanionTests: XCTestCase {
             controller.titleTextForTesting,
             LocalizationManager.shared.s("permission.dragCompanion.title.accessibility")
         )
+        XCTAssertEqual(
+            controller.instructionTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocated.instruction")
+        )
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.relocated")
+        )
+        XCTAssertEqual(
+            controller.dragHelpForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.relocated.dragHelp")
+        )
+    }
+
+    func testOnboardingRequestShowsDragHelperOnSystemSettingsActivationAndSettle() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var requestedKinds: [PermissionKind] = []
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            requestHandler: { requestedKinds.append($0) },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        _ = controller.view
+        defer { controller.viewDidDisappear() }
+
+        // Step 2: Input Monitoring Request observes System Settings and shows helper on activation or settle.
+        controller.setStepForTesting(.inputMonitoring)
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring])
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
+
+        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertTrue(companion.isVisible)
+
+        companion.dismiss()
+        XCTAssertFalse(companion.isVisible)
+
+        let imSettleExpectation = expectation(description: "Input Monitoring settle shows drag helper")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            imSettleExpectation.fulfill()
+        }
+        wait(for: [imSettleExpectation], timeout: 1.0)
+        XCTAssertTrue(companion.isVisible)
+
+        // Step change stops observing and dismisses helper.
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertFalse(companion.isVisible)
+
+        // Step 3: Accessibility Request shows helper on System Settings activation, then clears on grant.
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring, .accessibility])
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
+
+        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertTrue(companion.isVisible)
+
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.renderForTesting()
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertFalse(companion.isVisible)
+    }
+
+    func testRecoveryRequestShowsDragHelperOnSystemSettingsActivationAndSettleAndCleansUp() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var requestedKinds: [PermissionKind] = []
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        let controller = PermissionRecoveryController(
+            permissionSnapshotProvider: { snapshot },
+            requestHandler: { requestedKinds.append($0) },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            requestSettleInterval: 0.02
+        )
+        _ = controller.view
+        defer { controller.viewDidDisappear() }
+
+        // Accessibility Request shows helper on System Settings activation and after settle if still missing.
+        controller.accessibilityRequestButtonForTesting?.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.accessibility])
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
+
+        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertTrue(companion.isVisible)
+
+        companion.dismiss()
+        XCTAssertFalse(companion.isVisible)
+
+        let axSettleExpectation = expectation(description: "Recovery Accessibility settle shows drag helper")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            axSettleExpectation.fulfill()
+        }
+        wait(for: [axSettleExpectation], timeout: 1.0)
+        XCTAssertTrue(companion.isVisible)
+
+        // Granting Accessibility stops observing and dismisses helper.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.refreshPermissionsForTesting()
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertFalse(companion.isVisible)
+
+        // Input Monitoring Request shows helper and cleans up on window close (viewDidDisappear).
+        controller.inputMonitoringRequestButtonForTesting?.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.accessibility, .inputMonitoring])
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
+
+        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertTrue(companion.isVisible)
+
+        controller.viewDidDisappear()
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertFalse(companion.isVisible)
+
+        // Refresh UI state so Post Events button is enabled again after viewDidDisappear cleared requestInFlight.
+        controller.refreshPermissionsForTesting()
+
+        // Post Events remains ineligible for the drag helper.
+        controller.postEventRequestButtonForTesting?.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.accessibility, .inputMonitoring, .postEvent])
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+
+        let postSettleExpectation = expectation(description: "Post Events settle never shows drag helper")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            postSettleExpectation.fulfill()
+        }
+        wait(for: [postSettleExpectation], timeout: 1.0)
+        XCTAssertFalse(companion.isVisible)
     }
 
     func testCompanionSourceContractNeverStealsFocusAndIntegratesWithControllers() throws {
