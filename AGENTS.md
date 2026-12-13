@@ -4,11 +4,14 @@ Use this file as the quick reference for local hygiene, static analysis, and CI 
 
 ## Prerequisites
 
-Install the static analysis tools used by CI hygiene on macOS with Homebrew:
+Install the static analysis tools used by CI hygiene on macOS with Homebrew, and install the pinned Ruff binary:
 
 ```bash
-brew install shellcheck actionlint ruff
+brew install shellcheck actionlint
+./Scripts/install-ruff.sh
 ```
+
+`./Scripts/install-ruff.sh` installs the SHA-256-verified Ruff release pinned in `Scripts/ruff-tool.env` and `ruff.toml` under `${HOME}/.cache/devtype-ruff-tool/bin`, which `./Scripts/ci-hygiene.sh` prefers over `PATH`.
 
 ## Core Local Commands
 

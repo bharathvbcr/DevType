@@ -14,7 +14,28 @@ trap 'rm -rf "${HYGIENE_TMP}"' EXIT
 require_tool() {
   local tool="$1"
   if ! command -v "${tool}" >/dev/null 2>&1; then
-    echo "error: ${tool} is not installed (install with: brew install shellcheck actionlint ruff)" >&2
+    echo "error: ${tool} is not installed (install with: brew install shellcheck actionlint)" >&2
+    exit 1
+  fi
+}
+
+resolve_ruff() {
+  if [[ -n "${RUFF_BIN:-}" ]]; then
+    if [[ ! -x "${RUFF_BIN}" ]]; then
+      echo "error: RUFF_BIN='${RUFF_BIN}' is not executable" >&2
+      exit 1
+    fi
+    printf '%s\n' "${RUFF_BIN}"
+    return 0
+  fi
+
+  local cached="${HOME}/.cache/devtype-ruff-tool/bin/ruff"
+  if [[ -x "${cached}" ]]; then
+    printf '%s\n' "${cached}"
+  elif command -v ruff >/dev/null 2>&1; then
+    command -v ruff
+  else
+    echo "error: ruff is not installed (install pinned ruff with: ./Scripts/install-ruff.sh)" >&2
     exit 1
   fi
 }
@@ -46,8 +67,8 @@ echo "==> Python syntax (py_compile)"
 PYTHONPYCACHEPREFIX="${HYGIENE_TMP}/pycache" python3 -m py_compile "${PYTHON_SCRIPTS[@]}"
 
 echo "==> Python static analysis (ruff)"
-require_tool ruff
-ruff check --no-cache "${PYTHON_SCRIPTS[@]}"
+RUFF_CMD="$(resolve_ruff)"
+"${RUFF_CMD}" check --no-cache "${PYTHON_SCRIPTS[@]}"
 
 echo "==> GitHub workflow linting (actionlint)"
 require_tool actionlint
