@@ -85,7 +85,7 @@ enum SnippetAppScopeSheet {
 
 // MARK: - Controller
 
-final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
 
     /// Which of the two lists is on screen. Both are kept in memory either way.
     private enum Mode: Int {
@@ -104,11 +104,12 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private var mode: Mode = .only
     private let modeControl = NSSegmentedControl()
     private let tableView = NSTableView()
-    let bundleField = GlassTextField()
+    let bundleField = GlassTextField(style: .footnote, minimumHeight: 24)
     private let summaryLabel = DevTypeTheme.makeLabel(
         "", style: .micro, color: DevTypeTheme.textTertiary, wrapping: true
     )
     private var removeButton: NSButton?
+    private var listScrollHeightConstraint: NSLayoutConstraint?
 
     init(
         scope: SnippetAppScope,
@@ -151,6 +152,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         )
         glass.frame = NSRect(origin: .zero, size: SnippetAppScopeSheet.panelSize)
         let root = glass.contentView
+        let sheetScroll = ThemedSheetScrollContainer()
+        root.addSubview(sheetScroll)
+        let body = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
 
         let badge = IconBadgeView(symbol: "macwindow.on.rectangle", tint: DevTypeTheme.accent, size: 34)
         badge.translatesAutoresizingMaskIntoConstraints = false
@@ -193,9 +198,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         tableView.addTableColumn(column)
         scroll.documentView = tableView
 
-        bundleField.translatesAutoresizingMaskIntoConstraints = false
         bundleField.placeholderString = loc.s("appscope.bundleID.placeholder")
-        bundleField.dtBindFont(style: .footnote)
         bundleField.target = self
         bundleField.action = #selector(addTyped)
         bundleField.setAccessibilityLabel(loc.s("appscope.bundleID.placeholder"))
@@ -221,19 +224,32 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         done.translatesAutoresizingMaskIntoConstraints = false
         done.keyEquivalent = "\r"
 
-        for view in [badge, title, modeControl, summaryLabel, scroll, bundleField, chooseButton, remove, cancel, done] {
-            root.addSubview(view)
+        for view in [badge, title, modeControl, summaryLabel, scroll, bundleField, chooseButton, remove] {
+            body.addSubview(view)
+        }
+        for view in [cancel, done] {
+            footer.addSubview(view)
         }
 
+        let scrollHeight = scroll.heightAnchor.constraint(
+            equalToConstant: ThemeEngine.shared.snapshot.scaled(150)
+        )
+        listScrollHeightConstraint = scrollHeight
+
         NSLayoutConstraint.activate([
-            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            sheetScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            badge.topAnchor.constraint(equalTo: body.topAnchor, constant: 18),
+            badge.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             title.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             title.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
 
             modeControl.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
-            modeControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            modeControl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            modeControl.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            modeControl.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
             summaryLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
             summaryLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
@@ -242,28 +258,35 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 150),
+            scrollHeight,
 
             bundleField.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 10),
             bundleField.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
-            bundleField.heightAnchor.constraint(equalToConstant: 24),
 
             chooseButton.centerYAnchor.constraint(equalTo: bundleField.centerYAnchor),
             chooseButton.leadingAnchor.constraint(equalTo: bundleField.trailingAnchor, constant: 8),
             chooseButton.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
-            chooseButton.widthAnchor.constraint(equalToConstant: 110),
+            chooseButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
 
             remove.topAnchor.constraint(equalTo: bundleField.bottomAnchor, constant: 10),
             remove.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
+            remove.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -10),
 
-            done.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            done.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            done.topAnchor.constraint(equalTo: footer.topAnchor, constant: 6),
+            done.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16),
+            done.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
             cancel.centerYAnchor.constraint(equalTo: done.centerYAnchor),
-            cancel.trailingAnchor.constraint(equalTo: done.leadingAnchor, constant: -8),
+            cancel.trailingAnchor.constraint(equalTo: done.leadingAnchor, constant: -8)
         ])
 
         view = glass
+        ThemeEngine.shared.register(self, applyImmediately: false)
         refresh()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        listScrollHeightConstraint?.constant = snapshot.scaled(150)
+        view.needsLayout = true
     }
 
     // MARK: - Actions

@@ -2297,7 +2297,7 @@ final class MarqueeLabel: NSView, ThemeReactive {
     private let track = NSView()
     private let primary = NSTextField(labelWithString: "")
     private let secondary = NSTextField(labelWithString: "")
-    private let textStyle: DevTypeTextStyle?
+    private let textStyle: DevTypeTextStyle
     private let fontWeight: NSFont.Weight
     private let fontFamily: DevTypeFontFamily
     private var lineHeight: CGFloat
@@ -2358,17 +2358,6 @@ final class MarqueeLabel: NSView, ThemeReactive {
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
-    init(font: NSFont, color: NSColor) {
-        self.textStyle = nil
-        self.fontWeight = .regular
-        self.fontFamily = .system
-        self.lastSnapshot = ThemeEngine.shared.snapshot
-        self.lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: font]).height)
-        super.init(frame: .zero)
-        configure(font: font, color: color)
-        ThemeEngine.shared.register(self, applyImmediately: false)
-    }
-
     private func configure(font: NSFont, color: NSColor) {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -2397,14 +2386,12 @@ final class MarqueeLabel: NSView, ThemeReactive {
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
         lastSnapshot = snapshot
-        if let textStyle {
-            let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
-            primary.font = resolvedFont
-            secondary.font = resolvedFont
-            lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
-            cachedTextWidth = nil
-            invalidateIntrinsicContentSize()
-        }
+        let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        primary.font = resolvedFont
+        secondary.font = resolvedFont
+        lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        cachedTextWidth = nil
+        invalidateIntrinsicContentSize()
         animatedDistance = -1
         needsLayout = true
     }
@@ -2726,17 +2713,20 @@ final class RoundedSelectionRowView: NSTableRowView, ThemeReactive {
 // MARK: - Styled text input
 
 /// Rounded, crimson-focus text field matching the glass theme.
-final class GlassTextField: NSTextField {
+final class GlassTextField: ThemedTextField {
     var onFocus: (() -> Void)?
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    override init(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        minimumHeight: CGFloat? = nil
+    ) {
+        super.init(style: style, weight: weight, family: family, minimumHeight: minimumHeight)
         isBezeled = true
         bezelStyle = .roundedBezel
         textColor = DevTypeTheme.textPrimary
-        translatesAutoresizingMaskIntoConstraints = false
         focusRingType = .none
-        dtBindFont(style: .body)
     }
 
     @available(*, unavailable)
@@ -2747,6 +2737,160 @@ final class GlassTextField: NSTextField {
         if result { onFocus?() }
         needsDisplay = true
         return result
+    }
+}
+
+// MARK: - Adaptive Bar Container
+
+/// Theme-reactive bar container that wraps `CapsuleButton` rows or status controls with
+/// edge padding and an optional top hairline, deriving its height from its children instead
+/// of a fixed unscaled height constraint.
+final class ThemedBarContainer: NSView, ThemeReactive {
+    let contentView = NSView()
+    private let baseMinimumHeight: CGFloat
+    private var minHeightConstraint: NSLayoutConstraint?
+
+    init(
+        verticalPadding: CGFloat = 8,
+        horizontalPadding: CGFloat = 0,
+        topPadding: CGFloat? = nil,
+        bottomPadding: CGFloat? = nil,
+        minimumHeight: CGFloat = 0,
+        showsTopHairline: Bool = false,
+        hairlineInset: CGFloat = 10
+    ) {
+        self.baseMinimumHeight = minimumHeight
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+
+        let top = topPadding ?? verticalPadding
+        let bottom = bottomPadding ?? verticalPadding
+        let minHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: minimumHeight)
+        minHeightConstraint = minHeight
+
+        var constraints: [NSLayoutConstraint] = [
+            contentView.topAnchor.constraint(equalTo: topAnchor, constant: top),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -bottom),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalPadding),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalPadding),
+            minHeight
+        ]
+
+        if showsTopHairline {
+            let hairline = DevTypeTheme.makeHairline()
+            addSubview(hairline)
+            constraints.append(contentsOf: [
+                hairline.topAnchor.constraint(equalTo: topAnchor),
+                hairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: hairlineInset),
+                hairline.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -hairlineInset)
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if baseMinimumHeight > 0 {
+            minHeightConstraint?.constant = snapshot.scaled(baseMinimumHeight)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+}
+
+// MARK: - Adaptive Sheet Scroll Container
+
+/// Flipped document host for `ThemedSheetScrollContainer` so top-to-bottom Auto Layout
+/// forms stay anchored at the top edge when scrolled.
+private final class FlippedSheetDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Sheet layout container with a vertically scrollable `bodyView` above a pinned `footerView`.
+///
+/// At 1.0× scale on standard displays the form fits without visible scrollbars; when
+/// `WindowContentSizeLock` clamps a scaled sheet to a compact `visibleFrame`, vertical
+/// scrolling engages automatically while footer actions stay visible and reachable.
+final class ThemedSheetScrollContainer: NSView, ThemeReactive {
+    let scrollView = NSScrollView()
+    let bodyView: NSView = FlippedSheetDocumentView()
+    let footerView = NSView()
+    private(set) var isClamped = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.verticalScrollElasticity = .allowed
+
+        bodyView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = bodyView
+
+        footerView.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(scrollView)
+        addSubview(footerView)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: footerView.topAnchor),
+
+            bodyView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            bodyView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            bodyView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+
+            footerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            footerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            footerView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Whether the scrollable body currently exceeds the visible scroll viewport.
+    var isVerticalScrollingNeeded: Bool {
+        bodyView.bounds.height > scrollView.contentView.bounds.height + 0.5
+    }
+
+    func setClamped(_ clamped: Bool) {
+        isClamped = clamped
+        updateScrollerVisibility()
+    }
+
+    override func layout() {
+        super.layout()
+        updateScrollerVisibility()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        needsLayout = true
+        updateScrollerVisibility()
+    }
+
+    private func updateScrollerVisibility() {
+        let needsScroll = isClamped || isVerticalScrollingNeeded
+        scrollView.hasVerticalScroller = needsScroll
+        scrollView.autohidesScrollers = !isClamped
     }
 }
 

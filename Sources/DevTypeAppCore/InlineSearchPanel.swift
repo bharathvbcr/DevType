@@ -576,7 +576,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
 
-    private let searchField = NSTextField()
+    private let searchField = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
     private let tableView = NSTableView()
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
     private lazy var actionsButton = PaletteFooterActionsButton(
@@ -635,16 +635,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         magnifier.image = DevTypeTheme.symbol("magnifyingglass", size: 17, weight: .medium, color: DevTypeTheme.accent)
         magnifier.imageScaling = .scaleProportionallyUpOrDown
 
-        searchField.placeholderAttributedString = NSAttributedString(
-            string: loc.s(mode.placeholderKey),
-            attributes: [
-                .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(.largeTitle, .light)
-            ]
-        )
+        searchField.setThemedPlaceholder(loc.s(mode.placeholderKey))
         searchField.delegate = self
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.dtBindFont(style: .largeTitle, weight: .light)
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
@@ -719,7 +711,6 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             searchField.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             searchField.leadingAnchor.constraint(equalTo: magnifier.trailingAnchor, constant: 10),
             searchField.trailingAnchor.constraint(equalTo: escCap.leadingAnchor, constant: -10),
-            searchField.heightAnchor.constraint(equalToConstant: 30),
 
             escCap.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             escCap.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
@@ -1591,7 +1582,7 @@ private final class PaletteActionPopoverView: NSView {
     }
 }
 
-private final class PaletteActionRowView: NSButton {
+private final class PaletteActionRowView: NSButton, ThemeReactive {
     private let iconView = NSImageView()
     private let label: NSTextField
     private let keyCap: KeyCapView
@@ -1600,6 +1591,7 @@ private final class PaletteActionRowView: NSButton {
     private let onClick: () -> Void
     private let onHover: () -> Void
     private var hoverArea: NSTrackingArea?
+    private var minHeightConstraint: NSLayoutConstraint?
 
     var isRowSelected = false {
         didSet { applyColors() }
@@ -1644,8 +1636,11 @@ private final class PaletteActionRowView: NSButton {
         addSubview(label)
         addSubview(keyCap)
 
+        let minHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 30)
+        minHeightConstraint = minHeight
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
+            minHeight,
 
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1654,15 +1649,26 @@ private final class PaletteActionRowView: NSButton {
 
             label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 5),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -5),
             label.trailingAnchor.constraint(lessThanOrEqualTo: keyCap.leadingAnchor, constant: -8),
 
             keyCap.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            keyCap.centerYAnchor.constraint(equalTo: centerYAnchor)
+            keyCap.centerYAnchor.constraint(equalTo: centerYAnchor),
+            keyCap.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+            keyCap.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4)
         ])
 
         setAccessibilityRole(.menuItem)
         setAccessibilityLabel("\(title) \(shortcut)")
+        ThemeEngine.shared.register(self)
         applyColors()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        minHeightConstraint?.constant = snapshot.scaled(30)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 
     @available(*, unavailable)
