@@ -1,11 +1,14 @@
 import AppKit
+import ExpanderEngine
 import Foundation
 
 /// Minimal playback interface connecting speech trigger surfaces (global hotkey, Command Palette,
 /// Snippet Editor audition) to a speech synthesizer without coupling them to engine internals.
 protocol SpeechPlaybackControlling: AnyObject {
     var isSpeaking: Bool { get }
+    var isPaused: Bool { get }
     func speak(_ text: String)
+    func togglePause()
     func stop()
     @discardableResult
     func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID
@@ -19,6 +22,7 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
     private let synthesizer: NSSpeechSynthesizer
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
     private(set) var isSpeaking = false
+    private(set) var isPaused = false
 
     override init() {
         self.synthesizer = NSSpeechSynthesizer()
@@ -34,6 +38,16 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
         } else {
             DispatchQueue.main.async { [weak self] in
                 self?.startSpeakingOnMain(trimmed)
+            }
+        }
+    }
+
+    func togglePause() {
+        if Thread.isMainThread {
+            togglePauseOnMain()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.togglePauseOnMain()
             }
         }
     }
@@ -77,18 +91,36 @@ final class SpeechPlaybackController: NSObject, SpeechPlaybackControlling, NSSpe
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking()
         }
+        isPaused = false
         let started = synthesizer.startSpeaking(text)
         setSpeaking(started)
+    }
+
+    private func togglePauseOnMain() {
+        guard isSpeaking else { return }
+        if isPaused {
+            synthesizer.continueSpeaking()
+            isPaused = false
+            DevTypeAccessibility.announce(LocalizationManager.shared.s("voice.hud.status.speaking"))
+        } else {
+            synthesizer.pauseSpeaking(at: .immediateBoundary)
+            isPaused = true
+            DevTypeAccessibility.announce(LocalizationManager.shared.s("voice.hud.status.paused"))
+        }
     }
 
     private func stopSpeakingOnMain() {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking()
         }
+        isPaused = false
         setSpeaking(false)
     }
 
     private func setSpeaking(_ speaking: Bool) {
+        if !speaking {
+            isPaused = false
+        }
         guard isSpeaking != speaking else { return }
         isSpeaking = speaking
         for observer in stateObservers.values {

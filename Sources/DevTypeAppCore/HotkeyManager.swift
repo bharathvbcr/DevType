@@ -26,6 +26,7 @@ final class HotkeyManager {
     var onAIPalette: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
+    var onPauseResumeSpeech: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -49,6 +50,9 @@ final class HotkeyManager {
 
     /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S.
     var speakSelectionShortcut: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
+
+    /// Persisted in `devtype.hotkey.pauseResumeSpeech`. Unbound (`nil`) by default.
+    var pauseResumeSpeechShortcut: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
 
     func registerAll() {
         installHandlerIfNeeded()
@@ -80,11 +84,26 @@ final class HotkeyManager {
         case .aiPalette: aiPaletteShortcut = shortcut
         case .voiceDictation: voiceShortcut = shortcut
         case .speakSelection: speakSelectionShortcut = shortcut
+        case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         return builtInRegistrationStatus[kind] ?? noErr
+    }
+
+    /// Unbinds an optional built-in shortcut, removes its persisted value, and re-registers.
+    func clear(_ kind: BuiltInHotkey) {
+        HotkeyPreferences.reset(kind)
+        switch kind {
+        case .pauseResumeSpeech:
+            pauseResumeSpeechShortcut = nil
+        case .inlineSearch, .aiPalette, .voiceDictation, .speakSelection:
+            break
+        }
+        builtInRegistrationStatus[kind] = noErr
+        registerAll()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     /// §4.3: replaces the macro list, persists it, and re-registers.
@@ -175,19 +194,23 @@ final class HotkeyManager {
         return (claim.id, claim.status)
     }
 
-    private func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut {
+    private func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut? {
         switch kind {
         case .inlineSearch: return inlineSearchShortcut
         case .aiPalette: return aiPaletteShortcut
         case .voiceDictation: return voiceShortcut
         case .speakSelection: return speakSelectionShortcut
+        case .pauseResumeSpeech: return pauseResumeSpeechShortcut
         }
     }
 
     private func register(_ kind: BuiltInHotkey) {
         // §4.2: inline search was `kVK_ANSI_Slash` + `cmdKey`, hardcoded. Now read from
         // `HotkeyPreferences` so the Preferences recorder can rebind it.
-        let binding = shortcut(for: kind)
+        guard let binding = shortcut(for: kind) else {
+            builtInRegistrationStatus[kind] = noErr
+            return
+        }
         if kind == .voiceDictation && binding.isModifierOnly {
             // Single-modifier voice triggers are handled by `EventTapEngine`, not Carbon.
             builtInRegistrationStatus[kind] = noErr
@@ -294,6 +317,7 @@ final class HotkeyManager {
                 case .aiPalette: self?.onAIPalette?()
                 case .voiceDictation: self?.onVoiceDictation?()
                 case .speakSelection: self?.onSpeakSelection?()
+                case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
                 }
             }
             return

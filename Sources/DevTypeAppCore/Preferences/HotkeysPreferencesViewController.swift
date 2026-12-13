@@ -8,8 +8,11 @@ import ExpanderEngine
 final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     weak var hotkeyManager: HotkeyManager?
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var inlineRecorder: ShortcutRecorderView?
     private var speakSelectionRecorder: ShortcutRecorderView?
+    private(set) var pauseResumeSpeechRecorder: ShortcutRecorderView?
+    private(set) var clearPauseResumeSpeechButton: CapsuleButton?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -93,6 +96,41 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(speakCard, views: [speakHint, speakRecorderRow])
 
+        let pauseCard = makeCard(title: loc.s("prefs.hotkeys.pauseResumeSpeech"), symbol: "pause.circle")
+        let pauseHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.pauseResumeSpeech.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        pauseHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let pauseRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.pauseResumeSpeechShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.pauseResumeSpeech")
+        )
+        pauseRecorder.onChange = { [weak self] shortcut in
+            self?.applyPauseResumeSpeechShortcut(shortcut)
+        }
+        pauseResumeSpeechRecorder = pauseRecorder
+
+        let clearPauseButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetPauseResumeSpeechShortcut)
+        )
+        clearPauseButton.isEnabled = HotkeyPreferences.pauseResumeSpeechShortcut != nil
+        clearPauseResumeSpeechButton = clearPauseButton
+
+        let pauseRecorderRow = NSStackView(views: [pauseRecorder, clearPauseButton])
+        pauseRecorderRow.orientation = .horizontal
+        pauseRecorderRow.spacing = 10
+        pauseRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(pauseCard, views: [pauseHint, pauseRecorderRow])
+
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
@@ -160,14 +198,25 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stack.addArrangedSubview(searchCard)
         stack.addArrangedSubview(speakCard)
+        stack.addArrangedSubview(pauseCard)
         stack.addArrangedSubview(macroCard)
-        pinWidth(of: [searchCard, speakCard, macroCard], to: stack)
+        pinWidth(of: [searchCard, speakCard, pauseCard, macroCard], to: stack)
+
+        keyViewLoopCoordinator.update(sections: [
+            [recorder, resetButton],
+            [speakRecorder, resetSpeakButton],
+            [pauseRecorder, clearPauseButton],
+            [macroTable, newRecorder, macroKindPopup, macroArgumentField, addMacroButton, removeMacroButton]
+        ])
     }
 
     override func reload() {
         let shortcut = HotkeyPreferences.inlineSearchShortcut
         inlineRecorder?.setShortcut(shortcut)
         speakSelectionRecorder?.setShortcut(HotkeyPreferences.speakSelectionShortcut)
+        let pauseShortcut = HotkeyPreferences.pauseResumeSpeechShortcut
+        pauseResumeSpeechRecorder?.setShortcut(pauseShortcut)
+        clearPauseResumeSpeechButton?.isEnabled = pauseShortcut != nil
         hotkeyWarningLabel.stringValue = shortcut.isDefaultInlineSearch
             ? loc.s("prefs.hotkeys.conflictWarning")
             : ""
@@ -177,6 +226,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         macroEmptyLabel.stringValue = macros.isEmpty ? loc.s("prefs.hotkeys.macros.empty") : ""
         macroEmptyLabel.isHidden = !macros.isEmpty
         refreshRemovalButton(for: macroTable)
+        keyViewLoopCoordinator.apply()
     }
 
     private func applyInlineShortcut(_ shortcut: DevTypeShortcut?) {
@@ -195,6 +245,14 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     @objc private func resetSpeakSelectionShortcut() {
         HotkeyPreferences.resetSpeakSelectionShortcut()
         applySpeakSelectionShortcut(.speakSelectionDefault)
+    }
+
+    private func applyPauseResumeSpeechShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .pauseResumeSpeech, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetPauseResumeSpeechShortcut() {
+        applyPauseResumeSpeechShortcut(nil)
     }
 
     @objc private func addMacro() {

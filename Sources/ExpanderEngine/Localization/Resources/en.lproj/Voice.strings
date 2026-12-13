@@ -91,6 +91,8 @@
 "voice.hud.lock.tooltip" = "Lock into hands-free mode so you can release the key";
 "voice.hud.escHint" = "Esc";
 "voice.hud.stopSpeaking" = "Stop Speaking";
+"voice.hud.pauseSpeaking" = "Pause Speaking";
+"voice.hud.resumeSpeaking" = "Resume Speaking";
 "voice.hud.status.speaking" = "Speaking";
 "voice.hud.status.paused" = "Paused";
 "voice.error.synthesisDisabled" = "Read Aloud is disabled in Voice preferences";

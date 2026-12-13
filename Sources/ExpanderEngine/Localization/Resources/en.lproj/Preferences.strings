@@ -363,3 +363,5 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "Speak Selection";
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
+"prefs.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
+"prefs.hotkeys.pauseResumeSpeech.hint" = "Pause active speech playback and resume from the same position. Leave unset if you prefer using the Voice HUD or menu bar.";

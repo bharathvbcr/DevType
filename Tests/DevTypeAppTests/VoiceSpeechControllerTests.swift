@@ -7,9 +7,13 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     private let lock = UnfairLock()
     private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
     private var speakCountStorage = 0
+    private var pauseCountStorage = 0
+    private var resumeCountStorage = 0
     private var stopCountStorage = 0
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
+    var pauseCount: Int { lock.withLock { pauseCountStorage } }
+    var resumeCount: Int { lock.withLock { resumeCountStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
 
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
@@ -38,8 +42,15 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         return true
     }
 
-    func pause() -> Bool { true }
-    func resume() -> Bool { true }
+    func pause() -> Bool {
+        lock.withLock { pauseCountStorage += 1 }
+        return true
+    }
+
+    func resume() -> Bool {
+        lock.withLock { resumeCountStorage += 1 }
+        return true
+    }
 
     @discardableResult
     func stopImmediately() -> Bool {
@@ -213,5 +224,80 @@ final class VoiceSpeechControllerTests: XCTestCase {
             hud.accessibilityValue() as? String,
             LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
         )
+    }
+
+    func testVoiceSpeechControllerPauseResumeToggleAndHUDControls() async throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        var announcements: [String] = []
+        let hud = VoiceHUDPanel(announcer: { message, _ in
+            announcements.append(message)
+        })
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let speakTask = speechController.speak("Long passage for pause and resume verification")
+        await speakTask.value
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(hud.canBecomeKey, "Voice HUD must remain non-activating during speech playback")
+        XCTAssertFalse(hud.canBecomeMain, "Voice HUD must remain non-activating during speech playback")
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(speechController.isPaused)
+
+        let pauseBtn = hud.pauseButtonForTesting
+        XCTAssertFalse(pauseBtn.isHidden, "Pause button must be visible while speaking")
+        XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertTrue(announcements.contains(loc.s("voice.hud.status.speaking")))
+
+        // Click pause button -> pauses playback without dismissing HUD.
+        pauseBtn.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(backend.pauseCount, 1)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(speechController.isPaused)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityLabel(), loc.s("voice.hud.status.paused"))
+        XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.resumeSpeaking"))
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.resumeSpeaking"))
+        XCTAssertTrue(announcements.contains(loc.s("voice.hud.status.paused")))
+
+        // Click pause button again -> resumes playback.
+        pauseBtn.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(backend.resumeCount, 1)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertFalse(speechController.isPaused)
+        XCTAssertEqual(hud.accessibilityLabel(), loc.s("voice.hud.status.speaking"))
+        XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.pauseSpeaking"))
+        XCTAssertEqual(announcements.last, loc.s("voice.hud.status.speaking"))
+
+        // Stopping clears pause state and hides both HUD and pause button.
+        speechController.stop()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertTrue(pauseBtn.isHidden)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(speechController.isPaused)
+        XCTAssertEqual(backend.stopCount, 1)
     }
 }

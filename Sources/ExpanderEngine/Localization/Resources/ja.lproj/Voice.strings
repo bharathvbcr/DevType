@@ -91,6 +91,8 @@
 "voice.hud.lock.tooltip" = "キーを離しても録音を続けられるハンズフリーモードに切り替えます";
 "voice.hud.escHint" = "Esc";
 "voice.hud.stopSpeaking" = "読み上げを停止";
+"voice.hud.pauseSpeaking" = "読み上げを一時停止";
+"voice.hud.resumeSpeaking" = "読み上げを再開";
 "voice.hud.status.speaking" = "読み上げ中";
 "voice.hud.status.paused" = "一時停止中";
 "voice.error.synthesisDisabled" = "音声設定で読み上げが無効になっています";

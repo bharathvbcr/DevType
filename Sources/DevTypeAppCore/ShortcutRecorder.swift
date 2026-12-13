@@ -172,6 +172,7 @@ enum BuiltInHotkey: CaseIterable {
     case aiPalette
     case voiceDictation
     case speakSelection
+    case pauseResumeSpeech
 
     var logName: String {
         switch self {
@@ -179,6 +180,7 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return "AI palette"
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
+        case .pauseResumeSpeech: return "Pause or resume speech"
         }
     }
 
@@ -188,15 +190,17 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return HotkeyPreferences.aiPaletteKey
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
+        case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
         }
     }
 
-    var fallback: DevTypeShortcut {
+    var fallback: DevTypeShortcut? {
         switch self {
         case .inlineSearch: return .inlineSearchDefault
         case .aiPalette: return .aiPaletteDefault
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
+        case .pauseResumeSpeech: return nil
         }
     }
 }
@@ -210,6 +214,7 @@ enum HotkeyPreferences {
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
+    static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -224,11 +229,11 @@ enum HotkeyPreferences {
 
     /// A stored shortcut that is present but unreadable falls back to the default; the fallback
     /// is logged so a shortcut that "reset itself" is explainable. Absent is the normal case.
-    private static func storedShortcut(
+    private static func storedOptionalShortcut(
         forKey key: String,
-        fallback: DevTypeShortcut,
+        fallback: DevTypeShortcut?,
         allowModifierOnly: Bool = false
-    ) -> DevTypeShortcut {
+    ) -> DevTypeShortcut? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return fallback }
         do {
             let decoded = try JSONDecoder().decode(DevTypeShortcut.self, from: data)
@@ -245,12 +250,16 @@ enum HotkeyPreferences {
         return fallback
     }
 
-    static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut {
-        storedShortcut(
+    static func optionalShortcut(for kind: BuiltInHotkey) -> DevTypeShortcut? {
+        storedOptionalShortcut(
             forKey: kind.defaultsKey,
             fallback: kind.fallback,
             allowModifierOnly: kind == .voiceDictation
         )
+    }
+
+    static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut {
+        optionalShortcut(for: kind) ?? kind.fallback ?? .inlineSearchDefault
     }
 
     static func setShortcut(_ shortcut: DevTypeShortcut, for kind: BuiltInHotkey) {
@@ -289,6 +298,21 @@ enum HotkeyPreferences {
     }
 
     static func resetSpeakSelectionShortcut() { reset(.speakSelection) }
+
+    /// Optional global shortcut to pause or resume active speech playback. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var pauseResumeSpeechShortcut: DevTypeShortcut? {
+        get { optionalShortcut(for: .pauseResumeSpeech) }
+        set {
+            if let newValue {
+                setShortcut(newValue, for: .pauseResumeSpeech)
+            } else {
+                reset(.pauseResumeSpeech)
+            }
+        }
+    }
+
+    static func resetPauseResumeSpeechShortcut() { reset(.pauseResumeSpeech) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
@@ -337,7 +361,17 @@ enum HotkeyBindingApply {
         failureWindow: NSWindow? = nil,
         reload: () -> Void
     ) {
-        guard let shortcut else { return }
+        guard let shortcut else {
+            guard kind.fallback == nil else { return }
+            if let manager {
+                manager.clear(kind)
+            } else {
+                HotkeyPreferences.reset(kind)
+                NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            }
+            reload()
+            return
+        }
         guard let manager else {
             HotkeyPreferences.setShortcut(shortcut, for: kind)
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)

@@ -21,11 +21,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var onboardingWindowController: NSWindowController?
     var statusToggleMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
+    var pauseResumeSpeakingMenuItem: NSMenuItem?
+    /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
     /// True while DevType is actively speaking playback audio. Main-thread only.
     var isSpeaking = false
+    /// True while active speech playback is paused. Main-thread only.
+    var isSpeechPaused = false
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
+    /// Invoked when the user pauses or resumes active speech from the menu bar or global hotkey.
+    var togglePauseSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
     var troubleshootingMenuItem: NSMenuItem?
@@ -314,6 +320,7 @@ extension AppDelegate {
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }

@@ -285,7 +285,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "선택 항목 말하기";
+"menu.pauseSpeaking" = "말하기 일시정지";
+"menu.resumeSpeaking" = "말하기 재개";
 "home.hotkeys.speakSelection" = "선택 항목 말하기";
+"home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";

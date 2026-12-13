@@ -68,13 +68,20 @@ enum ShortcutReferenceCatalog {
         inlineSearch: DevTypeShortcut,
         aiPalette: DevTypeShortcut,
         voice: DevTypeShortcut,
-        speakSelection: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
+        speakSelection: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut,
+        pauseResumeSpeech: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
     ) -> [ShortcutReferenceEntry] {
         [
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.search"), keyCaps: inlineSearch.keyCaps, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette.keyCaps, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice.keyCaps, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection.keyCaps, note: nil),
+            ShortcutReferenceEntry(
+                section: loc.s("shortcuts.section.global"),
+                title: loc.s("home.hotkeys.pauseResumeSpeech"),
+                keyCaps: pauseResumeSpeech?.keyCaps ?? [],
+                note: pauseResumeSpeech == nil ? loc.s("shortcut.none") : nil
+            ),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -297,7 +304,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             inlineSearch: HotkeyPreferences.inlineSearchShortcut,
             aiPalette: HotkeyPreferences.aiPaletteShortcut,
             voice: HotkeyPreferences.voiceShortcut,
-            speakSelection: HotkeyPreferences.speakSelectionShortcut
+            speakSelection: HotkeyPreferences.speakSelectionShortcut,
+            pauseResumeSpeech: HotkeyPreferences.pauseResumeSpeechShortcut
         )
     }
 
