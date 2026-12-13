@@ -61,24 +61,31 @@ if [[ ! -d "${SRC_DIR}" ]]; then
 fi
 
 BUILD_DIR="${WORK_DIR}/build"
+# whisper.cpp defines the whisper-server target under examples/server, which is
+# gated on WHISPER_BUILD_EXAMPLES=ON. Building with --target whisper-server
+# ensures only whisper-server and its dependencies are compiled.
 CMAKE_ARGS=(
   -S "${SRC_DIR}"
   -B "${BUILD_DIR}"
   -DCMAKE_BUILD_TYPE=Release
   -DBUILD_SHARED_LIBS=OFF
   -DWHISPER_BUILD_SERVER=ON
-  -DWHISPER_BUILD_EXAMPLES=OFF
+  -DWHISPER_BUILD_EXAMPLES=ON
   -DWHISPER_BUILD_TESTS=OFF
   -DGGML_NATIVE=OFF
-  -DGGML_BLAS=ON
 )
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   CMAKE_ARGS+=(
+    -DGGML_BLAS=ON
     -DGGML_METAL=ON
     -DGGML_METAL_EMBED_LIBRARY=ON
     -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
     -DCMAKE_OSX_ARCHITECTURES="${OSX_ARCH}"
+  )
+else
+  CMAKE_ARGS+=(
+    -DGGML_BLAS=OFF
   )
 fi
 
