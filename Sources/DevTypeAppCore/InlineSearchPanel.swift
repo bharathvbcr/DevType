@@ -543,7 +543,7 @@ final class SearchHitCellView: NSView {
 
 // MARK: - Controller
 
-private final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+private final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, ThemeReactive {
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -635,20 +635,16 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         magnifier.image = DevTypeTheme.symbol("magnifyingglass", size: 17, weight: .medium, color: DevTypeTheme.accent)
         magnifier.imageScaling = .scaleProportionallyUpOrDown
 
-        searchField.placeholderAttributedString = NSAttributedString(
-            string: loc.s(mode.placeholderKey),
-            attributes: [
-                .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(.largeTitle, .light)
-            ]
-        )
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.dtBindFont(style: .largeTitle, weight: .light)
+        searchField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        searchField.setContentCompressionResistancePriority(.required, for: .vertical)
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
+        ThemeEngine.shared.register(self)
 
         let escCap = KeyCapView("esc")
         root.addSubview(magnifier)
@@ -719,7 +715,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             searchField.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             searchField.leadingAnchor.constraint(equalTo: magnifier.trailingAnchor, constant: 10),
             searchField.trailingAnchor.constraint(equalTo: escCap.leadingAnchor, constant: -10),
-            searchField.heightAnchor.constraint(equalToConstant: 30),
+            searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
 
             escCap.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             escCap.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
@@ -752,6 +748,17 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         ])
 
         view = glass
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        searchField.placeholderAttributedString = NSAttributedString(
+            string: loc.s(mode.placeholderKey),
+            attributes: [
+                .foregroundColor: DevTypeTheme.textTertiary,
+                .font: snapshot.font(for: .largeTitle, weight: .light)
+            ]
+        )
+        searchField.invalidateIntrinsicContentSize()
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -1645,7 +1652,7 @@ private final class PaletteActionRowView: NSButton {
         addSubview(keyCap)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
 
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1654,10 +1661,14 @@ private final class PaletteActionRowView: NSButton {
 
             label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 6),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
             label.trailingAnchor.constraint(lessThanOrEqualTo: keyCap.leadingAnchor, constant: -8),
 
             keyCap.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            keyCap.centerYAnchor.constraint(equalTo: centerYAnchor)
+            keyCap.centerYAnchor.constraint(equalTo: centerYAnchor),
+            keyCap.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 5),
+            keyCap.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -5)
         ])
 
         setAccessibilityRole(.menuItem)

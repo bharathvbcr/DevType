@@ -341,6 +341,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         searchField.focusRingType = .default
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        searchField.setContentCompressionResistancePriority(.required, for: .vertical)
         root.addSubview(searchField)
 
         let divider = DevTypeTheme.makeHairline()
@@ -377,6 +379,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.focusRingType = .default
         customField.delegate = self
         customField.translatesAutoresizingMaskIntoConstraints = false
+        customField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        customField.setContentCompressionResistancePriority(.required, for: .vertical)
         root.addSubview(customField)
 
         let footerDivider = DevTypeTheme.makeHairline()
@@ -428,6 +432,9 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         footerStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(footerStack)
 
+        let previewBoxPreferredHeight = previewBox.heightAnchor.constraint(equalToConstant: 28)
+        previewBoxPreferredHeight.priority = .defaultLow
+
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
@@ -440,16 +447,19 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             previewBox.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            previewBox.heightAnchor.constraint(equalToConstant: 28),
+            previewBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
+            previewBoxPreferredHeight,
 
             previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 8),
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -8),
             previewLabel.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+            previewLabel.topAnchor.constraint(greaterThanOrEqualTo: previewBox.topAnchor, constant: 6),
+            previewLabel.bottomAnchor.constraint(lessThanOrEqualTo: previewBox.bottomAnchor, constant: -6),
 
             searchField.topAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: 8),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
+            searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -462,7 +472,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
             customField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             customField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            customField.heightAnchor.constraint(equalToConstant: 24),
+            customField.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
             customField.bottomAnchor.constraint(
                 equalTo: showSaveSelection ? saveSelectionButton.topAnchor : footerDivider.topAnchor,
                 constant: -6

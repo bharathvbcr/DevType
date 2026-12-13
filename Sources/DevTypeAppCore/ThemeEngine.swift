@@ -360,6 +360,7 @@ final class ThemedLabel: NSTextField, ThemeReactive {
 private var dtControlFontBindingKey: UInt8 = 0
 private var dtTextViewFontBindingKey: UInt8 = 0
 private var dtTableRowHeightBindingKey: UInt8 = 0
+private var dtConstraintConstantBindingKey: UInt8 = 0
 
 @MainActor
 private final class ControlFontThemeBinding: ThemeReactive {
@@ -431,6 +432,25 @@ private final class TableRowHeightThemeBinding: ThemeReactive {
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<count))
         }
         tableView.needsLayout = true
+    }
+}
+
+@MainActor
+private final class ConstraintConstantThemeBinding: ThemeReactive {
+    private weak var constraint: NSLayoutConstraint?
+    private let constantProvider: (ThemeSnapshot) -> CGFloat
+
+    init(
+        constraint: NSLayoutConstraint,
+        constantProvider: @escaping (ThemeSnapshot) -> CGFloat
+    ) {
+        self.constraint = constraint
+        self.constantProvider = constantProvider
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let constraint else { return }
+        constraint.constant = constantProvider(snapshot)
     }
 }
 
@@ -508,5 +528,27 @@ extension NSTableView {
             )
             ThemeEngine.shared.register(binding)
         }
+    }
+}
+
+extension NSLayoutConstraint {
+    /// Binds this constraint's `constant` to a `ThemeSnapshot` closure so layout metrics
+    /// update live on every `ThemeEngine` broadcast without retaining the constraint.
+    @discardableResult
+    func dtBindConstant(_ provider: @escaping (ThemeSnapshot) -> CGFloat) -> NSLayoutConstraint {
+        MainActor.assumeIsolated {
+            let binding = ConstraintConstantThemeBinding(
+                constraint: self,
+                constantProvider: provider
+            )
+            objc_setAssociatedObject(
+                self,
+                &dtConstraintConstantBindingKey,
+                binding,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(binding)
+        }
+        return self
     }
 }

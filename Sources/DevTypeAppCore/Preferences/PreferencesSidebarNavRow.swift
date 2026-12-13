@@ -5,9 +5,10 @@ import ExpanderEngine
 
 /// System Settings–style sidebar row: icon + label, rounded selection, hover
 /// wash, and a ⌘1…⌘N key equivalent so the window is keyboard-navigable.
-final class SidebarNavRow: NSButton {
+final class SidebarNavRow: NSButton, ThemeReactive {
     let tab: PreferencesTab
     private let symbolName: String
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
     var isSelectedRow = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
 
@@ -25,13 +26,27 @@ final class SidebarNavRow: NSButton {
         keyEquivalent = String(index + 1)
         keyEquivalentModifierMask = [.command]
         setContentHuggingPriority(.defaultLow, for: .horizontal)
-        heightAnchor.constraint(equalToConstant: 30).isActive = true
+        setContentHuggingPriority(.defaultHigh, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(tab.title)
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let font = lastSnapshot.font(for: .callout, weight: isSelectedRow ? .semibold : .medium)
+        let textHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: font]).height)
+        return NSSize(width: NSView.noIntrinsicMetric, height: max(30, textHeight + 14))
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -80,7 +95,7 @@ final class SidebarNavRow: NSButton {
         )
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(.callout, isSelectedRow ? .semibold : .medium),
+            .font: lastSnapshot.font(for: .callout, weight: isSelectedRow ? .semibold : .medium),
             .foregroundColor: isSelectedRow ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary
         ]
         let textSize = (title as NSString).size(withAttributes: attributes)

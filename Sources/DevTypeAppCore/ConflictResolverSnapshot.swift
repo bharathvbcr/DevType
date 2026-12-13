@@ -187,8 +187,26 @@ enum ConflictResolverLayout {
     /// Card exterior (8) + content top/bottom (18) + header-to-list gap (8) + header (24).
     private static let rowChromeHeight: CGFloat = 58
 
+    static func headerRowHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        max(headerRowHeight, snapshot.scaled(headerRowHeight))
+    }
+
+    static func snippetRowHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        let minButtonsHeight = snapshot.controlHeight * 2 + 18
+        return max(snapshot.scaled(snippetRowHeight), minButtonsHeight)
+    }
+
+    static func inlineRenameExtraHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        max(inlineRenameExtraHeight, snapshot.scaled(inlineRenameExtraHeight))
+    }
+
     static func snippetItemHeight(isRenaming: Bool) -> CGFloat {
         isRenaming ? snippetRowHeight + inlineRenameExtraHeight : snippetRowHeight
+    }
+
+    static func snippetItemHeight(isRenaming: Bool, for snapshot: ThemeSnapshot) -> CGFloat {
+        let base = snippetRowHeight(for: snapshot)
+        return isRenaming ? base + inlineRenameExtraHeight(for: snapshot) : base
     }
 
     static func rowHeight(snippetCount: Int, hasExpandedInlineRename: Bool = false) -> CGFloat {
@@ -197,5 +215,21 @@ enum ConflictResolverLayout {
             + CGFloat(snippetCount) * snippetRowHeight
             + CGFloat(max(0, snippetCount - 1)) * snippetSpacing
         return hasExpandedInlineRename ? base + inlineRenameExtraHeight : base
+    }
+
+    static func rowHeight(
+        snippetCount: Int,
+        hasExpandedInlineRename: Bool = false,
+        for snapshot: ThemeSnapshot
+    ) -> CGFloat {
+        guard snippetCount > 0 else {
+            return snapshot.rowHeight(base: emptyRowHeight)
+        }
+        let fixedChrome = rowChromeHeight - headerRowHeight
+        let base = fixedChrome
+            + headerRowHeight(for: snapshot)
+            + CGFloat(snippetCount) * snippetRowHeight(for: snapshot)
+            + CGFloat(max(0, snippetCount - 1)) * snippetSpacing
+        return hasExpandedInlineRename ? base + inlineRenameExtraHeight(for: snapshot) : base
     }
 }

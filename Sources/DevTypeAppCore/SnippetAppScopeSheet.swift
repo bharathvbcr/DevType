@@ -196,6 +196,8 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         bundleField.translatesAutoresizingMaskIntoConstraints = false
         bundleField.placeholderString = loc.s("appscope.bundleID.placeholder")
         bundleField.dtBindFont(style: .footnote)
+        bundleField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        bundleField.setContentCompressionResistancePriority(.required, for: .vertical)
         bundleField.target = self
         bundleField.action = #selector(addTyped)
         bundleField.setAccessibilityLabel(loc.s("appscope.bundleID.placeholder"))
@@ -225,6 +227,9 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             root.addSubview(view)
         }
 
+        let scrollPreferredHeight = scroll.heightAnchor.constraint(equalToConstant: 150)
+        scrollPreferredHeight.priority = .defaultLow
+
         NSLayoutConstraint.activate([
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
@@ -242,11 +247,13 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 150),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150)
+                .dtBindConstant { $0.scaled(150) },
+            scrollPreferredHeight,
 
             bundleField.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 10),
             bundleField.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
-            bundleField.heightAnchor.constraint(equalToConstant: 24),
+            bundleField.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             chooseButton.centerYAnchor.constraint(equalTo: bundleField.centerYAnchor),
             chooseButton.leadingAnchor.constraint(equalTo: bundleField.trailingAnchor, constant: 8),

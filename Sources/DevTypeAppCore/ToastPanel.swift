@@ -46,6 +46,9 @@ enum ToastPanel {
     /// Shortest a toast stays up before the next queued one may replace it.
     static let minimumVisibleBeforeReplacement: TimeInterval = 0.9
 
+    static let panelWidth: CGFloat = 380
+    static let minimumPanelHeight: CGFloat = 64
+
     private static var panel: NSPanel?
     private static var dismissWorkItem: DispatchWorkItem?
     private static var monitors: [Any] = []
@@ -132,8 +135,9 @@ enum ToastPanel {
         let detail = pending.detail
         let symbol = pending.symbol
 
+        let content = makeContent(message: message, detail: detail, symbol: symbol)
         let panel = NonActivatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 64),
+            contentRect: NSRect(origin: .zero, size: content.frame.size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -145,7 +149,7 @@ enum ToastPanel {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        panel.contentView = makeContent(message: message, detail: detail, symbol: symbol)
+        panel.contentView = content
         position(panel)
         WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(panel), context: "Toast")
         // The only animation in the app that ignored Reduce Motion; every other animated
@@ -224,14 +228,13 @@ enum ToastPanel {
 
     // MARK: - Content
 
-    private static func makeContent(message: String, detail: String?, symbol: String) -> NSView {
+    static func makeContent(message: String, detail: String?, symbol: String) -> NSView {
         let glass = GlassContainerView(
             cornerRadius: DevTypeTheme.Radius.card,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover,
             showsBorder: true
         )
-        glass.frame = NSRect(x: 0, y: 0, width: 380, height: 64)
         let root = glass.contentView
 
         let icon = NSImageView()
@@ -255,14 +258,13 @@ enum ToastPanel {
             let subtitle = DevTypeTheme.makeLabel(
                 detail,
                 style: .caption2,
-                color: DevTypeTheme.textSecondary
+                color: DevTypeTheme.textSecondary,
+                wrapping: true
             )
             subtitle.translatesAutoresizingMaskIntoConstraints = false
-            subtitle.lineBreakMode = .byWordWrapping
             subtitle.maximumNumberOfLines = 2
-            subtitle.cell?.wraps = true
             subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            subtitle.preferredMaxLayoutWidth = 380 - 16 - 20 - 12 - 16
+            subtitle.preferredMaxLayoutWidth = panelWidth - 16 - 20 - 12 - 16
             stack.addArrangedSubview(subtitle)
         }
         stack.orientation = .vertical
@@ -275,12 +277,24 @@ enum ToastPanel {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             icon.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            icon.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 12),
+            icon.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12),
             icon.widthAnchor.constraint(equalToConstant: 20),
 
             stack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12)
         ])
+
+        stack.layoutSubtreeIfNeeded()
+        let contentHeight = max(
+            minimumPanelHeight,
+            ceil(max(stack.fittingSize.height, icon.fittingSize.height)) + 24
+        )
+        glass.frame = NSRect(x: 0, y: 0, width: panelWidth, height: contentHeight)
+        glass.layoutSubtreeIfNeeded()
         return glass
     }
 

@@ -129,6 +129,9 @@ final class ThemeEngineTests: XCTestCase {
         textView.dtBindFont(style: .callout, weight: .regular)
         let table = NSTableView()
         table.dtBindRowHeight(base: 44)
+        let box = NSView()
+        let boundHeight = box.heightAnchor.constraint(equalToConstant: 28)
+            .dtBindConstant { $0.controlHeight + 2 }
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 280),
@@ -143,6 +146,7 @@ final class ThemeEngineTests: XCTestCase {
         let baseFieldSize = field.font?.pointSize ?? 0
         let baseTextViewSize = textView.font?.pointSize ?? 0
         let baseRowHeight = table.rowHeight
+        let baseBoundConstant = boundHeight.constant
         let baseWindowWidth = panel.contentRect(forFrameRect: panel.frame).width
 
         ThemeEngine.shared.applySimulatedSnapshot(
@@ -159,6 +163,7 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertGreaterThan(field.font?.pointSize ?? 0, baseFieldSize)
         XCTAssertGreaterThan(textView.font?.pointSize ?? 0, baseTextViewSize)
         XCTAssertGreaterThan(table.rowHeight, baseRowHeight)
+        XCTAssertGreaterThan(boundHeight.constant, baseBoundConstant)
         XCTAssertGreaterThanOrEqual(
             panel.contentRect(forFrameRect: panel.frame).width,
             baseWindowWidth
@@ -292,6 +297,8 @@ final class ThemeEngineTests: XCTestCase {
         weak var weakRecorder: ShortcutRecorderView?
         weak var weakField: NSTextField?
         weak var weakTable: NSTableView?
+        weak var weakConstraint: NSLayoutConstraint?
+        weak var weakSidebarRow: SidebarNavRow?
 
         autoreleasepool {
             let spy = SpySubscriber()
@@ -315,6 +322,10 @@ final class ThemeEngineTests: XCTestCase {
             field.dtBindFont(style: .body)
             let table = NSTableView()
             table.dtBindRowHeight(base: 36)
+            let box = NSView()
+            let constraint = box.heightAnchor.constraint(equalToConstant: 42)
+                .dtBindConstant { $0.controlHeight + 16 }
+            let sidebarRow = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
 
             weakSpy = spy
             weakLabel = label
@@ -328,6 +339,8 @@ final class ThemeEngineTests: XCTestCase {
             weakRecorder = recorder
             weakField = field
             weakTable = table
+            weakConstraint = constraint
+            weakSidebarRow = sidebarRow
         }
 
         ThemeEngine.shared.applySimulatedSnapshot(
@@ -352,6 +365,8 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertNil(weakRecorder)
         XCTAssertNil(weakField)
         XCTAssertNil(weakTable)
+        XCTAssertNil(weakConstraint)
+        XCTAssertNil(weakSidebarRow)
     }
 
     // MARK: - Source-Contract Guardrails

@@ -871,7 +871,7 @@ private final class AIPreviewController: NSViewController {
 
         let originalHeader = DevTypeTheme.makeLabel(
             loc.s("ai.preview.diff.original"),
-            font: DevTypeTheme.font(.caption2, .semibold),
+            style: .caption2, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         originalHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -880,7 +880,7 @@ private final class AIPreviewController: NSViewController {
 
         let transformedHeader = DevTypeTheme.makeLabel(
             loc.s("ai.preview.diff.transformed"),
-            font: DevTypeTheme.font(.caption2, .semibold),
+            style: .caption2, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         transformedHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -1727,5 +1727,8 @@ private final class AIPreviewController: NSViewController {
 extension AIPreviewController: ThemeReactive {
     func applyTheme(_ snapshot: ThemeSnapshot) {
         refreshDiffPresentationIfNeeded()
+        if !showingDiff, !resultText.isEmpty {
+            setPlainResultText(resultText)
+        }
     }
 }

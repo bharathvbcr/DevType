@@ -374,6 +374,8 @@ private final class GroupEditorController: NSViewController {
         symbolField.translatesAutoresizingMaskIntoConstraints = false
         symbolField.placeholderString = loc.s("groupeditor.symbol.placeholder")
         symbolField.dtBindFont(style: .caption2)
+        symbolField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        symbolField.setContentCompressionResistancePriority(.required, for: .vertical)
         symbolField.target = self
         symbolField.action = #selector(customSymbolEntered)
         symbolField.setAccessibilityLabel(loc.s("groupeditor.symbol.placeholder"))
@@ -578,7 +580,7 @@ private final class GroupEditorController: NSViewController {
             symbolField.topAnchor.constraint(equalTo: iconGrid.bottomAnchor, constant: 8),
             symbolField.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
             symbolField.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
-            symbolField.heightAnchor.constraint(equalToConstant: 20),
+            symbolField.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
             colorCaption.topAnchor.constraint(equalTo: symbolField.bottomAnchor, constant: 12),
             colorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),

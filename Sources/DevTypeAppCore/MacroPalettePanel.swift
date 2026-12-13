@@ -284,22 +284,18 @@ private final class MacroPaletteController: NSViewController,
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholderAttributedString = NSAttributedString(
-            string: loc.s("macro.palette.search"),
-            attributes: [
-                .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(.headline, .light)
-            ]
-        )
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.dtBindFont(style: .headline, weight: .light)
+        searchField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        searchField.setContentCompressionResistancePriority(.required, for: .vertical)
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
         // §4: the visual caption is a separate view, so VoiceOver cannot infer it.
         searchField.setAccessibilityLabel(loc.s("ax.macroPalette.search"))
+        ThemeEngine.shared.register(self)
 
         root.addSubview(badge)
         root.addSubview(titleLabel)
@@ -375,7 +371,7 @@ private final class MacroPaletteController: NSViewController,
             searchField.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
+            searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -609,5 +605,18 @@ private final class MacroPaletteController: NSViewController,
         let selected = tableView.selectedRow
         guard selected >= 0 else { return }
         selection = selected
+    }
+}
+
+extension MacroPaletteController: ThemeReactive {
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        searchField.placeholderAttributedString = NSAttributedString(
+            string: loc.s("macro.palette.search"),
+            attributes: [
+                .foregroundColor: DevTypeTheme.textTertiary,
+                .font: snapshot.font(for: .headline, weight: .light)
+            ]
+        )
+        searchField.invalidateIntrinsicContentSize()
     }
 }

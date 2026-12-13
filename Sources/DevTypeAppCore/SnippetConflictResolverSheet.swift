@@ -6,7 +6,7 @@ import ExpanderEngine
 /// The table renders an immutable `ConflictResolverSnapshot`; destructive actions resolve their
 /// UUID against the store's latest state so a sheet left open cannot write its stale projection
 /// back over a newer library.
-final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
     private static let presenter = ModalSheetPresenter(context: "SnippetConflict")
 
     static var isOpen: Bool { presenter.isOpen }
@@ -158,7 +158,16 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         ])
 
         view = root
+        ThemeEngine.shared.register(self, applyImmediately: false)
         reloadConflicts()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let count = tableView.numberOfRows
+        if count > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<count))
+        }
+        tableView.needsLayout = true
     }
 
     private func reloadConflicts() {
@@ -209,17 +218,16 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        let snapshot = ThemeEngine.currentSnapshot
+        let theme = ThemeEngine.currentSnapshot
         guard snapshotRowsContain(row) else {
-            return snapshot.rowHeight(base: ConflictResolverLayout.emptyRowHeight)
+            return ConflictResolverLayout.rowHeight(snippetCount: 0, for: theme)
         }
         let isExpanded = activeInlineRename?.rowIndex == row
             && self.snapshot.rows[row].items.contains(where: { $0.target == activeInlineRename?.target })
-        return snapshot.rowHeight(
-            base: ConflictResolverLayout.rowHeight(
-                snippetCount: self.snapshot.rows[row].affectedSnippetCount,
-                hasExpandedInlineRename: isExpanded
-            )
+        return ConflictResolverLayout.rowHeight(
+            snippetCount: self.snapshot.rows[row].affectedSnippetCount,
+            hasExpandedInlineRename: isExpanded,
+            for: theme
         )
     }
 
@@ -503,7 +511,9 @@ private final class ConflictRowView: NSView {
         winnerBadge.translatesAutoresizingMaskIntoConstraints = false
         winnerBadge.heightAnchor.constraint(
             equalToConstant: ConflictResolverLayout.headerRowHeight
-        ).isActive = true
+        )
+        .dtBindConstant { ConflictResolverLayout.headerRowHeight(for: $0) }
+        .isActive = true
 
         let countBadge = PillBadgeView(
             text: loc.p(
@@ -526,7 +536,9 @@ private final class ConflictRowView: NSView {
             let summary = makeSnippetSummary(item, isRenaming: isRenaming)
             summary.heightAnchor.constraint(
                 equalToConstant: ConflictResolverLayout.snippetItemHeight(isRenaming: isRenaming)
-            ).isActive = true
+            )
+            .dtBindConstant { ConflictResolverLayout.snippetItemHeight(isRenaming: isRenaming, for: $0) }
+            .isActive = true
             snippetsStack.addArrangedSubview(summary)
         }
 
@@ -698,7 +710,8 @@ private final class ConflictRowView: NSView {
             summaryBand.topAnchor.constraint(equalTo: container.topAnchor),
             summaryBand.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             summaryBand.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            summaryBand.heightAnchor.constraint(equalToConstant: ConflictResolverLayout.snippetRowHeight),
+            summaryBand.heightAnchor.constraint(equalToConstant: ConflictResolverLayout.snippetRowHeight)
+                .dtBindConstant { ConflictResolverLayout.snippetRowHeight(for: $0) },
 
             infoStack.leadingAnchor.constraint(equalTo: summaryBand.leadingAnchor, constant: 8),
             infoStack.centerYAnchor.constraint(equalTo: summaryBand.centerYAnchor),
@@ -778,6 +791,8 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         super.init(frame: .zero)
 
         triggerField.dtBindFont(style: .footnote, weight: .medium, family: .monospaced)
+        triggerField.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        triggerField.setContentCompressionResistancePriority(.required, for: .vertical)
         triggerField.stringValue = item.snippet.triggerKeyword
         triggerField.placeholderString = loc.s("editor.trigger.placeholder")
         triggerField.delegate = self
@@ -811,7 +826,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             inputRow.leadingAnchor.constraint(equalTo: leadingAnchor),
             inputRow.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            triggerField.heightAnchor.constraint(equalToConstant: 26),
+            triggerField.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
 
             statusLabel.topAnchor.constraint(equalTo: inputRow.bottomAnchor, constant: 4),
             statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
