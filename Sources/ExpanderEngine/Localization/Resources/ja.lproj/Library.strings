@@ -28,6 +28,16 @@
 "secrets.lockStatus.disabled" = "認証オフ";
 "secrets.lockStatus.unavailable" = "認証を利用できません";
 "secrets.lockStatus.axLabel" = "認証ステータス";
+"secrets.protection.title.biometry" = "シークレットの表示に %@ を要求";
+"secrets.protection.title.password" = "シークレットの表示にログインパスワードを要求";
+"secrets.protection.title.unavailable" = "デバイスロックを利用できません";
+"secrets.protection.note.biometry" = "シークレットをコピーまたは表示する前に確認します。1 回の確認は 30 秒間有効です。";
+"secrets.protection.note.password" = "シークレットをコピーまたは表示する前に確認します。1 回の確認は 30 秒間有効です。";
+"secrets.protection.note.off" = "保護はオフです。認証なしでシークレットをコピーまたは表示できます。";
+"secrets.protection.note.unavailable" = "この Mac にはログインパスワードも生体認証も設定されていません。";
+"secrets.protection.switch.axLabel.biometry" = "シークレットの表示に %@ を要求";
+"secrets.protection.switch.axLabel.password" = "シークレットの表示にログインパスワードを要求";
+"secrets.protection.switch.axLabel.unavailable" = "デバイスロックを利用できません";
 "secrets.add" = "シークレットを追加";
 "secrets.edit" = "シークレットを編集";
 "secrets.save" = "シークレットを保存";

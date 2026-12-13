@@ -291,4 +291,34 @@ final class AppStringKeyCoverageTests: XCTestCase {
             assertResolves(key, origin: "AIPreviewPanel")
         }
     }
+
+    func testSecretManagerProtectionBarKeysResolve() {
+        for key in [
+            "secrets.protection.title.biometry",
+            "secrets.protection.title.password",
+            "secrets.protection.title.unavailable",
+            "secrets.protection.note.biometry",
+            "secrets.protection.note.password",
+            "secrets.protection.note.off",
+            "secrets.protection.note.unavailable",
+            "secrets.protection.switch.axLabel.biometry",
+            "secrets.protection.switch.axLabel.password",
+            "secrets.protection.switch.axLabel.unavailable"
+        ] {
+            assertResolves(key, origin: "SecretManagerViewController")
+        }
+
+        for formatKey in [
+            "secrets.protection.title.biometry",
+            "secrets.protection.switch.axLabel.biometry"
+        ] {
+            for (language, table) in tables {
+                guard let format = table[formatKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%@"),
+                    "\(formatKey) in \(language.rawValue) must include a %@ placeholder"
+                )
+            }
+        }
+    }
 }

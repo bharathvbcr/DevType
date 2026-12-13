@@ -538,4 +538,54 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
+
+    func testHomeChecklistVaultMilestoneRequiresBiometryWhenAvailableAndCompletesOnUnavailableMac() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-vault-policy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = tempDir.appendingPathComponent("snippets.json")
+        try JSONEncoder().encode(
+            SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [])], secrets: [SecretModel(title: "Token")])
+        ).write(to: fileURL)
+        let store = SnippetStore(fileURL: fileURL)
+
+        let suiteName = "com.devtype.tests.homeChecklist.vaultPolicy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        var availability: BiometricGate.Availability = .biometry("Touch ID")
+        var requireBiometry = false
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            biometricAvailabilityProvider: { availability },
+            requireBiometryProvider: { _ in requireBiometry }
+        )
+        _ = controller.view
+        XCTAssertFalse(
+            checklistStore.isSecretVaultConfigured,
+            "A stored secret with Touch ID protection off must not mark the vault milestone complete"
+        )
+
+        requireBiometry = true
+        controller.refresh()
+        XCTAssertTrue(
+            checklistStore.isSecretVaultConfigured,
+            "Turning protection on when a secret already exists must mark the vault milestone complete"
+        )
+
+        // Reset and verify Macs with no device lock still complete the milestone once a secret exists.
+        checklistStore.reset()
+        availability = .unavailable
+        requireBiometry = false
+        controller.refresh()
+        XCTAssertTrue(checklistStore.isSecretVaultConfigured)
+    }
 }

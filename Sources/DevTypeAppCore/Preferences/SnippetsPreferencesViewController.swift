@@ -157,6 +157,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     override func reload() {
+        refreshSecretsCard()
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         refreshLibraryLocation()
         rescanConflicts()

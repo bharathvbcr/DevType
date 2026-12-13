@@ -837,4 +837,246 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertEqual(toasts.count, 2)
         XCTAssertEqual(toasts.last?.0, LocalizationManager.shared.s("secret.clipboard.cleared.toast"))
     }
+
+    // MARK: - Inline Vault Protection bar & biometry-aware milestone
+
+    func testSecretManagerProtectionBarTogglesOnSyncsLockBadgeBroadcastsAndCompletesMilestone() throws {
+        let suite = "SecretManagementTests.protection.enable.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklist = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let manager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Deploy Token")]),
+            checklistStore: checklist,
+            biometricGate: gate,
+            preferencesDefaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        // Secret exists, but protection is off on a gatable Mac -> milestone stays incomplete.
+        XCTAssertFalse(manager.isRequireBiometrySwitchOnForTesting)
+        XCTAssertTrue(manager.isRequireBiometrySwitchEnabledForTesting)
+        XCTAssertEqual(manager.lockStatusTextForTesting, LocalizationManager.shared.s("secrets.lockStatus.disabled"))
+        XCTAssertFalse(checklist.isSecretVaultConfigured)
+
+        var broadcasts = 0
+        let token = center.addObserver(forName: .devTypePreferencesChanged, object: nil, queue: nil) { _ in
+            broadcasts += 1
+        }
+        defer { center.removeObserver(token) }
+
+        let toggle = try XCTUnwrap(
+            descendants(manager.view).compactMap { $0 as? NSSwitch }
+                .first { $0.identifier?.rawValue == "secrets.protection.switch" }
+        )
+        toggle.state = .on
+        toggle.sendAction(toggle.action, to: toggle.target)
+
+        XCTAssertEqual(stub.evaluateCount, 0, "Enabling protection strengthens security and must not prompt")
+        XCTAssertTrue(SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID")))
+        XCTAssertTrue(manager.isRequireBiometrySwitchOnForTesting)
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.required", "Touch ID")
+        )
+        XCTAssertEqual(broadcasts, 1)
+        XCTAssertTrue(checklist.isSecretVaultConfigured)
+    }
+
+    func testSecretManagerProtectionBarDowngradeRequiresAuthAndRollsBackOnCancel() throws {
+        let suite = "SecretManagementTests.protection.downgrade.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let center = NotificationCenter()
+        let stub = StubBiometricAuthenticator(
+            availability: .biometry("Touch ID"),
+            outcomes: [.cancelled, .authorized]
+        )
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let manager = SecretManagerViewController(
+            store: try store(),
+            checklistStore: OnboardingChecklistStore(defaults: defaults, notificationCenter: center),
+            biometricGate: gate,
+            preferencesDefaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+        XCTAssertTrue(manager.isRequireBiometrySwitchOnForTesting)
+
+        let toggle = try XCTUnwrap(
+            descendants(manager.view).compactMap { $0 as? NSSwitch }
+                .first { $0.identifier?.rawValue == "secrets.protection.switch" }
+        )
+
+        // Cancelled downgrade must spring back to ON and leave protection active.
+        toggle.state = .off
+        toggle.sendAction(toggle.action, to: toggle.target)
+
+        XCTAssertEqual(stub.evaluateCount, 1)
+        XCTAssertTrue(manager.isRequireBiometrySwitchOnForTesting)
+        XCTAssertTrue(SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID")))
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.required", "Touch ID")
+        )
+
+        // Authorized downgrade turns protection off and updates badge.
+        toggle.state = .off
+        toggle.sendAction(toggle.action, to: toggle.target)
+
+        XCTAssertEqual(stub.evaluateCount, 2)
+        XCTAssertFalse(manager.isRequireBiometrySwitchOnForTesting)
+        XCTAssertFalse(SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID")))
+        XCTAssertEqual(manager.lockStatusTextForTesting, LocalizationManager.shared.s("secrets.lockStatus.disabled"))
+    }
+
+    func testSecretManagerProtectionBarUnavailableDisablesSwitchSkipsKeyLoopAndCompletesMilestone() throws {
+        let suite = "SecretManagementTests.protection.unavailable.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let center = NotificationCenter()
+        let checklist = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .unavailable, outcomes: [.cancelled])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let manager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Local Secret")]),
+            checklistStore: checklist,
+            biometricGate: gate,
+            preferencesDefaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        XCTAssertFalse(manager.isRequireBiometrySwitchEnabledForTesting)
+        XCTAssertFalse(manager.isRequireBiometrySwitchOnForTesting)
+        XCTAssertEqual(
+            manager.protectionNoteForTesting,
+            LocalizationManager.shared.s("secrets.protection.note.unavailable")
+        )
+        XCTAssertTrue(checklist.isSecretVaultConfigured)
+
+        let search = try XCTUnwrap(descendants(manager.view).compactMap { $0 as? NSSearchField }.first)
+        let toggle = try XCTUnwrap(
+            descendants(manager.view).compactMap { $0 as? NSSwitch }
+                .first { $0.identifier?.rawValue == "secrets.protection.switch" }
+        )
+        XCTAssertNil(toggle.nextKeyView)
+
+        var visited: [NSView] = []
+        var cursor: NSView? = search
+        while let current = cursor, !visited.contains(where: { $0 === current }) {
+            visited.append(current)
+            cursor = current.nextKeyView
+        }
+        XCTAssertFalse(visited.contains { $0 === toggle })
+    }
+
+    func testSecretManagerProtectionSwitchIncludedInKeyViewLoopWithVoiceOverLabel() throws {
+        let suite = "SecretManagementTests.protection.keyloop.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"))
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let manager = SecretManagerViewController(
+            store: try store(),
+            biometricGate: gate,
+            preferencesDefaults: defaults,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        let toggle = try XCTUnwrap(
+            descendants(manager.view).compactMap { $0 as? NSSwitch }
+                .first { $0.identifier?.rawValue == "secrets.protection.switch" }
+        )
+        let search = try XCTUnwrap(descendants(manager.view).compactMap { $0 as? NSSearchField }.first)
+        XCTAssertEqual(
+            toggle.accessibilityLabel(),
+            LocalizationManager.shared.s("secrets.protection.switch.axLabel.biometry", "Touch ID")
+        )
+        XCTAssertTrue(toggle.nextKeyView === search)
+
+        var visited: [NSView] = []
+        var cursor: NSView? = toggle
+        while let current = cursor, !visited.contains(where: { $0 === current }) {
+            visited.append(current)
+            cursor = current.nextKeyView
+        }
+        XCTAssertTrue(visited.contains { $0 === search })
+        XCTAssertTrue(visited.last?.nextKeyView === toggle)
+    }
+
+    func testSecretEditorSaveRespectsBiometryAwareVaultMilestonePolicy() throws {
+        let suite = "SecretManagementTests.editor.milestone.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+
+        let checklist = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let biometryGate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID")),
+            defaults: defaults
+        )
+        let editorOff = SecretEditorController(
+            existing: nil,
+            store: try store(),
+            resources: Values().access,
+            checklistStore: checklist,
+            biometricGate: biometryGate,
+            preferencesDefaults: defaults,
+            onDismiss: {}
+        )
+        _ = editorOff.view
+        editorOff.nameField.stringValue = "API Key"
+        editorOff.valueField.stringValue = "synthetic-value"
+        editorOff.saveTapped()
+        waitForSave(editorOff)
+        XCTAssertFalse(
+            checklist.isSecretVaultConfigured,
+            "Saving a secret with Touch ID protection off must not complete the milestone"
+        )
+
+        let unavailableGate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .unavailable),
+            defaults: defaults
+        )
+        let editorUnavailable = SecretEditorController(
+            existing: nil,
+            store: try store(),
+            resources: Values().access,
+            checklistStore: checklist,
+            biometricGate: unavailableGate,
+            preferencesDefaults: defaults,
+            onDismiss: {}
+        )
+        _ = editorUnavailable.view
+        editorUnavailable.nameField.stringValue = "Local Key"
+        editorUnavailable.valueField.stringValue = "synthetic-value-2"
+        editorUnavailable.saveTapped()
+        waitForSave(editorUnavailable)
+        XCTAssertTrue(
+            checklist.isSecretVaultConfigured,
+            "Saving a secret on a Mac with no device lock must still complete the milestone"
+        )
+    }
 }

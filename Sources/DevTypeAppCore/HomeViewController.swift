@@ -927,7 +927,13 @@ final class HomeViewController: NSViewController {
         isRefreshingChecklist = true
         defer { isRefreshingChecklist = false }
 
-        if !checklistStore.isSecretVaultConfigured && !store.loadSecrets().isEmpty {
+        let availability = biometricAvailabilityProvider()
+        let requireBiometry = requireBiometryProvider(availability)
+        if !checklistStore.isSecretVaultConfigured && OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+            hasSecrets: !store.loadSecrets().isEmpty,
+            availability: availability,
+            requireBiometry: requireBiometry
+        ) {
             checklistStore.markSecretVaultConfigured()
         }
         let shouldShow = checklistStore.shouldShowChecklist

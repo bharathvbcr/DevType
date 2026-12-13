@@ -95,12 +95,29 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
     private let biometricGate: BiometricGate
+    private let preferencesDefaults: UserDefaults?
+    private let notificationCenter: NotificationCenter
     private let secretClipboard: SecretClipboard
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
     private let onClearClipboard: (() -> Void)?
     private let loc: LocalizationManager
+    private let protectionIcon = IconBadgeView(symbol: "touchid", tint: DevTypeTheme.textSecondary, size: 28, pointSize: 13)
+    private let protectionTitleLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .callout,
+        weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    private let protectionNoteLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
+    private let requireBiometrySwitch = NSSwitch()
     private let search = NSSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let table = SecretTableView()
@@ -111,6 +128,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var listener: UUID?
     private var biometricObserver: UUID?
     private var clipboardObserver: UUID?
+    private var preferencesObserver: NSObjectProtocol?
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var selectionButtons: [NSButton] = []
@@ -122,10 +140,17 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var lockStatusTextForTesting: String { lockStatusBadge.accessibilityValue() as? String ?? "" }
     var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
+    var isRequireBiometrySwitchOnForTesting: Bool { requireBiometrySwitch.state == .on }
+    var isRequireBiometrySwitchEnabledForTesting: Bool { requireBiometrySwitch.isEnabled }
+    var protectionTitleForTesting: String { protectionTitleLabel.stringValue }
+    var protectionNoteForTesting: String { protectionNoteLabel.stringValue }
 
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
          checklistStore: OnboardingChecklistStore = .shared,
-         biometricGate: BiometricGate = .shared, secretClipboard: SecretClipboard = .shared,
+         biometricGate: BiometricGate = .shared,
+         preferencesDefaults: UserDefaults? = nil,
+         notificationCenter: NotificationCenter = .default,
+         secretClipboard: SecretClipboard = .shared,
          clock: @escaping () -> Date = Date.init,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
          onClearClipboard: (() -> Void)? = nil) {
@@ -133,6 +158,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         self.loc = loc
         self.checklistStore = checklistStore
         self.biometricGate = biometricGate
+        self.preferencesDefaults = preferencesDefaults
+        self.notificationCenter = notificationCenter
         self.secretClipboard = secretClipboard
         self.clock = clock
         self.onCopy = onCopy
@@ -174,6 +201,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         header.orientation = .horizontal
         header.alignment = .top
         header.spacing = 10
+
+        let protectionCard = makeProtectionBar()
 
         search.placeholderString = loc.s("menu.searchSecrets.placeholder")
         search.target = self
@@ -267,7 +296,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         footer.alignment = .centerY
         footer.spacing = 12
 
-        let stack = NSStackView(views: [header, search, card, status, clearClipboardButton, buttons, footer])
+        let stack = NSStackView(views: [header, protectionCard, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -281,6 +310,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 22),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -22),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            protectionCard.widthAnchor.constraint(equalTo: stack.widthAnchor),
             search.widthAnchor.constraint(equalTo: stack.widthAnchor),
             card.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -311,6 +341,17 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         clipboardObserver = secretClipboard.addObserver { [weak self] _ in
             self?.refreshClipboardAction()
         }
+        preferencesObserver = notificationCenter.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.refreshProtectionBar()
+            self.refreshLockStatus()
+            self.syncSecretVaultMilestone(hasSecrets: !self.store.loadSecrets().isEmpty)
+        }
+        refreshProtectionBar()
         reload()
         refreshLockStatus()
         refreshClipboardAction()
@@ -319,6 +360,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     override func viewDidAppear() {
         super.viewDidAppear()
         isViewVisible = true
+        refreshProtectionBar()
         refreshLockStatus()
         refreshClipboardAction()
         // The list is what this window is for; typing should filter, but arrowing should work
@@ -337,10 +379,133 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let listener { store.removeListener(token: listener) }
         if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
         if let clipboardObserver { secretClipboard.removeObserver(clipboardObserver) }
+        if let preferencesObserver { notificationCenter.removeObserver(preferencesObserver) }
+    }
+
+    private func makeProtectionBar() -> GlassCardView {
+        let bar = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
+        bar.identifier = .init("secrets.protection.bar")
+        bar.translatesAutoresizingMaskIntoConstraints = false
+
+        protectionTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        protectionNoteLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [protectionTitleLabel, protectionNoteLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1
+        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        requireBiometrySwitch.controlSize = .small
+        requireBiometrySwitch.identifier = .init("secrets.protection.switch")
+        requireBiometrySwitch.target = self
+        requireBiometrySwitch.action = #selector(requireBiometryChanged)
+        requireBiometrySwitch.translatesAutoresizingMaskIntoConstraints = false
+        requireBiometrySwitch.setContentHuggingPriority(.required, for: .horizontal)
+        requireBiometrySwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [protectionIcon, textStack, requireBiometrySwitch])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        bar.contentView.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: bar.contentView.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor, constant: -10)
+        ])
+        return bar
+    }
+
+    private var resolvedPreferencesDefaults: UserDefaults {
+        preferencesDefaults ?? .standard
+    }
+
+    func refreshProtectionBar() {
+        let availability = biometricGate.availability()
+        let required = SecretPreferences.requireBiometry(
+            defaults: resolvedPreferencesDefaults,
+            availability: availability
+        )
+        requireBiometrySwitch.isEnabled = availability.canGate
+        requireBiometrySwitch.state = required ? .on : .off
+
+        let title: String
+        let note: String
+        let axLabel: String
+        let symbol: String
+        switch availability {
+        case .biometry(let name):
+            title = loc.s("secrets.protection.title.biometry", name)
+            note = loc.s(required ? "secrets.protection.note.biometry" : "secrets.protection.note.off")
+            axLabel = loc.s("secrets.protection.switch.axLabel.biometry", name)
+            symbol = "touchid"
+        case .passwordOnly:
+            title = loc.s("secrets.protection.title.password")
+            note = loc.s(required ? "secrets.protection.note.password" : "secrets.protection.note.off")
+            axLabel = loc.s("secrets.protection.switch.axLabel.password")
+            symbol = "lock.shield"
+        case .unavailable:
+            title = loc.s("secrets.protection.title.unavailable")
+            note = loc.s("secrets.protection.note.unavailable")
+            axLabel = loc.s("secrets.protection.switch.axLabel.unavailable")
+            symbol = "lock.shield"
+        }
+
+        protectionIcon.setSymbol(
+            symbol,
+            tint: required ? DevTypeTheme.accent : DevTypeTheme.textSecondary
+        )
+        protectionTitleLabel.stringValue = title
+        protectionNoteLabel.stringValue = note
+        requireBiometrySwitch.setAccessibilityLabel(axLabel)
+        requireBiometrySwitch.setAccessibilityHelp(note)
+        rebuildKeyViewLoop()
+    }
+
+    @objc private func requireBiometryChanged() {
+        let requested = requireBiometrySwitch.state == .on
+        SecretPreferences.requestRequireBiometry(
+            requested,
+            defaults: resolvedPreferencesDefaults,
+            gate: biometricGate
+        ) { [weak self] inForce in
+            guard let self else { return }
+            self.requireBiometrySwitch.state = inForce ? .on : .off
+            self.refreshProtectionBar()
+            self.refreshLockStatus()
+            self.syncSecretVaultMilestone(
+                hasSecrets: !self.store.loadSecrets().isEmpty,
+                requireBiometry: inForce
+            )
+            self.notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+        }
+    }
+
+    private func syncSecretVaultMilestone(
+        hasSecrets: Bool,
+        requireBiometry overrideRequireBiometry: Bool? = nil
+    ) {
+        let availability = biometricGate.availability()
+        let required = overrideRequireBiometry ?? SecretPreferences.requireBiometry(
+            defaults: resolvedPreferencesDefaults,
+            availability: availability
+        )
+        if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+            hasSecrets: hasSecrets,
+            availability: availability,
+            requireBiometry: required
+        ) {
+            checklistStore.markSecretVaultConfigured()
+        }
     }
 
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
-        let state = overrideState ?? biometricGate.lockState()
+        let state = overrideState ?? biometricGate.lockState(defaults: preferencesDefaults)
         switch state {
         case .locked:
             let text: String
@@ -398,7 +563,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func rebuildKeyViewLoop() {
-        var chain: [NSView] = [search, table, clearClipboardButton] + actionButtons
+        var chain: [NSView] = []
+        if requireBiometrySwitch.isEnabled {
+            chain.append(requireBiometrySwitch)
+        } else {
+            requireBiometrySwitch.nextKeyView = nil
+        }
+        chain.append(contentsOf: [search, table, clearClipboardButton])
+        chain.append(contentsOf: actionButtons)
         if let repairButton {
             chain.append(repairButton)
         }
@@ -432,9 +604,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let selectedID = selection?.id
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = store.loadSecrets()
-        if !all.isEmpty {
-            checklistStore.markSecretVaultConfigured()
-        }
+        syncSecretVaultMilestone(hasSecrets: !all.isEmpty)
         secrets = all.filter {
             query.isEmpty || ([$0.title, $0.label] + $0.tags).contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
@@ -499,12 +669,26 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     @objc private func addSecret() {
         guard let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: nil, store: store)
+        SecretEditorSheet.present(
+            from: window,
+            existing: nil,
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            preferencesDefaults: resolvedPreferencesDefaults
+        )
     }
 
     @objc private func editSecret() {
         guard let secret = selection, let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: secret, store: store)
+        SecretEditorSheet.present(
+            from: window,
+            existing: secret,
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            preferencesDefaults: resolvedPreferencesDefaults
+        )
     }
 
     @objc func copy(_ sender: Any?) {

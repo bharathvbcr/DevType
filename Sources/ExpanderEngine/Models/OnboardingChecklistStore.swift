@@ -117,6 +117,19 @@ public final class OnboardingChecklistStore {
         setFlagIfNeeded(Self.aiTransformDoneDefaultsKey)
     }
 
+    /// Pure policy: should the vault onboarding milestone be marked complete?
+    ///
+    /// Completing the milestone requires at least one stored secret and vault protection that
+    /// matches the milestone promise: either biometric/password gating is enabled, or the Mac
+    /// cannot gate at all (`availability.canGate == false`) so hardware limits never block setup.
+    public static func shouldMarkSecretVaultConfigured(
+        hasSecrets: Bool,
+        availability: BiometricGate.Availability,
+        requireBiometry: Bool
+    ) -> Bool {
+        hasSecrets && (requireBiometry || !availability.canGate)
+    }
+
     public func markSecretVaultConfigured() {
         setFlagIfNeeded(Self.secretVaultConfiguredDefaultsKey)
     }

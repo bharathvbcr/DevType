@@ -28,6 +28,16 @@
 "secrets.lockStatus.disabled" = "Auth off";
 "secrets.lockStatus.unavailable" = "Auth unavailable";
 "secrets.lockStatus.axLabel" = "Authentication status";
+"secrets.protection.title.biometry" = "Require %@ to reveal a secret";
+"secrets.protection.title.password" = "Require login password to reveal a secret";
+"secrets.protection.title.unavailable" = "Device lock unavailable";
+"secrets.protection.note.biometry" = "Asked before copying or revealing a secret. One check covers 30 seconds.";
+"secrets.protection.note.password" = "Asked before copying or revealing a secret. One check covers 30 seconds.";
+"secrets.protection.note.off" = "Protection is off. Secrets can be copied or revealed without authentication.";
+"secrets.protection.note.unavailable" = "No login password or biometry is set on this Mac.";
+"secrets.protection.switch.axLabel.biometry" = "Require %@ to reveal a secret";
+"secrets.protection.switch.axLabel.password" = "Require login password to reveal a secret";
+"secrets.protection.switch.axLabel.unavailable" = "Device lock unavailable";
 "secrets.add" = "Add Secret";
 "secrets.edit" = "Edit Secret";
 "secrets.save" = "Save Secret";

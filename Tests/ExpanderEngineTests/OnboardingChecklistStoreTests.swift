@@ -83,6 +83,58 @@ final class OnboardingChecklistStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.completedCount, 0)
     }
 
+    func testShouldMarkSecretVaultConfiguredEnforcesBiometryPolicy() {
+        XCTAssertFalse(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: false,
+                availability: .biometry("Touch ID"),
+                requireBiometry: true
+            )
+        )
+        XCTAssertFalse(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: false,
+                availability: .unavailable,
+                requireBiometry: false
+            )
+        )
+        XCTAssertFalse(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: true,
+                availability: .biometry("Touch ID"),
+                requireBiometry: false
+            )
+        )
+        XCTAssertFalse(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: true,
+                availability: .passwordOnly,
+                requireBiometry: false
+            )
+        )
+        XCTAssertTrue(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: true,
+                availability: .biometry("Touch ID"),
+                requireBiometry: true
+            )
+        )
+        XCTAssertTrue(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: true,
+                availability: .passwordOnly,
+                requireBiometry: true
+            )
+        )
+        XCTAssertTrue(
+            OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: true,
+                availability: .unavailable,
+                requireBiometry: false
+            )
+        )
+    }
+
     func testStarterTriggersSelectsPreferredSeededOrderAndFiltersDisabledAndSecrets() {
         let snippets = [
             SnippetModel(title: "Secret", triggerKeyword: ":sec", replacementText: "", isSecret: true),

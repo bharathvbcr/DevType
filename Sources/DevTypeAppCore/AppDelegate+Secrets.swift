@@ -219,6 +219,7 @@ extension AppDelegate {
             if PreferencesWindowController.shared.window?.isVisible == true {
                 PreferencesWindowController.shared.refreshSecretsCard()
             }
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
 

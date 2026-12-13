@@ -188,6 +188,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             self?.updateDynamicMenuItems()
             self?.syncVoiceEventTapConfiguration()
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshSecretsCard()
+            }
         }
 
         // §5.2: Differentiate Without Color / Reduce Motion / Reduce Transparency

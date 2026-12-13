@@ -53,6 +53,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     private let draft: SecretModel
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let biometricGate: BiometricGate
+    private let preferencesDefaults: UserDefaults
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
@@ -74,6 +76,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
          checklistStore: OnboardingChecklistStore = .shared,
+         biometricGate: BiometricGate = .shared,
+         preferencesDefaults: UserDefaults = .standard,
          announce: @escaping AccessibilityAnnouncer = { DevTypeAccessibility.announce($0, priority: $1) },
          notificationCenter: NotificationCenter = .default,
          onDismiss: @escaping () -> Void) {
@@ -81,6 +85,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         self.draft = existing ?? SecretModel(title: "")
         self.store = store
         self.checklistStore = checklistStore
+        self.biometricGate = biometricGate
+        self.preferencesDefaults = preferencesDefaults
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
@@ -430,11 +436,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             self.saveButton?.isEnabled = true
             switch outcome {
             case .committed:
-                self.checklistStore.markSecretVaultConfigured()
+                self.markSecretVaultConfiguredIfEligible()
                 self.clearValueFields()
                 self.onDismiss()
             case .committedWithWarning:
-                self.checklistStore.markSecretVaultConfigured()
+                self.markSecretVaultConfiguredIfEligible()
                 self.setError(self.loc.s("editor.transaction.commitWarning.message"))
             case .failed(let failure):
                 let key: String
@@ -460,6 +466,21 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         onDismiss()
     }
 
+    private func markSecretVaultConfiguredIfEligible() {
+        let availability = biometricGate.availability()
+        let requireBiometry = SecretPreferences.requireBiometry(
+            defaults: preferencesDefaults,
+            availability: availability
+        )
+        if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+            hasSecrets: true,
+            availability: availability,
+            requireBiometry: requireBiometry
+        ) {
+            checklistStore.markSecretVaultConfigured()
+        }
+    }
+
     /// Both twins, always: the hidden one still holds whatever was typed before the last toggle
     /// if it is not cleared, and a dismissed editor must not leave a value anywhere in the view
     /// tree for a later reader to find.
@@ -470,11 +491,24 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
 }
 
 enum SecretEditorSheet {
-    static func present(from host: NSWindow, existing: SecretModel?, store: SnippetStore = .shared) {
+    static func present(
+        from host: NSWindow,
+        existing: SecretModel?,
+        store: SnippetStore = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        biometricGate: BiometricGate = .shared,
+        preferencesDefaults: UserDefaults = .standard
+    ) {
         guard host.attachedSheet == nil else { return }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
                             styleMask: [.titled], backing: .buffered, defer: false)
-        let controller = SecretEditorController(existing: existing, store: store) { [weak host, weak panel] in
+        let controller = SecretEditorController(
+            existing: existing,
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            preferencesDefaults: preferencesDefaults
+        ) { [weak host, weak panel] in
             guard let panel else { return }
             host?.endSheet(panel)
             panel.close()
