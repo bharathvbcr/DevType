@@ -115,7 +115,14 @@ extension EventTapEngine {
 
         let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
-        let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "")
+        let renderEnvironment = MacroEnvironment(
+            allowExternalProvider: !snippet.isSecret,
+            isSecretSnippet: snippet.isSecret
+        )
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            environment: renderEnvironment
+        )
 
         let firstPass = MacroRenderer.expand(
             content: snippet.replacementText,

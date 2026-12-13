@@ -96,6 +96,7 @@ public enum SnippetImporter {
         case secretSnippetSkipped(Int)
         case externalImageCleared(Int)
         case dynamicPlaceholderNotAdapted(Int)
+        case providerMacroSetupRequired(Int)
     }
 
     /// Severity classification for per-item import diagnostics surfaced in the preview workbench.
@@ -133,6 +134,7 @@ public enum SnippetImporter {
         case variableTranslated
         case matchReferenceTranslated
         case caseAdaptationPreserved
+        case providerMacroTranslated
 
         public var localizationKey: String {
             switch self {
@@ -156,6 +158,7 @@ public enum SnippetImporter {
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
             case .caseAdaptationPreserved: return "import.diagnostic.reason.caseAdaptationPreserved"
+            case .providerMacroTranslated: return "import.diagnostic.reason.providerMacroTranslated"
             }
         }
 
@@ -670,9 +673,10 @@ public enum SnippetImporter {
             if result.richTextCount > 0 {
                 notes.append(.richTextDowngraded(result.richTextCount))
             }
-            // §3.8
+            // §3.8: script / AppleScript items are translated to external provider macros
+            // and require opt-in local macro provider setup before they run.
             if result.scriptCount > 0 {
-                notes.append(.scriptImportedLiterally(result.scriptCount))
+                notes.append(.providerMacroSetupRequired(result.scriptCount))
             }
             if result.skippedEmptyAbbrev > 0 {
                 notes.append(.missingAbbreviationSkipped(result.skippedEmptyAbbrev))
@@ -720,6 +724,9 @@ public enum SnippetImporter {
             }
             if result.uppercaseStyleNotAdaptedCount > 0 {
                 notes.append(.uppercaseStyleNotAdapted(result.uppercaseStyleNotAdaptedCount))
+            }
+            if result.providerMacroCount > 0 {
+                notes.append(.providerMacroSetupRequired(result.providerMacroCount))
             }
             let nonImageSkipped = result.skippedVars + result.skippedForm + result.skippedHtml
                 + result.skippedMarkdown + result.skippedRegex + result.skippedEmptyTrigger

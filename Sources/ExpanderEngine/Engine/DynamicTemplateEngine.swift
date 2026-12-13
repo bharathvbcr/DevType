@@ -284,6 +284,24 @@ public final class DynamicTemplateEngine {
                     case "counter":
                         let parsed = MacroCounterSpec.parse(spec ?? "")
                         replacement = MacroDocument(environment.counterValue(name: parsed.name, step: parsed.step), literal: true)
+                    case "shell":
+                        if let spec, !spec.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            switch environment.providerValue(kind: .shell, spec: spec, syntax: "mustache", occurrence: operation.occurrence) {
+                            case .success(let output):
+                                replacement = MacroDocument(output, literal: true)
+                            case .failure(let reason):
+                                document.failure = reason
+                            }
+                        }
+                    case "script":
+                        if let spec, !spec.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            switch environment.providerValue(kind: .script, spec: spec, syntax: "mustache", occurrence: operation.occurrence) {
+                            case .success(let output):
+                                replacement = MacroDocument(output, literal: true)
+                            case .failure(let reason):
+                                document.failure = reason
+                            }
+                        }
                     default: break
                     }
                 }

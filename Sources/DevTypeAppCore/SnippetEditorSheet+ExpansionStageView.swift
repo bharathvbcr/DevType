@@ -18,6 +18,10 @@ final class ExpansionStageView: NSView {
     private let keptDelimiterChip = NSView()
     private let keptDelimiterLabel: NSTextField
     private let fillPill = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange)
+    private let testProviderButton: CapsuleButton
+    private var previewTrailingToEdge: NSLayoutConstraint!
+    private var previewTrailingToButton: NSLayoutConstraint!
+    var onTestProvider: (() -> Void)?
 
     // §4: the stage conveys everything through position, tint and a blinking
     // caret. These keep a text equivalent so the strip has an AX value.
@@ -36,6 +40,13 @@ final class ExpansionStageView: NSView {
         delimiterChipLabel = DevTypeTheme.makeLabel("Space", style: .micro, weight: .medium, family: .monospaced, color: DevTypeTheme.textSecondary)
         previewLabel = DevTypeTheme.makeLabel("—", style: .caption, family: .monospaced, color: DevTypeTheme.textTertiary)
         keptDelimiterLabel = DevTypeTheme.makeLabel("Space", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
+        testProviderButton = CapsuleButton(
+            title: LocalizationManager.shared.s("editor.provider.test"),
+            symbol: "play.fill",
+            style: .secondary,
+            target: nil,
+            action: nil
+        )
         super.init(frame: frameRect)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -104,11 +115,21 @@ final class ExpansionStageView: NSView {
         previewGroup.spacing = 6
         previewGroup.translatesAutoresizingMaskIntoConstraints = false
         fillPill.isHidden = true
+        testProviderButton.target = self
+        testProviderButton.action = #selector(testProviderTapped)
+        testProviderButton.isHidden = true
+        testProviderButton.translatesAutoresizingMaskIntoConstraints = false
+        testProviderButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         addSubview(triggerGroup)
         addSubview(arrowView)
         addSubview(previewGroup)
         addSubview(fillPill)
+        addSubview(testProviderButton)
+
+        previewTrailingToEdge = previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12)
+        previewTrailingToButton = previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: testProviderButton.leadingAnchor, constant: -8)
+        previewTrailingToButton.isActive = false
 
         NSLayoutConstraint.activate([
             triggerGroup.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -134,7 +155,10 @@ final class ExpansionStageView: NSView {
 
             previewGroup.leadingAnchor.constraint(equalTo: arrowView.trailingAnchor, constant: 9),
             previewGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
-            previewGroup.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            previewTrailingToEdge,
+
+            testProviderButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            testProviderButton.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             keptDelimiterLabel.leadingAnchor.constraint(equalTo: keptDelimiterChip.leadingAnchor, constant: 5),
             keptDelimiterLabel.trailingAnchor.constraint(equalTo: keptDelimiterChip.trailingAnchor, constant: -5),
@@ -232,6 +256,17 @@ final class ExpansionStageView: NSView {
         currentFillIns = fillInsText
         refreshDelimiterBadges()
         refreshAccessibility()
+    }
+
+    func setProviderMode(hasProviderMacros: Bool, isTesting: Bool = false) {
+        testProviderButton.isHidden = !hasProviderMacros
+        testProviderButton.isEnabled = !isTesting
+        previewTrailingToEdge.isActive = !hasProviderMacros
+        previewTrailingToButton.isActive = hasProviderMacros
+    }
+
+    @objc private func testProviderTapped() {
+        onTestProvider?()
     }
 
     /// Binds the hero chip tint and VoiceOver value to the structured trigger validation state.

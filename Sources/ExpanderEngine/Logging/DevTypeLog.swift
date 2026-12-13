@@ -57,6 +57,11 @@ public enum DevTypeLog {
     /// Logs outcomes, errno values and counts — never the palette query or a record's content.
     public static let lappi = Logger(subsystem: subsystem, category: "Lappi")
 
+    /// Optional local macro provider (`devtype-macrod`) Unix-socket client.
+    ///
+    /// Logs outcomes and errno values only — never macro payloads or command output.
+    public static let macroProvider = Logger(subsystem: subsystem, category: "MacroProvider")
+
     /// Boolean TCC-style result for CG/AX preflights (macOS has no notDetermined here).
     public static func grantLabel(_ granted: Bool) -> String {
         granted ? "granted" : "denied"

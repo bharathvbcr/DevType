@@ -66,6 +66,8 @@ All 16 named presets: `us`, `uslong`, `iso`, `eu`, `full`, `long`, `medium`, `sh
 | `{{clipboard}}` | Injects the plaintext contents of your current macOS pasteboard. Clipboard text is preserved literally, including template-shaped text such as `{{cursor}}`; those bytes are never interpreted as additional macros. |
 | `{{cursor}}` | Repositions the text insertion caret at this exact spot after expansion. If several appear, **the first wins**. |
 | `{{snippet:trigger_name}}` | Dynamically embeds another snippet. Nesting is capped at depth 10 and a global budget (10,000 substitutions / 2 MB output per pass) — over-budget references are left as literal text rather than hanging the engine. Secret snippets are never resolved through nesting. |
+| `{{shell:command}}` / `%shell:command%` | Delegates a shell command to an external local macro provider over `$HOME/Library/Caches/devtype/macro.sock` (opt-in via **Preferences → Snippets → Local Macro Provider**, off by default). Output is inserted as literal text and never re-parsed as macros. `DevType.app` never spawns shells in-process. |
+| `{{script:spec}}` / `%script:spec%` | Delegates a script invocation to the external local macro provider (for example `{{script:python3 /path/to/script.py}}` or `%script:applescript:...%`). Subject to the same allowlist, owner-only `0700` directory + `LOCAL_PEERCRED` verification, timeout, and literal-output guarantees as `{{shell:...}}`. |
 
 ### Math Evaluation
 | Macro Tag | Output Example | Description |

@@ -105,6 +105,8 @@
 "alert.import.note.externalImageCleared.other" = "%d external image references were cleared for safety.";
 "alert.import.note.dynamicPlaceholder.one" = "%d snippet contains dynamic placeholders imported as literal text.";
 "alert.import.note.dynamicPlaceholder.other" = "%d snippets contain dynamic placeholders imported as literal text.";
+"alert.import.note.providerMacro.one" = "%d shell or script snippet was translated to an external macro provider token. Enable Local Macro Provider in Preferences and allowlist the command in devtype-macrod before using it.";
+"alert.import.note.providerMacro.other" = "%d shell or script snippets were translated to external macro provider tokens. Enable Local Macro Provider in Preferences and allowlist the commands in devtype-macrod before using them.";
 "alert.import.saveFailed.title" = "Import Was Not Saved";
 "alert.import.saveFailed.remote" = "The snippet library changed elsewhere before the import could be saved. Reload the library, review the changes, and import again.";
 "alert.import.saveFailed.schema" = "This snippet library was created by a newer DevType version. Update DevType before importing into it.";

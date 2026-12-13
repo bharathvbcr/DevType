@@ -261,14 +261,19 @@ final class MigrationWorkbenchTests: XCTestCase {
 
         let result = try EspansoImporter.importFrom(dir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path), "Shell/script vars must never execute")
-        XCTAssertEqual(result.groups.flatMap(\.snippets).map(\.triggerKeyword), [":safe"])
+        let importedSnippets = result.groups.flatMap(\.snippets)
+        let byTrigger = Dictionary(uniqueKeysWithValues: importedSnippets.map { ($0.triggerKeyword, $0) })
+        XCTAssertEqual(Set(byTrigger.keys), Set([":safe", ":deploy", ":py"]))
+        XCTAssertEqual(result.providerMacroCount, 2)
+        XCTAssertTrue(byTrigger[":deploy"]?.replacementText.contains("{{shell:") == true)
+        XCTAssertTrue(byTrigger[":py"]?.replacementText.contains("{{script:") == true)
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ":deploy" && $0.title == "Deploy Script" && $0.groupName == "\(dir.lastPathComponent)/devops"
-                && $0.severity == .skipped && $0.reason == .shellVariable
+                && $0.severity == .translated && $0.reason == .providerMacroTranslated
         })
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ":py" && $0.title == "Python Script" && $0.groupName == "\(dir.lastPathComponent)/devops"
-                && $0.severity == .skipped && $0.reason == .scriptVariable
+                && $0.severity == .translated && $0.reason == .providerMacroTranslated
         })
     }
 
@@ -344,9 +349,12 @@ final class MigrationWorkbenchTests: XCTestCase {
             $0.trigger == ";rich" && $0.groupName == "Mixed TE Group"
                 && $0.severity == .downgraded && $0.reason == .richTextDowngraded
         })
+        let appleScript = try XCTUnwrap(byTrigger[";as"])
+        XCTAssertTrue(appleScript.replacementText.hasPrefix("%script:applescript:"))
+
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ";as" && $0.groupName == "Mixed TE Group"
-                && $0.severity == .downgraded && $0.reason == .scriptImportedLiterally
+                && $0.severity == .translated && $0.reason == .providerMacroTranslated
         })
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == "alh" && $0.groupName == "Mixed TE Group"
@@ -386,9 +394,11 @@ final class MigrationWorkbenchTests: XCTestCase {
         let plan = try SnippetImporter.prepareImport(from: dir, imageStore: imageStore)
         let preview = store.previewImport(plan)
 
-        XCTAssertEqual(preview.items.count, 1)
-        XCTAssertEqual(preview.skippedDiagnosticCount, 3)
-        XCTAssertTrue(preview.diagnostics.contains { $0.trigger == ":sh" && $0.reason == .shellVariable })
+        XCTAssertEqual(preview.items.count, 2)
+        XCTAssertEqual(preview.skippedDiagnosticCount, 2)
+        XCTAssertTrue(preview.diagnostics.contains {
+            $0.trigger == ":sh" && $0.severity == .translated && $0.reason == .providerMacroTranslated
+        })
         XCTAssertTrue(preview.diagnostics.contains { $0.reason == .regexTrigger })
         XCTAssertTrue(preview.diagnostics.contains { $0.reason == .unsafeImportPath })
 

@@ -455,6 +455,7 @@
 "import.diagnostic.reason.variableTranslated" = "変換済み: 組み込み変数";
 "import.diagnostic.reason.matchReferenceTranslated" = "変換済み: ネストされたスニペット";
 "import.diagnostic.reason.caseAdaptationPreserved" = "変換済み: 大文字・小文字の追従";
+"import.diagnostic.reason.providerMacroTranslated" = "変換済み: 外部マクロプロバイダー (devtype-macrod の設定が必要)";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "快適";
@@ -475,3 +476,18 @@
 "editor.listen" = "聴く";
 "editor.listen.stop" = "停止";
 "editor.listen.help" = "スニペットのテキストを音声でプレビュー";
+
+/* Local Macro Provider */
+"editor.provider.test" = "プロバイダーでテスト";
+"editor.provider.testing" = "プロバイダーへ問い合わせ中…";
+"editor.provider.stageHint" = "「プロバイダーでテスト」をクリックして %@ に問い合わせ";
+"editor.provider.securityNote" = "外部のローカルデーモンに委任されます。DevType がシェルを起動することはありません。";
+"editor.provider.allowlistActive" = "許可リスト有効";
+"editor.provider.configure" = "プロバイダー設定";
+"editor.provider.status.connected" = "プロバイダー接続済み";
+"editor.provider.status.disconnected" = "プロバイダー未接続";
+"editor.provider.status.off" = "プロバイダーオフ";
+"editor.provider.status.checking" = "プロバイダーを確認中…";
+"editor.provider.socketVerified" = "%@ (所有者検証済み)";
+"editor.provider.socketUnavailable" = "%@ (未接続)";
+"editor.provider.socketOff" = "%@ (環境設定で無効)";

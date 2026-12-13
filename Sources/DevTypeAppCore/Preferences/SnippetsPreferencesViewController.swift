@@ -9,6 +9,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
     private let repetitionSwitch = NSSwitch()
+    private let macroProviderSwitch = NSSwitch()
+    private let macroProviderSocketField = GlassTextField()
+    private let macroProviderStatusPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary, showsDot: true)
+    private let macroProviderStatusDetail = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
@@ -27,6 +36,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func build(into stack: NSStackView) {
         buildSecretsCard(into: stack)
+        buildMacroProviderCard(into: stack)
 
         let libraryCard = makeCard(title: loc.s("manager.title"), symbol: "square.stack.3d.up")
         libraryPathLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -158,6 +168,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        refreshMacroProviderCard()
         refreshLibraryLocation()
         rescanConflicts()
     }
@@ -205,6 +216,191 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         stackInCard(card, views: [row, note, scope])
         stack.addArrangedSubview(card)
         pinWidth(of: [card], to: stack)
+    }
+
+    private func buildMacroProviderCard(into stack: NSStackView) {
+        let card = makeCard(title: loc.s("prefs.macroProvider.card"), symbol: "terminal.fill")
+
+        macroProviderSwitch.state = MacroProviderPreferences.isEnabled() ? .on : .off
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.macroProvider.enable"),
+            toggle: macroProviderSwitch,
+            action: #selector(macroProviderToggled)
+        )
+
+        macroProviderStatusPill.translatesAutoresizingMaskIntoConstraints = false
+        let testButton = CapsuleButton(
+            title: loc.s("prefs.macroProvider.test"),
+            symbol: "bolt.horizontal.circle",
+            style: .secondary,
+            target: self,
+            action: #selector(testMacroProviderConnection)
+        )
+        let statusRow = NSStackView(views: [macroProviderStatusPill, NSView(), testButton])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 8
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+
+        macroProviderStatusDetail.translatesAutoresizingMaskIntoConstraints = false
+
+        let socketCaption = DevTypeTheme.makeLabel(
+            loc.s("prefs.macroProvider.socketPath"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textSecondary
+        )
+        socketCaption.translatesAutoresizingMaskIntoConstraints = false
+
+        macroProviderSocketField.translatesAutoresizingMaskIntoConstraints = false
+        macroProviderSocketField.dtBindFont(style: .caption, weight: .regular, family: .monospaced)
+        macroProviderSocketField.placeholderString = MacroProviderClient.defaultSocketPath() ?? ""
+        macroProviderSocketField.stringValue = MacroProviderPreferences.effectiveSocketPath() ?? ""
+        macroProviderSocketField.setAccessibilityLabel(loc.s("prefs.macroProvider.socketPath"))
+
+        let socketButtons = NSStackView(views: [
+            CapsuleButton(
+                title: loc.s("prefs.macroProvider.savePath"),
+                symbol: "checkmark",
+                style: .primary,
+                target: self,
+                action: #selector(macroProviderSaveSocketPath)
+            ),
+            CapsuleButton(
+                title: loc.s("prefs.macroProvider.resetPath"),
+                symbol: "arrow.counterclockwise",
+                style: .secondary,
+                target: self,
+                action: #selector(macroProviderResetSocketPath)
+            )
+        ])
+        socketButtons.orientation = .horizontal
+        socketButtons.spacing = 8
+        socketButtons.translatesAutoresizingMaskIntoConstraints = false
+
+        let securityNote = DevTypeTheme.makeLabel(
+            loc.s("prefs.macroProvider.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        securityNote.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(card, views: [
+            enableRow,
+            statusRow,
+            macroProviderStatusDetail,
+            socketCaption,
+            macroProviderSocketField,
+            socketButtons,
+            securityNote
+        ])
+        stack.addArrangedSubview(card)
+        pinWidth(of: [card], to: stack)
+        refreshMacroProviderCard()
+    }
+
+    private func refreshMacroProviderCard() {
+        macroProviderSwitch.state = MacroProviderPreferences.isEnabled() ? .on : .off
+        macroProviderSocketField.stringValue = MacroProviderPreferences.effectiveSocketPath() ?? ""
+        probeMacroProviderStatus()
+    }
+
+    private func probeMacroProviderStatus() {
+        let enabled = MacroProviderPreferences.isEnabled()
+        guard enabled else {
+            macroProviderStatusPill.update(
+                text: loc.s("prefs.macroProvider.status.disabled"),
+                tint: DevTypeTheme.textTertiary
+            )
+            macroProviderStatusDetail.stringValue = loc.s("prefs.macroProvider.detail.disabled")
+            return
+        }
+        guard let socketPath = MacroProviderPreferences.effectiveSocketPath() else {
+            macroProviderStatusPill.update(
+                text: loc.s("prefs.macroProvider.status.disconnected"),
+                tint: DevTypeTheme.statusOrange
+            )
+            macroProviderStatusDetail.stringValue = loc.s("prefs.macroProvider.detail.disconnected")
+            return
+        }
+        macroProviderStatusPill.update(
+            text: loc.s("prefs.macroProvider.status.checking"),
+            tint: DevTypeTheme.textSecondary
+        )
+        let client = MacroProviderClient(
+            socketPath: socketPath,
+            timeout: MacroProviderPreferences.timeoutInterval()
+        )
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let status = client.probeConnectionBlocking(isEnabled: true)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch status.state {
+                case .disabled:
+                    self.macroProviderStatusPill.update(
+                        text: self.loc.s("prefs.macroProvider.status.disabled"),
+                        tint: DevTypeTheme.textTertiary
+                    )
+                    self.macroProviderStatusDetail.stringValue = self.loc.s("prefs.macroProvider.detail.disabled")
+                case .connected:
+                    self.macroProviderStatusPill.update(
+                        text: self.loc.s("prefs.macroProvider.status.connected"),
+                        tint: DevTypeTheme.statusGreen
+                    )
+                    self.macroProviderStatusDetail.stringValue = self.loc.s(
+                        "prefs.macroProvider.detail.connected",
+                        Int(getuid())
+                    )
+                case .unavailable(let reason):
+                    self.macroProviderStatusPill.update(
+                        text: self.loc.s("prefs.macroProvider.status.disconnected"),
+                        tint: DevTypeTheme.statusOrange
+                    )
+                    self.macroProviderStatusDetail.stringValue = self.macroProviderReasonText(reason)
+                }
+            }
+        }
+    }
+
+    private func macroProviderReasonText(_ reason: MacroProviderUnavailableReason) -> String {
+        switch reason {
+        case .disabled:
+            return loc.s("prefs.macroProvider.detail.disabled")
+        case .insecureDirectory:
+            return loc.s("prefs.macroProvider.detail.insecureDir")
+        case .peerUnauthorized:
+            return loc.s("prefs.macroProvider.detail.peerMismatch")
+        case .deadline:
+            return loc.s("prefs.macroProvider.detail.timeout")
+        default:
+            return loc.s("prefs.macroProvider.detail.disconnected")
+        }
+    }
+
+    @objc private func macroProviderToggled() {
+        MacroProviderPreferences.setEnabled(macroProviderSwitch.state == .on)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        probeMacroProviderStatus()
+    }
+
+    @objc private func testMacroProviderConnection() {
+        probeMacroProviderStatus()
+    }
+
+    @objc private func macroProviderSaveSocketPath() {
+        let trimmed = macroProviderSocketField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        MacroProviderPreferences.setCustomSocketPath(trimmed.isEmpty ? nil : trimmed)
+        macroProviderSocketField.stringValue = MacroProviderPreferences.effectiveSocketPath() ?? ""
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        probeMacroProviderStatus()
+    }
+
+    @objc private func macroProviderResetSocketPath() {
+        MacroProviderPreferences.setCustomSocketPath(nil)
+        macroProviderSocketField.stringValue = MacroProviderPreferences.effectiveSocketPath() ?? ""
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        probeMacroProviderStatus()
     }
 
     func refreshSecretsCard() {

@@ -92,7 +92,7 @@ public enum TEImporter {
         public var disabledGroupCount: Int = 0
         /// §3.8: snippets whose group asked for delimiter expansion (`requireWordBoundary`).
         public var wordBoundaryCount: Int = 0
-        /// §3.8: script / AppleScript snippets — imported as their literal source text.
+        /// §3.8: script / AppleScript snippets translated into external provider macros (`%script:...%`).
         public var scriptCount: Int = 0
         /// Items refused at the size boundary (`SnippetImportLimits`): whole group
         /// files over the byte cap and individual snippets with oversized bodies.
@@ -299,8 +299,18 @@ public enum TEImporter {
                 let contentFormat: SnippetModel.ContentFormat?
 
                 switch snippetType {
-                case .plainText, .script, .appleScript:
+                case .plainText:
                     replacementText = plainText
+                    isPlainText = true
+                    contentFormat = nil
+                case .script:
+                    let escaped = plainText.replacingOccurrences(of: "%", with: "%%")
+                    replacementText = "%script:\(escaped)%"
+                    isPlainText = true
+                    contentFormat = nil
+                case .appleScript:
+                    let escaped = plainText.replacingOccurrences(of: "%", with: "%%")
+                    replacementText = "%script:applescript:\(escaped)%"
                     isPlainText = true
                     contentFormat = nil
                 case .richText:
@@ -348,8 +358,8 @@ public enum TEImporter {
                         trigger: abbreviation,
                         title: title,
                         groupName: name,
-                        severity: .downgraded,
-                        reason: .scriptImportedLiterally
+                        severity: .translated,
+                        reason: .providerMacroTranslated
                     ))
                 case .richText, .picture:
                     richTextCount += 1

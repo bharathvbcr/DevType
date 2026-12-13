@@ -36,6 +36,16 @@ DevType restricts these requests to loopback addresses, refuses redirects, ignor
 
 When on-device palette routing runs and **Also ask Lappi which tool fits** is on (Preferences → AI, default off), DevType also sends the palette query to a local Lappi agent over a Unix-domain socket on this Mac: `LAPPI_SOCKET` when set, otherwise `$HOME/Library/Caches/qd/qd.sock`. It is not a network connection. The request carries the query text (base64 in `context_b64`) together with a task name and a random record ID; the exchange is one request line and one reply line under a single 300 ms deadline, and there is no fallback if no socket exists. The reply can only annotate the routed palette row as agreeing or differing with DevType's choice: it never inserts text and never runs anything. As with the loopback services above, DevType cannot verify which process owns that socket path, so whatever listens there receives the palette query. Nothing is asked while Secure Event Input is on or a secure field is focused.
 
+#### Local Macro Provider: external Unix-domain socket (`devtype-macrod`)
+
+When **Enable external local macro provider** is turned on (Preferences → Snippets, default off), `{{shell:...}}`, `{{script:...}}`, `%shell:...%`, and `%script:...%` macros send a single bounded JSON request over a local `AF_UNIX` socket (`$HOME/Library/Caches/devtype/macro.sock` by default) rather than spawning subprocesses inside `DevType.app`.
+
+- **Zero subprocesses in `DevType.app`**: The main app never falls back to in-process `Process` execution. If the provider is off, unreachable, or refuses a command, expansion fails closed without hanging the keyboard event tap.
+- **Owner-only socket verification**: Before writing any request, `MacroProviderClient` verifies that the socket's parent directory is owned by the current user with `0700` permissions (no group/other access), that the socket is owned by the current user with no group/other access, and that the connected peer UID reported by `LOCAL_PEERCRED` matches `getuid()`.
+- **Bounded transport & literal output**: Socket I/O uses `O_NONBLOCK`, `SO_NOSIGPIPE`, a single shared wall-clock deadline, and a 64 KiB reply byte cap. Replies enter `MacroDocument` with `literal: true` provenance and are never re-parsed as nested macros.
+- **Fail-closed guardrails**: Requests are never sent during macOS Secure Event Input, in secure text fields, for `isSecret` snippets, or during live typing previews in the snippet editor.
+- **Companion daemon (`devtype-macrod`)**: The optional standalone `devtype-macrod` executable enforces a user-edited allowlist (default deny), working-directory confinement, and per-command timeouts in an isolated process outside `DevType.app`.
+
 ### Local records
 
 Voice recovery can retain audio and transcripts under `VoiceSessions` in the application-support directory. Opt-in voice tracing can include dictated text. Snippet text and secret metadata are also persisted locally; secret values are held separately in encrypted storage. Review any exported or manually shared files. See [Voice dictation](docs/VOICE_DICTATION.md#recordings-and-recovery).

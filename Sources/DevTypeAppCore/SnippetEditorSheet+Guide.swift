@@ -67,12 +67,14 @@ extension SnippetEditorController {
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
+            updateProviderUI(for: "")
             updateListenButtonState()
             return
         }
         let source = replacementView.string
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
         updateListenButtonState()
+        updateProviderUI(for: source)
 
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -86,6 +88,22 @@ extension SnippetEditorController {
             SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
         }
         let fillCount = MacroParser.fillFields(in: MacroParser.parse(resolved)).count
+        if MacroParser.containsProviderMacros(resolved) {
+            if !isTestingProvider {
+                let socketPath = MacroProviderPreferences.effectiveSocketPath()
+                    ?? MacroProviderClient.defaultSocketPath()
+                    ?? "macro.sock"
+                let socketName = URL(fileURLWithPath: socketPath).lastPathComponent
+                stage.updatePreview(
+                    loc.s("editor.provider.stageHint", socketName),
+                    fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
+                )
+            }
+            if !(plainChip?.isOn ?? true) {
+                refreshMarkdownPreviewContent()
+            }
+            return
+        }
         let stageRendered = MacroPreview.render(resolved)
         let stageText: String
         if !(plainChip?.isOn ?? true) {

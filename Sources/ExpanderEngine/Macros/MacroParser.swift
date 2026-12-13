@@ -44,6 +44,9 @@ public enum MacroToken: Equatable {
     case counter(name: String, step: Int)
     case caseStart(TextCaseTransform)
     case caseEnd
+    // External local macro provider tokens (never executed in-process).
+    case shell(command: String)
+    case script(spec: String)
 }
 
 /// A fill-in field presented to the user before expansion.
@@ -85,7 +88,18 @@ public enum MacroParser {
         "filltext", "fillarea", "fillpopup", "fillpart", "snippet", "key", "date",
         // §3.5
         "random", "counter", "case", "uuid",
+        // External local macro provider
+        "shell", "script"
     ]
+
+    /// Returns true if `content` contains any provider-backed shell or script macro token
+    /// in either Mustache (`{{shell:...}}`, `{{script:...}}`) or TextExpander (`%shell:...%`, `%script:...%`) syntax.
+    public static func containsProviderMacros(_ content: String) -> Bool {
+        content.contains("{{shell:")
+            || content.contains("{{script:")
+            || content.contains("%shell:")
+            || content.contains("%script:")
+    }
 
     /// Keywords using the bare `%keyword%` shape (no body).
     private static let bareKeywords: [(literal: String, token: MacroToken)] = [
@@ -270,6 +284,12 @@ public enum MacroParser {
         case "case":
             guard let transform = TextCaseTransform.named(body) else { return nil }
             return .caseStart(transform)
+        case "shell":
+            guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .shell(command: body)
+        case "script":
+            guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .script(spec: body)
         case "filltext", "fillarea", "fillpopup", "fillpart":
             var name = ""
             var defaultValue = ""
@@ -439,6 +459,8 @@ public enum MacroParser {
             return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform): return "%case:\(transform.rawValue)%"
         case .caseEnd: return "%caseend%"
+        case .shell(let command): return "%shell:\(command)%"
+        case .script(let spec): return "%script:\(spec)%"
         }
     }
 
@@ -598,6 +620,22 @@ public enum MacroParser {
             case .caseEnd:
                 guard let open = caseStack.popLast() else { break }
                 out.addCase(open.transform, from: open.start)
+            case .shell(let command):
+                switch environment.providerValue(kind: .shell, spec: command, syntax: "te", occurrence: volatileOccurrence) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure(let reason):
+                    out.failure = reason
+                }
+                volatileOccurrence += 1
+            case .script(let spec):
+                switch environment.providerValue(kind: .script, spec: spec, syntax: "te", occurrence: volatileOccurrence) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure(let reason):
+                    out.failure = reason
+                }
+                volatileOccurrence += 1
             case .fillPartStart, .fillPartEnd:
                 break
             }

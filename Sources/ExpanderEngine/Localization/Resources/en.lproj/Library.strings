@@ -474,6 +474,7 @@
 "import.diagnostic.reason.variableTranslated" = "Translated: Built-in variable";
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";
 "import.diagnostic.reason.caseAdaptationPreserved" = "Translated: Adapt to case";
+"import.diagnostic.reason.providerMacroTranslated" = "Translated: External macro provider (requires devtype-macrod setup)";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";
@@ -494,3 +495,18 @@
 "editor.listen" = "Listen";
 "editor.listen.stop" = "Stop";
 "editor.listen.help" = "Preview snippet text aloud";
+
+/* Local Macro Provider */
+"editor.provider.test" = "Test via Provider";
+"editor.provider.testing" = "Querying provider…";
+"editor.provider.stageHint" = "Click Test via Provider to query %@";
+"editor.provider.securityNote" = "Delegated to external local daemon. DevType never spawns shells.";
+"editor.provider.allowlistActive" = "Allowlist Active";
+"editor.provider.configure" = "Configure Provider";
+"editor.provider.status.connected" = "Provider Connected";
+"editor.provider.status.disconnected" = "Provider Disconnected";
+"editor.provider.status.off" = "Provider Off";
+"editor.provider.status.checking" = "Checking Provider…";
+"editor.provider.socketVerified" = "%@ (owner-verified)";
+"editor.provider.socketUnavailable" = "%@ (not connected)";
+"editor.provider.socketOff" = "%@ (disabled in Preferences)";

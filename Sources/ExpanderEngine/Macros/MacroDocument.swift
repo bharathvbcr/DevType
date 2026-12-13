@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MacroRenderFailure: String, Error, Equatable {
-    case sizeLimit, workLimit, invalidStructure, sourceChanged
+    case sizeLimit, workLimit, invalidStructure, sourceChanged, providerUnavailable
 
     public var message: String {
         switch self {
@@ -9,6 +9,7 @@ public enum MacroRenderFailure: String, Error, Equatable {
         case .workLimit: return "Expansion exceeds the template work limit"
         case .sourceChanged: return "The render operation belongs to a different template"
         case .invalidStructure: return "Template transformations overlap or have invalid boundaries"
+        case .providerUnavailable: return "Local macro provider is disabled, unauthorized, or unavailable"
         }
     }
 }

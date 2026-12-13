@@ -176,6 +176,18 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var bodyErrorStrip: NSView?
     var bodyErrorHeightConstraint: NSLayoutConstraint?
     var bodyErrorTopConstraint: NSLayoutConstraint?
+    /// Header connection indicator and compact bottom status bar for external provider macros.
+    let providerStatusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
+    var providerStatusBar: NSView?
+    var providerBarHeightConstraint: NSLayoutConstraint?
+    var providerBarTopConstraint: NSLayoutConstraint?
+    weak var providerSocketLabel: NSTextField?
+    weak var providerAllowlistPill: PillBadgeView?
+    weak var providerConfigureButton: CapsuleButton?
+    var isTestingProvider = false
+    var isProbingProvider = false
+    var lastProviderProbeAt: Date?
+    var lastProviderProbeStatus: MacroProviderProbeStatus?
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     var macroButton: NSButton!
@@ -352,6 +364,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         root.addSubview(badge)
         root.addSubview(headerLabel)
 
+        providerStatusPill.translatesAutoresizingMaskIntoConstraints = false
+        providerStatusPill.isHidden = true
+        root.addSubview(providerStatusPill)
+
         // §1: the "?" affordance — dismissing the guide is never permanent.
         if isNew {
             let button = SnippetEditorGuideView.makeGhostButton(
@@ -364,11 +380,21 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             root.addSubview(button)
             NSLayoutConstraint.activate([
                 button.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+                providerStatusPill.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -8),
+                providerStatusPill.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                providerStatusPill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                providerStatusPill.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
             ])
         }
 
         // Expansion stage (live simulation hero)
+        stage.onTestProvider = { [weak self] in
+            self?.testMacroProviderFromStage()
+        }
         root.addSubview(stage)
 
         // §1: new-snippet guide — trigger rule, live, plus one-click starters.
@@ -437,11 +463,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.editorContainer = editorContainer
         let bodyErrorStrip = makeBodyErrorStrip()
         self.bodyErrorStrip = bodyErrorStrip
+        let providerStatusBar = makeProviderStatusBar()
+        self.providerStatusBar = providerStatusBar
         let imageBar = makeImagePreviewBar()
         self.imagePreviewBar = imageBar
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
         root.addSubview(bodyErrorStrip)
+        root.addSubview(providerStatusBar)
         root.addSubview(imageBar)
 
         let aiTransformRaw = seed?.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -679,6 +708,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
         bodyErrorTopConstraint = bodyErrorTop
 
+        // External macro provider bar collapses to zero height until body contains provider macros.
+        let providerBarHeight = providerStatusBar.heightAnchor.constraint(equalToConstant: 0)
+        providerBarHeightConstraint = providerBarHeight
+        let providerBarTop = providerStatusBar.topAnchor.constraint(equalTo: bodyErrorStrip.bottomAnchor, constant: 0)
+        providerBarTopConstraint = providerBarTop
+
         // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
@@ -727,6 +762,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             editorMinHeight,
             bodyErrorHeight,
             bodyErrorTop,
+            providerBarHeight,
+            providerBarTop,
             errorHeight,
             chipsToError,
             errorBottom,
@@ -791,9 +828,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
+            providerStatusBar.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            providerStatusBar.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             // Bottom half, anchored UP from the footer: the composer's bottom
             // edge is whatever is left over.
-            bodyErrorStrip.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
+            providerStatusBar.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
             delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
@@ -858,6 +898,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if let imageButton { composerSection.append(imageButton) }
         if let listenButton { composerSection.append(listenButton) }
         if let removeImageButton { composerSection.append(removeImageButton) }
+        if let providerConfigureButton { composerSection.append(providerConfigureButton) }
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [

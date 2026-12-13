@@ -335,6 +335,14 @@ public struct MacroEnvironment {
     /// `counters` or memoizing into `volatileValues`. Used by live fill-in previews so edits
     /// stay side-effect-free while showing the exact value that submission will insert.
     public var peekCounters: Bool
+    /// When false, external provider macros (`{{shell:...}}`, `{{script:...}}`, `%shell:...%`,
+    /// `%script:...%`) are never sent over the Unix socket. Live previews set this to `false`.
+    public var allowExternalProvider: Bool
+    /// Set to `true` for secret snippets so provider macros are always refused.
+    public var isSecretSnippet: Bool
+    /// Injectable provider executor for tests and explicit editor probes. When `nil`, falls back
+    /// to the opt-in `MacroProviderPreferences` + `MacroProviderClient` (never in-process `Process`).
+    public var providerExecutor: (@Sendable (MacroProviderKind, String) -> MacroProviderOutcome)?
 
     public init(
         locale: Locale = .current,
@@ -342,7 +350,10 @@ public struct MacroEnvironment {
         counters: MacroCounterStore = .shared,
         volatileValues: MacroVolatileStore = MacroVolatileStore(),
         memoSalt: String = UUID().uuidString,
-        peekCounters: Bool = false
+        peekCounters: Bool = false,
+        allowExternalProvider: Bool = true,
+        isSecretSnippet: Bool = false,
+        providerExecutor: (@Sendable (MacroProviderKind, String) -> MacroProviderOutcome)? = nil
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -350,11 +361,51 @@ public struct MacroEnvironment {
         self.volatileValues = volatileValues
         self.memoSalt = memoSalt
         self.peekCounters = peekCounters
+        self.allowExternalProvider = allowExternalProvider
+        self.isSecretSnippet = isSecretSnippet
+        self.providerExecutor = providerExecutor
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }
 
     private static let keySeparator = "\u{1}"
+
+    /// Resolves a provider-backed `shell` or `script` macro via the external local Unix socket.
+    /// Never falls back to in-process subprocess execution.
+    public func providerValue(
+        kind: MacroProviderKind,
+        spec: String,
+        syntax: String = "direct",
+        occurrence: Int = 0
+    ) -> Result<String, MacroRenderFailure> {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, allowExternalProvider, !isSecretSnippet else {
+            return .failure(.providerUnavailable)
+        }
+        let outcome: MacroProviderOutcome
+        if let providerExecutor {
+            outcome = providerExecutor(kind, spec)
+        } else {
+            let secureInput = AXContextChecker.isSecureEventInputEnabledLive()
+            if MacroProviderPreferences.executionRefusal(
+                isEnabled: MacroProviderPreferences.isEnabled(),
+                isSecureInput: secureInput,
+                isSecretSnippet: isSecretSnippet
+            ) != nil {
+                return .failure(.providerUnavailable)
+            }
+            guard let client = MacroProviderClient.configured() else {
+                return .failure(.providerUnavailable)
+            }
+            outcome = client.executeBlocking(kind: kind, payload: spec)
+        }
+        switch outcome {
+        case .output(let text, _):
+            return .success(text)
+        case .refused, .error, .unavailable:
+            return .failure(.providerUnavailable)
+        }
+    }
 
     /// Memo key for a volatile token. `syntax` separates the TextExpander and mustache passes so
     /// their occurrence counters cannot collide.
