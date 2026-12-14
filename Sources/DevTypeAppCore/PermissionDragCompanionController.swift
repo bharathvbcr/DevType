@@ -33,7 +33,7 @@ final class PermissionDragCompanionController {
         }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            if FloatingPanelKeyRouter.isCancelKeyEquivalent(event) {
+            if ModalSheetKeyboardPolicy.isCancelKeyEquivalent(event) {
                 cancelOperation(self)
                 return true
             }

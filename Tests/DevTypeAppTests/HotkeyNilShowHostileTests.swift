@@ -187,25 +187,31 @@ final class HotkeyNilShowHostileTests: XCTestCase {
         XCTAssertEqual(UserDefaults.standard.data(forKey: kind.defaultsKey), stored.original)
     }
 
-    func testNilShortcutDoesNotCallHookOrWriteDefaults() throws {
+    func testNilShortcutUnbindsThroughHookAndCallsReload() throws {
         XCTAssertNil(HotkeyBindingApply.commitApplyHook)
         let installed = HotkeyManager()
         let before = installed.inlineSearchShortcut
         let kind = BuiltInHotkey.inlineSearch
         let stored = isolate(kind)
         var hooks = 0
+        var receivedShortcut: DevTypeShortcut? = .inlineSearchDefault
+        var receivedKind: BuiltInHotkey?
         var reloads = 0
         defer { HotkeyBindingApply.commitApplyHook = nil }
-        HotkeyBindingApply.commitApplyHook = { _, _ in
+        HotkeyBindingApply.commitApplyHook = { shortcut, committedKind in
             hooks += 1
+            receivedShortcut = shortcut
+            receivedKind = committedKind
             return noErr
         }
 
         HotkeyBindingApply.commit(nil, kind: kind, manager: installed, reload: { reloads += 1 })
 
-        XCTAssertEqual(hooks, 0)
-        XCTAssertEqual(reloads, 0)
-        XCTAssertEqual(installed.inlineSearchShortcut, before)
+        XCTAssertEqual(hooks, 1, "nil commit must take the apply/registerAll branch once to unbind")
+        XCTAssertNil(receivedShortcut)
+        XCTAssertEqual(receivedKind, kind)
+        XCTAssertEqual(reloads, 1)
+        XCTAssertEqual(installed.inlineSearchShortcut, before, "hook replaced manager.apply")
         XCTAssertEqual(UserDefaults.standard.data(forKey: kind.defaultsKey), stored.original)
     }
 }

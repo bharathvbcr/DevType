@@ -606,7 +606,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertTrue(companion.contains("override var canBecomeKey: Bool { true }"))
         XCTAssertTrue(companion.contains("override var canBecomeMain: Bool { false }"))
         XCTAssertTrue(companion.contains("becomesKeyOnlyIfNeeded = true"))
-        XCTAssertTrue(companion.contains("FloatingPanelKeyRouter"))
+        XCTAssertTrue(companion.contains("ModalSheetKeyboardPolicy"))
         XCTAssertTrue(companion.contains("KeyViewLoopCoordinator"))
         XCTAssertTrue(companion.contains("VoiceOverAnnouncementCoordinator"))
         XCTAssertTrue(companion.contains("DTOrderFrontRegardlessCatchingException"))

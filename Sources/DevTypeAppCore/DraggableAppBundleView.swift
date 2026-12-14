@@ -111,7 +111,7 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
     }
 
     override func keyDown(with event: NSEvent) {
-        if FloatingPanelKeyRouter.isActivationKey(event), performNonDragActivation() {
+        if ModalSheetKeyboardPolicy.isActivationKey(event), performNonDragActivation() {
             return
         }
         super.keyDown(with: event)
@@ -323,11 +323,13 @@ private final class DragGripBadgeView: NSView {
     }
 
     private func applyAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.withAlphaComponent(0.90).cgColor
             layer?.borderWidth = 1
             layer?.borderColor = DevTypeTheme.subtleControlBorder.cgColor
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     override func draw(_ dirtyRect: NSRect) {
