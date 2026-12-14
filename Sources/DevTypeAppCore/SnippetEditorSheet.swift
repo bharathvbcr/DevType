@@ -166,6 +166,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var onRequestCancel: (() -> Void)?
     let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
+    let speechSnippetLookup: ((String) -> String?)?
     let resourceTransaction = SnippetEditTransaction()
     private var initialSnapshot: DraftSnapshot?
 
@@ -323,6 +324,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         currentGroupID: UUID?,
         loc: LocalizationManager,
         speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
+        speechSnippetLookup: ((String) -> String?)? = nil,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void
@@ -332,6 +334,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.groups = groups
         self.loc = loc
         self.speechController = speechController
+        self.speechSnippetLookup = speechSnippetLookup
         self.announcement = announcement
         self.persist = persist
         self.onDismiss = onDismiss
@@ -1042,19 +1045,37 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
     // MARK: Actions
 
+    func renderedAuditionSpeechText() -> String {
+        guard !hasImage else { return "" }
+        let source = replacementView.string
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ""
+        }
+        let isMarkdownFormatted = !(plainChip?.isOn ?? true)
+        let renderer = SnippetSpeechRenderer(
+            macroRenderer: SpeechMacroRenderer(labels: .localized(using: loc))
+        )
+        let lookup = speechSnippetLookup ?? SnippetSpeechRenderer.sharedStoreLookup()
+        return renderer.render(
+            content: source,
+            isMarkdownFormatted: isMarkdownFormatted,
+            snippetLookup: lookup
+        )
+    }
+
     @objc func toggleAuditionSpeech(_ sender: Any?) {
         if isAuditioningSpeech {
             stopAuditionSpeechIfNeeded()
             return
         }
-        let text = replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !hasImage, !text.isEmpty else {
+        let spokenText = renderedAuditionSpeechText()
+        guard !spokenText.isEmpty else {
             updateListenButtonState()
             return
         }
         isAuditioningSpeech = true
         updateListenButtonState()
-        speechController.speak(text)
+        speechController.speak(spokenText)
     }
 
     func stopAuditionSpeechIfNeeded() {
@@ -1065,7 +1086,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     func updateListenButtonState() {
-        let hasText = !hasImage && !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !renderedAuditionSpeechText().isEmpty
         listenButton?.isEnabled = !isSaving && (isAuditioningSpeech || hasText)
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),

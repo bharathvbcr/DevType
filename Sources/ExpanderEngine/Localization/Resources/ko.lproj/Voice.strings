@@ -99,3 +99,6 @@
 "voice.error.synthesisInputTooLarge" = "텍스트가 너무 길어 소리 내어 읽을 수 없습니다";
 "voice.error.synthesisVoiceNotPermitted" = "허용된 온디바이스 Apple 음성을 찾을 수 없습니다";
 "voice.error.synthesisFailed" = "소리 내어 읽기를 시작할 수 없습니다";
+"voice.speech.macro.clipboard" = "클립보드";
+"voice.speech.macro.uuid" = "UUID";
+"voice.speech.macro.random" = "임의 값";

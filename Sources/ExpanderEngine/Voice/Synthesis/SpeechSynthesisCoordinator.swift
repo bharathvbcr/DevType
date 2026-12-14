@@ -33,6 +33,8 @@ public actor SpeechSynthesisCoordinator {
     private let backend: any SpeechSynthesizingBackend
     private let admissionGate: SpeechSynthesisAdmissionGate
     private let audioArbitrator: VoiceAudioArbitrator
+    private let speechRenderer: SnippetSpeechRenderer?
+    private let snippetLookup: (@Sendable (String) -> String?)?
     private let diagnosticsRecorder: VoiceDiagnosticsRecorder
     private let voiceResolutionPolicy: VoiceResolutionPolicy
     private let isEnabledProvider: @Sendable () -> Bool
@@ -60,6 +62,8 @@ public actor SpeechSynthesisCoordinator {
         backend: any SpeechSynthesizingBackend = AVSpeechSynthesizerBackend(),
         admissionGate: SpeechSynthesisAdmissionGate = .live(),
         audioArbitrator: VoiceAudioArbitrator = .shared,
+        speechRenderer: SnippetSpeechRenderer? = nil,
+        snippetLookup: (@Sendable (String) -> String?)? = nil,
         diagnosticsRecorder: VoiceDiagnosticsRecorder = .shared,
         providerDescriptor: SynthesisProviderDescriptor = OnDeviceVoiceFilter.providerDescriptor,
         voiceResolutionPolicy: VoiceResolutionPolicy = .shared,
@@ -72,6 +76,8 @@ public actor SpeechSynthesisCoordinator {
         self.backend = backend
         self.admissionGate = admissionGate
         self.audioArbitrator = audioArbitrator
+        self.speechRenderer = speechRenderer
+        self.snippetLookup = snippetLookup
         self.diagnosticsRecorder = diagnosticsRecorder
         self.providerDescriptor = providerDescriptor
         self.voiceResolutionPolicy = voiceResolutionPolicy
@@ -130,6 +136,16 @@ public actor SpeechSynthesisCoordinator {
         throw SpeechSynthesisFailure.secretRefused
     }
 
+    /// Renders a non-secret, non-image snippet into the spoken string that `speak(snippet:)` speaks.
+    public func renderedSpeechText(for snippet: SnippetModel) -> String {
+        guard !snippet.isSecret, !snippet.isImageSnippet else {
+            return ""
+        }
+        let renderer = speechRenderer ?? admissionGate.speechRenderer
+        let lookup = snippetLookup ?? admissionGate.snippetLookup
+        return renderer.render(snippet: snippet, snippetLookup: lookup)
+    }
+
     /// Speaks a non-secret snippet body. Refuses any snippet where `isSecret == true` before synthesis.
     @discardableResult
     public func speak(
@@ -140,7 +156,11 @@ public actor SpeechSynthesisCoordinator {
         volume: Float? = nil,
         privacyRoute: PrivacyRoute = .onDeviceOnly
     ) async throws -> SessionGeneration {
-        switch admissionGate.validate(snippet: snippet) {
+        switch admissionGate.validate(
+            snippet: snippet,
+            speechRenderer: speechRenderer,
+            snippetLookup: snippetLookup
+        ) {
         case .failure(let failure):
             recordFailure(failure)
             throw failure
