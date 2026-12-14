@@ -425,6 +425,35 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(hud.isVisible, "HUD must dismiss cleanly after Escape stops playback")
     }
 
+    func testCancelActiveSpeechIfNeededTellsStateObserversPlaybackEnded() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
+        var observedStates: [Bool] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        await speechController.speak("Cancel via Escape").value
+        await yieldMainActor(for: 0.05)
+        XCTAssertEqual(observedStates, [true])
+
+        XCTAssertTrue(speechController.cancelActiveSpeechIfNeeded())
+        await yieldMainActor(for: 0.1)
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(
+            observedStates,
+            [true, false],
+            "Escape-cancelled speech must clear the menu-bar speaking status like any other stop"
+        )
+    }
+
     func testSecretSnippetRefusalShowsErrorNoticeWithoutInvokingSynthesizer() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()

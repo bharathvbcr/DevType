@@ -269,10 +269,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
         guard wasActive else { return false }
 
+        // Playback state was cleared above, so the coordinator's later .idle transition sees
+        // nothing active and would not notify; tell observers (menu bar, preview) here.
+        notifyStateObservers(false)
         Task { [weak self] in
             guard let self else { return }
             await self.coordinator.stop()
             await MainActor.run {
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
                 self.hudProvider()?.hide()
             }
         }
