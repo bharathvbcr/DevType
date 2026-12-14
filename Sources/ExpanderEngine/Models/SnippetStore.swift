@@ -233,7 +233,11 @@ public final class SnippetStore {
         /// The library is unreadable, blank, conflicted, held, or otherwise not authoritative.
         case refusedUnhealthy
         /// A retained backup could not be scanned for references, so nothing was deleted.
-        case refusedUnreadableBackup    }
+        case refusedUnreadableBackup
+        /// A retained backup was written by a newer DevType or exceeds the bounded read, so its
+        /// references cannot be vouched for and nothing was deleted.
+        case refusedUnsupportedBackup
+    }
 
     /// Deterministic synchronization points for concurrency regression tests. Production leaves
     /// this unset, so the persistence path pays only a lock-and-nil-check at each boundary.

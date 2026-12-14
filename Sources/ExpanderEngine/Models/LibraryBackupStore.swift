@@ -95,7 +95,12 @@ public final class LibraryBackupStore {
 
     enum BackupImageScanResult: Equatable {
         case scanned(Set<String>)
+        /// A retained backup could not be read or decoded.
         case failedUnreadableBackup(URL)
+        /// A retained backup is intact but this build cannot vouch for its references: it was
+        /// written by a newer DevType, or it exceeds the bounded read. Reported separately so the
+        /// UI can say why cleanup is held instead of calling a healthy backup unreadable.
+        case failedUnsupportedBackup(URL)
     }
 
     /// Retention promise for rolling (`.save`) backups: the newest `rollingCount`, plus the newest
@@ -404,11 +409,19 @@ public final class LibraryBackupStore {
                 let data = try LibraryConflictRecovery.boundedRead(entry.url)
                 let document = try SnippetStore.decodeDocument(from: data)
                 guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
-                    throw CocoaError(.fileReadCorruptFile)
+                    DevTypeLog.store.notice(
+                        "[Backup] Holding image cleanup: backup written by a newer DevType \(entry.url.lastPathComponent, privacy: .public)"
+                    )
+                    return .failedUnsupportedBackup(entry.url)
                 }
                 for snippet in document.snippets where !snippet.imagePath.isEmpty {
                     referenced.insert(snippet.imagePath)
                 }
+            } catch LibraryConflictRecovery.Failure.oversizedCandidate {
+                DevTypeLog.store.notice(
+                    "[Backup] Holding image cleanup: backup exceeds the bounded read \(entry.url.lastPathComponent, privacy: .public)"
+                )
+                return .failedUnsupportedBackup(entry.url)
             } catch {
                 DevTypeLog.store.error(
                     "[Backup] Could not scan backup for referenced images \(entry.url.lastPathComponent, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"

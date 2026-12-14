@@ -338,6 +338,28 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         )
     }
 
+    func testNewerSchemaBackupHoldsCleanupWithADistinctStatus() throws {
+        let store = makeStore()
+        let imageStore = makeImageStore()
+        let png = try makeTestPNGData()
+        let orphanName = try imageStore.save(data: png, preferredExtension: "png")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet(":plain")])]).didSave)
+
+        // A readable backup written by a newer DevType: its references cannot be vouched for.
+        let newer = SnippetDocument(
+            schemaVersion: SnippetDocument.currentSchemaVersion + 1,
+            groups: [SnippetGroup(name: "G", snippets: [snippet(":future")])]
+        )
+        _ = try store.backups.backUp(try JSONEncoder().encode(newer), kind: .save)
+
+        XCTAssertEqual(
+            store.collectOrphanedImagesChecked(dryRun: false, imageStore: imageStore),
+            .refusedUnsupportedBackup,
+            "A newer-schema backup is not unreadable; it must hold cleanup under its own status"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(orphanName).path))
+    }
+
     func testCollectOrphanedImagesAsyncRunsOffMainAndDeliversReportOnMain() throws {
         let store = makeStore()
         let imageStore = makeImageStore()

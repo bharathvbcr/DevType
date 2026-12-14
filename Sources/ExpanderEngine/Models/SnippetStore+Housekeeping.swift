@@ -165,7 +165,10 @@ extension SnippetStore {
             } else {
                 switch backups.referencedImagePaths() {
                 case .failedUnreadableBackup:
-                    result = .refusedUnreadableBackup                case .scanned(let backupPaths):
+                    result = .refusedUnreadableBackup
+                case .failedUnsupportedBackup:
+                    result = .refusedUnsupportedBackup
+                case .scanned(let backupPaths):
                     let livePaths = Set(
                         groups
                             .flatMap(\.snippets)
@@ -198,7 +201,8 @@ extension SnippetStore {
     public func collectOrphanedImages(dryRun: Bool = false) -> [String] {
         switch collectOrphanedImagesChecked(dryRun: dryRun) {
         case .completed(let report): return report.removed
-        case .deferredRemoteChange, .refusedUnhealthy, .refusedUnreadableBackup: return []
+        case .deferredRemoteChange, .refusedUnhealthy, .refusedUnreadableBackup, .refusedUnsupportedBackup:
+            return []
         }
     }
 

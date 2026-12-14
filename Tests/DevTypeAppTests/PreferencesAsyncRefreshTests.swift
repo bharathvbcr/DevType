@@ -552,5 +552,9 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         XCTAssertEqual(unreadable.tintRole, .warning)
         XCTAssertFalse(unreadable.refreshesLibraryHealth,
                        "An unreadable backup is not a library-health failure and must not say so.")
+
+        let unsupported = OrphanImageCleanupPresentation.resolve(.refusedUnsupportedBackup)
+        XCTAssertEqual(unsupported.statusKey, "prefs.advanced.orphans.skippedUnsupported")
+        XCTAssertEqual(unsupported.tintRole, .warning)
     }
 }

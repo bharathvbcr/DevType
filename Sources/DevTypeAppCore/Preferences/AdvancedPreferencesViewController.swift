@@ -107,6 +107,12 @@ struct OrphanImageCleanupPresentation: Equatable {
                 tintRole: .warning,
                 refreshesLibraryHealth: false
             )
+        case .refusedUnsupportedBackup:
+            return Self(
+                statusKey: "prefs.advanced.orphans.skippedUnsupported",
+                tintRole: .warning,
+                refreshesLibraryHealth: false
+            )
         }
     }
 
@@ -437,7 +443,8 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
                         self?.applyOrphanCleanupResult(result)
                     }
                 }
-            case .completed, .deferredRemoteChange, .refusedUnhealthy, .refusedUnreadableBackup:
+            case .completed, .deferredRemoteChange, .refusedUnhealthy, .refusedUnreadableBackup,
+                 .refusedUnsupportedBackup:
                 self.applyOrphanCleanupResult(preview)
             }
         }
