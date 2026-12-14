@@ -574,24 +574,7 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, @unchecke
     }
 
     func availableVoices() -> [SpeechVoiceDescriptor] {
-        OnDeviceVoiceFilter.admittedVoices(from: availableVoicesProvider())
-            .map { voice in
-                SpeechVoiceDescriptor(
-                    identifier: voice.identifier,
-                    name: voice.name,
-                    language: voice.language
-                )
-            }
-            .sorted { lhs, rhs in
-                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if nameOrder != .orderedSame {
-                    return nameOrder == .orderedAscending
-                }
-                if lhs.language != rhs.language {
-                    return lhs.language < rhs.language
-                }
-                return lhs.identifier < rhs.identifier
-            }
+        VoiceResolutionPolicy.shared.rankedDescriptors(from: availableVoicesProvider())
     }
 
     @discardableResult

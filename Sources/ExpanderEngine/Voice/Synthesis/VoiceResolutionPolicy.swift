@@ -159,6 +159,31 @@ public struct VoiceResolutionPolicy: Sendable {
         return Self.rankByQualityDescending(admitted)
     }
 
+    /// The Preferences voice list: admitted built-in Apple voices ranked by quality descending, with
+    /// name, language and identifier ordering inside a tier. Each descriptor keeps its candidate's
+    /// quality so the popup can show the Enhanced/Premium tier.
+    public func rankedDescriptors(
+        from candidates: [SynthesisVoiceCandidate],
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        descriptor: SynthesisProviderDescriptor = OnDeviceVoiceFilter.providerDescriptor
+    ) -> [SpeechVoiceDescriptor] {
+        let nameOrdered = candidates.sorted { lhs, rhs in
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
+            }
+            if lhs.language != rhs.language {
+                return lhs.language < rhs.language
+            }
+            return lhs.identifier < rhs.identifier
+        }
+        return admittedVoices(
+            from: nameOrdered,
+            privacyRoute: privacyRoute,
+            descriptor: descriptor
+        ).map(SpeechVoiceDescriptor.init(candidate:))
+    }
+
     /// Filters and quality-ranks `SpeechVoiceDescriptor` entries using the same Apple-only policy.
     public func admittedDescriptors(
         from descriptors: [SpeechVoiceDescriptor],

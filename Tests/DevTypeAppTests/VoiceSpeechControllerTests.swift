@@ -741,4 +741,45 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let stateAfterLock = await coordinator.currentState
         XCTAssertEqual(stateAfterLock, .idle)
     }
+
+    func testPreviewSynthesizerRanksVoicesByQualityAndKeepsTheirTier() {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let enhanced = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.enhanced.en-US.Zoe",
+            name: "Zoe",
+            language: "en-US",
+            quality: 2
+        )
+        let premium = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let thirdParty = SynthesisVoiceCandidate(
+            identifier: "com.example.voice.Alice",
+            name: "Alice",
+            language: "en-US",
+            quality: 3
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { [standard, thirdParty, enhanced, premium] }
+        )
+
+        let voices = preview.availableVoices()
+        XCTAssertEqual(voices.map(\.identifier), [premium.identifier, enhanced.identifier, standard.identifier])
+        XCTAssertEqual(voices.map(\.qualityTier), [.premium, .enhanced, .standard])
+    }
 }
