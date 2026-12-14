@@ -81,6 +81,31 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertEqual(AIPreferences.effectiveLocalModel, "qwen2.5:7b")
     }
 
+    func testLocalLLMIsOptInProviderModeDefaultsToAppleIntelligence() {
+        let defaults = UserDefaults.standard
+        let stored = defaults.object(forKey: AIPreferences.providerModeKey)
+        defer {
+            if let stored {
+                defaults.set(stored, forKey: AIPreferences.providerModeKey)
+            } else {
+                defaults.removeObject(forKey: AIPreferences.providerModeKey)
+            }
+        }
+
+        defaults.removeObject(forKey: AIPreferences.providerModeKey)
+        XCTAssertEqual(
+            AIPreferences.providerMode,
+            .appleIntelligence,
+            "with no stored choice, selected text must never be routed to a local LLM server"
+        )
+        defaults.set("not-a-mode", forKey: AIPreferences.providerModeKey)
+        XCTAssertEqual(AIPreferences.providerMode, .appleIntelligence)
+
+        // An explicit choice of Automatic still keeps its documented fallback.
+        AIPreferences.providerMode = .automatic
+        XCTAssertEqual(AIPreferences.providerMode, .automatic)
+    }
+
     func testLocalizationKeys() {
         let avail: AIModelAvailability = .available
         XCTAssertEqual(avail.localizationKey, "ai.availability.available")

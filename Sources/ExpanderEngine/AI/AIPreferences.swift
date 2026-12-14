@@ -163,12 +163,19 @@ public enum AIPreferences {
     public static let providerModeKey = "devtype.ai.providerMode"
     public static let localModelOverrideKey = "devtype.ai.localModelOverride"
 
-    /// Active AI backend selection. Defaults to `.automatic`.
+    /// Active AI backend selection. Defaults to `.appleIntelligence`.
+    ///
+    /// The local LLM path (`.localLLM`, and `.automatic`'s fallback to it) sends the selected
+    /// text to whatever server answers on the configured loopback port, so it is opt-in: a user
+    /// who never chose a provider keeps the Apple-only behaviour DevType had before local LLM
+    /// support, and never has text sent to a local server they did not pick.
+    public static let defaultProviderMode: AIProviderMode = .appleIntelligence
+
     public static var providerMode: AIProviderMode {
         get {
             guard let raw = UserDefaults.standard.string(forKey: providerModeKey),
                   let mode = AIProviderMode(rawValue: raw) else {
-                return .automatic
+                return defaultProviderMode
             }
             return mode
         }
