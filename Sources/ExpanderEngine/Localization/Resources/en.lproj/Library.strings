@@ -312,6 +312,15 @@
 "edit.paste" = "Paste";
 "edit.delete" = "Delete";
 "edit.selectAll" = "Select All";
+"mainMenu.file" = "File";
+"mainMenu.closeWindow" = "Close Window";
+"mainMenu.window" = "Window";
+"mainMenu.minimize" = "Minimize";
+"mainMenu.zoom" = "Zoom";
+"mainMenu.bringAllToFront" = "Bring All to Front";
+"mainMenu.hideApp" = "Hide DevType";
+"mainMenu.hideOthers" = "Hide Others";
+"mainMenu.showAll" = "Show All";
 
 /* §0.3: library health. */
 "library.blocked.title" = "Snippet Library Could Not Be Read";

@@ -12,7 +12,7 @@ final class ShortcutReferenceWindowController: NSWindowController {
         let vc = ShortcutReferenceViewController()
         let window = NSWindow(contentViewController: vc)
         window.title = LocalizationManager.shared.s("shortcuts.window.title")
-        window.styleMask = [.titled, .closable, .resizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 580, height: 480))
         window.minSize = NSSize(width: 480, height: 360)
         DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("shortcuts.window.title"))
@@ -28,6 +28,7 @@ final class ShortcutReferenceWindowController: NSWindowController {
     static func show() {
         let controller = shared.window?.contentViewController as? ShortcutReferenceViewController
         controller?.refreshLocalization()
+        AppActivationPolicyCoordinator.shared.trackWindow(shared.window)
         WindowOrdering.makeKeyAndOrderFront(shared.window, context: "Shortcuts")
         controller?.focusSearchField()
         NSApp.activate(ignoringOtherApps: true)
@@ -101,7 +102,17 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.ai"), title: loc.s("common.cancel"), keyCaps: ["⎋"], note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.save"), keyCaps: ["⌘", "↩"], note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.macroGuide"), keyCaps: ["⇧", "⌘", "/"], note: loc.s("shortcuts.note.dynamicMacro"))
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.macroGuide"), keyCaps: ["⇧", "⌘", "/"], note: loc.s("shortcuts.note.dynamicMacro")),
+
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.preferences"), keyCaps: ["⌘", ","], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.manage"), keyCaps: ["⇧", "⌘", "M"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.recovery"), keyCaps: ["⇧", "⌘", "P"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.diagnostics"), keyCaps: ["⇧", "⌘", "D"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.closeWindow"), keyCaps: ["⌘", "W"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.minimize"), keyCaps: ["⌘", "M"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.hideApp"), keyCaps: ["⌘", "H"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.hideOthers"), keyCaps: ["⌥", "⌘", "H"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.quit"), keyCaps: ["⌘", "Q"], note: nil)
         ]
     }
 }
