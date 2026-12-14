@@ -319,7 +319,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var hasCompletedInitialLoad = false
-    private var pendingMutationSelectionClamp = false
+    /// Secrets this window deleted whose removal has not yet been seen by a reload. A reload
+    /// clamps the selection only when it is the one that drops one of these rows, so a reload
+    /// queued before the delete lands (store listener, search) cannot consume the clamp early.
+    private var pendingDeletionClampIDs: Set<UUID> = []
     private var selectionButtons: [NSButton] = []
     private var actionButtons: [NSButton] = []
     private var copyButton: NSButton?
@@ -973,8 +976,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let selectionSnapshot = listErgonomics.captureSelection(in: table) { row in
             secrets.indices.contains(row) ? secrets[row].id : nil
         }
-        let clampSelection = pendingMutationSelectionClamp
-        pendingMutationSelectionClamp = false
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = store.loadSecrets()
         reconcileSecretVaultMilestone(hasSecrets: !all.isEmpty)
@@ -983,11 +984,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             query.isEmpty || ([$0.title, $0.label] + $0.tags).contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
         table.reloadData()
+        let liveIDs = Set(all.map(\.id))
+        let removedPendingIDs = pendingDeletionClampIDs.subtracting(liveIDs)
+        pendingDeletionClampIDs.subtract(removedPendingIDs)
         listErgonomics.restoreSelection(
             in: table,
             snapshot: selectionSnapshot,
             newIDs: secrets.map(\.id),
-            clampWhenRemoved: clampSelection
+            clampWhenRemoved: !removedPendingIDs.isDisjoint(with: selectionSnapshot.ids)
         )
         refreshActions()
         let emptyAnnouncement = applyEmptyState(hasAnySecret: !all.isEmpty, isSearching: !query.isEmpty)
@@ -1115,12 +1119,15 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         of secret: SecretModel,
         completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
     ) {
-        pendingMutationSelectionClamp = true
+        pendingDeletionClampIDs.insert(secret.id)
         store.mutateGroupsAsync({ groups in
             SecretLibraryEdit.applying(nil, replacing: secret, to: &groups)
         }) { [weak self] result in
             guard let self else { return }
             self.reload()
+            // Whatever the outcome, this delete no longer owns a pending clamp: a save was seen
+            // by the reload above, and a refused save must not clamp a later, unrelated reload.
+            self.pendingDeletionClampIDs.remove(secret.id)
             switch result {
             case .saved:
                 self.listErgonomics.announceImmediate(

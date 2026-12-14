@@ -824,6 +824,35 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(announced.contains { $0.0.contains("Gamma") })
     }
 
+    /// A reload that runs after the delete was requested but before the store saved it (a
+    /// queued store-listener or search reload) must not consume the selection clamp; the reload
+    /// that actually drops the deleted row clamps to the nearest surviving row.
+    func testSecretDeleteClampSurvivesAReloadThatRunsBeforeTheDeleteLands() throws {
+        let alpha = SecretModel(title: "Alpha")
+        let beta = SecretModel(title: "Beta")
+        let gamma = SecretModel(title: "Gamma")
+        let store = try makeStore(secrets: [alpha, beta, gamma])
+        let manager = SecretManagerViewController(store: store, onCopy: { _ in }, onRepair: {})
+        _ = manager.view
+        let search = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSSearchField }.first)
+        let table = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSTableView }.first)
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+
+        let deleted = expectation(description: "secret delete completed")
+        // Hold the store's mutation queue so the delete cannot land before the early reload.
+        let gate = DispatchSemaphore(value: 0)
+        store.mutationQueue.async { gate.wait() }
+        manager.performDelete(of: gamma) { _ in deleted.fulfill() }
+        // Search's action is `reload`: an early reload while the delete is still queued.
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(table.selectedRow, 2, "The early reload still sees Gamma and keeps it selected")
+        gate.signal()
+        wait(for: [deleted], timeout: 5)
+
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, 1, "The reload that drops Gamma must still clamp to the new last row")
+    }
+
     func testSnippetManagerIncludesEmptyStateCTAInKeyViewLoopWhenEmpty() throws {
         let store = try makeStore(snippets: [])
         SnippetManagerViewController.libraryOverride = store
