@@ -23,6 +23,7 @@ struct VoiceDictationLifecycle {
     enum Phase: Equatable {
         case idle
         case preparing(attempt: Attempt)
+        case awaitingPreflight(attempt: Attempt, holdReleased: Bool)
         case starting(attempt: Attempt)
         case active(attempt: Attempt)
         case finishing(attempt: Attempt)
@@ -30,8 +31,8 @@ struct VoiceDictationLifecycle {
         var attempt: Attempt? {
             switch self {
             case .idle: return nil
-            case .preparing(let attempt), .starting(let attempt),
-                 .active(let attempt), .finishing(let attempt):
+            case .preparing(let attempt), .awaitingPreflight(let attempt, _),
+                 .starting(let attempt), .active(let attempt), .finishing(let attempt):
                 return attempt
             }
         }
@@ -61,7 +62,7 @@ struct VoiceDictationLifecycle {
             if latestAttempt == 0 { latestAttempt = 1 }
             phase = .preparing(attempt: latestAttempt)
             return .begin(attempt: latestAttempt)
-        case .preparing(let attempt):
+        case .preparing(let attempt), .awaitingPreflight(let attempt, _):
             phase = .idle
             return .cancelPreparation(attempt: attempt)
         case .starting(let attempt), .active(let attempt):
@@ -84,7 +85,7 @@ struct VoiceDictationLifecycle {
         switch phase {
         case .idle:
             return .none
-        case .preparing(let attempt):
+        case .preparing(let attempt), .awaitingPreflight(let attempt, _):
             phase = .idle
             return .cancelPreparation(attempt: attempt)
         case .starting(let attempt), .active(let attempt):
@@ -93,6 +94,37 @@ struct VoiceDictationLifecycle {
         case .finishing(let attempt):
             return .alreadyFinishing(attempt: attempt)
         }
+    }
+
+    /// Releasing a held trigger while a modal preflight alert is open must not abort the attempt;
+    /// remember the release so confirming the alert promotes the session into hands-free capture.
+    mutating func requestHoldRelease() -> FinishDecision {
+        switch phase {
+        case .awaitingPreflight(let attempt, _):
+            phase = .awaitingPreflight(attempt: attempt, holdReleased: true)
+            return .none
+        case .idle, .preparing, .starting, .active, .finishing:
+            return requestStop()
+        }
+    }
+
+    /// Suspends `.preparing` while a blocking modal preflight prompt is presented.
+    @discardableResult
+    mutating func enterModalPreflight(attempt: Attempt) -> Bool {
+        guard phase == .preparing(attempt: attempt) else { return false }
+        phase = .awaitingPreflight(attempt: attempt, holdReleased: false)
+        return true
+    }
+
+    /// Resumes `.preparing` after a modal preflight prompt is confirmed. Returns whether a held
+    /// trigger was released while the prompt was open, or `nil` if the attempt was cancelled.
+    mutating func exitModalPreflight(attempt: Attempt) -> Bool? {
+        guard case .awaitingPreflight(let activeAttempt, let holdReleased) = phase,
+              activeAttempt == attempt else {
+            return nil
+        }
+        phase = .preparing(attempt: attempt)
+        return holdReleased
     }
 
     /// Cancel may escalate a Stop already waiting for capture setup, so `.finishing` remains an
@@ -255,6 +287,8 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
     private let audioArbitrator: VoiceAudioArbitrator
+    private var closeRecoveryPopoverForTesting: (@Sendable () -> Void)?
+    private var continuePostConsentForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)?
     private let speechHandoff: @Sendable () async -> Void
 
     init(
@@ -284,16 +318,52 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     static func makeForTesting(
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
-        onHideHUD: (@Sendable () -> Void)? = nil
+        onHideHUD: (@Sendable () -> Void)? = nil,
+        onCloseRecoveryPopover: (@Sendable () -> Void)? = nil,
+        onContinuePostConsent: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)? = nil
     ) -> VoiceDictationController {
         let controller = VoiceDictationController()
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
+        controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
+        controller.continuePostConsentForTesting = onContinuePostConsent
         return controller
     }
 
     var lifecyclePhaseForTesting: VoiceDictationLifecycle.Phase {
         lock.withLock { lifecycle.phase }
+    }
+
+    var activeDictationModeForTesting: DictationMode {
+        lock.withLock { activeDictationMode }
+    }
+
+    var hasPendingRecoverableMetadataForTesting: Bool {
+        lock.withLock { pendingRecoverableMetadata != nil }
+    }
+
+    var hasLastRetryableAICommandForTesting: Bool {
+        lock.withLock { lastRetryableAICommand != nil }
+    }
+
+    func seedRecoveryStateForTesting() {
+        lock.withLock {
+            pendingRecoverableMetadata = RecoveredVoiceActivityMetadata(
+                sessionID: VoiceSessionID(),
+                timestamp: Date(),
+                characterCount: 12
+            )
+            lastRetryableAICommand = RetryableVoiceAICommand(
+                command: VoiceAICommand(
+                    kind: .proofread,
+                    triggerPhrase: "proofread",
+                    target: .spoken("hello")
+                ),
+                input: "hello",
+                replacing: nil,
+                destination: nil
+            )
+        }
     }
 
     var activeAITransformOperationForTesting: VoiceAITransformLifecycle.Operation? {
@@ -377,40 +447,15 @@ public final class VoiceDictationController: @unchecked Sendable {
             let result = lifecycle.toggle()
             if case .begin = result {
                 activeDictationMode = .handsFree
+            } else if case .cancelPreparation = result {
+                carbonChordPressedAt = nil
             }
             return result
         }
 
         switch decision {
         case .begin(let attempt):
-            EventTapEngine.shared.setVoiceSessionActive(true)
-            discardActiveAITransform()
-            lock.withLock {
-                pendingRecoverableMetadata = nil
-                lastRetryableAICommand = nil
-            }
-            Task { @MainActor in
-                VoiceHUDPanel.shared.closeRecoveryPopover()
-                DictationHistoryWindowController.stopActivePlayback()
-                NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
-            }
-            let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-            let engine = VoicePreferences.effectiveEngine
-            let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
-            Task { [weak self] in
-                guard let self else { return }
-                await self.performSpeechHandoff()
-                guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
-                    return
-                }
-                self.startDictation(
-                    attempt: attempt,
-                    app: app,
-                    mode: .handsFree,
-                    engine: engine,
-                    liveRecognitionRequested: liveRecognitionRequested
-                )
-            }
+            beginDictationAttempt(attempt: attempt, mode: .handsFree, sourceApp: sourceApp)
         case .cancelPreparation:
             EventTapEngine.shared.setVoiceSessionActive(false)
         case .stop(let attempt):
@@ -422,43 +467,16 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     /// Starts dictation in `.hold` mode if idle (used by EventTap push-to-talk and Carbon hold).
     public func startHoldDictation(sourceApp: NSRunningApplication? = nil) {
-        let attempt: UInt64? = lock.withLock {
-            guard let attempt = lifecycle.beginIfIdle() else { return nil }
-            activeDictationMode = .hold
-            return attempt
-        }
-        guard let attempt else { return }
-        EventTapEngine.shared.setVoiceSessionActive(true)
-        discardActiveAITransform()
-        Task { @MainActor in
-            DictationHistoryWindowController.stopActivePlayback()
-            NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
-        }
-        let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        let engine = VoicePreferences.effectiveEngine
-        let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
-        Task { [weak self] in
-            guard let self else { return }
-            await self.performSpeechHandoff()
-            guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
-                return
-            }
-            self.startDictation(
-                attempt: attempt,
-                app: app,
-                mode: .hold,
-                engine: engine,
-                liveRecognitionRequested: liveRecognitionRequested
-            )
-        }
+        beginDictationIfIdle(mode: .hold, sourceApp: sourceApp)
     }
 
     /// Releases a held dictation trigger. Stops capture only while still in `.hold` mode;
     /// if the user locked into `.handsFree`, releasing the key leaves capture running.
+    /// During modal preflight, records the release so confirming the alert promotes to `.handsFree`.
     public func releaseHoldDictation() {
         let decision: VoiceDictationLifecycle.FinishDecision = lock.withLock {
             guard activeDictationMode == .hold else { return .none }
-            return lifecycle.requestStop()
+            return lifecycle.requestHoldRelease()
         }
         switch decision {
         case .stop(let attempt):
@@ -472,14 +490,38 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     /// Starts dictation directly in `.handsFree` mode if idle (used by Hybrid quick-tap and Toggle).
     public func startHandsFreeDictation(sourceApp: NSRunningApplication? = nil) {
+        beginDictationIfIdle(mode: .handsFree, sourceApp: sourceApp)
+    }
+
+    private func beginDictationIfIdle(mode: DictationMode, sourceApp: NSRunningApplication?) {
         let attempt: UInt64? = lock.withLock {
             guard let attempt = lifecycle.beginIfIdle() else { return nil }
-            activeDictationMode = .handsFree
+            activeDictationMode = mode
             return attempt
         }
         guard let attempt else { return }
+        beginDictationAttempt(attempt: attempt, mode: mode, sourceApp: sourceApp)
+    }
+
+    /// Shared start transition for toggle, hold, and hands-free entry points so recovery state,
+    /// active AI transforms, recovery popovers, and speech handoff are always cleaned up before
+    /// preflight checks run.
+    private func beginDictationAttempt(
+        attempt: VoiceDictationLifecycle.Attempt,
+        mode: DictationMode,
+        sourceApp: NSRunningApplication?
+    ) {
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
+        lock.withLock {
+            pendingRecoverableMetadata = nil
+            lastRetryableAICommand = nil
+        }
+        if let closeRecoveryPopoverForTesting {
+            closeRecoveryPopoverForTesting()
+        } else {
+            Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
+        }
         Task { @MainActor in
             DictationHistoryWindowController.stopActivePlayback()
             NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
@@ -487,6 +529,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         let engine = VoicePreferences.effectiveEngine
         let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
+        // Speech output must be fully handed off before preflight can open the microphone.
         Task { [weak self] in
             guard let self else { return }
             await self.performSpeechHandoff()
@@ -496,7 +539,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             self.startDictation(
                 attempt: attempt,
                 app: app,
-                mode: .handsFree,
+                mode: mode,
                 engine: engine,
                 liveRecognitionRequested: liveRecognitionRequested
             )
@@ -627,6 +670,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     ) -> Bool {
         _ = discardActiveAITransform()
         let pendingStart = lock.withLock { () -> Task<Void, Never>? in
+            carbonChordPressedAt = nil
             _ = lifecycle.requestCancel()
             let task = coordinatorStartTask?.task
             coordinatorStartTask = nil
@@ -724,6 +768,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         lock.withLock { sessionSourceApp = app }
 
         if engine.uploadsRecordedAudio && !VoicePreferences.hasCloudAudioConsent {
+            guard lock.withLock({ lifecycle.enterModalPreflight(attempt: attempt) }) else { return }
             DevTypeLog.permission.notice(
                 "[Permission] voice start paused — Gemini cloud audio consent not granted"
             )
@@ -748,20 +793,38 @@ public final class VoiceDictationController: @unchecked Sendable {
                 },
                 onConfirm: { [weak self] in
                     guard let self,
-                          self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
+                          let resolution = self.lock.withLock({ () -> (mode: DictationMode, promotedToHandsFree: Bool)? in
+                              guard let holdReleased = self.lifecycle.exitModalPreflight(attempt: attempt) else {
+                                  return nil
+                              }
+                              var promotedToHandsFree = false
+                              if holdReleased && self.activeDictationMode == .hold {
+                                  self.activeDictationMode = .handsFree
+                                  promotedToHandsFree = true
+                              }
+                              return (self.activeDictationMode, promotedToHandsFree)
+                          }) else {
                         return
                     }
                     VoicePreferences.hasCloudAudioConsent = true
                     PreferencesWindowController.shared.refreshPermissionState()
+                    if resolution.promotedToHandsFree {
+                        EventTapEngine.shared.notifyVoiceSessionLockedHandsFree()
+                    }
                     self.startDictation(
                         attempt: attempt,
                         app: app,
-                        mode: mode,
+                        mode: resolution.mode,
                         engine: engine,
                         liveRecognitionRequested: liveRecognitionRequested
                     )
                 }
             )
+            return
+        }
+
+        if let continuePostConsentForTesting {
+            continuePostConsentForTesting(attempt, mode, engine)
             return
         }
 
