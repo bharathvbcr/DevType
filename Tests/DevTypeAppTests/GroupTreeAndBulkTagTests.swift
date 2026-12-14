@@ -34,12 +34,15 @@ final class GroupTreeAndBulkTagTests: XCTestCase {
         let snippetIDs = [UUID(), UUID()]
         let groupID = UUID()
 
-        let encodedSnippets = SnippetManagerDragPayload.encodeSnippetIDs(snippetIDs)
-        XCTAssertEqual(SnippetManagerDragPayload.decodeSnippetIDs(encodedSnippets), snippetIDs)
+        let snippetItems = snippetIDs.map { SnippetManagerDragPayload.makeSnippetItem(id: $0) }
+        XCTAssertEqual(SnippetManagerDragPayload.snippetIDs(from: snippetItems), snippetIDs)
 
-        let encodedGroup = SnippetManagerDragPayload.encodeGroupID(groupID)
-        XCTAssertEqual(SnippetManagerDragPayload.decodeGroupID(encodedGroup), groupID)
+        let groupItem = SnippetManagerDragPayload.makeGroupItem(id: groupID)
+        XCTAssertEqual(SnippetManagerDragPayload.groupID(from: [groupItem]), groupID)
 
+        // A snippet drag never reads as a group drag, and vice versa.
+        XCTAssertNil(SnippetManagerDragPayload.groupID(from: snippetItems))
+        XCTAssertTrue(SnippetManagerDragPayload.snippetIDs(from: [groupItem]).isEmpty)
         XCTAssertNotEqual(SnippetManagerDragType.snippet, SnippetManagerDragType.group)
     }
 
@@ -51,8 +54,9 @@ final class GroupTreeAndBulkTagTests: XCTestCase {
         let groups = [SnippetGroup(name: "G", snippets: [s1, s2])]
 
         let entries = SidebarTagEntry.build(from: groups)
-        XCTAssertEqual(entries.map(\.normalizedKey), ["api", "swift", "work"])
-        let workEntry = entries.first { $0.normalizedKey == "work" }
+        // Most-used first, then by name; case variants fold into one entry.
+        XCTAssertEqual(entries.map { $0.name.lowercased() }, ["work", "api", "swift"])
+        let workEntry = entries.first { $0.name.lowercased() == "work" }
         XCTAssertEqual(workEntry?.count, 2, "Duplicate case-variant tags on one snippet should count once")
     }
 
@@ -62,20 +66,27 @@ final class GroupTreeAndBulkTagTests: XCTestCase {
         let s1 = SnippetModel(title: "One", triggerKeyword: ";1", replacementText: "1", tags: ["Draft", "work"])
         let s2 = SnippetModel(title: "Two", triggerKeyword: ";2", replacementText: "2", tags: ["personal"])
 
-        let options = BulkTagEditOptions(addTagsText: "urgent, Work, urgent", removeTagsText: "draft")
-        let plan = BulkTagEditPlan.make(snippets: [s1, s2], options: options)
+        let plan = BulkTagEditPlan.make(snippets: [s1, s2], addInput: "urgent, Work, urgent", removeInput: "draft")
 
+        XCTAssertEqual(plan.tagsToAdd, ["urgent", "Work"])
+        XCTAssertEqual(plan.tagsToRemove, ["draft"])
         XCTAssertEqual(plan.changedCount, 2)
-        XCTAssertEqual(plan.updatedTagsByID[s1.id], ["work", "urgent"])
-        XCTAssertEqual(plan.updatedTagsByID[s2.id], ["personal", "urgent", "Work"])
+        XCTAssertTrue(plan.canApply)
+        XCTAssertEqual(
+            BulkTagEditPlan.apply(to: s1.tags, add: plan.tagsToAdd, remove: plan.tagsToRemove),
+            ["work", "urgent"]
+        )
+        XCTAssertEqual(
+            BulkTagEditPlan.apply(to: s2.tags, add: plan.tagsToAdd, remove: plan.tagsToRemove),
+            ["personal", "urgent", "Work"]
+        )
     }
 
     func testBulkTagEditPlanReportsNoChangesWhenInputsAreNoOps() {
         let s1 = SnippetModel(title: "One", triggerKeyword: ";1", replacementText: "1", tags: ["work"])
-        let options = BulkTagEditOptions(addTagsText: "WORK", removeTagsText: "nonexistent")
-        let plan = BulkTagEditPlan.make(snippets: [s1], options: options)
+        let plan = BulkTagEditPlan.make(snippets: [s1], addInput: "WORK", removeInput: "nonexistent")
 
-        XCTAssertFalse(plan.hasChanges)
+        XCTAssertFalse(plan.canApply)
         XCTAssertEqual(plan.changedCount, 0)
     }
 

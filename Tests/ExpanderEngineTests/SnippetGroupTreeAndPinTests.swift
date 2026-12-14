@@ -14,6 +14,7 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
         let json = """
         {
           "schemaVersion": 3,
+          "secrets": [],
           "groups": [
             {
               "id": "11111111-1111-1111-1111-111111111111",
@@ -55,7 +56,6 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
         )
         let child = SnippetGroup(
             name: "Swift",
-            parentID: root.id,
             snippets: [
                 SnippetModel(
                     title: "Guard",
@@ -63,7 +63,8 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
                     replacementText: "guard let value else { return }",
                     isPinned: false
                 )
-            ]
+            ],
+            parentID: root.id
         )
         let doc = SnippetDocument(groups: [root, child])
         let encoded = try JSONEncoder().encode(doc)
@@ -85,8 +86,8 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
         let sLeaf = SnippetModel(title: "Leaf", triggerKeyword: ";l", replacementText: "l")
 
         let root = SnippetGroup(name: "Root", snippets: [sRoot])
-        let mid = SnippetGroup(name: "Mid", parentID: root.id, snippets: [sMid])
-        let leaf = SnippetGroup(name: "Leaf", parentID: mid.id, snippets: [sLeaf])
+        let mid = SnippetGroup(name: "Mid", snippets: [sMid], parentID: root.id)
+        let leaf = SnippetGroup(name: "Leaf", snippets: [sLeaf], parentID: mid.id)
         let other = SnippetGroup(name: "Other", snippets: [])
 
         let tree = SnippetGroupTree(groups: [root, mid, leaf, other])
@@ -116,19 +117,19 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
 
     func testOrphanParentIDPromotesToRoot() {
         let missingParentID = UUID()
-        let orphan = SnippetGroup(name: "Orphan", parentID: missingParentID, snippets: [])
+        let orphan = SnippetGroup(name: "Orphan", snippets: [], parentID: missingParentID)
         let tree = SnippetGroupTree(groups: [orphan])
 
         XCTAssertEqual(tree.rootGroups().map(\.id), [orphan.id])
         XCTAssertEqual(tree.depth(of: orphan.id), 1)
-        XCTAssertNil(tree.parentID(of: orphan.id))
+        XCTAssertNil(tree.effectiveParentID(for: orphan.id))
     }
 
     func testCycleInParentIDsIsBrokenSafely() {
         let idA = UUID()
         let idB = UUID()
-        let a = SnippetGroup(id: idA, name: "A", parentID: idB, snippets: [])
-        let b = SnippetGroup(id: idB, name: "B", parentID: idA, snippets: [])
+        let a = SnippetGroup(id: idA, name: "A", snippets: [], parentID: idB)
+        let b = SnippetGroup(id: idB, name: "B", snippets: [], parentID: idA)
 
         let tree = SnippetGroupTree(groups: [a, b])
         XCTAssertFalse(tree.rootGroups().isEmpty, "Cycle must break so at least one node is a root")
@@ -137,10 +138,10 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
 
     func testReparentValidationRejectsSelfAncestorAndDepthOverflow() {
         let root = SnippetGroup(name: "Root", snippets: [])
-        let child = SnippetGroup(name: "Child", parentID: root.id, snippets: [])
-        let grand = SnippetGroup(name: "Grand", parentID: child.id, snippets: [])
+        let child = SnippetGroup(name: "Child", snippets: [], parentID: root.id)
+        let grand = SnippetGroup(name: "Grand", snippets: [], parentID: child.id)
         let sibling = SnippetGroup(name: "Sibling", snippets: [])
-        let siblingChild = SnippetGroup(name: "SiblingChild", parentID: sibling.id, snippets: [])
+        let siblingChild = SnippetGroup(name: "SiblingChild", snippets: [], parentID: sibling.id)
 
         let tree = SnippetGroupTree(groups: [root, child, grand, sibling, siblingChild])
 
@@ -156,11 +157,8 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
         // Allow promoting deep node to root
         XCTAssertTrue(tree.canReparent(groupID: grand.id, toParent: nil))
 
-        let reparented = SnippetGroupTree.reparenting(
-            groups: [root, child, grand, sibling, siblingChild],
-            groupID: grand.id,
-            toParent: nil
-        )
+        var reparented = [root, child, grand, sibling, siblingChild]
+        XCTAssertTrue(SnippetGroupTree.reparenting(grand.id, toParent: nil, in: &reparented))
         let promoted = reparented.first { $0.id == grand.id }
         XCTAssertNil(promoted?.parentID)
     }
@@ -187,7 +185,7 @@ final class SnippetGroupTreeAndPinTests: XCTestCase {
             title: "Disabled Pinned",
             triggerKeyword: ";dp",
             replacementText: "Hidden",
-            isEnabled: false,
+            enabled: false,
             isPinned: true
         )
         let groups = [SnippetGroup(name: "Work", snippets: [regular, pinned, disabledPinned])]
