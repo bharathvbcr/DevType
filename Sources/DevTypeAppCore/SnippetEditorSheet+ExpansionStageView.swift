@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 /// Live simulation strip: [:trigger]▎ → expansion preview. The trigger chip and
 /// caret react to the trigger field; the preview renders macros in real time.
-final class ExpansionStageView: NSView {
+final class ExpansionStageView: NSView, ThemeReactive {
     private let chip = NSView()
     private let chipLabel: NSTextField
     private let delimiterPlusLabel: NSTextField
@@ -90,6 +90,7 @@ final class ExpansionStageView: NSView {
 
         caret.wantsLayer = true
         caret.translatesAutoresizingMaskIntoConstraints = false
+        caret.identifier = NSUserInterfaceItemIdentifier("editor.stage.caret")
         caret.layer?.cornerRadius = 1
 
         arrowView.translatesAutoresizingMaskIntoConstraints = false
@@ -169,17 +170,25 @@ final class ExpansionStageView: NSView {
             testRunButton.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
-        // Blinking caret — the stage feels alive, like typing.
-        let blink = CABasicAnimation(keyPath: "opacity")
-        blink.fromValue = 1.0
-        blink.toValue = 0.12
-        blink.duration = 0.55
-        blink.autoreverses = true
-        blink.repeatCount = .infinity
-        caret.layer?.add(blink, forKey: "devtype.caret")
-
         updateTrigger("")
         applyAppearance()
+        ThemeEngine.shared.register(self, applyImmediately: true)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if snapshot.reduceMotion {
+            caret.layer?.removeAnimation(forKey: "devtype.caret")
+            caret.layer?.opacity = 1.0
+        } else if caret.layer?.animation(forKey: "devtype.caret") == nil {
+            // Blinking caret — the stage feels alive, like typing.
+            let blink = CABasicAnimation(keyPath: "opacity")
+            blink.fromValue = 1.0
+            blink.toValue = 0.12
+            blink.duration = 0.55
+            blink.autoreverses = true
+            blink.repeatCount = .infinity
+            caret.layer?.add(blink, forKey: "devtype.caret")
+        }
     }
 
     @available(*, unavailable)

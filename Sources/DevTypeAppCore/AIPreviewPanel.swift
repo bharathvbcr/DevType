@@ -1194,7 +1194,11 @@ private final class AIPreviewController: NSViewController {
         scrollView.isHidden = true
         spinner.isHidden = false
         waitingLabel.isHidden = false
-        spinner.startAnimation(nil)
+        if DevTypeAccessibility.reduceMotion {
+            spinner.stopAnimation(nil)
+        } else {
+            spinner.startAnimation(nil)
+        }
         streamingSpinner.stopAnimation(nil)
         streamingSpinner.isHidden = true
         streamingStack.isHidden = true
@@ -1290,7 +1294,11 @@ private final class AIPreviewController: NSViewController {
         if isStreaming {
             streamingStack.isHidden = false
             streamingSpinner.isHidden = false
-            streamingSpinner.startAnimation(nil)
+            if DevTypeAccessibility.reduceMotion {
+                streamingSpinner.stopAnimation(nil)
+            } else {
+                streamingSpinner.startAnimation(nil)
+            }
         }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
@@ -1762,6 +1770,20 @@ extension AIPreviewController: ThemeReactive {
         refreshDiffPresentationIfNeeded()
         if !showingDiff {
             setPlainResultText(resultText)
+        }
+        if !spinner.isHidden {
+            if snapshot.reduceMotion {
+                spinner.stopAnimation(nil)
+            } else {
+                spinner.startAnimation(nil)
+            }
+        }
+        if !streamingSpinner.isHidden {
+            if snapshot.reduceMotion {
+                streamingSpinner.stopAnimation(nil)
+            } else {
+                streamingSpinner.startAnimation(nil)
+            }
         }
     }
 }

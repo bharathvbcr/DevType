@@ -478,7 +478,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private func applyRevealState() {
         if isAuthenticating {
             authSpinner.isHidden = false
-            authSpinner.startAnimation(nil)
+            if DevTypeAccessibility.reduceMotion {
+                authSpinner.stopAnimation(nil)
+            } else {
+                authSpinner.startAnimation(nil)
+            }
             revealButton.isEnabled = false
             revealButton.title = loc.s("secrets.value.authenticating")
             revealButton.setSymbol(nil)
