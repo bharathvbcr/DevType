@@ -287,6 +287,7 @@ public actor VoiceSessionCoordinator {
             generation: replayGeneration,
             audio: audioArtifact,
             locale: effectiveLocale,
+            dictationLanguage: session.snapshot.dictationLanguage,
             vocabulary: session.snapshot.vocabularySnapshot,
             tone: plan.toneCategory,
             verbatim: plan.correctionPolicy.tone == .exact,

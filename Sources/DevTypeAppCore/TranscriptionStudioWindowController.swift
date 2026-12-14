@@ -848,9 +848,9 @@ final class TranscriptionStudioWindowController: NSWindowController {
 
         var options: [StudioProviderOption] = [
             StudioProviderOption(
-                id: VoiceSessionSnapshotFactory.ProviderID.whisperServer,
+                id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
                 displayName: TranscriptionEngine.whisperLocal.displayName,
-                privacyRoute: .localNetworkOnly
+                privacyRoute: .onDeviceOnly
             )
         ]
 
@@ -888,7 +888,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
         let defaultPreferredID: String
         switch currentEngine {
         case .whisperLocal:
-            defaultPreferredID = VoiceSessionSnapshotFactory.ProviderID.whisperServer
+            defaultPreferredID = VoiceSessionSnapshotFactory.ProviderID.whisperInProcess
         case .gemini:
             defaultPreferredID = VoiceSessionSnapshotFactory.ProviderID.gemini
         case .appleSpeech, .localLLM:
@@ -916,7 +916,8 @@ final class TranscriptionStudioWindowController: NSWindowController {
         let config = BatchTranscriptionConfiguration(
             preferredProviderID: option.id,
             privacyRoute: option.privacyRoute,
-            locale: Locale.current,
+            locale: VoicePreferences.dictationLanguage.resolvedLocale(),
+            dictationLanguage: VoicePreferences.dictationLanguage,
             vocabulary: VocabularySnapshot(
                 terms: Array(Set(dictionary.values)).sorted(),
                 replacements: dictionary

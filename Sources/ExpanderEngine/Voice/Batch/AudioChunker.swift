@@ -55,7 +55,8 @@ public enum AudioChunker {
         switch providerID {
         case VoiceSessionSnapshotFactory.ProviderID.gemini:
             return max(wavHeaderBytes + 4_096, GeminiTranscriptionClient.maxPayloadSizeBytes - defaultSafetyMarginBytes)
-        case VoiceSessionSnapshotFactory.ProviderID.whisperServer:
+        case VoiceSessionSnapshotFactory.ProviderID.whisperServer,
+             VoiceSessionSnapshotFactory.ProviderID.whisperInProcess:
             return max(wavHeaderBytes + 4_096, WhisperAudioPayload.maximumWAVBytes - defaultSafetyMarginBytes)
         default:
             return max(wavHeaderBytes + 4_096, WhisperAudioPayload.maximumWAVBytes - defaultSafetyMarginBytes)

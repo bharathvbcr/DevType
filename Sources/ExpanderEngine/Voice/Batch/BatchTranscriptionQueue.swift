@@ -77,6 +77,8 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
     public var preferredProviderID: String?
     public var privacyRoute: PrivacyRoute
     public var locale: Locale
+    /// Spoken-language choice handed to the recognizer (Whisper's `language`, Gemini steering).
+    public var dictationLanguage: DictationLanguage
     public var vocabulary: VocabularySnapshot
     public var chunkOverlapSeconds: Double
     public var maxChunkBytesOverride: Int?
@@ -85,6 +87,7 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
         preferredProviderID: String? = nil,
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         locale: Locale = Locale.current,
+        dictationLanguage: DictationLanguage = .system,
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
         chunkOverlapSeconds: Double = 0,
         maxChunkBytesOverride: Int? = nil
@@ -92,6 +95,7 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
         self.preferredProviderID = preferredProviderID
         self.privacyRoute = privacyRoute
         self.locale = locale
+        self.dictationLanguage = dictationLanguage
         self.vocabulary = vocabulary
         self.chunkOverlapSeconds = chunkOverlapSeconds
         self.maxChunkBytesOverride = maxChunkBytesOverride
@@ -100,7 +104,8 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
     /// Builds a configuration matching the user's current `VoicePreferences.transcriptionEngine`.
     public static func fromPreferences(
         engine: TranscriptionEngine = VoicePreferences.transcriptionEngine,
-        locale: Locale = Locale.current
+        locale: Locale? = nil,
+        dictationLanguage: DictationLanguage = VoicePreferences.dictationLanguage
     ) -> BatchTranscriptionConfiguration {
         let route = VoiceSessionSnapshotFactory.privacyRoute(for: engine)
         let preferredID: String
@@ -108,7 +113,9 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
         case .gemini:
             preferredID = VoiceSessionSnapshotFactory.ProviderID.gemini
         case .whisperLocal:
-            preferredID = VoiceSessionSnapshotFactory.ProviderID.whisperServer
+            // #186 made the embedded runtime the Whisper provider; the server adapter is no
+            // longer started by DevType.
+            preferredID = VoiceSessionSnapshotFactory.ProviderID.whisperInProcess
         case .appleSpeech, .localLLM:
             if #available(macOS 26.0, *) {
                 preferredID = VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer
@@ -120,7 +127,8 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
         return BatchTranscriptionConfiguration(
             preferredProviderID: preferredID,
             privacyRoute: route,
-            locale: locale,
+            locale: locale ?? dictationLanguage.resolvedLocale(),
+            dictationLanguage: dictationLanguage,
             vocabulary: VocabularySnapshot(
                 terms: Array(Set(dictionary.values)).sorted(),
                 replacements: dictionary
@@ -477,6 +485,7 @@ public actor BatchTranscriptionQueue {
                     generation: SessionGeneration(rawValue: UInt64(chunkIndex + 1)),
                     audio: chunk.artifact,
                     locale: config.locale,
+                    dictationLanguage: config.dictationLanguage,
                     vocabulary: config.vocabulary,
                     tone: .neutral,
                     verbatim: false,

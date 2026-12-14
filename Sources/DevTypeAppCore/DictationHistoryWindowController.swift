@@ -1057,7 +1057,8 @@ final class DictationHistoryWindowController: NSWindowController,
         switch providerID {
         case VoiceSessionSnapshotFactory.ProviderID.gemini:
             engine = .gemini
-        case VoiceSessionSnapshotFactory.ProviderID.whisperServer:
+        case VoiceSessionSnapshotFactory.ProviderID.whisperServer,
+             VoiceSessionSnapshotFactory.ProviderID.whisperInProcess:
             engine = .whisperLocal
         default:
             engine = VoicePreferences.effectiveEngine

@@ -38,6 +38,25 @@ final class BatchTranscriptionTests: XCTestCase {
         XCTAssertFalse(MediaAudioExtractor.isSupportedMediaURL(URL(string: "https://example.com/audio.mp4")!))
     }
 
+    // MARK: - Provider selection
+
+    func testWhisperBatchConfigurationTargetsTheEmbeddedRuntimeAndCarriesTheLanguage() {
+        let config = BatchTranscriptionConfiguration.fromPreferences(
+            engine: .whisperLocal,
+            dictationLanguage: .locale("ja-JP")
+        )
+        // #186 replaced the whisper-server path with the embedded runtime; batch jobs must follow.
+        XCTAssertEqual(config.preferredProviderID, VoiceSessionSnapshotFactory.ProviderID.whisperInProcess)
+        XCTAssertEqual(config.privacyRoute, .onDeviceOnly)
+        XCTAssertEqual(config.dictationLanguage, .locale("ja-JP"))
+        XCTAssertEqual(config.locale.language.languageCode?.identifier, "ja")
+        XCTAssertEqual(config.locale.region?.identifier, "JP")
+        XCTAssertEqual(
+            AudioChunker.payloadBudgetBytes(for: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess),
+            AudioChunker.payloadBudgetBytes(for: VoiceSessionSnapshotFactory.ProviderID.whisperServer)
+        )
+    }
+
     // MARK: - AudioChunker
 
     func testChunkPlanSplitsRecordingsLongerThan35MinutesUnderAdapterCaps() {

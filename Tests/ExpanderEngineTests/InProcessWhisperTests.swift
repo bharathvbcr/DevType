@@ -453,6 +453,7 @@ final class InProcessWhisperTests: XCTestCase {
         XCTAssertEqual(diagnostic.provider, .whisperCpp)
         XCTAssertEqual(diagnostic.locality, .onDevice)
     }
+
     // MARK: - Dictation language options (integration fixes)
 
     func testEveryCuratedLanguageResolvesToARegionQualifiedLocaleAppleSpeechSupports() {
