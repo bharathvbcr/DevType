@@ -163,4 +163,192 @@ final class InjectTimingStoreTests: XCTestCase {
             "A 1 MB image must not saturate the image restore window."
         )
     }
+
+    // MARK: - Post-paste settle profiles & schema v1 -> v2 migration
+
+    func testPostPasteHostClassBuiltInDefaultsAndCanonicalization() {
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.google.Chrome"), .chromium)
+        XCTAssertEqual(
+            InjectTiming.postPasteHostClass(for: "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg"),
+            .chromium
+        )
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.tinyspeck.slackmacgap"), .electron)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.microsoft.VSCode"), .electron)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.todesktop.230313mzl4w4u92"), .electron)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.apple.Safari"), .safari)
+        XCTAssertEqual(
+            InjectTiming.postPasteHostClass(for: "com.apple.Safari.WebApp.11111111-2222-3333-4444-555555555555"),
+            .safari
+        )
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "org.mozilla.firefox"), .firefox)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.microsoft.Word"), .office)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: "com.apple.Terminal"), .generic)
+        XCTAssertEqual(InjectTiming.postPasteHostClass(for: nil), .generic)
+
+        let suiteName = "InjectTimingStoreTests.Defaults.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = InjectTimingStore(fileURL: nil, userDefaults: defaults)
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.google.Chrome"),
+            InjectTiming.PostPasteHostClass.chromium.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.tinyspeck.slackmacgap"),
+            InjectTiming.PostPasteHostClass.electron.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.apple.Safari"),
+            InjectTiming.PostPasteHostClass.safari.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "org.mozilla.firefox"),
+            InjectTiming.PostPasteHostClass.firefox.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.microsoft.Word"),
+            InjectTiming.PostPasteHostClass.office.defaultSettleDelay,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.apple.Terminal"),
+            InjectTiming.postPasteSettleDefault,
+            accuracy: 1e-9
+        )
+    }
+
+    func testPostPasteSettleOverridesEnforceFloorCeilingAndPrecedence() {
+        XCTAssertEqual(
+            InjectTiming.clampedPostPasteSettle(0.001),
+            InjectTiming.postPasteSettleFloor,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.clampedPostPasteSettle(9.0),
+            InjectTiming.postPasteSettleCeiling,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.clampedPostPasteSettle(0),
+            InjectTiming.postPasteSettleDefault,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.clampedPostPasteSettle(-0.5),
+            InjectTiming.postPasteSettleDefault,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.clampedPostPasteSettle(.nan),
+            InjectTiming.postPasteSettleDefault,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            InjectTiming.clampedPostPasteSettle(.infinity),
+            InjectTiming.postPasteSettleDefault,
+            accuracy: 1e-9
+        )
+
+        let suiteName = "InjectTimingStoreTests.Overrides.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = InjectTimingStore(fileURL: nil, userDefaults: defaults)
+
+        // Global UserDefaults override beats host-class default and clamps to ceiling.
+        defaults.set(2.5, forKey: InjectTiming.postPasteSettleDefaultsKey)
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.google.Chrome"),
+            InjectTiming.postPasteSettleCeiling,
+            accuracy: 1e-9
+        )
+
+        // Persisted per-bundle profile beats global UserDefaults override.
+        store.setPostPasteSettleProfile(0.22, forBundleID: "com.google.Chrome")
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.google.Chrome"),
+            0.22,
+            accuracy: 1e-9
+        )
+
+        // Per-bundle UserDefaults override beats persisted profile and clamps to floor.
+        defaults.set(
+            ["com.google.Chrome": 0.005],
+            forKey: InjectTiming.postPasteSettleOverridesDefaultsKey
+        )
+        XCTAssertEqual(
+            store.postPasteSettleDelay(bundleID: "com.google.Chrome"),
+            InjectTiming.postPasteSettleFloor,
+            accuracy: 1e-9
+        )
+    }
+
+    func testSchemaV1MigratesCleanlyToV2PreservingDeliveryLatenciesAndSettleProfiles() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InjectTimingMigration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = tempDir.appendingPathComponent(InjectTimingStore.persistenceFileName)
+        let v1JSON = """
+        {
+          "version": 1,
+          "samples": {
+            "com.apple.TextEdit": [0.04, 0.05, 0.06, 0.07]
+          }
+        }
+        """
+        try Data(v1JSON.utf8).write(to: fileURL)
+
+        let suiteName = "InjectTimingStoreTests.Migration.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Loading v1 preserves recorded latency samples without losing them.
+        let migrated = InjectTimingStore(fileURL: fileURL, userDefaults: defaults)
+        XCTAssertEqual(
+            try XCTUnwrap(migrated.p90DeliveryLatency(bundleID: "com.apple.TextEdit")),
+            0.07,
+            accuracy: 1e-9
+        )
+        XCTAssertNil(migrated.persistedPostPasteSettleProfile(forBundleID: "com.apple.TextEdit"))
+
+        // Persisting settle profiles writes schema v2 with floor/ceiling clamping.
+        migrated.setPostPasteSettleProfile(0.001, forBundleID: "com.google.Chrome")
+        migrated.setPostPasteSettleProfile(5.0, forBundleID: "com.microsoft.Word")
+        migrated.setPostPasteSettleProfile(0.25, forBundleID: "com.tinyspeck.slackmacgap")
+        migrated.saveNowForTesting()
+
+        let persistedData = try Data(contentsOf: fileURL)
+        let persistedJSON = try XCTUnwrap(String(data: persistedData, encoding: .utf8))
+        XCTAssertTrue(persistedJSON.contains("\"version\":2"), persistedJSON)
+
+        // Reloading from disk restores both v1 latency samples and clamped v2 settle profiles.
+        let reloaded = InjectTimingStore(fileURL: fileURL, userDefaults: defaults)
+        XCTAssertEqual(
+            try XCTUnwrap(reloaded.p90DeliveryLatency(bundleID: "com.apple.TextEdit")),
+            0.07,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            reloaded.postPasteSettleDelay(bundleID: "com.google.Chrome"),
+            InjectTiming.postPasteSettleFloor,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            reloaded.postPasteSettleDelay(bundleID: "com.microsoft.Word"),
+            InjectTiming.postPasteSettleCeiling,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            reloaded.postPasteSettleDelay(bundleID: "com.tinyspeck.slackmacgap"),
+            0.25,
+            accuracy: 1e-9
+        )
+    }
 }

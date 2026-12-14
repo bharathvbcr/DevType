@@ -32,6 +32,38 @@ public final class PasteboardBroker {
         case unavailable
     }
 
+    /// Why an unverified clipboard paste ended without AX confirmation.
+    public enum UnverifiedPasteReason: Equatable, Sendable {
+        /// AX could not read the focused field (normal for Chrome, Electron, terminals),
+        /// or no text verification was requested.
+        case axUnreadable
+        /// AX was readable during the hold window, but did not yet observe the pasted text.
+        case axReadableMiss
+    }
+
+    /// Rich outcome of one clipboard paste carrying both the compatibility `result` and, when
+    /// unverified, whether AX was unreadable vs. readable-but-missed.
+    public struct PasteDeliveryReport: Equatable {
+        public let result: PasteDeliveryResult
+        public let unverifiedReason: UnverifiedPasteReason?
+
+        public init(result: PasteDeliveryResult, unverifiedReason: UnverifiedPasteReason? = nil) {
+            self.result = result
+            self.unverifiedReason = unverifiedReason
+        }
+    }
+
+    /// Pure classification of why an unverified paste hold loop ended without delivery proof.
+    public static func classifyUnverifiedReason(
+        lastDelivery: DeliveryVerifier.TextDeliveryVerification,
+        observedReadableMiss: Bool
+    ) -> UnverifiedPasteReason {
+        if lastDelivery == .failed || observedReadableMiss {
+            return .axReadableMiss
+        }
+        return .axUnreadable
+    }
+
     /// Pure policy for the post-Cmd+V clipboard-hold loop (unit-tested without AppKit paste).
     public enum PasteHoldDecision: Equatable {
         case succeed
@@ -1110,12 +1142,50 @@ public final class PasteboardBroker {
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (PasteDeliveryResult) -> Void
     ) {
+        pasteViaClipboardDetailed(
+            text: text,
+            expectedText: expectedText,
+            baseline: baseline,
+            focus: focus,
+            bundleID: bundleID,
+            focusedRole: focusedRole,
+            leaveClipboardOnFailure: leaveClipboardOnFailure,
+            holdTimeoutOverride: holdTimeoutOverride,
+            completeBeforeRestore: completeBeforeRestore,
+            allowSecureInput: allowSecureInput,
+            followVouchedReplacement: followVouchedReplacement,
+            publicationGate: publicationGate,
+            residencyAfterHold: residencyAfterHold,
+            additionalRepresentations: additionalRepresentations,
+            shouldContinue: shouldContinue,
+            completion: { completion($0.result) }
+        )
+    }
+
+    func pasteViaClipboardDetailed(
+        text: String,
+        expectedText: String?,
+        baseline: DeliveryVerifier.FocusedTextObservation?,
+        focus: FocusedElementSource,
+        bundleID: String? = nil,
+        focusedRole: String? = nil,
+        leaveClipboardOnFailure: Bool = false,
+        holdTimeoutOverride: TimeInterval? = nil,
+        completeBeforeRestore: Bool = false,
+        allowSecureInput: Bool = false,
+        followVouchedReplacement: (() -> PasteTarget?)? = nil,
+        publicationGate: PublicationGate = .wait,
+        residencyAfterHold: TimeInterval = 0,
+        additionalRepresentations: [(NSPasteboard.PasteboardType, Data)] = [],
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (PasteDeliveryReport) -> Void
+    ) {
         // Re-check Post Events at paste time.
         if let holdTimeoutOverride,
            !holdTimeoutOverride.isFinite || holdTimeoutOverride < 0
             || holdTimeoutOverride > InjectTiming.secureClipboardPasteHoldTimeout {
             DevTypeLog.inject.error("[Inject] paste refused — invalid hold timeout override")
-            completion(.notPosted)
+            completion(PasteDeliveryReport(result: .notPosted))
             return
         }
         let target = PasteTarget.capture(focus: focus, baseline: baseline, frontmostPID: environment.frontmostPID())
@@ -1127,22 +1197,22 @@ public final class PasteboardBroker {
         let checkElement = Self.verifyFocusedElement(role: focusedRole, phase: .afterMutation)
         guard shouldContinue() else {
             DevTypeLog.inject.error("[Inject] paste refused — cancelled or superseded")
-            completion(.notPosted)
+            completion(PasteDeliveryReport(result: .notPosted))
             return
         }
         guard environment.canPostEvents() else {
             DevTypeLog.inject.error("[Inject] paste refused — Post Events denied at paste time")
-            completion(.notPosted)
+            completion(PasteDeliveryReport(result: .notPosted))
             return
         }
         guard allowSecureInput || !environment.secureInputActive() else {
             DevTypeLog.inject.error("[Inject] paste refused — Secure Input active at paste time")
-            completion(.notPosted)
+            completion(PasteDeliveryReport(result: .notPosted))
             return
         }
         guard targetIsCurrent(target, follower: follower, checkRange: verifySelection, checkElement: checkElement) else {
             DevTypeLog.inject.error("[Inject] paste refused — target element or selection changed before paste")
-            completion(.notPosted)
+            completion(PasteDeliveryReport(result: .notPosted))
             return
         }
 
@@ -1150,7 +1220,7 @@ public final class PasteboardBroker {
         // not sit behind another payload's residency, and a paste that waits is judged at the
         // moment it publishes, not at the moment it asked.
         if deferForPublicationGate(publicationGate, {
-            self.pasteViaClipboard(
+            self.pasteViaClipboardDetailed(
                 text: text, expectedText: expectedText, baseline: baseline, focus: focus,
                 bundleID: bundleID, focusedRole: focusedRole,
                 leaveClipboardOnFailure: leaveClipboardOnFailure,
@@ -1178,7 +1248,7 @@ public final class PasteboardBroker {
             representations = reps
         }
         guard let ticket = publishPayload(on: pasteboard, representations: representations) else {
-            completion(.notPosted)
+            completion(PasteDeliveryReport(result: .notPosted))
             return
         }
 
@@ -1227,7 +1297,7 @@ public final class PasteboardBroker {
                             ? (self.now() + restoreDelayValue)
                             : nil
                     )
-                    completion(.notPosted)
+                    completion(PasteDeliveryReport(result: .notPosted))
                     return
                 }
 
@@ -1245,15 +1315,16 @@ public final class PasteboardBroker {
                 guard let expectedText, !expectedText.isEmpty else {
                     // Nothing to verify, so this paste can never produce read evidence: it always
                     // owes the full residency.
+                    let report = PasteDeliveryReport(result: .unavailable, unverifiedReason: .axUnreadable)
                     if completeBeforeRestore {
-                        completion(.unavailable)
+                        completion(report)
                         self.releaseOwnership(ticket, result: .unavailable, residency: residency)
                     } else {
                         self.releaseOwnership(
                             ticket,
                             result: .unavailable,
                             residency: residency,
-                            onReleased: { completion(.unavailable) }
+                            onReleased: { completion(report) }
                         )
                     }
                     return
@@ -1267,6 +1338,7 @@ public final class PasteboardBroker {
                     pasteAttemptsCompleted: 1,
                     holdStarted: self.now(),
                     holdTimeout: holdTimeoutValue,
+                    observedReadableMiss: false,
                     ticket: ticket,
                     residency: residency,
                     shouldContinue: {
@@ -1288,21 +1360,24 @@ public final class PasteboardBroker {
         pasteAttemptsCompleted: Int,
         holdStarted: TimeInterval,
         holdTimeout: TimeInterval,
+        observedReadableMiss: Bool,
         ticket: ClipboardTicket,
         residency: PayloadResidency,
         shouldContinue: @escaping () -> Bool,
-        completion: @escaping (PasteDeliveryResult) -> Void
+        completion: @escaping (PasteDeliveryReport) -> Void
     ) {
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteDeliverySettleDelay) {
             guard shouldContinue() else {
+                let reason: UnverifiedPasteReason = observedReadableMiss ? .axReadableMiss : .axUnreadable
                 self.releaseOwnership(ticket, result: .unavailable, residency: residency)
-                completion(.unavailable)
+                completion(PasteDeliveryReport(result: .unavailable, unverifiedReason: reason))
                 return
             }
             let delivery = self.verifier.verifyFocusedTextDelivery(
                 expectedText: expectedText,
                 baseline: baseline
             )
+            let sawReadableMiss = observedReadableMiss || delivery == .failed
             let elapsed = (self.now() - holdStarted)
             let decision = PasteboardBroker.decidePasteHold(
                 delivery: delivery, elapsed: elapsed, holdTimeout: holdTimeout
@@ -1321,13 +1396,17 @@ public final class PasteboardBroker {
                 )
                 // §8.12: the one outcome that proves the host read the board. Restore at once.
                 self.releaseOwnership(ticket, result: .delivered, residency: residency)
-                completion(.delivered)
+                completion(PasteDeliveryReport(result: .delivered))
 
             case .giveUpUnverified, .failConfirmed, .retryPaste:
                 // Legacy verdict cases also fail closed. No observation-only outcome
                 // can post a second Cmd+V or restore text into the target.
+                let reason = PasteboardBroker.classifyUnverifiedReason(
+                    lastDelivery: delivery,
+                    observedReadableMiss: sawReadableMiss
+                )
                 self.releaseOwnership(ticket, result: .unavailable, residency: residency)
-                completion(.unavailable)
+                completion(PasteDeliveryReport(result: .unavailable, unverifiedReason: reason))
 
             case .waitMore:
                 self.runPasteHoldLoop(
@@ -1338,6 +1417,7 @@ public final class PasteboardBroker {
                     pasteAttemptsCompleted: pasteAttemptsCompleted,
                     holdStarted: holdStarted,
                     holdTimeout: holdTimeout,
+                    observedReadableMiss: sawReadableMiss,
                     ticket: ticket,
                     residency: residency,
                     shouldContinue: shouldContinue,

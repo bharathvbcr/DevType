@@ -150,6 +150,127 @@ public enum InjectTiming {
     public static var effectiveUndoWindow: TimeInterval {
         clampedUndoWindow(UserDefaults.standard.double(forKey: undoWindowDefaultsKey))
     }
+
+    // MARK: - Post-paste settle profiles
+
+    /// Host bundle classes with distinct post-paste settle characteristics when AX cannot confirm
+    /// clipboard delivery (Chrome, Electron, Safari, Firefox, Office, or generic/terminals).
+    public enum PostPasteHostClass: String, Equatable, CaseIterable, Codable, Sendable {
+        case chromium
+        case electron
+        case safari
+        case firefox
+        case office
+        case generic
+
+        /// Built-in post-paste settle delay before dispatching cursor arrows and trailing keys
+        /// on AX-unreadable pastes.
+        public var defaultSettleDelay: TimeInterval {
+            switch self {
+            case .chromium: return 0.14
+            case .electron: return 0.18
+            case .safari: return 0.10
+            case .firefox: return 0.12
+            case .office: return 0.20
+            case .generic: return InjectTiming.postPasteSettleDefault
+            }
+        }
+    }
+
+    /// Bounds for post-paste settle intervals before dispatching cursor arrows and trailing keys.
+    public static let postPasteSettleFloor: TimeInterval = 0.03
+    public static let postPasteSettleCeiling: TimeInterval = 0.50
+    public static let postPasteSettleDefault: TimeInterval = 0.08
+
+    /// UserDefaults key for a global post-paste settle override, in seconds.
+    public static let postPasteSettleDefaultsKey = "DevTypePostPasteSettleSeconds"
+    /// UserDefaults key for per-bundle post-paste settle overrides (`[String: Double]`, in seconds).
+    public static let postPasteSettleOverridesDefaultsKey = "DevTypePostPasteSettleOverrides"
+
+    /// Pure clamp for a post-paste settle override. Values outside `[postPasteSettleFloor,
+    /// postPasteSettleCeiling]` snap to the bounds; non-positive / non-finite values fall back.
+    public static func clampedPostPasteSettle(
+        _ raw: Double,
+        fallback: TimeInterval = postPasteSettleDefault
+    ) -> TimeInterval {
+        guard raw.isFinite, raw > 0 else { return fallback }
+        return min(postPasteSettleCeiling, max(postPasteSettleFloor, raw))
+    }
+
+    /// Pure optional clamp for a post-paste settle override. Returns `nil` when `raw` is unset,
+    /// non-positive, or non-finite.
+    public static func clampedOptionalPostPasteSettle(_ raw: Double) -> TimeInterval? {
+        guard raw.isFinite, raw > 0 else { return nil }
+        return min(postPasteSettleCeiling, max(postPasteSettleFloor, raw))
+    }
+
+    /// Classifies `bundleID` (after canonicalizing installed browser web apps) into a
+    /// `PostPasteHostClass` for built-in settle defaults.
+    public static func postPasteHostClass(for bundleID: String?) -> PostPasteHostClass {
+        guard let bundleID, !bundleID.isEmpty, bundleID != "nil" else { return .generic }
+        let canonical = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+        let lower = canonical.lowercased()
+
+        // Chromium browsers
+        if lower == "com.google.chrome"
+            || lower.hasPrefix("com.google.chrome.")
+            || lower == "com.brave.browser"
+            || lower == "com.microsoft.edgemac"
+            || lower == "company.thebrowser.browser"
+            || lower == "com.operasoftware.opera"
+            || lower == "com.vivaldi.vivaldi"
+            || lower == "org.chromium.chromium" {
+            return .chromium
+        }
+
+        // Electron apps and IDEs
+        if lower == "com.tinyspeck.slackmacgap"
+            || lower == "com.hnc.discord"
+            || lower == "com.facebook.archon"
+            || lower == "net.whatsapp.whatsapp"
+            || lower.hasPrefix("net.whatsapp.whatsapp.")
+            || lower == "com.microsoft.teams"
+            || lower == "com.microsoft.teams2"
+            || lower == "com.github.githubapp"
+            || lower == "com.github.githubclient"
+            || lower == "com.google.antigravity"
+            || lower == "com.anthropic.claudefordesktop"
+            || lower == "notion.id"
+            || lower == "com.linear"
+            || lower == "md.obsidian"
+            || lower.hasPrefix("com.todesktop.")
+            || lower.hasPrefix("com.microsoft.vscode")
+            || lower.hasPrefix("com.visualstudio.code")
+            || lower.hasPrefix("com.electron.") {
+            return .electron
+        }
+
+        // Safari / WebKit
+        if lower == "com.apple.safari" || lower == "com.apple.safaritechnologypreview" {
+            return .safari
+        }
+
+        // Firefox / Gecko
+        if lower.hasPrefix("org.mozilla.")
+            || lower.hasPrefix("org.torproject.")
+            || lower.hasPrefix("app.zen-browser.") {
+            return .firefox
+        }
+
+        // Office suites
+        if lower == "com.microsoft.word"
+            || lower == "com.microsoft.excel"
+            || lower == "com.microsoft.powerpoint"
+            || lower == "com.microsoft.outlook"
+            || lower == "com.microsoft.onenote.mac"
+            || lower.hasPrefix("org.libreoffice.")
+            || lower.hasPrefix("org.openoffice.")
+            || lower.hasPrefix("com.kingsoft.wpsoffice.") {
+            return .office
+        }
+
+        return .generic
+    }
 }
 
 /// §3.4: per-app measured paste-delivery latency, persisted next to `AXWriteCapabilityStore`.
@@ -166,7 +287,7 @@ public final class InjectTimingStore {
     public static let shared = InjectTimingStore(fileURL: InjectTimingStore.defaultFileURL())
 
     public static let persistenceFileName = "inject-timing.json"
-    public static let persistenceSchemaVersion = 1
+    public static let persistenceSchemaVersion = 2
     /// Bounded ring per bundle — recent behaviour matters, a year of history does not.
     public static let maxSamplesPerBundle = 32
     /// Below this many samples the measurement is noise; keep the blind defaults.
@@ -177,23 +298,29 @@ public final class InjectTimingStore {
     /// §2.4: `os_unfair_lock`, not `NSLock` — consulted from the inject path.
     private let lock = UnfairLock()
     private var samples: [String: [Double]] = [:]
+    /// Per-bundle configured post-paste settle intervals (seconds), keyed by canonical bundle ID.
+    private var settleProfiles: [String: TimeInterval] = [:]
 
     /// `nil` disables persistence (tests, and the plain `init()`).
     private let fileURL: URL?
+    private let userDefaults: UserDefaults
     private let ioQueue = DispatchQueue(label: "com.devtype.injecttiming.io", qos: .utility)
     private var savePending = false
 
     /// In-memory store, so tests stay isolated from the file `shared` owns.
     public convenience init() {
-        self.init(fileURL: nil)
+        self.init(fileURL: nil, userDefaults: .standard)
     }
 
-    public init(fileURL: URL?) {
+    public init(fileURL: URL?, userDefaults: UserDefaults = .standard) {
         self.fileURL = fileURL
+        self.userDefaults = userDefaults
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            samples = Self.loadFromDisk(fileURL: fileURL)
+            let loaded = Self.loadFromDisk(fileURL: fileURL)
+            samples = loaded.samples
+            settleProfiles = loaded.settleProfiles
         }
     }
 
@@ -309,6 +436,74 @@ public final class InjectTimingStore {
         )
     }
 
+    // MARK: - Post-paste settle profiles
+
+    /// Persists a bounded per-bundle post-paste settle profile, or removes it when `seconds` is
+    /// `nil` (or non-positive / non-finite).
+    public func setPostPasteSettleProfile(_ seconds: TimeInterval?, forBundleID bundleID: String) {
+        guard !bundleID.isEmpty, bundleID != "nil" else { return }
+        let key = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+        lock.lock()
+        if let seconds, let clamped = InjectTiming.clampedOptionalPostPasteSettle(seconds) {
+            settleProfiles[key] = clamped
+        } else {
+            settleProfiles.removeValue(forKey: key)
+        }
+        lock.unlock()
+        scheduleSave()
+    }
+
+    /// Returns the persisted per-bundle post-paste settle profile, if one is stored.
+    public func persistedPostPasteSettleProfile(forBundleID bundleID: String?) -> TimeInterval? {
+        guard let bundleID, !bundleID.isEmpty, bundleID != "nil" else { return nil }
+        let key = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+        lock.lock()
+        let stored = settleProfiles[key] ?? settleProfiles[bundleID]
+        lock.unlock()
+        return stored.flatMap { InjectTiming.clampedOptionalPostPasteSettle($0) }
+    }
+
+    /// Resolves the host-aware post-paste settle delay for AX-unreadable pastes.
+    ///
+    /// Precedence (every value clamped to `[postPasteSettleFloor, postPasteSettleCeiling]`):
+    /// 1. Per-bundle `UserDefaults` override (`DevTypePostPasteSettleOverrides`),
+    /// 2. Persisted per-bundle profile in `inject-timing.json`,
+    /// 3. Global `UserDefaults` override (`DevTypePostPasteSettleSeconds`),
+    /// 4. Built-in host class default (`InjectTiming.postPasteHostClass(for:)`).
+    public func postPasteSettleDelay(bundleID: String?) -> TimeInterval {
+        if let bundleID, !bundleID.isEmpty, bundleID != "nil",
+           let overrides = userDefaults.dictionary(forKey: InjectTiming.postPasteSettleOverridesDefaultsKey) {
+            let canonical = AXWriteCapabilityStore.canonicalBundleID(bundleID)
+            if let raw = Self.numericOverride(in: overrides, key: bundleID)
+                ?? Self.numericOverride(in: overrides, key: canonical),
+               let clamped = InjectTiming.clampedOptionalPostPasteSettle(raw) {
+                return clamped
+            }
+        }
+
+        if let stored = persistedPostPasteSettleProfile(forBundleID: bundleID) {
+            return stored
+        }
+
+        if let rawGlobal = userDefaults.object(forKey: InjectTiming.postPasteSettleDefaultsKey) as? NSNumber,
+           let clamped = InjectTiming.clampedOptionalPostPasteSettle(rawGlobal.doubleValue) {
+            return clamped
+        }
+
+        let hostClass = InjectTiming.postPasteHostClass(for: bundleID)
+        return InjectTiming.clampedPostPasteSettle(hostClass.defaultSettleDelay)
+    }
+
+    private static func numericOverride(in dictionary: [String: Any], key: String) -> Double? {
+        if let value = dictionary[key] as? NSNumber {
+            return value.doubleValue
+        }
+        if let value = dictionary[key] as? Double {
+            return value
+        }
+        return nil
+    }
+
     /// Image payload bytes are a terrible proxy for host read time — see `InjectTiming`.
     public static func imageRestoreDelay(payloadBytes: Int) -> TimeInterval {
         let sizeBased = Double(max(0, payloadBytes)) / InjectTiming.imageRestoreDelayBytesPerSecond
@@ -338,8 +533,20 @@ public final class InjectTimingStore {
     public func reset() {
         lock.lock()
         samples.removeAll()
+        settleProfiles.removeAll()
         lock.unlock()
         scheduleSave()
+    }
+
+    /// Flushes the current in-memory state to disk synchronously. Internal for unit tests.
+    func saveNowForTesting() {
+        guard let fileURL else { return }
+        lock.lock()
+        savePending = false
+        let sampleSnapshot = samples
+        let profileSnapshot = settleProfiles
+        lock.unlock()
+        Self.saveToDisk(samples: sampleSnapshot, settleProfiles: profileSnapshot, fileURL: fileURL)
     }
 
     // MARK: - Persistence
@@ -359,9 +566,10 @@ public final class InjectTimingStore {
             guard let self else { return }
             self.lock.lock()
             self.savePending = false
-            let snapshot = self.samples
+            let sampleSnapshot = self.samples
+            let profileSnapshot = self.settleProfiles
             self.lock.unlock()
-            Self.saveToDisk(snapshot, fileURL: fileURL)
+            Self.saveToDisk(samples: sampleSnapshot, settleProfiles: profileSnapshot, fileURL: fileURL)
         }
     }
 
@@ -369,9 +577,17 @@ public final class InjectTimingStore {
         var version: Int
         /// bundle ID -> recent delivery latencies, seconds.
         var samples: [String: [Double]]
+        /// Schema v2: canonical bundle ID -> configured post-paste settle interval, seconds.
+        /// Optional so schema v1 files decode cleanly without losing recorded delivery latencies.
+        var settleProfiles: [String: Double]?
     }
 
-    private static func loadFromDisk(fileURL: URL) -> [String: [Double]] {
+    private struct LoadedData {
+        var samples: [String: [Double]]
+        var settleProfiles: [String: TimeInterval]
+    }
+
+    private static func loadFromDisk(fileURL: URL) -> LoadedData {
         // An unreadable file, or one written by a newer schema, is moved aside by the loader
         // rather than ignored in place: the next save would otherwise overwrite the only copy.
         guard let file = PersistedFileLoader.load(
@@ -382,21 +598,40 @@ public final class InjectTimingStore {
                 return file
             }
         ).value else {
-            return [:]
+            return LoadedData(samples: [:], settleProfiles: [:])
         }
-        var result: [String: [Double]] = [:]
+        var loadedSamples: [String: [Double]] = [:]
         for (bundle, values) in file.samples {
             guard !bundle.isEmpty else { continue }
             let clean = values.filter { $0 >= 0 && $0 <= maxPlausibleLatency }
             guard !clean.isEmpty else { continue }
-            result[bundle] = Array(clean.suffix(maxSamplesPerBundle))
+            loadedSamples[bundle] = Array(clean.suffix(maxSamplesPerBundle))
         }
-        return result
+        var loadedProfiles: [String: TimeInterval] = [:]
+        if let rawProfiles = file.settleProfiles {
+            for (bundle, rawSeconds) in rawProfiles {
+                guard !bundle.isEmpty, bundle != "nil",
+                      let clamped = InjectTiming.clampedOptionalPostPasteSettle(rawSeconds) else {
+                    continue
+                }
+                let key = AXWriteCapabilityStore.canonicalBundleID(bundle)
+                loadedProfiles[key] = clamped
+            }
+        }
+        return LoadedData(samples: loadedSamples, settleProfiles: loadedProfiles)
     }
 
-    private static func saveToDisk(_ samples: [String: [Double]], fileURL: URL) {
+    private static func saveToDisk(
+        samples: [String: [Double]],
+        settleProfiles: [String: TimeInterval],
+        fileURL: URL
+    ) {
         guard PersistedFileLoader.permitWrite(store: "InjectTimingStore", fileURL: fileURL) else { return }
-        let file = PersistedFile(version: persistenceSchemaVersion, samples: samples)
+        let file = PersistedFile(
+            version: persistenceSchemaVersion,
+            samples: samples,
+            settleProfiles: settleProfiles.isEmpty ? nil : settleProfiles
+        )
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
