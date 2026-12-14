@@ -197,6 +197,16 @@ extension SnippetStore {
     }
 
     func loadGroupsUnlocked() -> [SnippetGroup] {
+        loadGroupsUnlockedReportingTrust().groups
+    }
+
+    /// `loadGroupsUnlocked()` plus whether the returned groups may become the cache.
+    ///
+    /// `trustworthy` is false whenever the groups are a stand-in rather than the file's content:
+    /// a hard failure, an absent file that is expected to arrive, or a blank file (since #237 a
+    /// blank file is not an empty library — it latches a save block and must not become `[]`
+    /// in the cache, where orphan cleanup and listeners would read it as a deliberate wipe).
+    func loadGroupsUnlockedReportingTrust() -> (groups: [SnippetGroup], trustworthy: Bool) {
         let loaded = Self.loadFrom(
             Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),
             backups: backups
@@ -217,7 +227,7 @@ extension SnippetStore {
                 if Self.isPotentiallyMaterializing(fileURL) {
                     scheduleMaterializationReload()
                 }
-                return _cachedGroups ?? []
+                return (_cachedGroups ?? [], false)
             }
             // First run on a local store. This is the only remaining auto-write
             // and it cannot destroy anything: there is no file to destroy.
@@ -227,9 +237,9 @@ extension SnippetStore {
             // The app still publishes examples on first launch. A caller that passes
             // `persistAbsentLibrarySeed: false` keeps them in memory until its own save,
             // so a rejected mutation does not leave a file behind.
-            guard persistAbsentLibrarySeed else { return defaults }
+            guard persistAbsentLibrarySeed else { return (defaults, true) }
             _ = writeGroupsToDisk(defaults, force: true)
-            return defaults
+            return (defaults, true)
         }
 
         if let hard = loaded.hardFailure {
@@ -245,14 +255,14 @@ extension SnippetStore {
             DevTypeLog.store.error(
                 "[Store] Library \(DevTypeLog.publicPathMetadata(self.fileURL.path), privacy: .public) is unreadable; saves are blocked until this is resolved."
             )
-            return _cachedGroups ?? []
+            return (_cachedGroups ?? [], false)
         }
 
         saveBlockLock.lock()
         _saveBlocked = loaded.blocked
         if loaded.decodeSucceeded { _hardFailure = nil }
         saveBlockLock.unlock()
-        return loaded.groups
+        return (loaded.groups, loaded.decodeSucceeded)
     }
 
     /// Decodes versioned `SnippetDocument`, v1 `snippets` envelope, or legacy bare `[SnippetModel]` arrays.

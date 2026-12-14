@@ -126,6 +126,27 @@ final class StoreRelocationTests: XCTestCase {
         XCTAssertEqual(try triggers(at: sharedFile), ["remote"])
     }
 
+    /// Since #237 a blank file is not an empty library: it latches a save block and the cache stays
+    /// nil. Linking to a blank file must not slip an empty `[]` into the cache behind that latch
+    /// (#266's commit only checked `hardFailure() == nil`, which a blank file passes).
+    func testLinkToABlankLibraryLeavesTheCacheUnsetAndSavesBlocked() throws {
+        let store = try makeStore(named: "origin", seeded: [snippet("local")])
+        let shared = try dir("shared-blank")
+        let sharedFile = shared.appendingPathComponent(SnippetStore.syncedFileName)
+        try Data(" \n".utf8).write(to: sharedFile)
+
+        let result = store.linkToSnippets(at: sharedFile)
+
+        XCTAssertTrue(result.success, "link failed: \(result.message ?? "no message")")
+        store.lock.lock()
+        let cached = store._cachedGroups
+        store.lock.unlock()
+        XCTAssertNil(cached, "a blank linked library must not become an empty cached library")
+        XCTAssertEqual(store.lastLoadIssue, .emptyFile(path: sharedFile.path))
+        XCTAssertFalse(store.saveGroups([]).didSave, "the blank-file latch must hold after linking")
+        XCTAssertEqual(try Data(contentsOf: sharedFile), Data(" \n".utf8))
+    }
+
     /// Linking discards the local library from view, so it must be recoverable.
     func testLinkToSnippetsBacksUpTheLocalLibraryFirst() throws {
         let store = try makeStore(named: "origin", seeded: [snippet("local")])

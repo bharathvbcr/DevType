@@ -833,8 +833,10 @@ extension SnippetStore {
         saveBlockLock.unlock()
 
         lock.lock()
-        let groups = loadGroupsUnlocked()
-        if hardFailure() == nil {
+        // Only a library actually decoded from the new location may become the cache. A blank
+        // target has no hard failure but is not an empty library (#237): leave the cache nil.
+        let (groups, trustworthy) = loadGroupsUnlockedReportingTrust()
+        if trustworthy && hardFailure() == nil {
             _cachedGroups = groups
         }
         let snippetListeners = listeners
