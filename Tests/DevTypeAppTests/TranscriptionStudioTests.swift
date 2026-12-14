@@ -98,4 +98,26 @@ final class TranscriptionStudioTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Finder "Open With" never starts a cloud upload on its own
+
+    func testOpenWithAutoStartsOnlyForProvidersThatKeepAudioLocal() {
+        typealias Studio = TranscriptionStudioWindowController
+        XCTAssertTrue(Studio.shouldAutoStart(origin: .studio, providerRoute: .cloudPermitted))
+        XCTAssertTrue(Studio.shouldAutoStart(origin: .studio, providerRoute: .onDeviceOnly))
+        XCTAssertTrue(Studio.shouldAutoStart(origin: .openWith, providerRoute: .onDeviceOnly))
+        XCTAssertTrue(Studio.shouldAutoStart(origin: .openWith, providerRoute: .localNetworkOnly))
+        XCTAssertFalse(
+            Studio.shouldAutoStart(origin: .openWith, providerRoute: .cloudPermitted),
+            "Open With must wait for an explicit Transcribe before uploading to a cloud provider"
+        )
+        XCTAssertFalse(Studio.shouldAutoStart(origin: .openWith, providerRoute: nil))
+    }
+
+    func testOpenWithRoutesMediaToTheStudioAndStillRefusesOtherFiles() throws {
+        let source = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+URLs.swift")
+        XCTAssertTrue(source.contains("openTranscriptionStudio(enqueueing: mediaFileURLs, origin: .openWith)"))
+        XCTAssertTrue(source.contains("if MediaAudioExtractor.isSupportedMediaURL(url) {"))
+        XCTAssertTrue(source.contains("title: loc.s(\"url.refuse.unknown\")"))
+    }
 }

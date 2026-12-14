@@ -811,7 +811,28 @@ final class TranscriptionStudioWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func enqueueFiles(_ urls: [URL]) {
+    /// Where queued files came from. Finder "Open With" is not a click inside the Studio, so
+    /// it must not start a cloud upload on its own.
+    enum EnqueueOrigin {
+        case studio
+        case openWith
+    }
+
+    /// Files added from inside the Studio (drop, Add Files…) start at once. Files handed over
+    /// by Finder "Open With" start at once only for a provider that keeps audio on this Mac;
+    /// for a cloud provider they wait for an explicit Transcribe click, even with consent.
+    static func shouldAutoStart(origin: EnqueueOrigin, providerRoute: PrivacyRoute?) -> Bool {
+        switch origin {
+        case .studio:
+            return true
+        case .openWith:
+            guard let providerRoute else { return false }
+            return !providerRoute.permits(.cloudPermitted)
+        }
+    }
+
+    func enqueueFiles(_ urls: [URL], origin: EnqueueOrigin = .studio) {
+        let autoStart = Self.shouldAutoStart(origin: origin, providerRoute: selectedProviderOption()?.privacyRoute)
         let supported = urls.filter { MediaAudioExtractor.isSupportedMediaURL($0) }
         if supported.count < urls.count {
             ToastPanel.show(loc.s("voice.studio.unsupportedFiles"), symbol: "exclamationmark.triangle")
@@ -820,7 +841,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
 
         Task { [weak self] in
             guard let self else { return }
-            let added = await self.queue.enqueue(urls: supported)
+            let added = await self.queue.enqueue(urls: supported, autoStart: autoStart)
             await MainActor.run {
                 if self.selectedItemID == nil, let first = added.first {
                     self.selectedItemID = first.id

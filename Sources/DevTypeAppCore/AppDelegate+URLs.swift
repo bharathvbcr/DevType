@@ -52,7 +52,8 @@ extension AppDelegate {
         }
 
         if !mediaFileURLs.isEmpty {
-            openTranscriptionStudio(enqueueing: mediaFileURLs)
+            // Finder "Open With": queued, but a cloud provider waits for an explicit Transcribe.
+            openTranscriptionStudio(enqueueing: mediaFileURLs, origin: .openWith)
         }
 
         guard refused else { return }

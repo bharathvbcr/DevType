@@ -77,14 +77,17 @@ extension AppDelegate {
         openTranscriptionStudio(enqueueing: [])
     }
 
-    func openTranscriptionStudio(enqueueing urls: [URL]) {
+    func openTranscriptionStudio(
+        enqueueing urls: [URL],
+        origin: TranscriptionStudioWindowController.EnqueueOrigin = .studio
+    ) {
         if transcriptionStudioWindowController == nil || transcriptionStudioWindowController?.window == nil {
             transcriptionStudioWindowController = TranscriptionStudioWindowController()
         }
         guard let controller = transcriptionStudioWindowController else { return }
         controller.showAndActivate()
         if !urls.isEmpty {
-            controller.enqueueFiles(urls)
+            controller.enqueueFiles(urls, origin: origin)
         }
     }
 
