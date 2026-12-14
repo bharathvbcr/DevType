@@ -162,8 +162,8 @@ extension AppDelegate {
             let window = NSWindow(contentViewController: controller)
             window.title = loc.s("secrets.title")
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.setContentSize(NSSize(width: 620, height: 470))
-            window.minSize = NSSize(width: 620, height: 470)
+            window.setContentSize(NSSize(width: 740, height: 500))
+            window.minSize = NSSize(width: 740, height: 500)
             window.dtRestoreFrame(named: "DevTypeSecretsWindow")
             secretWindowController = NSWindowController(window: window)
         }

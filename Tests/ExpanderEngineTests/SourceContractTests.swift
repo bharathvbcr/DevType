@@ -1720,6 +1720,57 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
+    func testEncryptedVaultExportRequiresBiometricGateAndLibraryExporterExcludesSecrets() throws {
+        let flow = Self.strippingComments(
+            try source("Sources/DevTypeAppCore/SecretVaultFlow.swift")
+        )
+        let authorizeBody = try SourceTree.functionBody("static func authorizeExport(", in: flow)
+        XCTAssertTrue(
+            authorizeBody.contains("gate.invalidate()"),
+            "Full-vault export must invalidate any standing reuse window before prompting"
+        )
+        XCTAssertTrue(
+            authorizeBody.contains("gate.authorize("),
+            "Full-vault export must authorize via BiometricGate"
+        )
+
+        let beginExportBody = try SourceTree.functionBody("static func beginExport(", in: flow)
+        let authCall = try XCTUnwrap(
+            beginExportBody.range(of: "authorizeExport("),
+            "beginExport must gate behind BiometricGate via authorizeExport"
+        )
+        let panelCall = try XCTUnwrap(
+            beginExportBody.range(of: "presentExportSavePanel("),
+            "beginExport must only present export save panel after authorization"
+        )
+        XCTAssertLessThan(
+            authCall.lowerBound,
+            panelCall.lowerBound,
+            "BiometricGate authorization must happen before any secret values are read or exported"
+        )
+        XCTAssertFalse(
+            beginExportBody.contains("SecretVaultBackup.exportVault("),
+            "Secret values must not be read directly inside beginExport before authorization"
+        )
+
+        // Plaintext library exports must continue to exclude all secret records and values.
+        let exporter = Self.strippingComments(
+            try source("Sources/ExpanderEngine/Models/LibraryExporter.swift")
+        )
+        XCTAssertFalse(
+            exporter.contains("SecretStore"),
+            "LibraryExporter must never touch SecretStore"
+        )
+        XCTAssertFalse(
+            exporter.contains("loadSecrets("),
+            "LibraryExporter must never read secret records into plaintext exports"
+        )
+        XCTAssertFalse(
+            exporter.contains("SecretVaultBackup"),
+            "LibraryExporter must remain completely separate from encrypted vault backups"
+        )
+    }
+
     // `testVoiceAsyncCaptureTasksRejectCancellationAndStaleGenerations` lived here. It counted
     // `isCurrentGeneration` / `Task.checkCancellation` tokens inside the `.startAudioCapture`
     // and `.finalizeAudioCapture` switch cases to assert that a superseded session tears the
