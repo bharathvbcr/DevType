@@ -131,8 +131,8 @@ final class LinearRegexEngineTests: XCTestCase {
             title: "Secret",
             triggerKeyword: #":sec(?P<id>\d+)"#,
             replacementText: "",
-            isSecret: true,
-            isRegexTrigger: true
+            isRegexTrigger: true,
+            isSecret: true
         )
         XCTAssertFalse(secretRegex.isRegexTrigger, "Secret snippets must never be eligible for regex triggers")
     }
@@ -166,8 +166,8 @@ final class LinearRegexEngineTests: XCTestCase {
             title: "Secret Regex",
             triggerKeyword: #":s(?P<id>\d+)"#,
             replacementText: "nope",
-            isSecret: true,
-            isRegexTrigger: true
+            isRegexTrigger: true,
+            isSecret: true
         )
 
         let matcher = AbbreviationMatcher(snippets: [literal, regex, wordRegex, secretRegex])
@@ -177,7 +177,7 @@ final class LinearRegexEngineTests: XCTestCase {
         // 1. Literal trigger takes precedence over regex trigger for ":t100".
         let literalResult = matcher.match(characters: Array(":t100"), bundleID: "com.apple.TextEdit")
         XCTAssertEqual(literalResult?.snippet.id, literal.id)
-        XCTAssertEqual(literalResult?.captures, [:])
+        XCTAssertEqual(literalResult?.captures, [String: String]())
 
         // 2. Regex trigger matches in allowed app and extracts named + positional captures.
         let regexResult = matcher.match(characters: Array("see :t42"), bundleID: "com.apple.TextEdit")
@@ -223,7 +223,7 @@ final class LinearRegexEngineTests: XCTestCase {
             ]
         )
         let expanded = MacroRenderer.expand(
-            "Issue #{{id}} ({{upper:{{name}}}}) literal={{payload}}",
+            content: "Issue #{{id}} ({{upper:{{name}}}}) literal={{payload}}",
             context: context
         )
         XCTAssertEqual(expanded.text, "Issue #42 (DEVTYPE) literal={{clipboard}}")
