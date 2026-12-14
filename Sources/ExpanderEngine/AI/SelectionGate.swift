@@ -21,6 +21,9 @@ public extension SelectionReader {
         /// `IsSecureEventInputEnabled()` — macOS refuses AX text reads while a password field
         /// holds the keyboard, even in a *different* app.
         case secureInputActive
+        /// The synthetic copy fallback observed `org.nspasteboard.ConcealedType` (password or
+        /// secret) on the pasteboard and refused to read it.
+        case concealedSelection
         /// The frontmost app is on the user's mute list.
         case appMuted(String)
         /// No AX probe resolved a focused element (common in Electron / some web views).
@@ -42,6 +45,7 @@ public extension SelectionReader {
             switch self {
             case .accessibilityUntrusted: return "axUntrusted"
             case .secureInputActive: return "secureInput"
+            case .concealedSelection: return "concealedSelection"
             case .appMuted: return "appMuted"
             case .noFocusedElement: return "noFocus"
             case .noSourceSelection: return "noSource"
@@ -53,8 +57,8 @@ public extension SelectionReader {
         public var titleKey: String {
             switch self {
             case .emptySelection: return "ai.alert.noSelection.title"
-            case .accessibilityUntrusted, .secureInputActive, .appMuted, .noFocusedElement,
-                 .noSourceSelection, .selectionTooLarge:
+            case .accessibilityUntrusted, .secureInputActive, .concealedSelection, .appMuted,
+                 .noFocusedElement, .noSourceSelection, .selectionTooLarge:
                 return "ai.selection.unavailable.title"
             }
         }
@@ -63,6 +67,7 @@ public extension SelectionReader {
             switch self {
             case .accessibilityUntrusted: return "ai.selection.fail.axUntrusted"
             case .secureInputActive: return "ai.selection.fail.secureInput"
+            case .concealedSelection: return "ai.selection.fail.concealed"
             case .appMuted: return "ai.selection.fail.muted"
             case .noFocusedElement: return "ai.selection.fail.noFocus"
             case .noSourceSelection: return "ai.selection.fail.noSource"
@@ -85,8 +90,8 @@ public extension SelectionReader {
                     "\(characters)",
                     "\(SelectionReader.maxSelectionCharacters)"
                 )
-            case .accessibilityUntrusted, .secureInputActive, .noFocusedElement,
-                 .noSourceSelection, .emptySelection:
+            case .accessibilityUntrusted, .secureInputActive, .concealedSelection,
+                 .noFocusedElement, .noSourceSelection, .emptySelection:
                 return loc.s(messageKey)
             }
         }

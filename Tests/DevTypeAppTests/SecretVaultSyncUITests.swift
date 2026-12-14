@@ -66,9 +66,13 @@ final class SecretVaultSyncUITests: XCTestCase {
         )
         let secretStore = SecretStore(backing: backing)
         let snippetStore = SnippetStore(
-            directory: directory,
-            secretStore: secretStore,
-            seedDefaultsIfMissing: false
+            location: .init(
+                fileURL: directory.appendingPathComponent("snippets.json"),
+                expectsExistingLibrary: true
+            ),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            secretStore: secretStore
         )
         return (snippetStore, secretStore, backing)
     }

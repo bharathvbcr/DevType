@@ -48,10 +48,10 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     /// Runs after a library reset, whose result the Snippets tab must reflect.
     var onLibraryReset: (() -> Void)?
 
-    private let secretStore: SecretStore
     private let operationCenter: AsyncOperationCenter
     private var operationObserverToken: UUID?
     let repairProgressRow: AsyncProgressRowView
+    private let secretStore: SecretStore
 
     private let tapThreadSwitch = NSSwitch()
     private let vaultSyncSwitch = NSSwitch()
@@ -75,18 +75,16 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     )
     private var secretCleanupButton: NSButton?
     private(set) var repairSecretStorageButton: NSButton?
+    private var vaultHealthObserver: UUID?
     private var resetVaultButton: NSButton?
 
     var vaultSyncStatusTextForTesting: String { vaultSyncStatus.stringValue }
     var isVaultSyncToggleOnForTesting: Bool { vaultSyncSwitch.state == .on }
     var isVaultSyncToggleEnabledForTesting: Bool { vaultSyncSwitch.isEnabled }
 
-    init(
-        secretStore: SecretStore = .shared,
-        operationCenter: AsyncOperationCenter = .shared
-    ) {
-        self.secretStore = secretStore
+    init(operationCenter: AsyncOperationCenter = .shared, secretStore: SecretStore = .shared) {
         self.operationCenter = operationCenter
+        self.secretStore = secretStore
         self.repairProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .secretStorageRepair,
@@ -104,6 +102,9 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     deinit {
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
+        }
+        if let vaultHealthObserver {
+            VaultHealthMonitor.shared.removeObserver(vaultHealthObserver)
         }
     }
 
@@ -178,6 +179,13 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             action: #selector(repairSecretStorage)
         )
         repairSecretStorageButton = repairButton
+        let vaultRecoveryButton = CapsuleButton(
+            title: loc.s("prefs.advanced.vaultRecovery"),
+            symbol: "lock.shield",
+            style: .secondary,
+            target: self,
+            action: #selector(openVaultRecovery)
+        )
         let maintenanceButtons = NSStackView(views: [
             CapsuleButton(
                 title: loc.s("prefs.advanced.orphans"),
@@ -188,6 +196,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             ),
             retrySecretCleanupButton,
             repairButton,
+            vaultRecoveryButton,
             CapsuleButton(
                 title: loc.s("prefs.advanced.reset"),
                 symbol: "arrow.counterclockwise",
@@ -206,6 +215,11 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(vaultSyncCard)
         stack.addArrangedSubview(maintenanceCard)
         pinWidth(of: [engineCard, vaultSyncCard, maintenanceCard], to: stack)
+
+        vaultHealthObserver = VaultHealthMonitor.shared.addObserver { [weak self] _ in
+            guard let self, self.isViewLoaded else { return }
+            self.reload()
+        }
     }
 
     override func reload() {
@@ -227,10 +241,16 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             pendingCount: store.pendingSecretCleanupCount,
             localization: loc
         )
-        maintenanceStatus.stringValue = cleanup.text
-        maintenanceStatus.textColor = cleanup.isWarning
-            ? DevTypeTheme.accentBright
-            : DevTypeTheme.statusGreen
+        if cleanup.isWarning {
+            maintenanceStatus.stringValue = cleanup.text
+            maintenanceStatus.textColor = DevTypeTheme.accentBright
+        } else if let vaultCondition = VaultHealthMonitor.shared.condition {
+            maintenanceStatus.stringValue = vaultCondition.bannerText(loc: loc)
+            maintenanceStatus.textColor = DevTypeTheme.accentBright
+        } else {
+            maintenanceStatus.stringValue = cleanup.text
+            maintenanceStatus.textColor = DevTypeTheme.statusGreen
+        }
     }
 
     func refreshVaultSyncState() {
@@ -288,23 +308,15 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    /// Same confirmation and store call as the Secrets window (`SecretVaultFlow.beginReset`).
     @objc private func resetVault() {
-        DevTypeAlert.confirm(
-            title: loc.s("secrets.vaultSync.resetVault.confirm.title"),
-            message: loc.s("secrets.vaultSync.resetVault.confirm.message"),
-            confirmTitle: loc.s("prefs.advanced.vaultSync.reset"),
-            destructive: true,
-            window: view.window
+        SecretVaultFlow.beginReset(
+            from: view.window,
+            secretStore: secretStore,
+            loc: loc
         ) { [weak self] in
-            guard let self else { return }
-            let didReset = self.secretStore.resetVault()
-            self.refreshVaultSyncState()
-            self.vaultSyncStatus.stringValue = self.loc.s(
-                didReset ? "prefs.advanced.vaultSync.resetDone" : "prefs.advanced.vaultSync.resetFailed"
-            )
-            self.vaultSyncStatus.textColor = didReset
-                ? DevTypeTheme.statusGreen
-                : DevTypeTheme.statusOrange
+            VaultHealthMonitor.shared.refresh()
+            self?.refreshVaultSyncState()
         }
     }
 
@@ -355,9 +367,9 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             buttons: [loc.s("secret.migrate.continue"), loc.s("common.cancel")]
         ) { [weak self] index in
             guard let self, index == 0 else { return }
-            let secretStore = self.secretStore
+            let store = self.secretStore
             self.performSecretStorageRepair(runner: {
-                secretStore.migrateLegacy(allowInteraction: true)
+                store.migrateLegacy(allowInteraction: true)
             })
         }
     }
@@ -385,6 +397,8 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             let summary = runner()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // The repair may have changed what the vault probe reports.
+                    VaultHealthMonitor.shared.refresh()
                     center.finish(id: opID)
                     guard let self else {
                         onFinished?(summary)
@@ -409,6 +423,10 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
                 }
             }
         }
+    }
+
+    @objc private func openVaultRecovery() {
+        VaultRecoverySheet.present(from: view.window, monitor: .shared, store: .shared, loc: loc)
     }
 
     @objc private func retrySecretCleanup() {

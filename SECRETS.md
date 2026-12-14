@@ -120,35 +120,51 @@ account com.devtype.masterkey                          ← ONE 256-bit master ke
 - Each value is sealed with **CryptoKit AES-GCM** (fresh random nonce per seal; nonce +
   ciphertext + tag stored as one base64 blob). Tampering — a flipped bit, truncation, the
   wrong key — fails the GCM tag and yields nothing, never plausible garbage.
-- The archive is versioned JSON (**v2**, backward-compatible with v1) with sorted keys, written
-  atomically with owner-only (`0600`) permissions. Format v2 adds a non-secret `keyFingerprint`
-  header (truncated SHA-256 of the master key) and per-entry `updatedAt` revision timestamps so
-  concurrently synced copies sealed under the same master key can merge cleanly by keeping the
-  latest revision per entry without dropping keys.
+- The archive is versioned JSON with sorted keys, written atomically with owner-only (`0600`)
+  permissions. **v2** (written by every save) adds a non-secret `keyFingerprint` header — a
+  domain-separated SHA-256 (`devtype.masterkey.epoch.v2:` + key bytes) that names the key epoch
+  without revealing the key — and an `entryRevisions` map of per-entry `updatedAt` times. v1
+  archives (no header) still read; the first save upgrades them. The revisions are recorded only:
+  no cross-Mac archive merge is wired up, and the in-tree merge helper is not safe to wire as is
+  (it has no deletion tombstones, so a secret deleted on one Mac would return from another).
   Bytes a build cannot vouch for (corruption, a *future* format version) are **quarantined
   aside, never overwritten** — forensics beat tidiness.
   Every quarantine keeps a distinct recovery copy; at 32 copies, new quarantine attempts
   refuse instead of deleting earlier data. Reads and writes are capped at 64 MiB. An I/O
   failure, symbolic link, or special file is unavailable, never an empty archive. Diagnostics
   report an unknown archive count when the file cannot be examined.
-- **Key-Epoch Guard (fail-closed):** before minting a new master key or writing to `secrets.enc`,
-  `ConsolidatedSecretBackingStore` verifies that the archive does not already hold sealed entries
-  under a missing or mismatched `keyFingerprint`. If `secrets.enc` has sealed entries and the
-  matching master key is absent or different, DevType refuses to mint a replacement key or
-  overwrite the archive. Recovery requires restoring the original master key or explicitly
-  choosing **Reset Vault…** (which quarantines the unreadable archive aside and clears the old
-  master key).
+- **Key-Epoch Guard (fail-closed):** `ConsolidatedSecretBackingStore` never mints a master key
+  beside an archive that already has sealed entries or a key-epoch header, and never writes into
+  an archive whose epoch does not match the key it holds. A v2 archive is matched by its
+  `keyFingerprint`; an untagged v1 archive by test-decrypting one entry. When the key is missing
+  or mismatched, a save goes to a per-secret keychain item instead and `secrets.enc` stays
+  byte-for-byte as it was, so nothing sealed under the old key is touched. The Secrets window
+  shows the key-epoch banner, and the report says `MISSING with sealed secrets` or
+  `MISMATCH with archive key epoch`.
+- **Reset Vault…** (key-epoch banner, Sync Details, or Preferences → Advanced; one confirmation
+  for all three) moves `secrets.enc` aside as `secrets.enc.orphaned*`, mints a fresh local
+  master key and writes an empty v2 header for it. It is scoped to this Mac: it turns Vault Sync
+  off and **never deletes the iCloud-synchronizable key**, which other Macs may still be using.
+  **Restore Vault…** never resets on its own. If the vault key is lost or mismatched, it stops
+  and offers the reset as a separate, confirmed step.
 - **Dual-tier Keychain & opt-in iCloud Keychain Vault Sync:**
   - By default (and always on local self-signed builds), the master key lives in the file-based
     login keychain (`KeychainSecretBackingStore`, `ThisDeviceOnly`). Local builds use
     `Resources/DevType.entitlements` (no `keychain-access-groups`, no App Sandbox) so AMFI never
     rejects unprovisioned binaries.
-  - On provisioned Developer ID release builds (`Resources/DevType.release.entitlements`, carrying
-    `$(AppIdentifierPrefix)com.devtype.app.vault` and an embedded provisioning profile), users can
-    explicitly opt into **iCloud Keychain Vault Sync** from the Secrets Manager or
+  - Provisioned Developer ID release builds are signed with
+    `Resources/DevType.release.entitlements`. Its `$(AppIdentifierPrefix)com.devtype.app.vault`
+    group is a template: `Scripts/package-app.sh` decodes `DEVTYPE_PROVISIONING_PROFILE`,
+    substitutes the profile's team ID (and copies the application / team identifier entitlements
+    the profile grants), embeds the profile, and signs the rendered copy. On those builds users can
+    opt into **iCloud Keychain Vault Sync** from the Secrets Manager or
     **Preferences → Advanced → Vault Sync**. Opting in copies `com.devtype.masterkey` to the
     Data Protection Keychain (`kSecUseDataProtectionKeychain` + `kSecAttrSynchronizable`), verifies
-    a read-back, and rolls back safely to the local tier if writing or reading back fails.
+    a read-back, and rolls back to the local tier if the write or read-back fails. A synced key
+    that does not match this Mac's archive is refused, not adopted. Turning sync off copies the key
+    back to the local keychain first.
+  - Only the master key syncs. `secrets.enc` itself is a local file; another Mac needs its own
+    archive (for example through **Export Vault…** / **Restore Vault…**).
 - The **master key** is the only keychain object. It is fetched at most once per process and
   **warmed into memory at launch**, while the keychain is still unlocked from login — so
   copies keep working even if the login keychain auto-locks later (see below).
@@ -237,7 +253,6 @@ Secrets pending migration: 0
 Keychain accounts needing authorization (including master key): 0
 Secret cleanup pending: 0
 Keychain: unlocked
-Vault sync: tier: local-login-keychain, sync: disabled, key guard: matched
 Storage: archive: 4 sealed, keychain-resident: 0, master key: present, tier: local-login-keychain, sync: disabled, key guard: matched
   trail: item A: v2 fetch → -25300
   trail: item A: consolidated into archive
@@ -278,10 +293,15 @@ reported explicitly.
 - **Not protected against:** software already running as you with debugger rights, and the
   value being on the clipboard for the seconds a paste needs. These are the standard limits
   of every macOS password manager.
-- **Device-only by design:** the master key is `ThisDeviceOnly`. The archive file may land in
-  a backup, but restored to another Mac it cannot be decrypted — a secret is re-entered, not
-  migrated. Deleting the master key in Keychain Access makes every sealed value permanently
-  unreadable; the report will say so (`master key: MISSING with sealed secrets`).
+- **Device-only master key unless Vault Sync is on; portable encrypted export:** by default the
+  master key is `ThisDeviceOnly`, and `secrets.enc` v2 binds its entries to it through the
+  `keyFingerprint` header. A lost or mismatched key is reported (`MISSING with sealed secrets`,
+  `MISMATCH with archive key epoch`), never papered over with a new key. To move secrets to
+  another Mac or recover from keychain loss, use **Manage Secrets → Export Vault…** and
+  **Restore Vault…**. Export needs the Mac to be able to authenticate (`BiometricGate`; it
+  refuses on a Mac with no login password or biometrics) and writes a PBKDF2-HMAC-SHA256 +
+  AES-256-GCM `.devtypevault` container. Ordinary snippet library exports (`LibraryExporter`)
+  still exclude all secret metadata and values.
 
 ---
 

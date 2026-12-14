@@ -115,6 +115,7 @@
 "prefs.advanced.secretRepair.running" = "シークレット保存領域を修復中…";
 "prefs.advanced.secretRepair.result" = "シークレット保存領域を修復しました（%@項目）";
 "prefs.advanced.secretRepair.partial" = "%@項目がまだ認証を必要としています";
+"prefs.advanced.vaultRecovery" = "ボールトの回復…";
 "prefs.advanced.secretCleanup.running" = "シークレットの整理を再試行しています…";
 "prefs.advanced.secretCleanup.none" = "未使用のシークレットはありません。";
 "prefs.advanced.secretCleanup.result" = "未使用のシークレットを %d 件削除しました。";
@@ -372,5 +373,3 @@
 "prefs.advanced.vaultSync.status.missingKey" = "警告: 暗号化アーカイブにシークレットがありますが、マスターキーが見つかりません。キーを復元するか保管庫をリセットしてください。";
 "prefs.advanced.vaultSync.enableFailed" = "iCloud キーチェーン同期を有効にできませんでした（ステータス %@）。ローカルのマスターキーは保持されました。";
 "prefs.advanced.vaultSync.disableFailed" = "ローカルキーチェーン層へ戻せませんでした。";
-"prefs.advanced.vaultSync.resetDone" = "保管庫をリセットしました。以前の読み取れないアーカイブは隔離されました。";
-"prefs.advanced.vaultSync.resetFailed" = "シークレット保管庫をリセットできませんでした。";

@@ -488,4 +488,42 @@ fi
 [[ "$(devtype_select_entitlements developer-id "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
 [[ "$(devtype_select_entitlements developer-id "${ROOT}" "${FAKE_PROFILE}")" == "${RELEASE_ENTITLEMENTS_FILE}" ]]
 
+# The release profile is a template: $(AppIdentifierPrefix) must be rendered from the decoded
+# provisioning profile, never signed literally.
+DECODED_PROFILE="${TEST_ROOT}/decoded-profile.plist"
+printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+  '<plist version="1.0"><dict>' \
+  '<key>TeamIdentifier</key><array><string>ABCDE12345</string></array>' \
+  '<key>Entitlements</key><dict>' \
+  '<key>com.apple.application-identifier</key><string>ABCDE12345.com.devtype.app</string>' \
+  '<key>com.apple.developer.team-identifier</key><string>ABCDE12345</string>' \
+  '<key>keychain-access-groups</key><array><string>ABCDE12345.*</string></array>' \
+  '</dict></dict></plist>' > "${DECODED_PROFILE}"
+RENDERED_ENTITLEMENTS="${TEST_ROOT}/rendered.entitlements"
+devtype_render_release_entitlements "${RELEASE_ENTITLEMENTS_FILE}" "${DECODED_PROFILE}" "${RENDERED_ENTITLEMENTS}"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "${RENDERED_ENTITLEMENTS}")" != "ABCDE12345.com.devtype.app.vault" ]]; then
+  echo "error: release entitlements did not render the profile's team prefix" >&2
+  exit 1
+fi
+if grep -Fq 'AppIdentifierPrefix' "${RENDERED_ENTITLEMENTS}"; then
+  echo "error: rendered release entitlements still contain \$(AppIdentifierPrefix)" >&2
+  exit 1
+fi
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "${RENDERED_ENTITLEMENTS}")" != "ABCDE12345.com.devtype.app" ]] \
+  || [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "${RENDERED_ENTITLEMENTS}")" != "ABCDE12345" ]]; then
+  echo "error: rendered release entitlements must carry the profile's application/team identifiers" >&2
+  exit 1
+fi
+NO_TEAM_PROFILE="${TEST_ROOT}/no-team-profile.plist"
+printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict></dict></plist>' > "${NO_TEAM_PROFILE}"
+if devtype_render_release_entitlements "${RELEASE_ENTITLEMENTS_FILE}" "${NO_TEAM_PROFILE}" "${TEST_ROOT}/no-team.entitlements" 2>/dev/null; then
+  echo "error: a profile without a TeamIdentifier must not render release entitlements" >&2
+  exit 1
+fi
+if ! grep -Fq 'devtype_render_release_entitlements' "${ROOT}/Scripts/package-app.sh"; then
+  echo "error: package-app.sh must sign the rendered release entitlements, not the template" >&2
+  exit 1
+fi
+
 echo "package signing contract regression passed"
