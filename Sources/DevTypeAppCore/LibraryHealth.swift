@@ -53,8 +53,8 @@ enum LibraryCondition {
     /// Blocking conditions get the accent treatment; advisory ones get orange.
     var isBlocking: Bool {
         switch self {
-        case .readBlocked, .saveFailed, .conflicts: return true
-        case .corrupted, .emptyFile: return false
+        case .readBlocked, .emptyFile, .saveFailed, .conflicts: return true
+        case .corrupted: return false
         }
     }
 }
@@ -459,8 +459,7 @@ enum LibraryHealthPresenter {
         ) { index in
             guard index == 0 else { return }
             store.acknowledgeSaveFailure()
-            store.clearLibraryReadFailure()
-            _ = store.loadGroups()
+            store.reloadFromDisk()
             LibraryHealthMonitor.shared.refresh()
         }
     }
@@ -522,8 +521,7 @@ enum LibraryHealthPresenter {
 
     private static func retryRead(window: NSWindow?, store: SnippetStore) {
         let loc = LocalizationManager.shared
-        store.clearLibraryReadFailure()
-        _ = store.loadGroups()
+        store.reloadFromDisk()
         LibraryHealthMonitor.shared.refresh()
         if store.isLibraryReadFailed {
             DevTypeAlert.warn(
