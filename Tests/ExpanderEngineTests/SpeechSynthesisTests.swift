@@ -596,10 +596,15 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(service.speak("Hello coordinator preview", configuration: config))
         XCTAssertTrue(service.isSpeaking)
 
-        // Allow async coordinator task to start playback.
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        // Allow async coordinator task to start playback (bounded, so a loaded host cannot
+        // turn a slow start into an out-of-range crash that takes down the whole test process).
+        let playbackDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.isEmpty && Date() < playbackDeadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
 
         XCTAssertEqual(backend.spokenCalls.count, 1)
+        guard backend.spokenCalls.count == 1 else { return }
         XCTAssertEqual(backend.spokenCalls[0].text, "Hello coordinator preview")
         XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, appleVoice.identifier)
         XCTAssertEqual(backend.spokenCalls[0].rate, 0.65, accuracy: 0.001)
@@ -607,10 +612,64 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls[0].volume, 0.8, accuracy: 0.001)
 
         service.stop()
-        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(service.isSpeaking)
-        let state = await coordinator.currentState
+        let state = await waitForCoordinatorState(coordinator) { $0 == .idle }
         XCTAssertEqual(state, .idle)
+    }
+
+    func testAVSpeechOutputServiceStopNeverCutsOffSpeechAnotherSurfaceStartedOnTheSharedCoordinator() async throws {
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [appleVoice])
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { [appleVoice] }
+        )
+
+        XCTAssertTrue(service.speak("Preview sample", configuration: SpeechOutputConfiguration()))
+        let deadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+
+        // Live speech from another surface takes over the shared coordinator.
+        let liveGeneration = try await coordinator.speak("Live speech from the hotkey")
+        XCTAssertTrue(service.isSpeaking, "The superseded preview never saw an idle transition")
+
+        service.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let generation = await coordinator.currentGeneration
+        let state = await coordinator.currentState
+        XCTAssertEqual(generation, liveGeneration)
+        XCTAssertNotEqual(state, .idle, "Stopping the preview must not stop live speech it no longer owns")
+
+        await coordinator.stop()
+    }
+
+    private func waitForCoordinatorState(
+        _ coordinator: SpeechSynthesisCoordinator,
+        timeout: TimeInterval = 2,
+        until predicate: (SpeechSynthesisState) -> Bool
+    ) async -> SpeechSynthesisState {
+        let deadline = Date().addingTimeInterval(timeout)
+        var state = await coordinator.currentState
+        while !predicate(state) && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            state = await coordinator.currentState
+        }
+        return state
     }
 
     func testAVSpeechOutputServiceResetsSpeakingStateWhenAdmissionGateRefuses() async {

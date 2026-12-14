@@ -412,6 +412,16 @@ public actor SpeechSynthesisCoordinator {
 
     /// Stops any active playback immediately, releases the output lease, clears volatile
     /// utterance memory, and advances the generation so late delegate callbacks are discarded.
+    /// Stops playback only while `expected` is still the current generation, so a client that
+    /// started an earlier utterance cannot cut off speech another surface started since.
+    /// Returns `true` when the stop ran.
+    @discardableResult
+    public func stop(ifCurrentGeneration expected: SessionGeneration) async -> Bool {
+        guard generation == expected else { return false }
+        await stop()
+        return true
+    }
+
     public func stop() async {
         pendingLeaseTask?.cancel()
         pendingLeaseTask = nil

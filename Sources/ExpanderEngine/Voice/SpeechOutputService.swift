@@ -132,15 +132,16 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
     }
 
     deinit {
-        let (wasSpeaking, observerID) = lock.withLock { () -> (Bool, UUID?) in
+        let (wasSpeaking, observerID, generation) = lock.withLock { () -> (Bool, UUID?, SessionGeneration?) in
             let active = speaking
             let id = coordinatorObserverID
+            let ownGeneration = activeGeneration
             stateHandler = nil
             activeRequestToken = nil
             activeGeneration = nil
             speaking = false
             coordinatorObserverID = nil
-            return (active, id)
+            return (active, id, ownGeneration)
         }
         let coordinator = self.coordinator
         if wasSpeaking || observerID != nil {
@@ -148,8 +149,8 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
                 if let observerID {
                     await coordinator.removeStateChangeObserver(observerID)
                 }
-                if wasSpeaking {
-                    await coordinator.stop()
+                if wasSpeaking, let generation {
+                    await coordinator.stop(ifCurrentGeneration: generation)
                 }
             }
         }
@@ -218,10 +219,15 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
                     volume: volume,
                     privacyRoute: .onDeviceOnly
                 )
-                self.lock.withLock {
-                    if self.activeRequestToken == requestToken {
-                        self.activeGeneration = generation
-                    }
+                let stillRequested = self.lock.withLock { () -> Bool in
+                    guard self.activeRequestToken == requestToken else { return false }
+                    self.activeGeneration = generation
+                    return true
+                }
+                if !stillRequested {
+                    // stop() ran before this request's generation was known; stop only that
+                    // generation, never one another surface has started since.
+                    await coordinator.stop(ifCurrentGeneration: generation)
                 }
             } catch {
                 let (shouldNotify, failHandler) = self.lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
@@ -240,18 +246,24 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         return true
     }
 
+    /// Stops this service's own utterance. The coordinator is shared with live speech, so only the
+    /// generation this service started is stopped; when that generation is not known yet, the
+    /// pending speak request stops it as soon as it resolves.
     public func stop() {
-        let (wasSpeaking, handler) = lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
+        let (wasSpeaking, generation, handler) = lock.withLock { () -> (Bool, SessionGeneration?, ((Bool) -> Void)?) in
             let previouslySpeaking = speaking
+            let ownGeneration = activeGeneration
             activeRequestToken = nil
             activeGeneration = nil
             speaking = false
-            return (previouslySpeaking, stateHandler)
+            return (previouslySpeaking, ownGeneration, stateHandler)
         }
         if wasSpeaking {
-            let coordinator = self.coordinator
-            Task {
-                await coordinator.stop()
+            if let generation {
+                let coordinator = self.coordinator
+                Task {
+                    await coordinator.stop(ifCurrentGeneration: generation)
+                }
             }
             notifyStateChanged(false, handler: handler)
         }
