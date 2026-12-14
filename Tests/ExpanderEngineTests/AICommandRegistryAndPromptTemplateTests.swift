@@ -268,7 +268,8 @@ final class AICommandRegistryAndPromptTemplateTests: XCTestCase {
     }
 
     func testPromptTemplateRendererDetectsAndResolvesFillIns() {
-        let template = "Rewrite for {{fill:Audience}} in {{fill:Tone}} tone."
+        // DevType's fill-in syntax (`MacroParser`); there is no `{{fill:…}}` form.
+        let template = "Rewrite for %filltext:name=Audience% in %filltext:name=Tone% tone."
         let prep = AIPromptTemplateRenderer.prepare(template: template)
 
         guard case .needsFillIn(let fields, let context) = prep else {
