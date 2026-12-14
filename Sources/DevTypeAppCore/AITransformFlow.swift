@@ -111,6 +111,7 @@ enum AITransformFlow {
                     customInstructions: picked.customInstructions,
                     forcePreview: picked.requiresPreview,
                     replacing: selection.replacement,
+                    modelAvailable: modelUnavailable == nil,
                     loc: loc,
                     checklistStore: checklistStore,
                     onInject: onInject
@@ -202,6 +203,7 @@ enum AITransformFlow {
                 customInstructions: picked.customInstructions,
                 forcePreview: true,
                 replacing: nil,
+                modelAvailable: modelUnavailable == nil,
                 loc: loc,
                 checklistStore: checklistStore,
                 onInject: { text, _, _ in
@@ -224,6 +226,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
@@ -240,6 +243,7 @@ enum AITransformFlow {
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel,
+                modelAvailable: modelAvailable ?? (AITextTransformSupport.availability == .available),
                 loc: loc,
                 onReplace: { text, app in
                     checklistStore.markAITransformCompleted()
