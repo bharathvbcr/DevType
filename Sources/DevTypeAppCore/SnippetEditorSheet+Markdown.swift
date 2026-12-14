@@ -112,6 +112,7 @@ extension SnippetEditorController {
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard textView === markdownPreviewView else { return false }
         return !MarkdownLinkPolicy.isAllowed(link: link)
     }
 

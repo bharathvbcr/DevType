@@ -200,4 +200,58 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         let safeLink = storage.attribute(.link, at: safeOffset, effectiveRange: nil) as? URL
         XCTAssertEqual(safeLink?.absoluteString, "https://example.com")
     }
+
+    func testPreviewDelegateCallbacksAreScopedToTheirOwnTextViews() throws {
+        let group = SnippetGroup(name: "General")
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            completion: { _, _ in .refused(.failed("test host")) }
+        )
+        defer {
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+            }
+        )
+        let textViews = descendants(of: try XCTUnwrap(panel.contentView)).compactMap { $0 as? NSTextView }
+        let previewView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        )
+        let controller = try XCTUnwrap(previewView.delegate as? SnippetEditorController)
+        XCTAssertTrue(controller.replacementView.delegate === controller)
+
+        // The link policy belongs to the read-only preview only. A link click reported
+        // for any other text view falls through to AppKit's default handling.
+        let blocked = "file:///System/Applications/Calculator.app"
+        XCTAssertTrue(controller.textView(previewView, clickedOnLink: blocked, at: 0))
+        XCTAssertFalse(
+            controller.textView(controller.replacementView, clickedOnLink: blocked, at: 0),
+            "The preview link policy must not answer for the replacement editor"
+        )
+
+        // Text-change bookkeeping (placeholder ranges, dirty state, debounced preview refresh)
+        // belongs to the replacement editor; a change notification from the preview is ignored.
+        controller.previewRefreshWorkItem?.cancel()
+        controller.previewRefreshWorkItem = nil
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: previewView))
+        XCTAssertNil(
+            controller.previewRefreshWorkItem,
+            "A change notification from the preview must not schedule an editor refresh"
+        )
+        controller.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.replacementView)
+        )
+        XCTAssertNotNil(controller.previewRefreshWorkItem)
+        controller.previewRefreshWorkItem?.cancel()
+        controller.previewRefreshWorkItem = nil
+    }
 }

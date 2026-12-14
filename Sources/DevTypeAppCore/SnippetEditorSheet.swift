@@ -932,6 +932,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     // MARK: Live preview
 
     func textDidChange(_ notification: Notification) {
+        // The controller also delegates the read-only Markdown preview; only edits to the
+        // replacement body drive placeholder tracking, dirty state and preview refresh.
+        guard (notification.object as? NSTextView) === replacementView else { return }
         // §2: keep the pending placeholder ranges aligned with the edit that just
         // happened, so typing over one placeholder does not desynchronise the
         // rest of the just-inserted token.
