@@ -836,4 +836,276 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertEqual(deferredCount, 0)
     }
 
+    func testWindowShouldCloseInterceptionAndThreeSheetBranches() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let deniedSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        // Branch 1: Continue Setup & Escape keep Setup open on the current step without deferring.
+        do {
+            let suite = "com.devtype.tests.onboarding.closeSheet.continue.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var presentedAlerts: [NSAlert] = []
+            var nextResponse: NSApplication.ModalResponse = .alertSecondButtonReturn
+            var deferredCount = 0
+            var finishedFlags: [Bool] = []
+
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                isTerminatingProvider: { false },
+                closeSheetPresenter: { _, alert, completion in
+                    presentedAlerts.append(alert)
+                    completion(nextResponse)
+                },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { finishedFlags.append($0) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.delegate = controller
+            controller.setStepForTesting(.inputMonitoring)
+
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(presentedAlerts.count, 1)
+            let alert = try XCTUnwrap(presentedAlerts.first)
+            XCTAssertEqual(alert.messageText, loc.s("onboarding.closeSheet.title"))
+            XCTAssertEqual(alert.informativeText, loc.s("onboarding.closeSheet.message"))
+            XCTAssertEqual(
+                alert.buttons.map(\.title),
+                [
+                    loc.s("onboarding.openHomeLimitedMode"),
+                    loc.s("onboarding.closeSheet.continue"),
+                    loc.s("onboarding.closeSheet.closeToMenuBar")
+                ]
+            )
+            XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
+            XCTAssertEqual(alert.buttons[2].keyEquivalent, "")
+            XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+            XCTAssertEqual(deferredCount, 0)
+            XCTAssertTrue(finishedFlags.isEmpty)
+            XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+
+            // Pressing Escape (cancel response) also keeps Setup open on the same step.
+            nextResponse = .cancel
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(presentedAlerts.count, 2)
+            XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+            XCTAssertEqual(deferredCount, 0)
+            XCTAssertTrue(finishedFlags.isEmpty)
+            XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        }
+
+        // Branch 2: Open Home (Limited Mode) persists deferral, calls onDeferred and onFinished(false).
+        do {
+            let suite = "com.devtype.tests.onboarding.closeSheet.openHome.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var deferredCount = 0
+            var finishedFlags: [Bool] = []
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                isTerminatingProvider: { false },
+                closeSheetPresenter: { _, _, completion in
+                    completion(.alertFirstButtonReturn)
+                },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { finishedFlags.append($0) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.delegate = controller
+
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(deferredCount, 1)
+            XCTAssertEqual(finishedFlags, [false])
+            XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+            XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        }
+
+        // Branch 3: Close to Menu Bar persists deferral and calls onFinished(false) without opening Home.
+        do {
+            let suite = "com.devtype.tests.onboarding.closeSheet.menuBar.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var deferredCount = 0
+            var finishedFlags: [Bool] = []
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                isTerminatingProvider: { false },
+                closeSheetPresenter: { _, _, completion in
+                    completion(.alertThirdButtonReturn)
+                },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { finishedFlags.append($0) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.delegate = controller
+
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(deferredCount, 0)
+            XCTAssertEqual(finishedFlags, [false])
+            XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+            XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        }
+    }
+
+    func testWindowShouldCloseBypassesSheetWhenTerminatingDeferredOrCompleted() throws {
+        _ = NSApplication.shared
+        let deniedSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        let suite = "com.devtype.tests.onboarding.closeSheet.bypass.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var isTerminating = true
+        var sheetPresentations = 0
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { deniedSnapshot },
+            isTerminatingProvider: { isTerminating },
+            closeSheetPresenter: { _, _, completion in
+                sheetPresentations += 1
+                completion(.alertSecondButtonReturn)
+            },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.delegate = controller
+
+        // App termination bypasses sheet.
+        XCTAssertTrue(controller.windowShouldClose(window))
+        XCTAssertEqual(sheetPresentations, 0)
+
+        // Already deferred bypasses sheet.
+        isTerminating = false
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertTrue(controller.windowShouldClose(window))
+        XCTAssertEqual(sheetPresentations, 0)
+
+        // Completed onboarding bypasses sheet.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            defaults: defaults
+        )
+        XCTAssertTrue(controller.windowShouldClose(window))
+        XCTAssertEqual(sheetPresentations, 0)
+    }
+
+    func testHomeSetupIncompleteBannerVisibilityAndActions() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let suite = "com.devtype.tests.home.setupBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var resumeCalls = 0
+        var recoveryCalls = 0
+        let home = HomeViewController(
+            defaults: defaults,
+            openOnboarding: { resumeCalls += 1 },
+            openPermissionRecovery: { recoveryCalls += 1 }
+        )
+        home.view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        home.view.layoutSubtreeIfNeeded()
+
+        let banner = try XCTUnwrap(home.setupIncompleteBannerForTesting)
+        let resumeButton = try XCTUnwrap(home.resumeSetupButtonForTesting)
+        let recoveryButton = try XCTUnwrap(home.setupBannerRecoveryButtonForTesting)
+
+        // Hidden when onboarding is neither deferred nor completed.
+        XCTAssertTrue(banner.isHidden)
+
+        // Visible when deferred and incomplete.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        home.refresh()
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertEqual(resumeButton.title, loc.s("home.setupIncomplete.resume"))
+        XCTAssertEqual(recoveryButton.title, loc.s("home.setupIncomplete.recovery"))
+
+        resumeButton.performClick(nil)
+        recoveryButton.performClick(nil)
+        XCTAssertEqual(resumeCalls, 1)
+        XCTAssertEqual(recoveryCalls, 1)
+
+        // Hidden once onboarding completes or deferred onboarding promotes.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            defaults: defaults
+        )
+        home.refresh()
+        XCTAssertTrue(banner.isHidden)
+    }
+
+    func testMenuBarShowsCompleteSetupUntilCompletedAndKeepsSetupWizardInTroubleshooting() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let suite = "com.devtype.tests.menu.setupItems.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let appDelegate = AppDelegate()
+        appDelegate.onboardingDefaults = defaults
+        appDelegate.rebuildMenuForTesting()
+
+        let completeSetupItem = try XCTUnwrap(appDelegate.completeSetupMenuItemForTesting)
+        let setupWizardItem = try XCTUnwrap(appDelegate.setupWizardMenuItemForTesting)
+        let troubleshootingSubmenu = try XCTUnwrap(appDelegate.troubleshootingMenuItemForTesting?.submenu)
+
+        XCTAssertEqual(completeSetupItem.title, loc.s("menu.completeSetup"))
+        XCTAssertEqual(completeSetupItem.action, #selector(AppDelegate.openOnboarding(_:)))
+        XCTAssertFalse(completeSetupItem.isHidden)
+
+        XCTAssertEqual(setupWizardItem.title, loc.s("menu.setupWizard"))
+        XCTAssertEqual(setupWizardItem.action, #selector(AppDelegate.openOnboarding(_:)))
+        XCTAssertFalse(setupWizardItem.isHidden)
+        XCTAssertTrue(troubleshootingSubmenu.items.contains(setupWizardItem))
+
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            defaults: defaults
+        )
+        appDelegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(completeSetupItem.isHidden)
+        XCTAssertFalse(setupWizardItem.isHidden)
+    }
+
+    func testCloseSheetHomeBannerAndMenuStringsExistInAllLanguages() {
+        let keys = [
+            "onboarding.openHomeLimitedMode",
+            "onboarding.closeSheet.title",
+            "onboarding.closeSheet.message",
+            "onboarding.closeSheet.continue",
+            "onboarding.closeSheet.closeToMenuBar",
+            "menu.completeSetup",
+            "menu.setupWizard",
+            "home.setupIncomplete.title",
+            "home.setupIncomplete.message",
+            "home.setupIncomplete.resume",
+            "home.setupIncomplete.recovery"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "[\(language.rawValue)] missing \(key)")
+                XCTAssertFalse(table[key]?.isEmpty ?? true, "[\(language.rawValue)] empty value for \(key)")
+            }
+        }
+    }
 }

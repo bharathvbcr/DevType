@@ -322,6 +322,9 @@ extension AppDelegate {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed after live status refresh"
             )
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshPermissionState()
+            }
         }
         refreshStatusItemUI()
     }

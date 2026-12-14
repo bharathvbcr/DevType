@@ -174,6 +174,15 @@ extension AppDelegate {
         menu.addItem(stopSpeakingItem)
         stopSpeakingMenuItem = stopSpeakingItem
 
+        let completeSetupItem = item(
+            loc.s("menu.completeSetup"),
+            "checkmark.shield",
+            #selector(openOnboarding(_:))
+        )
+        completeSetupItem.isHidden = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
+        menu.addItem(completeSetupItem)
+        completeSetupMenuItem = completeSetupItem
+
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
         menu.addItem(AppMenuCommand.preferences.makeMenuItem(target: self, loc: loc, includeIcon: true))
@@ -323,6 +332,14 @@ extension AppDelegate {
         let recoveryItem = AppMenuCommand.permissionRecovery.makeMenuItem(target: self, loc: loc, includeIcon: true)
         troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
+
+        let setupWizardItem = item(
+            loc.s("menu.setupWizard"),
+            "wand.and.stars",
+            #selector(openOnboarding(_:))
+        )
+        troubleshootingMenu.addItem(setupWizardItem)
+        setupWizardMenuItem = setupWizardItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
         // walking through Status & Fix first.
@@ -559,6 +576,7 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        completeSetupMenuItem?.isHidden = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
             display: display,
@@ -848,6 +866,7 @@ extension AppDelegate {
 
     @objc func quitApp(_ sender: Any?) {
         DevTypeLog.app.info("[App] quit requested")
+        isTerminating = true
         SelectionMonitor.shared.stop()
         EventTapEngine.shared.stop()
         SecureInputMonitor.shared.stopMonitoring()

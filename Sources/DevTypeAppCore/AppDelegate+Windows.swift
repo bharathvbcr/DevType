@@ -147,7 +147,13 @@ extension AppDelegate {
         }
     }
 
-    func openOnboarding() {
+    @objc func openOnboarding(_ sender: Any? = nil) {
+        if let recoveryWindow = permissionWindowController?.window, recoveryWindow.isVisible {
+            DevTypeLog.permission.info(
+                "[Permission] UI → closing Permission Recovery before opening Setup"
+            )
+            recoveryWindow.close()
+        }
         // Single-flight: launch path + onIdentityResolved can both call presentOnboardingOrRecoveryIfNeeded.
         if let existing = onboardingWindowController?.window, existing.isVisible {
             DevTypeLog.permission.debug("[Permission] UI → onboarding already visible (single-flight)")
@@ -168,8 +174,13 @@ extension AppDelegate {
                     self?.onboardingPresentationInFlight = false
                     if didComplete {
                         self?.openHomeAfterOnboardingClose = true
+                    } else {
+                        self?.onboardingDismissedThisLaunch = true
                     }
                     self?.refreshStatusItemUI()
+                    if PreferencesWindowController.shared.window?.isVisible == true {
+                        PreferencesWindowController.shared.refreshPermissionState()
+                    }
                     PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
                 }
             )
@@ -181,6 +192,7 @@ extension AppDelegate {
             // flow, and centring is the right presentation every time it appears.
             window.center()
             window.isReleasedWhenClosed = false
+            window.delegate = viewController
             // Replace rather than accumulate: a re-created window would otherwise leave the
             // previous block-based observer registered against a dead window forever.
             if let onboardingCloseObserver {

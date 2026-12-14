@@ -32,6 +32,8 @@
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
 "menu.troubleshooting" = "Troubleshooting";
+"menu.completeSetup" = "Complete Setup…";
+"menu.setupWizard" = "Setup Wizard…";
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";
@@ -136,6 +138,10 @@
 "lab.tap.running" = "running";
 "lab.tap.stopped" = "stopped";
 "menu.smartDictation" = "Smart Dictation (Voice)";
+"home.setupIncomplete.title" = "Setup Incomplete";
+"home.setupIncomplete.message" = "DevType is running in Limited Mode until macOS permissions are granted.";
+"home.setupIncomplete.resume" = "Resume Setup";
+"home.setupIncomplete.recovery" = "Permission Recovery";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";

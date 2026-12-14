@@ -128,6 +128,10 @@
 "onboarding.openSettings" = "Open Settings";
 "onboarding.openAccessibility" = "Open Accessibility";
 "onboarding.openHomeLimitedMode" = "Open Home (Limited Mode)";
+"onboarding.closeSheet.title" = "Leave Setup for Now?";
+"onboarding.closeSheet.message" = "You can finish granting permissions anytime from Home or the menu bar.";
+"onboarding.closeSheet.continue" = "Continue Setup";
+"onboarding.closeSheet.closeToMenuBar" = "Close to Menu Bar";
 "onboarding.relaunch" = "Relaunch DevType";
 "onboarding.testExpansion" = "Test Expansion";
 "onboarding.troubleshooting.title" = "Troubleshooting details";
