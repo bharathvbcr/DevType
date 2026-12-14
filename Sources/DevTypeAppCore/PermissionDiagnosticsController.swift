@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SwiftUI
 
 /// One canonical projection for both the on-screen diagnostics preview and Copy.
 /// Keeping the exact text here prevents a filtered preview from silently copying a
@@ -54,17 +55,9 @@ final class PermissionDiagnosticsController: NSViewController {
         var injectHealth: String
     }
 
-    private let bundleIDLabel = NSTextField(labelWithString: "")
-    private let appPathLabel = NSTextField(labelWithString: "")
-    private let cdHashLabel = NSTextField(labelWithString: "")
-    private let siblingsLabel = NSTextField(wrappingLabelWithString: "")
-    private let injectHealthLabel = NSTextField(wrappingLabelWithString: "")
+    let viewModel = PermissionDiagnosticsViewModel()
+    private(set) var hostingController: NSHostingController<DevTypeEnvironmentRoot<PermissionDiagnosticsView>>?
 
-    private var copyLogsButton: CapsuleButton?
-    private var refreshLogsButton: CapsuleButton?
-    private var logsPreviewView: NSTextView?
-    private var logsStatusLabel: NSTextField?
-    private var logFilterField: NSSearchField?
     /// Last built report, kept so the filter field can re-slice without a rebuild.
     private var lastReport = ""
 
@@ -76,280 +69,83 @@ final class PermissionDiagnosticsController: NSViewController {
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
 
+    override init(nibName nibNameOrNil: NSNib.Name?, bundle nibBundleOrNil: Bundle?) {
+        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+        wireViewModelCallbacks()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func wireViewModelCallbacks() {
+        viewModel.onFilterChanged = { [weak self] _ in
+            self?.applyLogFilter(updateStatus: true)
+        }
+        viewModel.onCopyLogs = { [weak self] in
+            self?.copyDiagnosticLogs()
+        }
+        viewModel.onRefreshLogs = { [weak self] in
+            self?.refreshDiagnosticLogs()
+        }
+    }
+
     // MARK: - Layout
 
     override func loadView() {
-        // Full-bleed, not a hugging stack: the host pins this view to the window
-        // edges and the logs card takes every spare point — identity stays a
-        // compact header, the log preview expands to full width *and* height.
         let root = NSView()
         root.translatesAutoresizingMaskIntoConstraints = false
 
-        let identityCard = makeIdentityCard()
-        let logsCard = makeLogsCard()
-        root.addSubview(identityCard)
-        root.addSubview(logsCard)
-        NSLayoutConstraint.activate([
-            identityCard.topAnchor.constraint(equalTo: root.topAnchor),
-            identityCard.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            identityCard.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        let host = NSHostingController(
+            rootView: DevTypeEnvironmentRoot {
+                PermissionDiagnosticsView(viewModel: self.viewModel)
+            }
+        )
+        host.sizingOptions = []
+        addChild(host)
+        hostingController = host
 
-            logsCard.topAnchor.constraint(equalTo: identityCard.bottomAnchor, constant: 14),
-            logsCard.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            logsCard.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            logsCard.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        let hostedView = host.view
+        hostedView.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(hostedView)
+        NSLayoutConstraint.activate([
+            hostedView.topAnchor.constraint(equalTo: root.topAnchor),
+            hostedView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            hostedView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            hostedView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
         view = root
     }
 
-    private func makeCard() -> GlassCardView { DevTypeTheme.makeGlassCard() }
-
-    private func makeIdentityCard() -> GlassCardView {
-        let card = makeCard()
-
-        let badge = IconBadgeView(symbol: "number.square", tint: DevTypeTheme.accent, size: 30, pointSize: 13)
-        let header = DevTypeTheme.makeLabel(
-            loc.s("diagnostics.identity.title"),
-            style: .body, weight: .bold,
-            color: DevTypeTheme.textPrimary
-        )
-        header.translatesAutoresizingMaskIntoConstraints = false
-
-        let hint = NSTextField(wrappingLabelWithString: loc.s("diagnostics.identity.hint"))
-        hint.dtBindFont(style: .caption2)
-        hint.textColor = DevTypeTheme.textSecondary
-        hint.preferredMaxLayoutWidth = 520
-
-        for label in [bundleIDLabel, appPathLabel, cdHashLabel] {
-            label.dtBindFont(style: .caption2, weight: label === bundleIDLabel ? .semibold : .regular, family: .monospaced)
-            label.textColor = label === bundleIDLabel ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
-        }
-        appPathLabel.maximumNumberOfLines = 3
-        appPathLabel.cell?.truncatesLastVisibleLine = true
-        cdHashLabel.lineBreakMode = .byTruncatingMiddle
-        siblingsLabel.dtBindFont(style: .caption2, family: .monospaced)
-        siblingsLabel.textColor = DevTypeTheme.statusOrange
-        siblingsLabel.preferredMaxLayoutWidth = 520
-        siblingsLabel.isHidden = true
-        injectHealthLabel.dtBindFont(style: .caption2, weight: .medium)
-        injectHealthLabel.textColor = DevTypeTheme.textSecondary
-        injectHealthLabel.preferredMaxLayoutWidth = 520
-
-        let divider = DevTypeTheme.makeHairline()
-        let stack = NSStackView(views: [
-            hint, bundleIDLabel, appPathLabel, cdHashLabel, siblingsLabel,
-            divider, injectHealthLabel
-        ])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        card.contentView.addSubview(badge)
-        card.contentView.addSubview(header)
-        card.contentView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            badge.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 14),
-            badge.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
-            header.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
-            header.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-
-            stack.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
-            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
-            card.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 14),
-            // Leading-aligned stack hugs its content, so the rule needs its own width.
-            divider.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-        return card
-    }
-
-    private func makeLogsCard() -> GlassCardView {
-        let card = makeCard()
-
-        let badge = IconBadgeView(symbol: "doc.text.magnifyingglass", tint: DevTypeTheme.accent, size: 30, pointSize: 13)
-        let header = DevTypeTheme.makeLabel(
-            loc.s("diagnostics.logs.title"),
-            style: .body, weight: .bold,
-            color: DevTypeTheme.textPrimary
-        )
-        header.translatesAutoresizingMaskIntoConstraints = false
-
-        let hint = NSTextField(wrappingLabelWithString: loc.s("diagnostics.logs.hint"))
-        hint.dtBindFont(style: .caption2)
-        hint.textColor = DevTypeTheme.textSecondary
-        hint.preferredMaxLayoutWidth = 520
-        hint.translatesAutoresizingMaskIntoConstraints = false
-
-        let status = DevTypeTheme.makeLabel(
-            loc.s("diagnostics.logs.idle"),
-            style: .caption2,
-            color: DevTypeTheme.textSecondary
-        )
-        status.translatesAutoresizingMaskIntoConstraints = false
-        logsStatusLabel = status
-
-        // Live filter — a full OSLog dump is long; substring filtering keeps the
-        // one interesting subsystem in view without scrolling.
-        let filter = NSSearchField()
-        filter.translatesAutoresizingMaskIntoConstraints = false
-        filter.placeholderString = loc.s("diagnostics.logs.filter")
-        filter.dtBindFont(style: .caption)
-        filter.sendsSearchStringImmediately = true
-        filter.sendsWholeSearchString = false
-        filter.target = self
-        filter.action = #selector(logFilterChanged(_:))
-        filter.setAccessibilityLabel(loc.s("diagnostics.logs.filter"))
-        logFilterField = filter
-
-        let previewBlock = ThemedSurfaceView(
-            background: { DevTypeTheme.editorWellBackgroundStrong },
-            border: { DevTypeTheme.hairline },
-            borderWidth: 1,
-            cornerRadius: 10,
-            observesDisplayOptions: true
-        )
-        previewBlock.translatesAutoresizingMaskIntoConstraints = false
-
-        let logScroll = NSScrollView()
-        logScroll.translatesAutoresizingMaskIntoConstraints = false
-        logScroll.hasVerticalScroller = true
-        logScroll.hasHorizontalScroller = false
-        logScroll.borderType = .noBorder
-        logScroll.drawsBackground = false
-
-        let textView = NSTextView()
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.drawsBackground = false
-        textView.textColor = DevTypeTheme.textSecondary
-        textView.dtBindFont(style: .tiny, family: .monospaced)
-        textView.isRichText = false
-        textView.importsGraphics = false
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.string = loc.s("diagnostics.logs.loading")
-        // §5.1: the log preview is the thing a user is asked to copy — label it.
-        textView.setAccessibilityLabel(loc.s("diagnostics.logs.title"))
-        textView.textContainerInset = NSSize(width: 6, height: 6)
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        // A scroll view does not size its document view: without this the log preview keeps
-        // whatever width AppKit gave it when the scroll view was first tiled, which for a
-        // zero-frame `NSTextView()` can be nothing at all.
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(
-            width: 520,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        logScroll.documentView = textView
-        logsPreviewView = textView
-
-        previewBlock.addSubview(logScroll)
-        NSLayoutConstraint.activate([
-            logScroll.topAnchor.constraint(equalTo: previewBlock.topAnchor, constant: 4),
-            logScroll.leadingAnchor.constraint(equalTo: previewBlock.leadingAnchor, constant: 4),
-            logScroll.trailingAnchor.constraint(equalTo: previewBlock.trailingAnchor, constant: -4),
-            logScroll.bottomAnchor.constraint(equalTo: previewBlock.bottomAnchor, constant: -4),
-            // Flexible: the card is stretched by the host, and this view is the
-            // only flexible element in the chain, so it absorbs the growth.
-            previewBlock.heightAnchor.constraint(greaterThanOrEqualToConstant: 160)
-        ])
-
-        let copyButton = CapsuleButton(
-            title: loc.s("diagnostics.copy"),
-            symbol: "doc.on.doc",
-            style: .primary,
-            target: self,
-            action: #selector(copyDiagnosticLogs)
-        )
-        copyLogsButton = copyButton
-        let refreshButton = CapsuleButton(
-            title: loc.s("diagnostics.refresh"),
-            symbol: "arrow.triangle.2.circlepath",
-            style: .secondary,
-            target: self,
-            action: #selector(refreshDiagnosticLogs)
-        )
-        refreshLogsButton = refreshButton
-
-        let buttonRow = NSStackView(views: [copyButton, refreshButton])
-        buttonRow.orientation = .horizontal
-        buttonRow.spacing = 10
-        buttonRow.distribution = .fillEqually
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let content = card.contentView
-        content.addSubview(badge)
-        content.addSubview(header)
-        content.addSubview(hint)
-        content.addSubview(status)
-        content.addSubview(filter)
-        content.addSubview(previewBlock)
-        content.addSubview(buttonRow)
-        NSLayoutConstraint.activate([
-            badge.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            badge.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            header.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
-            header.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-
-            hint.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
-            hint.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            hint.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-
-            status.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 8),
-            status.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
-            status.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
-
-            filter.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 8),
-            filter.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
-            filter.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
-
-            previewBlock.topAnchor.constraint(equalTo: filter.bottomAnchor, constant: 8),
-            previewBlock.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
-            previewBlock.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
-
-            buttonRow.topAnchor.constraint(equalTo: previewBlock.bottomAnchor, constant: 12),
-            buttonRow.leadingAnchor.constraint(equalTo: hint.leadingAnchor),
-            buttonRow.trailingAnchor.constraint(equalTo: hint.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: buttonRow.bottomAnchor, constant: 14)
-        ])
-        return card
-    }
-
     // MARK: - Log filter
 
     @objc private func logFilterChanged(_ sender: NSSearchField) {
+        viewModel.filterQuery = sender.stringValue
         applyLogFilter(updateStatus: true)
     }
 
     /// Re-slices `lastReport` through the filter field. Cheap — substring match
     /// over a few thousand lines, no report rebuild.
     private func applyLogFilter(updateStatus: Bool) {
-        guard !lastReport.isEmpty, let preview = logsPreviewView else { return }
+        guard !lastReport.isEmpty else { return }
         let projection = DiagnosticReportProjection.make(
             report: lastReport,
-            query: logFilterField?.stringValue ?? ""
+            query: viewModel.filterQuery
         )
-        preview.string = projection.text
-        copyLogsButton?.isEnabled = projection.isCopyable && !isBuildingReport
-        copyLogsButton?.title = projection.isFiltered
+        viewModel.logPreviewText = projection.text
+        viewModel.isCopyEnabled = projection.isCopyable && !isBuildingReport
+        viewModel.copyButtonTitle = projection.isFiltered
             ? loc.s("diagnostics.copy.filtered")
             : loc.s("diagnostics.copy")
-        copyLogsButton?.setAccessibilityLabel(copyLogsButton?.title)
         if updateStatus {
-            logsStatusLabel?.stringValue = projection.isFiltered
+            viewModel.logsStatusText = projection.isFiltered
                 ? loc.s(
                     "diagnostics.logs.filtered",
                     projection.matchingLineCount,
                     projection.totalLineCount
                 )
                 : loc.s("diagnostics.logs.ready", lastReport.count)
-            logsStatusLabel?.textColor = DevTypeTheme.textSecondary
+            viewModel.logsStatusColor = DevTypeTheme.textSecondary
         }
     }
 
@@ -358,35 +154,28 @@ final class PermissionDiagnosticsController: NSViewController {
     /// Latest probe from the host. Cheap — never triggers a report build.
     func apply(_ evidence: Evidence) {
         pendingEvidence = evidence
-        guard isViewLoaded else { return }
-        bundleIDLabel.stringValue = loc.s("diagnostics.bundleID", evidence.bundleID)
-        appPathLabel.stringValue = loc.s("diagnostics.appPath", evidence.appPath)
+        viewModel.bundleIDText = loc.s("diagnostics.bundleID", evidence.bundleID)
+        viewModel.appPathText = loc.s("diagnostics.appPath", evidence.appPath)
         if let cdHash = evidence.cdHash {
-            let requirement = evidence.designatedRequirement
-            if let requirement, !requirement.isEmpty {
-                cdHashLabel.stringValue = loc.s("diagnostics.cdHash", cdHash)
-                    + "\n" + loc.s("diagnostics.requirement", requirement)
+            viewModel.cdHashText = loc.s("diagnostics.cdHash", cdHash)
+            if let requirement = evidence.designatedRequirement, !requirement.isEmpty {
+                viewModel.designatedRequirementText = loc.s("diagnostics.requirement", requirement)
             } else {
-                cdHashLabel.stringValue = loc.s("diagnostics.cdHash", cdHash)
+                viewModel.designatedRequirementText = ""
             }
         } else {
-            cdHashLabel.stringValue = loc.s("diagnostics.cdHash.loading")
+            viewModel.cdHashText = loc.s("diagnostics.cdHash.loading")
+            viewModel.designatedRequirementText = ""
         }
-        if evidence.siblingPaths.isEmpty {
-            siblingsLabel.stringValue = ""
-            siblingsLabel.isHidden = true
-        } else {
-            siblingsLabel.stringValue = loc.s("diagnostics.siblings") + "\n"
-                + evidence.siblingPaths.joined(separator: "\n")
-            siblingsLabel.isHidden = false
-        }
-        injectHealthLabel.stringValue = evidence.injectHealth
+        viewModel.siblingPaths = evidence.siblingPaths
+        viewModel.injectHealthText = evidence.injectHealth
     }
 
     /// Called when the tab becomes visible. Rebuilds so the dump reflects whatever
     /// just happened in Settings; a build already in flight is left alone.
     func didBecomeVisible() {
         if let pendingEvidence { apply(pendingEvidence) }
+        viewModel.requestFocus()
         reloadReport(copyToPasteboard: false)
     }
 
@@ -403,22 +192,22 @@ final class PermissionDiagnosticsController: NSViewController {
     private func reloadReport(copyToPasteboard: Bool) {
         guard !isBuildingReport else {
             if copyToPasteboard {
-                logsStatusLabel?.stringValue = loc.s("diagnostics.logs.busy")
+                viewModel.logsStatusText = loc.s("diagnostics.logs.busy")
             }
             return
         }
         isBuildingReport = true
-        copyLogsButton?.isEnabled = false
-        refreshLogsButton?.isEnabled = false
-        logsStatusLabel?.stringValue = copyToPasteboard
+        viewModel.isCopyEnabled = false
+        viewModel.isRefreshEnabled = false
+        viewModel.logsStatusText = copyToPasteboard
             ? loc.s("diagnostics.logs.building")
             : loc.s("diagnostics.logs.refreshing")
-        logsStatusLabel?.textColor = DevTypeTheme.textSecondary
+        viewModel.logsStatusColor = DevTypeTheme.textSecondary
 
         DiagnosticReport.buildAsync(cdHash: pendingEvidence?.cdHash) { [weak self] report in
             guard let self else { return }
             self.isBuildingReport = false
-            self.refreshLogsButton?.isEnabled = true
+            self.viewModel.isRefreshEnabled = true
             self.lastReport = report
             self.applyLogFilter(updateStatus: !copyToPasteboard)
             guard copyToPasteboard else {
@@ -426,24 +215,26 @@ final class PermissionDiagnosticsController: NSViewController {
             }
             let projection = DiagnosticReportProjection.make(
                 report: report,
-                query: self.logFilterField?.stringValue ?? ""
+                query: self.viewModel.filterQuery
             )
             guard projection.isCopyable else {
-                self.logsStatusLabel?.stringValue = self.loc.s(
+                self.viewModel.logsStatusText = self.loc.s(
                     "diagnostics.logs.filtered",
                     projection.matchingLineCount,
                     projection.totalLineCount
                 )
-                self.logsStatusLabel?.textColor = DevTypeTheme.textSecondary
+                self.viewModel.logsStatusColor = DevTypeTheme.textSecondary
                 return
             }
             if DiagnosticReport.copyToPasteboard(projection.text) {
-                self.logsStatusLabel?.stringValue = self.loc.s(
+                let copiedStatus = self.loc.s(
                     "diagnostics.logs.copied",
                     projection.text.count
                 )
-                self.logsStatusLabel?.textColor = DevTypeTheme.statusGreen
-                self.copyLogsButton?.title = self.loc.s("diagnostics.copied")
+                self.viewModel.logsStatusText = copiedStatus
+                self.viewModel.logsStatusColor = DevTypeTheme.statusGreen
+                self.viewModel.copyButtonTitle = self.loc.s("diagnostics.copied")
+                DevTypeAccessibility.announce(copiedStatus, in: self.view.window)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                     guard let self else { return }
                     self.applyLogFilter(updateStatus: false)
@@ -452,8 +243,10 @@ final class PermissionDiagnosticsController: NSViewController {
                     "[Permission] UI Recovery copied diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
                 )
             } else {
-                self.logsStatusLabel?.stringValue = self.loc.s("diagnostics.logs.copyFailed")
-                self.logsStatusLabel?.textColor = DevTypeTheme.accentBright
+                let failedStatus = self.loc.s("diagnostics.logs.copyFailed")
+                self.viewModel.logsStatusText = failedStatus
+                self.viewModel.logsStatusColor = DevTypeTheme.accentBright
+                DevTypeAccessibility.announce(failedStatus, in: self.view.window)
             }
         }
     }

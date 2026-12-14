@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SwiftUI
 
 /// Localized immutable copy used when a recovery window is created. `DateFormatter` otherwise
 /// defaults to the system locale, which made a Japanese/Korean app session embed an English date
@@ -39,6 +40,7 @@ final class RecoveredDictationWindowController: NSWindowController {
             AppActivationPolicyCoordinator.shared.trackWindow(existing.window)
             WindowOrdering.makeKeyAndOrderFront(existing.window, context: "RecoveredDictation")
             NSApp.activate(ignoringOtherApps: true)
+            existing.viewModel.requestInitialFocus()
             return
         }
 
@@ -61,15 +63,18 @@ final class RecoveredDictationWindowController: NSWindowController {
         AppActivationPolicyCoordinator.shared.trackWindow(controller.window)
         WindowOrdering.makeKeyAndOrderFront(controller.window, context: "RecoveredDictation")
         NSApp.activate(ignoringOtherApps: true)
+        controller.viewModel.requestInitialFocus()
     }
 
     private let session: RecoverableVoiceSession
     private let activityEventID: UUID
     private let text: String
     private let loc = LocalizationManager.shared
+    let viewModel: RecoveredDictationViewModel
+    let hostingController: NSHostingController<DevTypeEnvironmentRoot<RecoveredDictationView>>
 
-    /// Internal so the AppKit contract can be exercised without scanning or mutating the real
-    /// recovery directory. Production construction remains centralized in `show`.
+    /// Internal so the AppKit/SwiftUI contract can be exercised without scanning or mutating the
+    /// real recovery directory. Production construction remains centralized in `show`.
     init(session: RecoverableVoiceSession, activityEventID: UUID) {
         self.session = session
         self.activityEventID = activityEventID
@@ -79,110 +84,21 @@ final class RecoveredDictationWindowController: NSWindowController {
             recordedAt: session.snapshot.createdAt,
             localization: LocalizationManager.shared
         )
+        let viewModel = RecoveredDictationViewModel(
+            guidance: presentation.guidance,
+            transcript: text
+        )
+        self.viewModel = viewModel
 
-        let controller = NSViewController()
-        let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        let host = NSHostingController(
+            rootView: DevTypeEnvironmentRoot {
+                RecoveredDictationView(viewModel: viewModel)
+            }
+        )
+        host.sizingOptions = []
+        self.hostingController = host
 
-        let header = DevTypeTheme.makeBrandHeader(
-            title: LocalizationManager.shared.s("activity.recovery.title"),
-            subtitle: LocalizationManager.shared.s("activity.recovery.subtitle"),
-            logoSize: 36
-        )
-        let guidance = DevTypeTheme.makeLabel(
-            presentation.guidance,
-            style: .caption2,
-            color: DevTypeTheme.textSecondary,
-            wrapping: true
-        )
-        guidance.translatesAutoresizingMaskIntoConstraints = false
-
-        let textView = NSTextView()
-        textView.string = text
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.isRichText = false
-        textView.dtBindFont(style: .body)
-        textView.textColor = DevTypeTheme.textPrimary
-        textView.backgroundColor = .clear
-        textView.textContainerInset = NSSize(width: 10, height: 10)
-        // A document view has to be told to follow its viewport; a scroll view will not size
-        // it. Without this the text view keeps whatever width AppKit gave it when the scroll
-        // view was first tiled — which in the AI preview panel, built the same way, was zero
-        // on the shipped build, leaving a full transcript with nowhere to draw.
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.containerSize = NSSize(
-            width: 440,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.textContainer?.widthTracksTextView = true
-        textView.setAccessibilityLabel(LocalizationManager.shared.s("activity.recovery.transcript"))
-
-        let scroll = ThemedScrollView(
-            border: { DevTypeTheme.hairline },
-            borderWidth: 1,
-            cornerRadius: DevTypeTheme.Radius.control,
-            observesDisplayOptions: true
-        )
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-        scroll.documentView = textView
-
-        let copy = CapsuleButton(
-            title: LocalizationManager.shared.s("common.copy"),
-            symbol: "doc.on.doc",
-            style: .primary,
-            target: nil,
-            action: nil
-        )
-        let delete = CapsuleButton(
-            title: LocalizationManager.shared.s("common.delete"),
-            symbol: "trash",
-            style: .destructive,
-            target: nil,
-            action: nil
-        )
-        let close = CapsuleButton(
-            title: LocalizationManager.shared.s("common.close"),
-            style: .secondary,
-            target: nil,
-            action: nil
-        )
-        let buttons = NSStackView(views: [delete, close, copy])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-        buttons.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(header)
-        root.addSubview(guidance)
-        root.addSubview(scroll)
-        root.addSubview(buttons)
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 42),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -22),
-            guidance.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
-            guidance.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            guidance.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            scroll.topAnchor.constraint(equalTo: guidance.bottomAnchor, constant: 12),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -14),
-            buttons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
-        ])
-        controller.view = root
-
-        let window = NSWindow(contentViewController: controller)
+        let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 600, height: 460))
         window.minSize = NSSize(width: 460, height: 340)
@@ -191,14 +107,16 @@ final class RecoveredDictationWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
-        copy.target = self
-        copy.action = #selector(copyTranscript)
-        copy.keyEquivalent = "\r"
-        delete.target = self
-        delete.action = #selector(deleteTranscript)
-        close.target = self
-        close.action = #selector(closeWindow)
-        close.keyEquivalent = "\u{1b}"
+
+        viewModel.onCopy = { [weak self] in
+            self?.copyTranscript()
+        }
+        viewModel.onDelete = { [weak self] in
+            self?.deleteTranscript()
+        }
+        viewModel.onClose = { [weak self] in
+            self?.closeWindow()
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -215,7 +133,9 @@ final class RecoveredDictationWindowController: NSWindowController {
 
     @objc private func copyTranscript() {
         if PasteboardBroker.shared.writeUserClipboardString(text) {
-            ToastPanel.show(loc.s("activity.recovery.copied"), symbol: "doc.on.doc")
+            let copied = loc.s("activity.recovery.copied")
+            ToastPanel.show(copied, symbol: "doc.on.doc")
+            DevTypeAccessibility.announce(copied, in: window)
         } else {
             DevTypeAlert.warn(
                 title: loc.s("activity.recovery.copyFailed.title"),

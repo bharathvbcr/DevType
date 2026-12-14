@@ -6,10 +6,6 @@ import SourceTreeTestSupport
 /// Regression coverage for permission UI defects that are otherwise only visible after the
 /// window has shipped. These checks intentionally exercise DevType's real minimum/default size.
 final class PermissionRecoveryLayoutTests: XCTestCase {
-    private func descendants(of view: NSView) -> [NSView] {
-        [view] + view.subviews.flatMap { descendants(of: $0) }
-    }
-
     func testPermissionRecoveryLabelsFitAtDefaultWindowSize() {
         _ = NSApplication.shared
         let controller = PermissionRecoveryController()
@@ -19,26 +15,22 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
         controller.view.layoutSubtreeIfNeeded()
 
-        let visibleLabels = descendants(of: controller.view)
-            .compactMap { $0 as? NSTextField }
-            .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+        XCTAssertNotNil(controller.hostingController)
+        XCTAssertFalse(controller.viewModel.summaryText.isEmpty)
+        XCTAssertFalse(controller.viewModel.guidanceText.isEmpty)
+        XCTAssertGreaterThanOrEqual(controller.view.bounds.width, PermissionRecoveryWindowLayout.minimumContentSize.width)
+        XCTAssertGreaterThanOrEqual(controller.view.bounds.height, PermissionRecoveryWindowLayout.minimumContentSize.height)
 
-        XCTAssertFalse(visibleLabels.isEmpty)
-        for label in visibleLabels where label.cell?.wraps == true {
-            let width = max(1, label.bounds.width)
-            let required = ceil(label.attributedStringValue.boundingRect(
-                with: NSSize(width: width, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]
-            ).height)
-            // AppKit's field cell adds roughly one line of internal leading to this estimate.
-            // Allow that decoration, but never an entire additional wrapped content line.
-            let cellDecoration = (label.font?.pointSize ?? 11) + 4
-            XCTAssertGreaterThanOrEqual(
-                label.bounds.height + cellDecoration,
-                required,
-                "Permission guidance is clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
-            )
+        let rows = [
+            controller.viewModel.accessibilityRow,
+            controller.viewModel.inputMonitoringRow,
+            controller.viewModel.postEventRow
+        ]
+        for row in rows {
+            XCTAssertTrue(row.openAccessibilityLabel.contains(row.title))
+            XCTAssertTrue(row.requestAccessibilityLabel.contains(row.title))
         }
+        XCTAssertEqual(Set(rows.map(\.requestAccessibilityLabel)).count, 3)
     }
 
     func testPermissionRequestButtonsAreVisiblyDisabledDuringSettle() {

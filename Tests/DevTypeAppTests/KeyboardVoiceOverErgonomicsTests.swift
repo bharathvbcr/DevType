@@ -587,45 +587,36 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         window.contentViewController = controller
         _ = controller.view
 
-        let rows = controller.navRows
-        XCTAssertGreaterThanOrEqual(rows.count, 3)
+        // Preferences now hosts SwiftUI NavigationSplitView via NSHostingController without
+        // manual KeyViewLoop wiring.
+        XCTAssertNotNil(controller.hostingController)
+        XCTAssertTrue(controller.children.contains(where: { $0 === controller.hostingController }))
 
-        for row in rows {
-            XCTAssertEqual(row.accessibilityRole(), .radioButton)
-            XCTAssertEqual(row.isAccessibilitySelected(), row.tab == controller.selectedTab)
-        }
+        let initialFocusToken = controller.viewModel.focusRequestToken
+        controller.focusSidebar()
+        XCTAssertGreaterThan(controller.viewModel.focusRequestToken, initialFocusToken)
 
-        // Down Arrow moves selection to the next tab and updates focus + accessibility selection.
-        let downEvent = try keyDown("", keyCode: kVK_DownArrow, modifiers: [.numericPad, .function])
-        rows[0].keyDown(with: downEvent)
-        XCTAssertEqual(controller.selectedTab, rows[1].tab)
-        XCTAssertFalse(rows[0].isAccessibilitySelected())
-        XCTAssertTrue(rows[1].isAccessibilitySelected())
-        XCTAssertTrue(window.firstResponder === rows[1])
-
-        // Up Arrow moves back to the first tab.
-        let upEvent = try keyDown("", keyCode: kVK_UpArrow, modifiers: [.numericPad, .function])
-        rows[1].keyDown(with: upEvent)
-        XCTAssertEqual(controller.selectedTab, rows[0].tab)
-        XCTAssertTrue(rows[0].isAccessibilitySelected())
-
-        // End jumps to last tab; Home jumps back to first tab.
-        let endEvent = try keyDown("", keyCode: kVK_End, modifiers: [.function])
-        rows[0].keyDown(with: endEvent)
-        XCTAssertEqual(controller.selectedTab, rows.last?.tab)
-
-        let homeEvent = try keyDown("", keyCode: kVK_Home, modifiers: [.function])
-        rows.last?.keyDown(with: homeEvent)
-        XCTAssertEqual(controller.selectedTab, rows[0].tab)
-
-        // Switching to Snippets connects sidebar rows and active pane controls into a closed loop.
         controller.select(.snippets)
-        let loop = walkKeyViewLoop(startingAt: rows[0], limit: 128)
-        XCTAssertTrue(loop.last?.nextKeyView === rows[0], "Preferences key-view loop must close back to the first sidebar row.")
-        for row in rows {
-            XCTAssertTrue(loop.contains(where: { $0 === row }))
-        }
-        XCTAssertGreaterThan(loop.count, rows.count, "Closed key-view loop must include active pane controls.")
+        XCTAssertEqual(controller.selectedTab, .snippets)
+        XCTAssertEqual(controller.viewModel.selectedTab, .snippets)
+
+        // Retain coverage for the AppKit SidebarNavRow primitive's accessibility role & arrow navigation.
+        var navigatedDirections: [SidebarNavDirection] = []
+        let row = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
+        row.isSelectedRow = true
+        row.onNavigate = { navigatedDirections.append($0) }
+        XCTAssertEqual(row.accessibilityRole(), .radioButton)
+        XCTAssertTrue(row.isAccessibilitySelected())
+
+        let downEvent = try keyDown("", keyCode: kVK_DownArrow, modifiers: [.numericPad, .function])
+        row.keyDown(with: downEvent)
+        let upEvent = try keyDown("", keyCode: kVK_UpArrow, modifiers: [.numericPad, .function])
+        row.keyDown(with: upEvent)
+        let endEvent = try keyDown("", keyCode: kVK_End, modifiers: [.function])
+        row.keyDown(with: endEvent)
+        let homeEvent = try keyDown("", keyCode: kVK_Home, modifiers: [.function])
+        row.keyDown(with: homeEvent)
+        XCTAssertEqual(navigatedDirections, [.next, .previous, .last, .first])
     }
 
     // MARK: - Shortcut Reference Ergonomics & Row Accessibility

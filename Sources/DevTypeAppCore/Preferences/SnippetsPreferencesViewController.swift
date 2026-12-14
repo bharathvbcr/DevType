@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SwiftUI
 
 // MARK: - Snippets (§4.5 / §0.4 / §1.9)
 
@@ -836,105 +837,58 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
 /// Lightweight cancelable progress sheet displayed while iCloud files materialize
 /// and images stage during library relocation.
+@MainActor
 private final class RelocationProgressSheet: NSObject {
     private let panel: NSPanel
-    private let spinner: NSProgressIndicator
-    private let statusLabel: NSTextField
-    private let cancelButton: CapsuleButton
-    private let onCancel: () -> Void
+    private let viewModel: RelocationProgressViewModel
+    private let hostingController: NSHostingController<DevTypeEnvironmentRoot<RelocationProgressSheetView>>
     private weak var hostWindow: NSWindow?
 
     init(title: String, status: String, cancelTitle: String, onCancel: @escaping () -> Void) {
-        self.onCancel = onCancel
+        let model = RelocationProgressViewModel(
+            title: title,
+            status: status,
+            cancelTitle: cancelTitle,
+            onCancel: onCancel
+        )
+        self.viewModel = model
+        let hosting = NSHostingController(
+            rootView: DevTypeEnvironmentRoot {
+                RelocationProgressSheetView(viewModel: model)
+            }
+        )
+        hosting.sizingOptions = [.intrinsicContentSize]
+        self.hostingController = hosting
         self.panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 380, height: 128),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
         )
-        self.spinner = NSProgressIndicator()
-        self.statusLabel = DevTypeTheme.makeLabel(
-            status,
-            style: .caption2,
-            color: DevTypeTheme.textSecondary,
-            wrapping: true
-        )
-        self.cancelButton = CapsuleButton(
-            title: cancelTitle,
-            style: .secondary,
-            target: nil,
-            action: nil
-        )
         super.init()
 
         panel.title = title
         panel.isReleasedWhenClosed = false
-
-        spinner.style = .spinning
-        spinner.controlSize = .regular
-        spinner.isIndeterminate = true
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleLabel = DevTypeTheme.makeLabel(
-            title,
-            style: .body,
-            weight: .semibold,
-            color: DevTypeTheme.textPrimary
-        )
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelClicked)
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
-        content.addSubview(spinner)
-        content.addSubview(titleLabel)
-        content.addSubview(statusLabel)
-        content.addSubview(cancelButton)
-
-        NSLayoutConstraint.activate([
-            spinner.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            spinner.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
-
-            titleLabel.leadingAnchor.constraint(equalTo: spinner.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            titleLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
-
-            statusLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            statusLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            statusLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
-
-            cancelButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            cancelButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
-        ])
-
-        panel.contentView = content
+        panel.contentViewController = hosting
     }
 
     func present(on window: NSWindow?) {
-        spinner.startAnimation(nil)
+        DevTypeAccessibility.announce("\(viewModel.title). \(viewModel.status)")
         guard let window else { return }
         hostWindow = window
         window.beginSheet(panel, completionHandler: nil)
     }
 
     func updateStatus(_ text: String) {
-        statusLabel.stringValue = text
+        viewModel.status = text
+        DevTypeAccessibility.announce(text)
     }
 
     func dismiss() {
-        spinner.stopAnimation(nil)
         if let hostWindow, panel.isSheet {
             hostWindow.endSheet(panel)
         }
         panel.close()
         hostWindow = nil
-    }
-
-    @objc private func cancelClicked() {
-        cancelButton.isEnabled = false
-        onCancel()
     }
 }

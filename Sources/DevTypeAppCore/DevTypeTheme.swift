@@ -1284,14 +1284,32 @@ final class CapsuleButton: NSButton, ThemeReactive {
     private var symbolImage: NSImage?
     private var trailingSymbolImage: NSImage?
     private var lastSnapshot: ThemeSnapshot
+    private var hasCustomAccessibilityLabel = false
+    private var isSyncingDefaultAccessibilityLabel = false
 
     override var title: String {
         didSet {
-            // §5.1: keep the AX label in sync with the drawn title.
-            setAccessibilityLabel(title)
+            // §5.1: keep the AX label in sync with the drawn title unless the caller
+            // explicitly assigned a custom capability-specific VoiceOver label.
+            if !hasCustomAccessibilityLabel {
+                syncDefaultAccessibilityLabel(title)
+            }
             invalidateIntrinsicContentSize()
             needsDisplay = true
         }
+    }
+
+    override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        if !isSyncingDefaultAccessibilityLabel {
+            hasCustomAccessibilityLabel = (accessibilityLabel != nil && accessibilityLabel != title)
+        }
+        super.setAccessibilityLabel(accessibilityLabel)
+    }
+
+    private func syncDefaultAccessibilityLabel(_ value: String) {
+        isSyncingDefaultAccessibilityLabel = true
+        super.setAccessibilityLabel(value)
+        isSyncingDefaultAccessibilityLabel = false
     }
 
     override var isEnabled: Bool {

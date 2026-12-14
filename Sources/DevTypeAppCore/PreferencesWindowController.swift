@@ -203,6 +203,7 @@ final class PreferencesWindowController: NSWindowController {
         // The single full reload per open. `viewDidLoad`/`viewWillAppear` deliberately do not
         // reload: they ran in addition to this call and tripled the work of opening the window.
         preferences?.reloadAll()
+        preferences?.focusSidebar()
         AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "Preferences")
         NSApp.activate(ignoringOtherApps: true)
@@ -268,6 +269,7 @@ final class PreferencesWindowController: NSWindowController {
         preferences = replacement
         window.contentViewController = replacement
         if reloadingReplacement { replacement.reloadAll() }
+        replacement.focusSidebar()
         renderedLanguage = LocalizationManager.shared.language
     }
 

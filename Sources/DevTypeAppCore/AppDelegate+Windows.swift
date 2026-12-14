@@ -139,11 +139,10 @@ extension AppDelegate {
                 }
             )
             let window = NSWindow(contentViewController: viewController)
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.setContentSize(NSSize(width: 620, height: 640))
+            window.minSize = NSSize(width: 560, height: 520)
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
-            // Deliberately not frame-restoring: setup is a fixed-size, non-resizable, one-time
-            // flow, and centring is the right presentation every time it appears.
             window.center()
             window.isReleasedWhenClosed = false
             // Replace rather than accumulate: a re-created window would otherwise leave the

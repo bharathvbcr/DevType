@@ -559,40 +559,39 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         controller.view.layoutSubtreeIfNeeded()
 
         let loc = LocalizationManager.shared
-        let initialChipCount = controller.sandboxChipsForTesting.count
+        let initialChipCount = controller.viewModel.sandboxChips.count
         XCTAssertGreaterThan(initialChipCount, 0)
-        XCTAssertFalse(controller.sandboxFieldForTesting.isEnabled)
-        XCTAssertTrue(controller.sandboxChipsForTesting.allSatisfy { !$0.isEnabled })
-        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.inactiveHint"))
+        XCTAssertFalse(controller.viewModel.isSandboxEnabled)
+        XCTAssertTrue(controller.viewModel.sandboxChips.allSatisfy { !$0.isEnabled })
+        XCTAssertEqual(controller.viewModel.sandboxHint, loc.s("onboarding.sandbox.inactiveHint"))
         XCTAssertEqual(
-            controller.sandboxFieldForTesting.placeholderString,
+            controller.viewModel.sandboxPlaceholder,
             loc.s("onboarding.sandbox.inactivePlaceholder")
         )
-        XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
-        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
-        XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertTrue(controller.viewModel.isSandboxActionsVisible)
+        XCTAssertTrue(controller.viewModel.isSandboxOpenSettingsVisible)
 
-        controller.sandboxTestExpansionButtonForTesting.performClick(nil)
-        controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        controller.triggerSandboxTestExpansionForTesting()
+        controller.triggerSandboxOpenSettingsForTesting()
         XCTAssertEqual(testExpansionCalls, 1)
         XCTAssertEqual(openedSettingsKinds, [.inputMonitoring])
 
         // Input Monitoring granted while tap is still stopped hides Open Settings but stays gated.
         snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
         controller.renderForTesting()
-        XCTAssertFalse(controller.sandboxFieldForTesting.isEnabled)
-        XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
-        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
-        XCTAssertEqual(controller.sandboxChipsForTesting.count, initialChipCount)
+        XCTAssertFalse(controller.viewModel.isSandboxEnabled)
+        XCTAssertFalse(controller.viewModel.isSandboxOpenSettingsVisible)
+        XCTAssertTrue(controller.viewModel.isSandboxActionsVisible)
+        XCTAssertEqual(controller.viewModel.sandboxChips.count, initialChipCount)
 
         // Live refresh turning listening active restores typing without duplicating starter chips.
         tapRunning = true
         controller.renderForTesting()
-        XCTAssertTrue(controller.sandboxFieldForTesting.isEnabled)
-        XCTAssertEqual(controller.sandboxChipsForTesting.count, initialChipCount)
-        XCTAssertTrue(controller.sandboxChipsForTesting.allSatisfy(\.isEnabled))
-        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
-        XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.hint"))
+        XCTAssertTrue(controller.viewModel.isSandboxEnabled)
+        XCTAssertEqual(controller.viewModel.sandboxChips.count, initialChipCount)
+        XCTAssertTrue(controller.viewModel.sandboxChips.allSatisfy(\.isEnabled))
+        XCTAssertFalse(controller.viewModel.isSandboxActionsVisible)
+        XCTAssertEqual(controller.viewModel.sandboxHint, loc.s("onboarding.sandbox.hint"))
     }
 
     func testDeferredOnboardingRoutesToHomeAfterEndSetupActivationAndSkipsWizardOnRelaunch() throws {

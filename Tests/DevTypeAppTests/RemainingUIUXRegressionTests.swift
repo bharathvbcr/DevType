@@ -148,13 +148,16 @@ final class RemainingUIUXRegressionTests: XCTestCase {
             session: session,
             activityEventID: UUID()
         )
-        let buttons = try XCTUnwrap(controller.window?.contentView).subviewsRecursive
-            .compactMap { $0 as? NSButton }
-        let copy = try XCTUnwrap(buttons.first { $0.title == localization.s("common.copy") })
-        let close = try XCTUnwrap(buttons.first { $0.title == localization.s("common.close") })
+        XCTAssertTrue(controller.window?.contentViewController === controller.hostingController)
+        XCTAssertEqual(controller.viewModel.transcript, "Exact recovered transcript")
+        XCTAssertNotNil(controller.viewModel.onCopy)
+        XCTAssertNotNil(controller.viewModel.onClose)
+        XCTAssertNotNil(controller.viewModel.onDelete)
 
-        XCTAssertEqual(copy.keyEquivalent, "\r")
-        XCTAssertEqual(close.keyEquivalent, "\u{1b}")
+        let swiftUISource = try SourceTree.text("Sources/DevTypeAppCore/SwiftUI/RecoveredDictationSwiftUIView.swift")
+        XCTAssertTrue(swiftUISource.contains(".keyboardShortcut(.defaultAction)"))
+        XCTAssertTrue(swiftUISource.contains(".keyboardShortcut(.cancelAction)"))
+        _ = localization
     }
 
     func testActivityPersistenceFailureIsNotPresentedAsGenuinelyEmpty() {

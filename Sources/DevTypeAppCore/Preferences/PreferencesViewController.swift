@@ -1,9 +1,11 @@
 import AppKit
 import ExpanderEngine
+import SwiftUI
 
 // MARK: - Preferences content
 
-/// The Preferences tab host: sidebar, pane header, and one lazily built pane per tab.
+/// The Preferences tab host: SwiftUI `NavigationSplitView` sidebar, pane header, and one lazily
+/// built pane per tab hosted inside `NSHostingController`.
 ///
 /// Each tab's controls, actions and reloads belong to its own controller under `Preferences/`.
 /// This controller only routes selection, reloads, the hotkey manager and the language-rebuild
@@ -18,21 +20,12 @@ final class PreferencesViewController: NSViewController {
     private let notifyBlockingOperationEnded: (() -> Void)?
     private weak var hotkeyManager: HotkeyManager?
 
-    private(set) var navRows: [SidebarNavRow] = []
+    let viewModel = PreferencesViewModel()
+    private(set) var hostingController: NSHostingController<DevTypeEnvironmentRoot<PreferencesRootView>>?
+
     private(set) var selectedTab: PreferencesTab = .home
     private var panes: [PreferencesTab: NSView] = [:]
-    /// Host every pane is pinned into. Retained so panes can be built on first selection
-    /// rather than all at once: General, Snippets, Hotkeys, Voice (a 639-line builder), AI,
-    /// Advanced and the whole `HomeViewController` used to be constructed, constrained and
-    /// left resident before the window appeared, with six of seven merely `isHidden`. Most
-    /// users open one pane.
-    private weak var paneHostView: NSView?
-    private var paneTitleLabel: NSTextField?
-    private var paneSubtitleLabel: NSTextField?
-    private var paneIconBadge: IconBadgeView?
     private var tabsShownAtLeastOnce: Set<PreferencesTab> = [.home]
-    /// Glanceable engine state pinned to the bottom of the sidebar.
-    private var engineStatusPill: PillBadgeView?
     private var homeViewController: HomeViewController?
     /// Panes `ensurePane` populated since the last `reloadAll()`. The pass that follows skips
     /// them: they were read moments ago, and a second read per open repeated every probe.
@@ -135,159 +128,39 @@ final class PreferencesViewController: NSViewController {
     // MARK: Layout
 
     override func loadView() {
-        let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 680))
+        root.translatesAutoresizingMaskIntoConstraints = false
 
-        // MARK: Sidebar — brand, nav rows, engine status.
-        let sidebar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
-        sidebar.translatesAutoresizingMaskIntoConstraints = false
-
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
-        let brand = DevTypeTheme.makeBrandHeader(
-            title: "DevType",
-            subtitle: "v\(version)",
-            logoSize: 32
-        )
-
-        let navStack = NSStackView()
-        navStack.orientation = .vertical
-        navStack.alignment = .leading
-        navStack.spacing = 3
-        navStack.translatesAutoresizingMaskIntoConstraints = false
-        navStack.setAccessibilityRole(NSAccessibility.Role.tabGroup)
-        navStack.setAccessibilityLabel(loc.s("ax.preferences.tabs"))
-        for (index, tab) in PreferencesTab.visibleCases.enumerated() {
-            let row = SidebarNavRow(tab: tab, index: index, target: self, action: #selector(navRowTapped(_:)))
-            row.isSelectedRow = tab == selectedTab
-            row.onNavigate = { [weak self, weak row] direction in
-                guard let self, let row else { return }
-                self.navigateSidebar(from: row, direction: direction)
-            }
-            navRows.append(row)
-            navStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: navStack.widthAnchor).isActive = true
+        viewModel.onSelectTab = { [weak self] tab in
+            self?.applyTabSelection(tab, animated: true)
         }
 
-        let sidebarHairline = DevTypeTheme.makeHairline()
-        let engineCaption = DevTypeTheme.makeLabel(
-            loc.s("prefs.advanced.engine"),
-            style: .tiny, weight: .semibold,
-            color: DevTypeTheme.textTertiary
-        )
-        engineCaption.translatesAutoresizingMaskIntoConstraints = false
-        let statusPill = PillBadgeView(
-            text: loc.s("status.active"),
-            tint: DevTypeTheme.statusGreen,
-            showsDot: true
-        )
-        engineStatusPill = statusPill
-
-        sidebar.addSubview(brand)
-        sidebar.addSubview(navStack)
-        sidebar.addSubview(sidebarHairline)
-        sidebar.addSubview(engineCaption)
-        sidebar.addSubview(statusPill)
-
-        // MARK: Content — section title + swappable pane host.
-        let separator = HairlineView(axis: .vertical)
-
-        let content = NSView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-
-        let paneIcon = IconBadgeView(
-            symbol: selectedTab.symbol,
-            tint: DevTypeTheme.accent,
-            size: 34,
-            pointSize: 15
-        )
-        paneIconBadge = paneIcon
-
-        let paneTitle = DevTypeTheme.makeLabel(
-            selectedTab.title,
-            style: .largeTitle, weight: .bold,
-            color: DevTypeTheme.textPrimary
-        )
-        paneTitleLabel = paneTitle
-
-        let paneSubtitle = DevTypeTheme.makeLabel(
-            selectedTab.subtitle,
-            style: .caption,
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        paneSubtitleLabel = paneSubtitle
-
-        let paneHeadingText = NSStackView(views: [paneTitle, paneSubtitle])
-        paneHeadingText.orientation = .vertical
-        paneHeadingText.alignment = .leading
-        paneHeadingText.spacing = 2
-        paneHeadingText.translatesAutoresizingMaskIntoConstraints = false
-
-        let paneHeader = NSStackView(views: [paneIcon, paneHeadingText])
-        paneHeader.orientation = .horizontal
-        paneHeader.alignment = .centerY
-        paneHeader.spacing = 11
-        paneHeader.translatesAutoresizingMaskIntoConstraints = false
-        paneHeadingText.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let paneHost = NSView()
-        paneHost.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(paneHeader)
-        content.addSubview(paneHost)
-
-        paneHostView = paneHost
         // Only the pane about to be shown. The rest are built by `ensurePane(_:)` the first
         // time they are selected.
-        _ = ensurePane(selectedTab)
+        viewModel.selectedTab = selectedTab
+        viewModel.setActivePane(ensurePane(selectedTab))
 
-        root.addSubview(sidebar)
-        root.addSubview(separator)
-        root.addSubview(content)
+        let host = NSHostingController(
+            rootView: DevTypeEnvironmentRoot {
+                PreferencesRootView(viewModel: self.viewModel)
+            }
+        )
+        host.sizingOptions = []
+        addChild(host)
+        hostingController = host
 
+        let hostedView = host.view
+        hostedView.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(hostedView)
         NSLayoutConstraint.activate([
-            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 196),
-
-            brand.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 44),
-            brand.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
-            brand.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -12),
-
-            navStack.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 20),
-            navStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
-            navStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
-
-            sidebarHairline.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14),
-            sidebarHairline.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -14),
-            sidebarHairline.bottomAnchor.constraint(equalTo: engineCaption.topAnchor, constant: -10),
-
-            engineCaption.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
-            engineCaption.bottomAnchor.constraint(equalTo: statusPill.topAnchor, constant: -6),
-
-            statusPill.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14),
-            statusPill.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -16),
-
-            separator.topAnchor.constraint(equalTo: root.topAnchor),
-            separator.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            separator.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-
-            content.topAnchor.constraint(equalTo: root.topAnchor),
-            content.leadingAnchor.constraint(equalTo: separator.trailingAnchor),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            paneHeader.topAnchor.constraint(equalTo: content.topAnchor, constant: 42),
-            paneHeader.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            paneHeader.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -24),
-
-            paneHost.topAnchor.constraint(equalTo: paneHeader.bottomAnchor, constant: 16),
-            paneHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            paneHost.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            paneHost.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            hostedView.topAnchor.constraint(equalTo: root.topAnchor),
+            hostedView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            hostedView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            hostedView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
         view = root
-        rebuildKeyViewLoop()
+        root.layoutSubtreeIfNeeded()
     }
 
     override func viewDidLoad() {
@@ -298,61 +171,21 @@ final class PreferencesViewController: NSViewController {
         }
     }
 
+    func focusSidebar() {
+        viewModel.requestSidebarFocus()
+    }
+
     func select(_ tab: PreferencesTab) {
         let resolved = PreferencesTab.visibleCases.contains(tab) ? tab : .general
         applyTabSelection(resolved, animated: false)
-    }
-
-    @objc private func navRowTapped(_ sender: SidebarNavRow) {
-        applyTabSelection(sender.tab, animated: true)
-    }
-
-    private func navigateSidebar(from row: SidebarNavRow, direction: SidebarNavDirection) {
-        guard !navRows.isEmpty,
-              let currentIndex = navRows.firstIndex(where: { $0 === row }) else { return }
-        let targetIndex: Int
-        switch direction {
-        case .previous:
-            targetIndex = (currentIndex - 1 + navRows.count) % navRows.count
-        case .next:
-            targetIndex = (currentIndex + 1) % navRows.count
-        case .first:
-            targetIndex = 0
-        case .last:
-            targetIndex = navRows.count - 1
-        }
-        let targetRow = navRows[targetIndex]
-        applyTabSelection(targetRow.tab, animated: true)
-        view.window?.makeFirstResponder(targetRow)
-    }
-
-    func rebuildKeyViewLoop() {
-        let paneViews: [NSView]
-        if let controller = paneController(for: selectedTab) {
-            paneViews = controller.keyViewChain()
-        } else if let homePane = panes[selectedTab] {
-            paneViews = PreferencesPaneViewController.collectFocusableViews(in: homePane)
-        } else {
-            paneViews = []
-        }
-        KeyViewLoop.connect(navRows + paneViews)
     }
 
     /// Returns the pane for `tab`, building and installing it on first use.
     @discardableResult
     private func ensurePane(_ tab: PreferencesTab) -> NSView? {
         if let existing = panes[tab] { return existing }
-        guard let host = paneHostView else { return nil }
         let pane = makeScrollingPane(for: tab)
-        pane.isHidden = tab != selectedTab
-        host.addSubview(pane)
         panes[tab] = pane
-        NSLayoutConstraint.activate([
-            pane.topAnchor.constraint(equalTo: host.topAnchor),
-            pane.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            pane.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            pane.bottomAnchor.constraint(equalTo: host.bottomAnchor)
-        ])
         // A pane built after `reloadAll()` has already run would otherwise show whatever its
         // builder happened to set rather than current preferences. Populate it now — the
         // reloads are idempotent, and the Voice and AI `reload()`s already guard on their
@@ -397,33 +230,22 @@ final class PreferencesViewController: NSViewController {
         selectedTab = tab
         // Must precede the reload/refresh calls below, which read the pane's controls.
         // Building the pane also populates it, so only an already-built pane reloads on select.
-        ensurePane(tab)
-        for row in navRows {
-            let selected = row.tab == tab
-            row.isSelectedRow = selected
-            row.setAccessibilityValue(selected)
-        }
-        paneTitleLabel?.stringValue = tab.title
-        paneSubtitleLabel?.stringValue = tab.subtitle
-        paneIconBadge?.setSymbol(tab.symbol, tint: DevTypeTheme.accent)
-        for (candidate, pane) in panes {
-            pane.isHidden = candidate != tab
-        }
-        // Gentle cross-fade on the incoming pane; suppressed under Reduce Motion.
-        if animated, !DevTypeAccessibility.reduceMotion, let pane = panes[tab] {
+        let pane = ensurePane(tab)
+        viewModel.selectedTab = tab
+        viewModel.setActivePane(pane)
+        if animated, !DevTypeAccessibility.reduceMotion, let pane {
             pane.alphaValue = 0
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 pane.animator().alphaValue = 1
             }
         } else {
-            panes[tab]?.alphaValue = 1
+            pane?.alphaValue = 1
         }
         if wasBuilt, paneController(for: tab)?.refreshesOnSelect == true {
             reload(tab)
         }
         paneController(for: tab)?.didSelect()
-        rebuildKeyViewLoop()
         // Reloading controls (especially popups) can make AppKit reveal their
         // row. Reset after all pane work so first presentation still starts at
         // the page header rather than at the last selected action.
@@ -478,7 +300,8 @@ final class PreferencesViewController: NSViewController {
             text = loc.s("status.tapFailed")
             tint = DevTypeTheme.accent
         }
-        engineStatusPill?.update(text: text, tint: tint)
+        viewModel.engineStatusText = text
+        viewModel.engineStatusTint = tint
     }
 
     /// Re-pulls every value from its source of truth.

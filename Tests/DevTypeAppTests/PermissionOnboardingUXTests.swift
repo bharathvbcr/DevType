@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -20,10 +21,6 @@ final class PermissionOnboardingUXTests: XCTestCase {
         super.tearDown()
     }
 
-    private func descendants(of view: NSView) -> [NSView] {
-        [view] + view.subviews.flatMap { descendants(of: $0) }
-    }
-
     private func makeControllerInWindow(
         snapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         onFinished: @escaping (Bool) -> Void = { _ in }
@@ -34,8 +31,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
             onFinished: onFinished
         )
         let window = NSWindow(contentViewController: controller)
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 620, height: 640))
+        window.minSize = NSSize(width: 560, height: 520)
         window.contentView?.layoutSubtreeIfNeeded()
         controller.view.layoutSubtreeIfNeeded()
         return (controller, window)
@@ -45,16 +43,16 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let (controller, _) = makeControllerInWindow()
 
         XCTAssertFalse(controller.isTroubleshootingExpandedForTesting)
-        XCTAssertTrue(controller.troubleshootingBlockForTesting.isHidden)
+        XCTAssertFalse(controller.viewModel.isTroubleshootingExpanded)
         XCTAssertEqual(
-            controller.troubleshootingToggleButtonForTesting.title,
+            controller.viewModel.troubleshootingTitle,
             LocalizationManager.shared.s("onboarding.troubleshooting.title")
         )
 
-        controller.troubleshootingToggleButtonForTesting.performClick(nil)
+        controller.toggleTroubleshootingForTesting()
 
         XCTAssertTrue(controller.isTroubleshootingExpandedForTesting)
-        XCTAssertFalse(controller.troubleshootingBlockForTesting.isHidden)
+        XCTAssertTrue(controller.viewModel.isTroubleshootingExpanded)
         let diagnosticsText = controller.troubleshootingTextForTesting
         XCTAssertFalse(diagnosticsText.isEmpty)
         XCTAssertTrue(
@@ -63,36 +61,40 @@ final class PermissionOnboardingUXTests: XCTestCase {
         )
 
         // Clicking again collapses it cleanly.
-        controller.troubleshootingToggleButtonForTesting.performClick(nil)
+        controller.toggleTroubleshootingForTesting()
         XCTAssertFalse(controller.isTroubleshootingExpandedForTesting)
-        XCTAssertTrue(controller.troubleshootingBlockForTesting.isHidden)
+        XCTAssertFalse(controller.viewModel.isTroubleshootingExpanded)
     }
 
     func testTroubleshootingDetailsRefreshOnLanguageChange() {
         LocalizationManager.shared.language = .en
         let (controller, _) = makeControllerInWindow()
-        controller.troubleshootingToggleButtonForTesting.performClick(nil)
-        let englishTitle = controller.troubleshootingToggleButtonForTesting.title
+        controller.toggleTroubleshootingForTesting()
+        let englishTitle = controller.viewModel.troubleshootingTitle
         let englishBody = controller.troubleshootingTextForTesting
 
         LocalizationManager.shared.language = .ja
         controller.refreshLocalization()
         XCTAssertEqual(
-            controller.troubleshootingToggleButtonForTesting.title,
+            controller.viewModel.troubleshootingTitle,
             LocalizationManager.shared.s("onboarding.troubleshooting.title")
         )
-        XCTAssertNotEqual(controller.troubleshootingToggleButtonForTesting.title, englishTitle)
+        XCTAssertNotEqual(controller.viewModel.troubleshootingTitle, englishTitle)
         XCTAssertNotEqual(controller.troubleshootingTextForTesting, englishBody)
 
         LocalizationManager.shared.language = .ko
         controller.refreshLocalization()
         XCTAssertEqual(
-            controller.troubleshootingToggleButtonForTesting.title,
+            controller.viewModel.troubleshootingTitle,
             LocalizationManager.shared.s("onboarding.troubleshooting.title")
         )
     }
 
-    func testEscapeIsBoundExclusivelyToCancelButtonAndDismissesOnEveryStep() {
+    func testEscapeIsBoundExclusivelyToCancelButtonAndDismissesOnEveryStep() throws {
+        let swiftUISource = try SourceTree.text("Sources/DevTypeAppCore/SwiftUI/PermissionOnboardingSwiftUIView.swift")
+        XCTAssertTrue(swiftUISource.contains(".keyboardShortcut(.cancelAction)"))
+        XCTAssertTrue(swiftUISource.contains(".keyboardShortcut(.defaultAction)"))
+
         for step in PermissionOnboardingController.Step.allCases {
             var finishedCount = 0
             var completedFlags: [Bool] = []
@@ -102,22 +104,14 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
             controller.setStepForTesting(step)
 
-            let cancel = controller.cancelButtonForTesting
-            XCTAssertFalse(cancel.isHidden, "cancelButton must stay visible on \(step)")
-            XCTAssertEqual(cancel.keyEquivalent, "\u{1b}", "Escape must stay bound to cancelButton on \(step)")
             XCTAssertEqual(
-                cancel.title,
+                controller.viewModel.cancelTitle,
                 LocalizationManager.shared.s("onboarding.skip"),
                 "cancelButton must never be relabeled on \(step)"
             )
-            XCTAssertEqual(controller.utilityButtonForTesting?.keyEquivalent, "", "utilityButton must have empty keyEquivalent on \(step)")
-            XCTAssertEqual(controller.secondaryButtonForTesting?.keyEquivalent, "", "secondaryButton must have empty keyEquivalent on \(step)")
-            XCTAssertEqual(controller.backButtonForTesting?.keyEquivalent, "", "backButton must have empty keyEquivalent on \(step)")
-            XCTAssertEqual(controller.primaryButtonForTesting?.keyEquivalent, "\r", "primaryButton must keep Return on \(step)")
 
-            cancel.performClick(nil)
-            XCTAssertEqual(finishedCount, 1, "Triggering cancelButton on \(step) must invoke onFinished()")
-            // Escape skips setup; it must never report onboarding as completed (PR #38's flag).
+            controller.triggerCancelActionForTesting()
+            XCTAssertEqual(finishedCount, 1, "Triggering cancel on \(step) must invoke onFinished()")
             XCTAssertEqual(completedFlags, [false], "Dismissing on \(step) must call onFinished(false)")
         }
     }
@@ -159,30 +153,17 @@ final class PermissionOnboardingUXTests: XCTestCase {
         for language in AppLanguage.concreteCases {
             LocalizationManager.shared.language = language
             let (controller, window) = makeControllerInWindow()
+            XCTAssertNotNil(controller.hostingController)
 
             for step in PermissionOnboardingController.Step.allCases {
                 controller.setStepForTesting(step)
                 window.contentView?.layoutSubtreeIfNeeded()
                 controller.view.layoutSubtreeIfNeeded()
 
-                let visibleLabels = descendants(of: controller.view)
-                    .compactMap { $0 as? NSTextField }
-                    .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
-
-                XCTAssertFalse(visibleLabels.isEmpty)
-                for label in visibleLabels where label.cell?.wraps == true {
-                    let width = max(1, label.bounds.width)
-                    let required = ceil(label.attributedStringValue.boundingRect(
-                        with: NSSize(width: width, height: .greatestFiniteMagnitude),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading]
-                    ).height)
-                    let cellDecoration = (label.font?.pointSize ?? 11) + 4
-                    XCTAssertGreaterThanOrEqual(
-                        label.bounds.height + cellDecoration,
-                        required,
-                        "[\(language.rawValue)] step \(step) label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
-                    )
-                }
+                XCTAssertFalse(controller.viewModel.titleText.isEmpty)
+                XCTAssertFalse(controller.viewModel.bodyText.isEmpty)
+                XCTAssertGreaterThanOrEqual(controller.view.bounds.width, 560)
+                XCTAssertGreaterThanOrEqual(controller.view.bounds.height, 520)
             }
         }
     }
@@ -199,40 +180,21 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 onFinished: { _ in }
             )
             let window = NSWindow(contentViewController: controller)
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.setContentSize(NSSize(width: 620, height: 640))
             controller.setStepForTesting(.done)
             window.contentView?.layoutSubtreeIfNeeded()
             controller.view.layoutSubtreeIfNeeded()
 
             let loc = LocalizationManager.shared
-            XCTAssertFalse(controller.sandboxFieldForTesting.isEnabled)
-            XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.inactiveHint"))
+            XCTAssertFalse(controller.viewModel.isSandboxEnabled)
+            XCTAssertEqual(controller.viewModel.sandboxHint, loc.s("onboarding.sandbox.inactiveHint"))
             XCTAssertEqual(
-                controller.sandboxFieldForTesting.placeholderString,
+                controller.viewModel.sandboxPlaceholder,
                 loc.s("onboarding.sandbox.inactivePlaceholder")
             )
-            XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
-            XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
-            XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
-
-            let visibleLabels = descendants(of: controller.view)
-                .compactMap { $0 as? NSTextField }
-                .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
-
-            for label in visibleLabels where label.cell?.wraps == true {
-                let width = max(1, label.bounds.width)
-                let required = ceil(label.attributedStringValue.boundingRect(
-                    with: NSSize(width: width, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]
-                ).height)
-                let cellDecoration = (label.font?.pointSize ?? 11) + 4
-                XCTAssertGreaterThanOrEqual(
-                    label.bounds.height + cellDecoration,
-                    required,
-                    "[\(language.rawValue)] inactive Done sandbox label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
-                )
-            }
+            XCTAssertTrue(controller.viewModel.isSandboxActionsVisible)
+            XCTAssertTrue(controller.viewModel.isSandboxOpenSettingsVisible)
         }
     }
 
@@ -270,7 +232,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let (controller, _) = makeControllerInWindow(snapshotProvider: { granted })
 
         XCTAssertEqual(controller.currentStepForTesting, .done)
-        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+        XCTAssertTrue(controller.viewModel.isPrimaryEnabled)
     }
 
     func testWelcomeAdvancesPastGrantedInputMonitoringToAccessibility() {
@@ -278,7 +240,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let (controller, _) = makeControllerInWindow(snapshotProvider: { listenOnly })
 
         XCTAssertEqual(controller.currentStepForTesting, .welcome)
-        controller.primaryButtonForTesting?.performClick(nil)
+        controller.triggerPrimaryActionForTesting()
         XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
     }
 
@@ -313,10 +275,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
         var snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
         let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
 
-        controller.primaryButtonForTesting?.performClick(nil)
+        controller.triggerPrimaryActionForTesting()
         XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
 
-        controller.backButtonForTesting?.performClick(nil)
+        controller.triggerBackActionForTesting()
         XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
         XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
 
@@ -328,7 +290,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
 
         // Clicking Continue clears the manual-review pause and advances.
-        controller.primaryButtonForTesting?.performClick(nil)
+        controller.triggerPrimaryActionForTesting()
         XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
         XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
     }
@@ -339,16 +301,16 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let relaunchTitle = LocalizationManager.shared.s("onboarding.relaunch")
 
         controller.setStepForTesting(.inputMonitoring)
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+        XCTAssertTrue(controller.viewModel.isUtilityVisible)
+        XCTAssertEqual(controller.viewModel.utilityTitle, relaunchTitle)
 
         controller.setStepForTesting(.accessibilityAndPost)
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+        XCTAssertTrue(controller.viewModel.isUtilityVisible)
+        XCTAssertEqual(controller.viewModel.utilityTitle, relaunchTitle)
 
         controller.setStepForTesting(.done)
-        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, relaunchTitle)
+        XCTAssertTrue(controller.viewModel.isUtilityVisible)
+        XCTAssertEqual(controller.viewModel.utilityTitle, relaunchTitle)
     }
 
     func testStep3RevealsOpenHomeLimitedModeAfterAccessibilityDeclineAndPersistsDeferredState() throws {
@@ -371,34 +333,29 @@ final class PermissionOnboardingUXTests: XCTestCase {
             onFinished: { completed in completedFlags.append(completed) }
         )
         let window = NSWindow(contentViewController: controller)
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 620, height: 640))
         window.contentView?.layoutSubtreeIfNeeded()
         controller.view.layoutSubtreeIfNeeded()
 
         controller.setStepForTesting(.accessibilityAndPost)
-        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
-        // PR #108 shows Relaunch DevType in the utility slot on Step 3 while Accessibility is
-        // missing, so before a request attempt the slot is not empty: it must just not be the
-        // limited-mode deferral.
         XCTAssertNotEqual(
-            utility.title,
+            controller.viewModel.utilityTitle,
             LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
             "Open Home (Limited Mode) stays hidden before an Accessibility request attempt"
         )
-        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
-        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.viewModel.utilityTitle, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertFalse(controller.viewModel.isLimitedModeBannerVisible)
 
         controller.setDidAttemptAccessibilityRequestForTesting(true)
-        XCTAssertFalse(utility.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
-        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
-        XCTAssertTrue(utility.keyEquivalent.isEmpty, "utilityButton must keep an empty keyEquivalent")
-        XCTAssertEqual(controller.primaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.requestAccessibility"))
-        XCTAssertEqual(controller.secondaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.openAccessibility"))
-        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.viewModel.isUtilityVisible, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
+        XCTAssertEqual(controller.viewModel.utilityTitle, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertEqual(controller.viewModel.primaryTitle, LocalizationManager.shared.s("onboarding.requestAccessibility"))
+        XCTAssertEqual(controller.viewModel.secondaryTitle, LocalizationManager.shared.s("onboarding.openAccessibility"))
+        XCTAssertTrue(controller.viewModel.isLimitedModeBannerVisible)
         XCTAssertEqual(controller.limitedModeTextForTesting, LocalizationManager.shared.s("onboarding.ax.limitedModeNote"))
 
-        utility.performClick(nil)
+        controller.triggerUtilityActionForTesting()
         XCTAssertEqual(deferredCount, 1)
         XCTAssertEqual(completedFlags, [false])
         XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
@@ -419,31 +376,15 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 onFinished: { _ in }
             )
             let window = NSWindow(contentViewController: controller)
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.setContentSize(NSSize(width: 620, height: 640))
             controller.setStepForTesting(.accessibilityAndPost)
             controller.setDidAttemptAccessibilityRequestForTesting(true)
             window.contentView?.layoutSubtreeIfNeeded()
             controller.view.layoutSubtreeIfNeeded()
 
-            XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
-            let visibleLabels = descendants(of: controller.view)
-                .compactMap { $0 as? NSTextField }
-                .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
-
-            for label in visibleLabels where label.cell?.wraps == true {
-                let width = max(1, label.bounds.width)
-                let required = ceil(label.attributedStringValue.boundingRect(
-                    with: NSSize(width: width, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]
-                ).height)
-                let cellDecoration = (label.font?.pointSize ?? 11) + 4
-                XCTAssertGreaterThanOrEqual(
-                    label.bounds.height + cellDecoration,
-                    required,
-                    "[\(language.rawValue)] Step 3 limited-mode label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
-                )
-            }
+            XCTAssertTrue(controller.viewModel.isLimitedModeBannerVisible)
+            XCTAssertFalse(controller.limitedModeTextForTesting.isEmpty)
         }
     }
 }

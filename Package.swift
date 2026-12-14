@@ -68,7 +68,8 @@ let package = Package(
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("SwiftUI")
             ]
         ),
         // Entry point only (main.swift). Keeping the target name `DevTypeApp` and

@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SwiftUI
 
 /// Canonical Recovery window geometry shared by presentation and rendered regression tests.
 /// `contentMinSize` keeps both tabs usable while still allowing the status pane to scroll.
@@ -26,38 +27,16 @@ struct PermissionRequestButtonPresentation: Equatable {
 
 /// Menu ⌘⇧P recovery window. Two tabs: **Status** owns everything that fixes a
 /// missing capability, **Diagnostics** owns the evidence you paste into an issue.
-/// Both render from a single capability probe per refresh.
+/// Both render from a single capability probe per refresh via SwiftUI in `NSHostingController`.
 final class PermissionRecoveryController: NSViewController {
-    private enum Tab: Int {
-        case status = 0
-        case diagnostics = 1
-    }
-
     private let onStatusChanged: () -> Void
 
-    private let livePreflightLabel = NSTextField(wrappingLabelWithString: "")
-    private let duplicateWarningLabel = NSTextField(wrappingLabelWithString: "")
-    private let summaryLabel = NSTextField(wrappingLabelWithString: "")
-    private let guidanceLabel = NSTextField(wrappingLabelWithString: "")
-    private let settingsFallbackLabel = NSTextField(wrappingLabelWithString: "")
-    private let extendedGuidanceLabel = NSTextField(wrappingLabelWithString: "")
-    private var extendedGuidanceToggle: CapsuleButton?
-    private var relaunchButton: CapsuleButton?
+    let diagnostics = PermissionDiagnosticsController()
+    let viewModel: PermissionRecoveryViewModel
+    private(set) var hostingController: NSHostingController<DevTypeEnvironmentRoot<PermissionRecoveryView>>?
 
-    private let accessibilityStatusLabel = NSTextField(labelWithString: "")
-    private let inputMonitoringStatusLabel = NSTextField(labelWithString: "")
-    private let postEventStatusLabel = NSTextField(labelWithString: "")
-
-    private var accessibilityRequestButton: CapsuleButton?
-    private var inputMonitoringRequestButton: CapsuleButton?
-    private var postEventRequestButton: CapsuleButton?
-
-    private var statusPane = NSStackView()
-    private var statusScrollView: NSScrollView?
-    private var tabControl: NSSegmentedControl?
-    private let diagnostics = PermissionDiagnosticsController()
     /// Menu-bar "Diagnostics…" asks for the evidence tab before the view exists.
-    private var pendingTab: Tab?
+    private var pendingTab: PermissionRecoveryTab?
 
     private var cdHash: String?
     private var lastLoggedAccessibilityReset: Bool?
@@ -88,7 +67,9 @@ final class PermissionRecoveryController: NSViewController {
 
     init(onStatusChanged: @escaping () -> Void = {}) {
         self.onStatusChanged = onStatusChanged
+        self.viewModel = PermissionRecoveryViewModel(diagnosticsViewModel: diagnostics.viewModel)
         super.init(nibName: nil, bundle: nil)
+        wireViewModelCallbacks()
     }
 
     @available(*, unavailable)
@@ -96,254 +77,76 @@ final class PermissionRecoveryController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private func wireViewModelCallbacks() {
+        viewModel.onTabChanged = { [weak self] tab in
+            self?.applyTab(tab)
+        }
+        viewModel.onOpenAccessibility = { [weak self] in
+            self?.openAccessibilitySettings()
+        }
+        viewModel.onRequestAccessibility = { [weak self] in
+            self?.requestAccessibility()
+        }
+        viewModel.onOpenInputMonitoring = { [weak self] in
+            self?.openInputMonitoringSettings()
+        }
+        viewModel.onRequestInputMonitoring = { [weak self] in
+            self?.requestInputMonitoring()
+        }
+        viewModel.onOpenPostEvent = { [weak self] in
+            self?.openPostEventSettings()
+        }
+        viewModel.onRequestPostEvent = { [weak self] in
+            self?.requestPostEvent()
+        }
+        viewModel.onRelaunch = { [weak self] in
+            self?.relaunchApp()
+        }
+        viewModel.onRecheck = { [weak self] in
+            self?.refreshPermissions()
+        }
+        viewModel.onTestExpansion = { [weak self] in
+            self?.runTestExpansion()
+        }
+        viewModel.onToggleExtendedGuidance = { [weak self] in
+            self?.toggleExtendedGuidance()
+        }
+    }
+
     // MARK: - Layout
 
     override func loadView() {
-        let mainView = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
-
-        // Header + tab switcher stay pinned at the top; only the Status pane
-        // scrolls. The Diagnostics pane owns the rest of the window so its log
-        // view grows with the window instead of sitting in a fixed-height box.
-        let headerView = DevTypeTheme.makeBrandHeader(
-            title: loc.s("recovery.title"),
-            subtitle: loc.s("recovery.subtitle"),
-            logoSize: 40
-        )
-
-        let tabs = NSSegmentedControl(
-            labels: [loc.s("recovery.tab.status"), loc.s("recovery.tab.diagnostics")],
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(tabChanged)
-        )
-        tabs.translatesAutoresizingMaskIntoConstraints = false
-        tabs.selectedSegment = Tab.status.rawValue
-        tabs.segmentDistribution = .fillEqually
-        tabs.setAccessibilityLabel(loc.s("recovery.title"))
-        tabControl = tabs
-
-        let paneContainer = NSView()
-        paneContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        let scrollView = NSScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-        statusScrollView = scrollView
-
-        let document = FlippedView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.documentView = document
-
-        buildStatusPane()
-        document.addSubview(statusPane)
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
 
         addChild(diagnostics)
-        let diagnosticsPane = diagnostics.view
-        diagnosticsPane.translatesAutoresizingMaskIntoConstraints = false
-        diagnosticsPane.isHidden = true
 
-        mainView.addSubview(headerView)
-        mainView.addSubview(tabs)
-        mainView.addSubview(paneContainer)
-        paneContainer.addSubview(scrollView)
-        paneContainer.addSubview(diagnosticsPane)
+        let host = NSHostingController(
+            rootView: DevTypeEnvironmentRoot {
+                PermissionRecoveryView(viewModel: self.viewModel)
+            }
+        )
+        host.sizingOptions = []
+        addChild(host)
+        hostingController = host
 
+        let hostedView = host.view
+        hostedView.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(hostedView)
         NSLayoutConstraint.activate([
-            headerView.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 46),
-            headerView.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
-            headerView.trailingAnchor.constraint(lessThanOrEqualTo: mainView.trailingAnchor, constant: -22),
-
-            tabs.topAnchor.constraint(equalTo: headerView.bottomAnchor, constant: 14),
-            tabs.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
-            tabs.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
-
-            paneContainer.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 14),
-            paneContainer.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
-            paneContainer.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
-            paneContainer.bottomAnchor.constraint(equalTo: mainView.bottomAnchor),
-
-            scrollView.topAnchor.constraint(equalTo: paneContainer.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: paneContainer.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: paneContainer.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: paneContainer.bottomAnchor),
-
-            statusPane.topAnchor.constraint(equalTo: document.topAnchor, constant: 2),
-            statusPane.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 22),
-            statusPane.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -22),
-            statusPane.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -22),
-
-            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-
-            diagnosticsPane.topAnchor.constraint(equalTo: paneContainer.topAnchor),
-            diagnosticsPane.leadingAnchor.constraint(equalTo: paneContainer.leadingAnchor, constant: 22),
-            diagnosticsPane.trailingAnchor.constraint(equalTo: paneContainer.trailingAnchor, constant: -22),
-            diagnosticsPane.bottomAnchor.constraint(equalTo: paneContainer.bottomAnchor, constant: -16)
+            hostedView.topAnchor.constraint(equalTo: root.topAnchor),
+            hostedView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            hostedView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            hostedView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
+
         if let pendingTab {
             self.pendingTab = nil
-            tabs.selectedSegment = pendingTab.rawValue
+            viewModel.selectedTab = pendingTab
             applyTab(pendingTab)
         }
-        self.view = mainView
+        self.view = root
     }
-
-    /// Status tab: what is wrong, followed by every control that can fix it.
-    private func buildStatusPane() {
-        let pane = NSStackView()
-        pane.orientation = .vertical
-        pane.alignment = .leading
-        pane.spacing = 14
-        pane.translatesAutoresizingMaskIntoConstraints = false
-        statusPane = pane
-
-        // MARK: Status card
-        livePreflightLabel.dtBindFont(style: .caption2, weight: .semibold, family: .monospaced)
-        livePreflightLabel.textColor = DevTypeTheme.accentBright
-        livePreflightLabel.preferredMaxLayoutWidth = 540
-        summaryLabel.dtBindFont(style: .footnote, weight: .bold)
-        summaryLabel.preferredMaxLayoutWidth = 540
-        guidanceLabel.dtBindFont(style: .caption2)
-        guidanceLabel.preferredMaxLayoutWidth = 540
-        guidanceLabel.textColor = DevTypeTheme.textSecondary
-        duplicateWarningLabel.dtBindFont(style: .caption2, weight: .semibold)
-        duplicateWarningLabel.textColor = DevTypeTheme.statusOrange
-        // Identity/path warnings are the longest copy on this screen. Size their intrinsic
-        // height against the narrowest supported rendered card, then let wider windows use the
-        // same safe height; the status pane scrolls, so correctness wins over shaving one line.
-        duplicateWarningLabel.preferredMaxLayoutWidth = 340
-        duplicateWarningLabel.isHidden = true
-        settingsFallbackLabel.dtBindFont(style: .caption2)
-        settingsFallbackLabel.preferredMaxLayoutWidth = 340
-        settingsFallbackLabel.textColor = DevTypeTheme.statusOrange
-        settingsFallbackLabel.isHidden = true
-        for label in [
-            livePreflightLabel, summaryLabel, guidanceLabel,
-            duplicateWarningLabel, settingsFallbackLabel
-        ] {
-            label.setContentCompressionResistancePriority(.required, for: .vertical)
-        }
-
-        let statusCard = makeCard()
-        let statusStack = NSStackView(views: [
-            summaryLabel, livePreflightLabel, guidanceLabel, duplicateWarningLabel
-        ])
-        statusStack.orientation = .vertical
-        statusStack.alignment = .width
-        statusStack.spacing = 6
-        statusStack.translatesAutoresizingMaskIntoConstraints = false
-        statusCard.contentView.addSubview(statusStack)
-        NSLayoutConstraint.activate([
-            statusStack.topAnchor.constraint(equalTo: statusCard.contentView.topAnchor, constant: 14),
-            statusStack.leadingAnchor.constraint(equalTo: statusCard.contentView.leadingAnchor, constant: 16),
-            statusStack.trailingAnchor.constraint(equalTo: statusCard.contentView.trailingAnchor, constant: -16),
-            statusStack.bottomAnchor.constraint(equalTo: statusCard.contentView.bottomAnchor, constant: -14)
-        ])
-
-        // MARK: Capability cards
-        var accessRequest: CapsuleButton?
-        let accessCard = createPermissionRow(
-            symbol: "accessibility",
-            title: loc.s("recovery.cap.accessibility"),
-            description: permissionCopy.unlockDescription(for: .accessibility),
-            statusLabel: accessibilityStatusLabel,
-            openTitle: permissionCopy.openSettingsButtonTitle(for: .accessibility),
-            openAction: #selector(openAccessibilitySettings),
-            requestAction: #selector(requestAccessibility),
-            requestButtonOut: &accessRequest
-        )
-        accessibilityRequestButton = accessRequest
-
-        var inputRequest: CapsuleButton?
-        let inputCard = createPermissionRow(
-            symbol: "keyboard",
-            title: loc.s("recovery.cap.inputMonitoring"),
-            description: permissionCopy.unlockDescription(for: .inputMonitoring),
-            statusLabel: inputMonitoringStatusLabel,
-            openTitle: permissionCopy.openSettingsButtonTitle(for: .inputMonitoring),
-            openAction: #selector(openInputMonitoringSettings),
-            requestAction: #selector(requestInputMonitoring),
-            requestButtonOut: &inputRequest
-        )
-        inputMonitoringRequestButton = inputRequest
-
-        var postRequest: CapsuleButton?
-        let postCard = createPermissionRow(
-            symbol: "cursorarrow.rays",
-            title: loc.s("recovery.cap.postEvents"),
-            description: permissionCopy.unlockDescription(for: .postEvent),
-            statusLabel: postEventStatusLabel,
-            openTitle: permissionCopy.openSettingsButtonTitle(for: .postEvent),
-            openAction: #selector(openPostEventSettings),
-            requestAction: #selector(requestPostEvent),
-            requestButtonOut: &postRequest
-        )
-        postEventRequestButton = postRequest
-
-        // MARK: Action row
-        let relaunchBtn = CapsuleButton(
-            title: loc.s("recovery.relaunch"),
-            symbol: "arrow.clockwise",
-            style: .primary,
-            target: self,
-            action: #selector(relaunchApp)
-        )
-        relaunchButton = relaunchBtn
-        let refreshBtn = CapsuleButton(
-            title: loc.s("recovery.recheck"),
-            symbol: "arrow.triangle.2.circlepath",
-            style: .secondary,
-            target: self,
-            action: #selector(refreshPermissions)
-        )
-        let testExpandBtn = CapsuleButton(
-            title: loc.s("recovery.testExpansion"),
-            symbol: "bolt.fill",
-            style: .secondary,
-            target: self,
-            action: #selector(runTestExpansion)
-        )
-        let actionRow = NSStackView(views: [relaunchBtn, refreshBtn, testExpandBtn])
-        actionRow.orientation = .horizontal
-        actionRow.spacing = 10
-        actionRow.distribution = .fillEqually
-        actionRow.translatesAutoresizingMaskIntoConstraints = false
-
-        // MARK: Long-tail troubleshooting, collapsed by default
-        let toggle = CapsuleButton(
-            title: loc.s("recovery.more"),
-            symbol: "chevron.down",
-            style: .secondary,
-            target: self,
-            action: #selector(toggleExtendedGuidance)
-        )
-        toggle.translatesAutoresizingMaskIntoConstraints = false
-        toggle.isHidden = true
-        extendedGuidanceToggle = toggle
-        extendedGuidanceLabel.dtBindFont(style: .caption2)
-        extendedGuidanceLabel.textColor = DevTypeTheme.textSecondary
-        extendedGuidanceLabel.preferredMaxLayoutWidth = 560
-        extendedGuidanceLabel.isHidden = true
-
-        pane.addArrangedSubview(statusCard)
-        pane.addArrangedSubview(settingsFallbackLabel)
-        pane.addArrangedSubview(accessCard)
-        pane.addArrangedSubview(inputCard)
-        pane.addArrangedSubview(postCard)
-        pane.addArrangedSubview(actionRow)
-        pane.addArrangedSubview(toggle)
-        pane.addArrangedSubview(extendedGuidanceLabel)
-
-        for card in [statusCard, accessCard, inputCard, postCard] {
-            card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
-        }
-        actionRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
-        extendedGuidanceLabel.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
-    }
-
-    private func makeCard() -> GlassCardView { DevTypeTheme.makeGlassCard() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -361,6 +164,7 @@ final class PermissionRecoveryController: NSViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         WindowOrdering.makeKeyAndOrderFront(view.window, context: "PermissionRecovery")
+        viewModel.requestInitialFocus()
         refreshPermissions()
     }
 
@@ -388,21 +192,15 @@ final class PermissionRecoveryController: NSViewController {
         if let window = view.window {
             DevTypeTheme.styleWindow(window, title: loc.s("window.recovery"))
         }
-        tabControl?.setLabel(loc.s("recovery.tab.status"), forSegment: Tab.status.rawValue)
-        tabControl?.setLabel(loc.s("recovery.tab.diagnostics"), forSegment: Tab.diagnostics.rawValue)
+        viewModel.localizationVersion &+= 1
         dragCompanion.refreshLocalization()
         refreshPermissions()
+        viewModel.requestInitialFocus()
     }
 
-    @objc private func tabChanged(_ sender: NSSegmentedControl) {
-        applyTab(Tab(rawValue: sender.selectedSegment) ?? .status)
-    }
-
-    private func applyTab(_ tab: Tab) {
-        let showDiagnostics = tab == .diagnostics
-        statusScrollView?.isHidden = showDiagnostics
-        diagnostics.view.isHidden = !showDiagnostics
-        if showDiagnostics {
+    private func applyTab(_ tab: PermissionRecoveryTab) {
+        viewModel.selectedTab = tab
+        if tab == .diagnostics {
             DevTypeLog.permission.info("[Permission] UI Recovery → Diagnostics tab")
             diagnostics.didBecomeVisible()
         }
@@ -415,101 +213,14 @@ final class PermissionRecoveryController: NSViewController {
             pendingTab = .diagnostics
             return
         }
-        tabControl?.selectedSegment = Tab.diagnostics.rawValue
         applyTab(.diagnostics)
     }
 
     @objc private func toggleExtendedGuidance() {
-        let showing = !extendedGuidanceLabel.isHidden
-        extendedGuidanceLabel.isHidden = showing
-        extendedGuidanceToggle?.title = showing ? loc.s("recovery.more") : loc.s("recovery.less")
-        extendedGuidanceToggle?.setSymbol(showing ? "chevron.down" : "chevron.up")
-    }
-
-    private func createPermissionRow(
-        symbol: String,
-        title: String,
-        description: String,
-        statusLabel: NSTextField,
-        openTitle: String,
-        openAction: Selector,
-        requestAction: Selector,
-        requestButtonOut: inout CapsuleButton?
-    ) -> NSView {
-        let container = makeCard()
-
-        let badge = IconBadgeView(symbol: symbol, tint: DevTypeTheme.accent, size: 34, pointSize: 15)
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-
-        let titleField = DevTypeTheme.makeLabel(title, style: .body, weight: .bold, color: DevTypeTheme.textPrimary)
-        let descField = NSTextField(wrappingLabelWithString: description)
-        descField.dtBindFont(style: .caption2)
-        descField.textColor = DevTypeTheme.textSecondary
-        descField.lineBreakMode = .byWordWrapping
-        descField.setContentCompressionResistancePriority(.required, for: .vertical)
-        descField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        textStack.addArrangedSubview(titleField)
-        textStack.addArrangedSubview(descField)
-
-        let openButton = CapsuleButton(
-            title: openTitle,
-            symbol: "gearshape",
-            style: .secondary,
-            target: self,
-            action: openAction
-        )
-        let requestButton = CapsuleButton(
-            title: loc.s("recovery.request"),
-            symbol: "hand.raised",
-            style: .primary,
-            target: self,
-            action: requestAction
-        )
-        requestButtonOut = requestButton
-
-        let buttonStack = NSStackView(views: [openButton, requestButton])
-        buttonStack.orientation = .horizontal
-        buttonStack.spacing = 8
-
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        // §5.1: the capability row is one meaningful unit — name it so VoiceOver
-        // announces "Accessibility, granted" rather than three loose labels.
-        container.setAccessibilityLabel(title)
-        statusLabel.setAccessibilityLabel(title)
-        openButton.setAccessibilityLabel("\(openTitle) — \(title)")
-        requestButton.setAccessibilityLabel("\(loc.s("recovery.request")) — \(title)")
-
-        // Keep the explanatory copy on a full-width row. The earlier single horizontal row
-        // squeezed it between two buttons and a status badge, producing 70–96 pt text columns
-        // and visibly clipping required permission guidance in the default 640 pt window.
-        let summaryRow = NSStackView(views: [badge, textStack, statusLabel])
-        summaryRow.translatesAutoresizingMaskIntoConstraints = false
-        summaryRow.orientation = .horizontal
-        summaryRow.alignment = .top
-        summaryRow.spacing = 12
-        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
-        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        buttonStack.translatesAutoresizingMaskIntoConstraints = false
-        container.contentView.addSubview(summaryRow)
-        container.contentView.addSubview(buttonStack)
-
-        NSLayoutConstraint.activate([
-            summaryRow.topAnchor.constraint(equalTo: container.contentView.topAnchor, constant: 12),
-            summaryRow.leadingAnchor.constraint(equalTo: container.contentView.leadingAnchor, constant: 14),
-            summaryRow.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor, constant: -14),
-            buttonStack.topAnchor.constraint(equalTo: summaryRow.bottomAnchor, constant: 10),
-            buttonStack.trailingAnchor.constraint(equalTo: container.contentView.trailingAnchor, constant: -14),
-            buttonStack.bottomAnchor.constraint(equalTo: container.contentView.bottomAnchor, constant: -12)
-        ])
-        return container
+        let nowExpanded = !viewModel.isExtendedGuidanceExpanded
+        viewModel.isExtendedGuidanceExpanded = nowExpanded
+        let announcement = nowExpanded ? loc.s("recovery.less") : loc.s("recovery.more")
+        DevTypeAccessibility.announce(announcement, in: view.window)
     }
 
     // MARK: - Capability refresh
@@ -545,13 +256,7 @@ final class PermissionRecoveryController: NSViewController {
         if let stale = permissionCopy.staleLegacyBundleWarning(runningBundleIDs: runningIDs) {
             warningBits.append(stale)
         }
-        if warningBits.isEmpty {
-            duplicateWarningLabel.stringValue = ""
-            duplicateWarningLabel.isHidden = true
-        } else {
-            duplicateWarningLabel.stringValue = warningBits.joined(separator: "\n")
-            duplicateWarningLabel.isHidden = false
-        }
+        viewModel.duplicateWarningText = warningBits.joined(separator: "\n")
 
         // Force observer + tap lifecycle; alert only when Listen looks granted but tapCreate fails.
         let snapshotBefore = PermissionProbe().snapshot()
@@ -559,34 +264,39 @@ final class PermissionRecoveryController: NSViewController {
             snapshotBefore.canListenTap && !EventTapEngine.shared.isTapRunning
         PermissionCoordinator.shared.refresh(presentTapFailureAlert: shouldAlertTap)
         let snapshot = PermissionProbe().snapshot()
-        livePreflightLabel.stringValue = permissionCopy.livePreflightSummary(snapshot: snapshot)
-        livePreflightLabel.textColor = snapshot.isFullyCapable
+        viewModel.livePreflightText = permissionCopy.livePreflightSummary(snapshot: snapshot)
+        viewModel.livePreflightColor = snapshot.isFullyCapable
             ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright
         ProcessIdentity.rememberAccessibilityGranted(
             snapshot.canUseAX,
             cdHash: cdHash ?? identity.cachedCodeDirectoryHash
         )
 
-        updateStatusLabel(accessibilityStatusLabel, isGranted: snapshot.canUseAX)
-        updateStatusLabel(inputMonitoringStatusLabel, isGranted: snapshot.canListenTap)
-        updateStatusLabel(postEventStatusLabel, isGranted: snapshot.canPostEvents)
-        styleRequestButton(accessibilityRequestButton, isGranted: snapshot.canUseAX)
-        styleRequestButton(inputMonitoringRequestButton, isGranted: snapshot.canListenTap)
-        styleRequestButton(postEventRequestButton, isGranted: snapshot.canPostEvents)
+        updateCapabilityRow(
+            &viewModel.accessibilityRow,
+            kind: .accessibility,
+            titleKey: "recovery.cap.accessibility",
+            isGranted: snapshot.canUseAX
+        )
+        updateCapabilityRow(
+            &viewModel.inputMonitoringRow,
+            kind: .inputMonitoring,
+            titleKey: "recovery.cap.inputMonitoring",
+            isGranted: snapshot.canListenTap
+        )
+        updateCapabilityRow(
+            &viewModel.postEventRow,
+            kind: .postEvent,
+            titleKey: "recovery.cap.postEvents",
+            isGranted: snapshot.canPostEvents
+        )
 
         let needsRelaunch = !snapshot.isFullyCapable
             || PermissionCoordinator.shared.recommendsRelaunch
-        if let relaunchButton {
-            if needsRelaunch {
-                relaunchButton.title = loc.s("recovery.relaunchRecommended")
-                relaunchButton.buttonStyle = .primary
-                relaunchButton.setSymbol("arrow.clockwise")
-            } else {
-                relaunchButton.title = loc.s("recovery.relaunch")
-                relaunchButton.buttonStyle = .secondary
-                relaunchButton.setSymbol("arrow.clockwise")
-            }
-        }
+        viewModel.relaunchTitle = needsRelaunch
+            ? loc.s("recovery.relaunchRecommended")
+            : loc.s("recovery.relaunch")
+        viewModel.relaunchIsPrimary = needsRelaunch
 
         let tapRunning = EventTapEngine.shared.isTapRunning
         let display = EngineDisplayStatus.resolve(
@@ -623,9 +333,6 @@ final class PermissionRecoveryController: NSViewController {
 
         // After successful re-grant for a new binary identity, update stored onboarding
         // CDHash/path so Recovery does not reopen forever on every launch.
-        // CDHash must be non-nil before writing — if it is still loading, defer the update
-        // via a ProcessIdentity callback so the stored hash is always consistent with the
-        // path even when the Recovery window closes before the async codesign read finishes.
         if identityChanged, snapshot.canListenTap, tapRunning, snapshot.canUseAX {
             let resolvedHash = cdHash ?? identity.cachedCodeDirectoryHash
             if let resolvedHash {
@@ -634,8 +341,6 @@ final class PermissionRecoveryController: NSViewController {
                     "[Identity] Recovery re-grant succeeded — stored onboarding identity updated"
                 )
             } else {
-                // CDHash still loading: schedule a self-contained update via ProcessIdentity
-                // so the write happens even if this view controller is deallocated first.
                 let pathSnapshot = appPath
                 DevTypeLog.identity.info(
                     "[Identity] Recovery re-grant succeeded — CDHash pending; scheduling deferred identity update \(DevTypeLog.publicPathMetadata(pathSnapshot), privacy: .public)"
@@ -650,6 +355,35 @@ final class PermissionRecoveryController: NSViewController {
         }
 
         onStatusChanged()
+    }
+
+    private func updateCapabilityRow(
+        _ row: inout PermissionCapabilityRowState,
+        kind: PermissionKind,
+        titleKey: String,
+        isGranted: Bool
+    ) {
+        let presentation = PermissionRequestButtonPresentation.resolve(
+            isGranted: isGranted,
+            requestInFlight: requestInFlight
+        )
+        row.title = loc.s(titleKey)
+        row.description = permissionCopy.unlockDescription(for: kind)
+        row.openTitle = permissionCopy.openSettingsButtonTitle(for: kind)
+        row.isGranted = isGranted
+        row.statusText = isGranted
+            ? loc.s("recovery.status.granted")
+            : loc.s("recovery.status.missing")
+        row.isRequestEnabled = presentation.isEnabled
+        if presentation.isGranted {
+            row.requestTitle = loc.s("recovery.granted")
+            row.requestSymbol = "checkmark"
+            row.requestIsPrimary = false
+        } else {
+            row.requestTitle = loc.s("recovery.request")
+            row.requestSymbol = "hand.raised"
+            row.requestIsPrimary = true
+        }
     }
 
     private func updateSummaryAndGuidance(
@@ -696,24 +430,22 @@ final class PermissionRecoveryController: NSViewController {
         // card above stays one readable instruction instead of four paragraphs.
         var extended: [String] = []
 
-        // §6.1: every one of these was an interpolated English literal.
         let tapWord = tapRunning ? loc.s("recovery.tap.running") : loc.s("recovery.tap.notRunning")
         if snapshot.canListenTap && tapRunning && snapshot.isFullyCapable {
-            summaryLabel.stringValue = loc.s("recovery.summary.allGood", engineLabel)
-            summaryLabel.textColor = DevTypeTheme.statusGreen
-            guidanceLabel.stringValue = loc.s("recovery.guidance.allGood", bundleID)
-            guidanceLabel.textColor = DevTypeTheme.statusGreen
+            viewModel.summaryText = loc.s("recovery.summary.allGood", engineLabel)
+            viewModel.summaryColor = DevTypeTheme.statusGreen
+            viewModel.guidanceText = loc.s("recovery.guidance.allGood", bundleID)
+            viewModel.guidanceColor = DevTypeTheme.statusGreen
         } else if snapshot.canListenTap && tapRunning && snapshot.isDegradedInject {
-            summaryLabel.stringValue = loc.s("recovery.summary.degraded", engineLabel)
-            summaryLabel.textColor = DevTypeTheme.statusOrange
-            guidanceLabel.stringValue = permissionCopy.degradedInjectTooltip(snapshot: snapshot)
-            guidanceLabel.textColor = DevTypeTheme.statusOrange
+            viewModel.summaryText = loc.s("recovery.summary.degraded", engineLabel)
+            viewModel.summaryColor = DevTypeTheme.statusOrange
+            viewModel.guidanceText = permissionCopy.degradedInjectTooltip(snapshot: snapshot)
+            viewModel.guidanceColor = DevTypeTheme.statusOrange
         } else if snapshot.canListenTap && snapshot.canUseAX && !tapRunning {
-            // Distinct from "permissions denied": Listen+AX OK but tapCreate failed.
-            summaryLabel.stringValue = loc.s("recovery.summary.tapCreateFailed", engineLabel)
-            summaryLabel.textColor = DevTypeTheme.statusOrange
-            guidanceLabel.stringValue = permissionCopy.tapCreateFailedDespiteListenGuidance
-            guidanceLabel.textColor = DevTypeTheme.statusOrange
+            viewModel.summaryText = loc.s("recovery.summary.tapCreateFailed", engineLabel)
+            viewModel.summaryColor = DevTypeTheme.statusOrange
+            viewModel.guidanceText = permissionCopy.tapCreateFailedDespiteListenGuidance
+            viewModel.guidanceColor = DevTypeTheme.statusOrange
         } else {
             var summary = loc.s(
                 "recovery.summary.missing",
@@ -730,22 +462,21 @@ final class PermissionRecoveryController: NSViewController {
             if identityChanged {
                 summary += loc.s("recovery.suffix.identityChanged")
             }
-            summaryLabel.stringValue = summary
-            summaryLabel.textColor = DevTypeTheme.accentBright
+            viewModel.summaryText = summary
+            viewModel.summaryColor = DevTypeTheme.accentBright
 
             if identityChanged || accessibilityReset {
-                guidanceLabel.stringValue = permissionCopy.binaryChangedGuidance(
+                viewModel.guidanceText = permissionCopy.binaryChangedGuidance(
                     appPath: appPath,
                     cdHash: cdHash
                 )
-                guidanceLabel.textColor = DevTypeTheme.statusOrange
+                viewModel.guidanceColor = DevTypeTheme.statusOrange
             } else if snapshot.inputMonitoringBlocksEventTap || !snapshot.canUseAX || !snapshot.canPostEvents {
-                // Settings-on / preflight-off is the common stuck state after wrong-copy grants.
-                guidanceLabel.stringValue = permissionCopy.settingsToggleMismatchGuidance(
+                viewModel.guidanceText = permissionCopy.settingsToggleMismatchGuidance(
                     executablePath: ProcessIdentity.shared.executablePath,
                     cdHash: cdHash
                 )
-                guidanceLabel.textColor = DevTypeTheme.statusOrange
+                viewModel.guidanceColor = DevTypeTheme.statusOrange
                 if PermissionCoordinator.shared.recommendsRelaunch || !snapshot.isFullyCapable {
                     extended.append(
                         permissionCopy.relaunchAfterSettingsGuidance(
@@ -756,17 +487,17 @@ final class PermissionRecoveryController: NSViewController {
                 extended.append(permissionCopy.staleLegacyBundleIdGuidance)
                 extended.append(permissionCopy.staleTCCRecordGuidance)
             } else {
-                guidanceLabel.stringValue = loc.s("recovery.guidance.finishGranting")
-                guidanceLabel.textColor = DevTypeTheme.textSecondary
+                viewModel.guidanceText = loc.s("recovery.guidance.finishGranting")
+                viewModel.guidanceColor = DevTypeTheme.textSecondary
             }
         }
 
         if !siblingPaths.isEmpty {
-            guidanceLabel.stringValue += "\n" + loc.s(
+            viewModel.guidanceText += "\n" + loc.s(
                 "recovery.guidance.siblings",
                 ProcessIdentity.preferredInstalledAppPath
             )
-            guidanceLabel.textColor = DevTypeTheme.statusOrange
+            viewModel.guidanceColor = DevTypeTheme.statusOrange
         }
 
         // Failed inject outcomes bump urgency (not a quiet Active).
@@ -775,29 +506,27 @@ final class PermissionRecoveryController: NSViewController {
             case .succeeded, .degradedAXOnly:
                 break
             case .postedUnverified:
-                // Informational only — Cmd+V was sent, but AX can't confirm (normal for Chrome,
-                // Electron, and apps that hide accessibility values). Do not override summary color.
-                guidanceLabel.stringValue = loc.s("recovery.inject.postedUnverified")
+                viewModel.guidanceText = loc.s("recovery.inject.postedUnverified")
             case .refused(let reason):
-                summaryLabel.textColor = DevTypeTheme.accentBright
+                viewModel.summaryColor = DevTypeTheme.accentBright
                 if snapshot.canListenTap && tapRunning {
-                    summaryLabel.stringValue = loc.s("recovery.inject.refusedSummary", engineLabel)
-                    guidanceLabel.stringValue = Self.guidanceForInjectRefuse(
+                    viewModel.summaryText = loc.s("recovery.inject.refusedSummary", engineLabel)
+                    viewModel.guidanceText = Self.guidanceForInjectRefuse(
                         kind: Self.refusalKind(for: reason),
                         reason: reason,
                         canUseAX: snapshot.canUseAX
                     )
-                    guidanceLabel.textColor = DevTypeTheme.statusOrange
+                    viewModel.guidanceColor = DevTypeTheme.statusOrange
                 }
             case .failedSilent:
-                summaryLabel.stringValue = loc.s(
+                viewModel.summaryText = loc.s(
                     "recovery.inject.failedSummary",
                     tapWord,
                     engineLabel
                 )
-                summaryLabel.textColor = DevTypeTheme.accentBright
-                guidanceLabel.stringValue = loc.s("recovery.inject.failedGuidance")
-                guidanceLabel.textColor = DevTypeTheme.statusOrange
+                viewModel.summaryColor = DevTypeTheme.accentBright
+                viewModel.guidanceText = loc.s("recovery.inject.failedGuidance")
+                viewModel.guidanceColor = DevTypeTheme.statusOrange
             }
         }
 
@@ -806,13 +535,9 @@ final class PermissionRecoveryController: NSViewController {
 
     private func updateExtendedGuidance(_ blocks: [String]) {
         let text = blocks.joined(separator: "\n\n")
-        extendedGuidanceLabel.stringValue = text
-        let hasContent = !text.isEmpty
-        extendedGuidanceToggle?.isHidden = !hasContent
-        if !hasContent {
-            extendedGuidanceLabel.isHidden = true
-            extendedGuidanceToggle?.title = loc.s("recovery.more")
-            extendedGuidanceToggle?.setSymbol("chevron.down")
+        viewModel.extendedGuidanceText = text
+        if text.isEmpty {
+            viewModel.isExtendedGuidanceExpanded = false
         }
     }
 
@@ -850,67 +575,21 @@ final class PermissionRecoveryController: NSViewController {
         return health
     }
 
-    /// The kind recorded alongside this refusal, or — if provenance is somehow missing — the kind
-    /// re-derived from the sentence by the *same* canonical classifier. The fallback reuses
-    /// `PermissionCoordinator.refusalKind` rather than introducing a second rule set, so there is
-    /// still exactly one place that decides what a refusal means.
     private static func refusalKind(for reason: String) -> InjectRefusalKind {
         PermissionCoordinator.shared.lastRecordedInjectRefuseProvenance?.kind
             ?? PermissionCoordinator.refusalKind(reason, path: nil)
     }
 
-    /// Honest Recovery copy: do not blame Accessibility when AX is already granted, and name the
-    /// *fix* rather than the fault.
-    ///
-    /// The `reason` string stays English (it is an engine diagnostic, and is only ever displayed
-    /// — never matched on any more); the guidance wrapped around it is localized.
-    ///
-    /// This used to substring-match the refusal sentence, which meant almost everything fell
-    /// through to the generic "click into a normal text field (not a password field)" — advice
-    /// that was wrong for an erase-precondition refusal (the user was already in a normal text
-    /// field) and actively misleading for a Post Events refusal (a permission problem). The kind
-    /// now comes from the pipeline's own branch identifier, so each refusal gets its own remedy.
     static func guidanceForInjectRefuse(
         kind: InjectRefusalKind,
         reason: String,
         canUseAX: Bool
     ) -> String {
         let loc = LocalizationManager.shared
-        // A missing Accessibility grant outranks whichever branch refused: nothing else can be
-        // acted on until it is restored.
         guard canUseAX else { return loc.s("recovery.refuse.ax", reason) }
         return kind.guidanceTakesReason
             ? loc.s(kind.guidanceKey, reason)
             : loc.s(kind.guidanceKey)
-    }
-
-    private func updateStatusLabel(_ label: NSTextField, isGranted: Bool) {
-        // §5.2: the ✓ / ⚠️ glyph is the non-colour channel; the AX value below
-        // makes the state audible.
-        label.stringValue = isGranted
-            ? loc.s("recovery.status.granted")
-            : loc.s("recovery.status.missing")
-        label.textColor = isGranted ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright
-        label.dtBindFont(style: .caption2, weight: .bold)
-        label.setAccessibilityValue(label.stringValue)
-    }
-
-    private func styleRequestButton(_ button: CapsuleButton?, isGranted: Bool) {
-        guard let button else { return }
-        let presentation = PermissionRequestButtonPresentation.resolve(
-            isGranted: isGranted,
-            requestInFlight: requestInFlight
-        )
-        button.isEnabled = presentation.isEnabled
-        if presentation.isGranted {
-            button.title = loc.s("recovery.granted")
-            button.buttonStyle = .secondary
-            button.setSymbol("checkmark")
-        } else {
-            button.title = loc.s("recovery.request")
-            button.buttonStyle = .primary
-            button.setSymbol("hand.raised")
-        }
     }
 
     // MARK: - Settings / request actions
@@ -927,7 +606,7 @@ final class PermissionRecoveryController: NSViewController {
             DevTypeLog.permission.error(
                 "[Permission] UI Recovery Settings open failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
             )
-            settingsFallbackLabel.stringValue = permissionCopy.settingsOpenFailureMessage(for: kind)
+            viewModel.settingsFallbackText = permissionCopy.settingsOpenFailureMessage(for: kind)
                 + "\n"
                 + permissionCopy.notListedInSettingsGuidance(
                     for: kind,
@@ -936,7 +615,6 @@ final class PermissionRecoveryController: NSViewController {
                     siblingPaths: siblings,
                     binaryPath: identity.executablePath
                 )
-            settingsFallbackLabel.isHidden = false
             return
         }
 
@@ -944,7 +622,7 @@ final class PermissionRecoveryController: NSViewController {
             "[Permission] UI Recovery Settings URL accepted kind=\(DevTypeLog.kindName(kind), privacy: .public) afterRequest=\(didRequest, privacy: .public)"
         )
         if didRequest {
-            settingsFallbackLabel.stringValue = permissionCopy.notListedInSettingsGuidance(
+            viewModel.settingsFallbackText = permissionCopy.notListedInSettingsGuidance(
                 for: kind,
                 bundleID: identity.bundleIdentifier,
                 appPath: identity.bundlePath,
@@ -952,12 +630,11 @@ final class PermissionRecoveryController: NSViewController {
                 binaryPath: identity.executablePath
             )
         } else {
-            settingsFallbackLabel.stringValue = permissionCopy.openSettingsWithoutRequestHint(
+            viewModel.settingsFallbackText = permissionCopy.openSettingsWithoutRequestHint(
                 for: kind,
                 bundleID: identity.bundleIdentifier
             )
         }
-        settingsFallbackLabel.isHidden = false
         dragCompanion.show(for: kind)
         refreshPermissions()
     }
@@ -980,14 +657,6 @@ final class PermissionRecoveryController: NSViewController {
         openSettings(for: .postEvent)
     }
 
-    /// Shared shape for all three Request buttons: show the "not listed?" hint up
-    /// front, fire the real request, then re-check exactly once once TCC has had
-    /// time to settle.
-    ///
-    /// Single-flight mirrors `PermissionOnboardingController.performRequest`: a
-    /// second click while one settle is pending is ignored instead of stacking
-    /// another settle — each settle refresh can surface the modal Tap Failed
-    /// alert, and overlapping settles stacked one per click.
     private func request(
         kind: PermissionKind,
         logLabel: String,
@@ -1008,16 +677,14 @@ final class PermissionRecoveryController: NSViewController {
         pendingRequestSettle?.cancel()
 
         let identity = ProcessIdentity.shared
-        settingsFallbackLabel.stringValue = permissionCopy.notListedInSettingsGuidance(
+        viewModel.settingsFallbackText = permissionCopy.notListedInSettingsGuidance(
             for: kind,
             bundleID: identity.bundleIdentifier,
             appPath: identity.bundlePath,
             siblingPaths: identity.siblingPaths(),
             binaryPath: identity.executablePath
         )
-        settingsFallbackLabel.isHidden = false
 
-        // Do NOT auto-open Settings. Offer Open if still denied after settle.
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.requestGeneration == generation else { return }
@@ -1027,7 +694,7 @@ final class PermissionRecoveryController: NSViewController {
                 DevTypeLog.permission.notice(
                     "[Permission] UI Recovery \(logLabel, privacy: .public) still denied \(Self.requestSettleInterval, privacy: .public)s after request"
                 )
-                self.settingsFallbackLabel.stringValue += "\n" + stillMissingHint
+                self.viewModel.settingsFallbackText += "\n" + stillMissingHint
             }
             self.refreshPermissions()
         }
@@ -1084,10 +751,9 @@ final class PermissionRecoveryController: NSViewController {
 
     @objc private func relaunchApp() {
         DevTypeLog.app.info("[App] relaunch from Permission Recovery")
-        // A failed spawn must not become an unrequested quit — say so and stay running.
         guard AppRelauncher.relaunch() else {
-            guidanceLabel.stringValue = loc.s("recovery.relaunchFailed")
-            guidanceLabel.textColor = DevTypeTheme.redBright
+            viewModel.guidanceText = loc.s("recovery.relaunchFailed")
+            viewModel.guidanceColor = DevTypeTheme.redBright
             return
         }
     }
