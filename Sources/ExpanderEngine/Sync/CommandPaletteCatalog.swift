@@ -66,8 +66,12 @@ public enum PaletteCommandAction: Equatable, Sendable {
     case undoAI
     /// Trigger Smart Dictation recording.
     case voiceDictation
+    /// Open the drag-and-drop batch Transcription Studio window.
+    case openTranscriptionStudio
     /// Speak the currently selected text aloud.
     case speakSelection
+    /// Pause or resume active speech synthesis playback.
+    case togglePauseSpeaking
     /// Stop active speech synthesis playback.
     case stopSpeaking
 }
@@ -269,6 +273,18 @@ public enum CommandPaletteCatalog {
                 action: .voiceDictation
             ),
             PaletteCommand(
+                id: "voice.transcriptionStudio",
+                section: .commands,
+                trigger: "studio",
+                titleKey: "palette.voice.transcriptionStudio",
+                subtitleKey: "palette.voice.transcriptionStudio.detail",
+                aliases: [
+                    "transcription studio", "transcribe file", "batch transcribe",
+                    "audio transcribe", "video transcribe", "subtitles", "srt", "vtt", "mp4", "whisper file"
+                ],
+                action: .openTranscriptionStudio
+            ),
+            PaletteCommand(
                 id: "speech.speak",
                 section: .commands,
                 trigger: "speak",
@@ -279,6 +295,18 @@ public enum CommandPaletteCatalog {
                     "text to speech", "tts", "listen"
                 ],
                 action: .speakSelection
+            ),
+            PaletteCommand(
+                id: "speech.togglePause",
+                section: .commands,
+                trigger: "pausespeak",
+                titleKey: "palette.speech.togglePause",
+                subtitleKey: "palette.speech.togglePause.detail",
+                aliases: [
+                    "pause speaking", "resume speaking", "pause speech", "resume speech",
+                    "toggle pause", "pause reading", "resume reading", "pausespeak"
+                ],
+                action: .togglePauseSpeaking
             ),
             PaletteCommand(
                 id: "speech.stop",

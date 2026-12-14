@@ -503,6 +503,19 @@ final class ThemeEngineTests: XCTestCase {
         return findings
     }
 
+    func testBoundHeightScalesWithTextSize() {
+        _ = NSApplication.shared
+        defer { ThemeEngine.shared.resetSimulation() }
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let bar = NSView()
+        let height = bar.dtBindHeight(base: 42)
+        XCTAssertTrue(height.isActive)
+        XCTAssertEqual(height.constant, 42)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        XCTAssertEqual(height.constant, 63, "the bar must grow with text size like dtBindRowHeight rows")
+    }
+
     func testNoUnscaledFixedHeightConstraintsOnTextFieldsAndBarContainers() throws {
         var violations: [String] = []
         for url in try appCoreSwiftFiles() {
