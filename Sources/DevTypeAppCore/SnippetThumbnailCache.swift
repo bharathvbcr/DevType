@@ -15,27 +15,37 @@ import ExpanderEngine
 /// The cache is keyed on image path plus the requested pixel size. `NSCache` evicts under memory
 /// pressure on its own, which is the right policy for decoded images: a dropped thumbnail costs
 /// one re-decode, and holding them all costs memory the user did not ask to spend.
-final class SnippetThumbnailCache {
+final class SnippetThumbnailCache: ResourceGovernorParticipant {
 
     static let shared = SnippetThumbnailCache()
 
     /// Longest edge of a stored thumbnail, in points.
     static let thumbnailEdge: CGFloat = 32
 
+    /// Upper bound on decoded thumbnail memory (~8 MiB for Retina 32x32 RGBA thumbnails).
+    static let defaultTotalCostLimit = 8 * 1_024 * 1_024
+
     private let cache = NSCache<NSString, NSImage>()
     private let queue = DispatchQueue(label: "com.devtype.thumbnails", qos: .userInitiated)
     /// Paths with a decode already in flight, so a fast scroll does not queue the same work
     /// once per row that passes under the cursor.
     private var inFlight: Set<String> = []
+    /// Approximate cost per cache key so diagnostics and eviction outcomes report aggregate counts
+    /// and byte estimates without ever exposing image paths.
+    private var trackedCosts: [String: Int] = [:]
     private let lock = NSLock()
 
     private var materializationObserver: NSObjectProtocol?
     private var directoryObserver: NSObjectProtocol?
 
-    private init() {
-        // Bounded by count as well as by memory pressure: a library of thousands of image
-        // snippets should not be able to fill the cache just by being scrolled through.
-        cache.countLimit = 400
+    init(
+        countLimit: Int = 400,
+        totalCostLimit: Int = SnippetThumbnailCache.defaultTotalCostLimit
+    ) {
+        // Bounded by count and byte cost as well as explicit ResourceGovernor eviction: a library
+        // of thousands of image snippets should not hold unbounded decoded bitmaps in memory.
+        cache.countLimit = max(1, countLimit)
+        cache.totalCostLimit = max(1, totalCostLimit)
         materializationObserver = NotificationCenter.default.addObserver(
             forName: ImageAttachmentStore.didMaterializeImageNotification,
             object: nil,
@@ -62,6 +72,9 @@ final class SnippetThumbnailCache {
             NotificationCenter.default.removeObserver(directoryObserver)
         }
     }
+
+    var countLimit: Int { cache.countLimit }
+    var totalCostLimit: Int { cache.totalCostLimit }
 
     private func key(_ path: String, edge: CGFloat) -> NSString {
         "\(path)@\(Int(edge))" as NSString
@@ -101,7 +114,12 @@ final class SnippetThumbnailCache {
             self.lock.unlock()
 
             guard let thumbnail else { return }
-            self.cache.setObject(thumbnail, forKey: self.key(path, edge: edge))
+            let cacheKey = self.key(path, edge: edge)
+            let cost = Self.estimatedBitmapBytes(for: thumbnail)
+            self.cache.setObject(thumbnail, forKey: cacheKey, cost: cost)
+            self.lock.lock()
+            self.trackedCosts[cacheKey as String] = cost
+            self.lock.unlock()
             DispatchQueue.main.async { completion(thumbnail) }
         }
         return nil
@@ -111,11 +129,69 @@ final class SnippetThumbnailCache {
     func invalidate(path: String) {
         guard !path.isEmpty else { return }
         // Only the sizes this app actually asks for; there is one.
-        cache.removeObject(forKey: key(path, edge: Self.thumbnailEdge))
+        let cacheKey = key(path, edge: Self.thumbnailEdge)
+        cache.removeObject(forKey: cacheKey)
+        lock.lock()
+        trackedCosts.removeValue(forKey: cacheKey as String)
+        lock.unlock()
     }
 
     func removeAll() {
         cache.removeAllObjects()
+        lock.lock()
+        trackedCosts.removeAll()
+        lock.unlock()
+    }
+
+    // MARK: - Resource Governance
+
+    var resourceParticipantName: String { "SnippetThumbnailCache" }
+
+    @discardableResult
+    func registerWithResourceGovernor(_ governor: ResourceGovernor = .shared) -> UUID {
+        governor.register(self)
+    }
+
+    func handleMemoryPressure(
+        _ level: ResourceGovernor.MemoryPressureLevel
+    ) -> ResourceGovernor.EvictionOutcome {
+        guard level != .normal else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: resourceParticipantName,
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "normal"
+            )
+        }
+        let (evictedCount, reclaimedBytes): (Int, Int) = {
+            lock.lock()
+            let count = trackedCosts.count
+            let bytes = trackedCosts.values.reduce(0) { Saturating.adding($0, $1) }
+            trackedCosts.removeAll()
+            lock.unlock()
+            cache.removeAllObjects()
+            return (count, bytes)
+        }()
+        return ResourceGovernor.EvictionOutcome(
+            participantName: resourceParticipantName,
+            evictedItems: evictedCount,
+            reclaimedBytesEstimate: reclaimedBytes,
+            skippedReason: evictedCount == 0 ? "already-empty" : nil
+        )
+    }
+
+    func resourceMetricsSnapshot() -> ResourceGovernor.ParticipantMetrics {
+        lock.lock()
+        let count = trackedCosts.count
+        let bytes = trackedCosts.values.reduce(0) { Saturating.adding($0, $1) }
+        let inFlightCount = inFlight.count
+        lock.unlock()
+        return ResourceGovernor.ParticipantMetrics(
+            name: resourceParticipantName,
+            itemCount: count,
+            estimatedBytes: bytes,
+            state: "inFlight=\(inFlightCount) limit=\(cache.countLimit)"
+        )
     }
 
     /// Test seam for the scaling rule, which has no other entry point that avoids the disk.
@@ -125,7 +201,19 @@ final class SnippetThumbnailCache {
 
     /// Test seam: seeds the cache without decoding a file.
     func storeForTesting(_ image: NSImage, path: String, edge: CGFloat) {
-        cache.setObject(image, forKey: key(path, edge: edge))
+        let cacheKey = key(path, edge: edge)
+        let cost = Self.estimatedBitmapBytes(for: image)
+        cache.setObject(image, forKey: cacheKey, cost: cost)
+        lock.lock()
+        trackedCosts[cacheKey as String] = cost
+        lock.unlock()
+    }
+
+    private static func estimatedBitmapBytes(for image: NSImage) -> Int {
+        // Account for 2x Retina backing (4x pixel area) at 4 bytes per RGBA pixel.
+        let width = max(1, Int(image.size.width.rounded(.up)))
+        let height = max(1, Int(image.size.height.rounded(.up)))
+        return max(1, width * height * 4 * 4)
     }
 
     /// Aspect-preserving downscale onto a square canvas, so rows line up regardless of the

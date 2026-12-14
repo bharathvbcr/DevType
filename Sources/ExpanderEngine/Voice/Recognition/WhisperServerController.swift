@@ -16,7 +16,7 @@ import Foundation
 /// The binary comes from `WhisperServerSetup.installedBinaryPath()` and the host is pinned
 /// to loopback, so neither is user-supplied text that could redirect what gets executed or
 /// where audio goes.
-public final class WhisperServerController: @unchecked Sendable {
+public final class WhisperServerController: ResourceGovernorParticipant, @unchecked Sendable {
     private enum StartAdmission {
         case admitted
         case alreadyRunning
@@ -79,6 +79,8 @@ public final class WhisperServerController: @unchecked Sendable {
     private var outputLog = ""
     private var isStarting = false
     private var isDownloadingModel = false
+    private var activeInferenceCount = 0
+    private var isDictationActiveProvider: @Sendable () -> Bool
     private let binaryPathProvider: @Sendable () -> String?
     private let modelDirectory: URL
     private let artifactProvider: @Sendable (String) -> WhisperModelDownloadPolicy.Artifact?
@@ -95,6 +97,7 @@ public final class WhisperServerController: @unchecked Sendable {
         }
         beforeModelIdentityRecheckForTesting = nil
         beforeDownloadForTesting = nil
+        isDictationActiveProvider = { false }
     }
 
     /// Isolated dependency seam for model-integrity and process-policy tests. Production always
@@ -105,7 +108,8 @@ public final class WhisperServerController: @unchecked Sendable {
         artifactProvider: @escaping @Sendable (String) -> WhisperModelDownloadPolicy.Artifact?,
         readinessProbe: @escaping @Sendable (URL, TimeInterval) async -> Bool,
         beforeModelIdentityRecheckForTesting: (@Sendable (URL) -> Void)? = nil,
-        beforeDownloadForTesting: (@Sendable () async -> Void)? = nil
+        beforeDownloadForTesting: (@Sendable () async -> Void)? = nil,
+        isDictationActiveProvider: @escaping @Sendable () -> Bool = { false }
     ) {
         self.binaryPathProvider = binaryPathProvider
         self.modelDirectory = modelDirectory
@@ -113,6 +117,7 @@ public final class WhisperServerController: @unchecked Sendable {
         self.readinessProbe = readinessProbe
         self.beforeModelIdentityRecheckForTesting = beforeModelIdentityRecheckForTesting
         self.beforeDownloadForTesting = beforeDownloadForTesting
+        self.isDictationActiveProvider = isDictationActiveProvider
     }
 
     // MARK: - State
@@ -360,6 +365,101 @@ public final class WhisperServerController: @unchecked Sendable {
     /// spawned it.
     public func stopIfManaged() {
         if isManagedByApp { stop() }
+    }
+
+    // MARK: - Active Session & Resource Governance
+
+    /// Registers a closure that reports whether an app-level dictation session is currently active.
+    public func setDictationActiveProvider(_ provider: @escaping @Sendable () -> Bool) {
+        lock.withLock {
+            isDictationActiveProvider = provider
+        }
+    }
+
+    /// Marks the start of an active Whisper inference request so `ResourceGovernor` will not
+    /// terminate the managed server mid-transcription.
+    public func beginActiveInference() {
+        lock.withLock {
+            activeInferenceCount = Saturating.incrementing(activeInferenceCount)
+        }
+    }
+
+    /// Marks the completion of an active Whisper inference request.
+    public func endActiveInference() {
+        lock.withLock {
+            activeInferenceCount = max(0, activeInferenceCount - 1)
+        }
+    }
+
+    /// True when the controller is starting a server, downloading a model, serving an in-flight
+    /// transcription, or when the app reports an active dictation session.
+    public var isActiveForDictation: Bool {
+        let (locallyActive, provider) = lock.withLock { () -> (Bool, @Sendable () -> Bool) in
+            (isStarting || isDownloadingModel || activeInferenceCount > 0, isDictationActiveProvider)
+        }
+        return locallyActive || provider()
+    }
+
+    public var resourceParticipantName: String { "WhisperServerController" }
+
+    @discardableResult
+    public func registerWithResourceGovernor(_ governor: ResourceGovernor = .shared) -> UUID {
+        governor.register(self)
+    }
+
+    /// Stops an idle managed `whisper-server` child under warning or critical memory pressure.
+    /// Never stops an active dictation session or a user-started external server.
+    public func handleMemoryPressure(
+        _ level: ResourceGovernor.MemoryPressureLevel
+    ) -> ResourceGovernor.EvictionOutcome {
+        guard level != .normal else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: resourceParticipantName,
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "normal"
+            )
+        }
+        guard isManagedByApp else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: resourceParticipantName,
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "not-managed"
+            )
+        }
+        guard !isActiveForDictation else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: resourceParticipantName,
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "active-dictation"
+            )
+        }
+        let stopped = stop()
+        return ResourceGovernor.EvictionOutcome(
+            participantName: resourceParticipantName,
+            evictedItems: stopped ? 1 : 0,
+            reclaimedBytesEstimate: stopped ? 150 * 1_024 * 1_024 : 0,
+            skippedReason: stopped ? nil : "not-managed"
+        )
+    }
+
+    public func resourceMetricsSnapshot() -> ResourceGovernor.ParticipantMetrics {
+        let managed = isManagedByApp
+        let active = isActiveForDictation
+        let state: String
+        if managed {
+            state = active ? "managed-active" : "managed-idle"
+        } else {
+            state = active ? "unmanaged-active" : "stopped-or-external"
+        }
+        return ResourceGovernor.ParticipantMetrics(
+            name: resourceParticipantName,
+            itemCount: managed ? 1 : 0,
+            estimatedBytes: managed ? 150 * 1_024 * 1_024 : 0,
+            state: state
+        )
     }
 
     // MARK: - Internals
