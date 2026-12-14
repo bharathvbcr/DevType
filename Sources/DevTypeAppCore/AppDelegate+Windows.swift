@@ -174,8 +174,6 @@ extension AppDelegate {
                     self?.onboardingPresentationInFlight = false
                     if didComplete {
                         self?.openHomeAfterOnboardingClose = true
-                    } else {
-                        self?.onboardingDismissedThisLaunch = true
                     }
                     self?.refreshStatusItemUI()
                     if PreferencesWindowController.shared.window?.isVisible == true {

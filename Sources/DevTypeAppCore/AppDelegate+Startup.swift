@@ -342,6 +342,9 @@ extension AppDelegate {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
             )
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshPermissionState()
+            }
         }
         let onboardingDone = ProcessIdentity.isOnboardingCompleted()
         let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()
