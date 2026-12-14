@@ -102,7 +102,8 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         )
         XCTAssertEqual(
             adapted.text,
-            "{{date:yyyy}}-{{date:MM}}-{{date:dd}} ({{date:EEEE}}) {{date:HH}}:{{date:mm}}:{{date:ss}}"
+            // year/day/weekday map to DateFormatLibrary's named presets (yyyy, dd, EEEE).
+            "{{date:year}}-{{date:MM}}-{{date:day}} ({{date:weekday}}) {{date:HH}}:{{date:mm}}:{{date:ss}}"
         )
         XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
     }
