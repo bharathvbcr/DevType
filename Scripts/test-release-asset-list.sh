@@ -53,5 +53,21 @@ expect_fail "unexpected side asset beside expected pair rejected" "DevType-0.1.2
 expect_fail "blank asset name beside expected pair rejected" "DevType-0.1.2.dmg" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n\n'
 expect_fail "malformed expected name rejected" "DevType-0.1.2-rc1.dmg" $'DevType-0.1.2-rc1.dmg\nDevType-0.1.2-rc1.dmg.sha256\n'
 
+# --with-benchmark inventory checks
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nmacos-text-replacement-baseline.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, macos-text-replacement-baseline.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-benchmark valid 3-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+if printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark >/dev/null 2>&1; then
+  echo "FAIL: --with-benchmark accepted missing benchmark JSON" >&2
+  FAIL=$((FAIL + 1))
+else
+  PASS=$((PASS + 1))
+fi
+
 echo "release-asset-list tests: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

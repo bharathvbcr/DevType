@@ -117,8 +117,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_publication_depends_on_full_ci(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci]", release_job)
+        self.assertIn("needs: [ci, baseline-benchmark]", release_job)
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow)
+        self.assertIn("uses: ./.github/workflows/baseline-benchmark.yml", workflow)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("workflow_call:", ci)
         # One matrix job, both images. `needs: [test]` waits for every leg, and
@@ -439,6 +440,14 @@ class PublicationTests(unittest.TestCase):
         (self.repo / "uncommitted.txt").write_text("uncommitted")
         self.publish(success=False)
         self.assertEqual(self.state["calls"], [])
+
+    def test_publishes_verified_benchmark_json_alongside_dmg(self):
+        benchmark = self.repo / "dist/macos-text-replacement-baseline.json"
+        benchmark.write_text('{"schemaVersion":1,"status":"verified"}\n')
+        self.publish()
+        self.assertFalse(self.state["draft"])
+        self.assertIn("macos-text-replacement-baseline.json", self.state["assets"])
+        self.assertIn("macos-text-replacement-baseline.json", self.state["uploaded_files"])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,14 @@ SELECTION="$("${ROOT}/Scripts/select-release-dmg.sh" "${DIST}" "${TAG#v}")"
 LOCAL_DMG="$(sed -n 's/^dmg_path=//p' <<<"${SELECTION}")"
 EXPECTED_DMG="DevType-${TAG#v}.dmg"
 EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
+EXPECTED_BENCHMARK="macos-text-replacement-baseline.json"
 LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
+LOCAL_BENCHMARK="$(dirname "${LOCAL_DMG}")/${EXPECTED_BENCHMARK}"
+HAS_BENCHMARK=0
+if [[ -f "${LOCAL_BENCHMARK}" ]]; then
+  [[ -s "${LOCAL_BENCHMARK}" ]] || die "benchmark file is empty: ${LOCAL_BENCHMARK}"
+  HAS_BENCHMARK=1
+fi
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
 
@@ -137,16 +144,21 @@ case "$(cat "${VERIFY_DIR}/draft-state")" in
   *) die "ambiguous release state for ${TAG}" ;;
 esac
 
+UPLOAD_FILES=("${LOCAL_DMG}" "${LOCAL_CHECKSUM}")
+if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
+  UPLOAD_FILES+=("${LOCAL_BENCHMARK}")
+fi
+
 uploaded=0
 for attempt in 1 2 3 4 5; do
-  if gh release upload "${TAG}" "${LOCAL_DMG}" "${LOCAL_CHECKSUM}" --clobber; then
+  if gh release upload "${TAG}" "${UPLOAD_FILES[@]}" --clobber; then
     uploaded=1
     break
   fi
   [[ "${attempt}" -lt 5 ]] || break
   sleep "$((attempt * 2))"
 done
-[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG} and ${LOCAL_CHECKSUM} after bounded retries"
+[[ "${uploaded}" -eq 1 ]] || die "could not upload ${UPLOAD_FILES[*]} after bounded retries"
 
 download_release_asset() {
   local asset_name="$1"
@@ -200,11 +212,20 @@ for asset in assets:
     require(isinstance(asset, dict) and isinstance(asset.get("name"), str), "invalid asset metadata")
     print(asset["name"])
 PY
-  "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
+  if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
+    "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" --with-benchmark < "${VERIFY_DIR}/asset-names.txt"
+  else
+    "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
+  fi
 
-  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}"
+  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}"
   download_release_asset "${EXPECTED_DMG}"
   download_release_asset "${EXPECTED_CHECKSUM}"
+  if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
+    download_release_asset "${EXPECTED_BENCHMARK}"
+    cmp -s "${LOCAL_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" \
+      || die "uploaded benchmark JSON differs from the locally verified artifact"
+  fi
   "${ROOT}/Scripts/select-release-dmg.sh" "${VERIFY_DIR}" "${TAG#v}" >/dev/null
   cmp -s "${LOCAL_DMG}" "${VERIFY_DIR}/${EXPECTED_DMG}" \
     || die "uploaded DMG differs from the locally built artifact"

@@ -22,9 +22,17 @@ jobs:
     permissions:
       contents: read
 
+  baseline-benchmark:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/baseline-benchmark.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
   release:
     name: Build & Publish Release
-    needs: [ci]
+    needs: [ci, baseline-benchmark]
     permissions:
       contents: write
     # Every step below assumes a strict tag ref (release name, notes file,
@@ -38,6 +46,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Download verified baseline benchmark artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-text-replacement-baseline
+          path: benchmark-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -75,9 +89,26 @@ jobs:
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
         run: |
           ./Scripts/release.sh
+          cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
 
       - name: Verify draft and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
+
+      - name: Commit verified benchmark summary to docs/BENCHMARKS.md
+        if: hashFiles('benchmark-artifacts/BENCHMARKS.md') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          cp benchmark-artifacts/BENCHMARKS.md docs/BENCHMARKS.md
+          if ! git diff --quiet -- docs/BENCHMARKS.md; then
+            git add docs/BENCHMARKS.md
+            git commit -m "docs(benchmarks): update macOS baseline summary for ${GITHUB_REF_NAME}"
+            git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          fi

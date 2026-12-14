@@ -6,7 +6,7 @@
 
 A native macOS menu bar app for reusable snippets, voice dictation, on-device writing tools, and deliberately copied secrets. Built with Swift and AppKit. Free and open source under the MIT license.
 
-[Download for macOS](https://github.com/bharathvbcr/DevType/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Documentation](docs/README.md) · [Release notes](docs/releases/)
+[Download for macOS](https://github.com/bharathvbcr/DevType/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Documentation](docs/README.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release notes](docs/releases/)
 
 ![DevType snippet library](docs/assets/screenshots/snippet-library.png)
 
@@ -64,6 +64,10 @@ Trigger matching and deterministic text tools run locally. Apple Foundation Mode
 Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive audio or transcript text over loopback; model setup downloads assets; update checks contact GitHub; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
 
 Secret copies clear after 90 seconds only if DevType still owns the clipboard. Concealment markers request exclusion from compatible clipboard managers; they cannot prevent another app from retaining a copy. [Secrets design and limits →](SECRETS.md)
+
+## Benchmarks vs. macOS built-in Text Replacement
+
+DevType is continuously gated against macOS built-in Text Replacement (`NSUserReplacementItems`) using interleaved ABBA HID runs across AppKit, Safari WebKit, and Chromium-class fields on an isolated self-hosted macOS GUI runner (`.github/workflows/baseline-benchmark.yml`). Passing release tags attach the verified `macos-text-replacement-baseline.json` artifact (with macOS version, hardware model, commit SHA, and full sample distributions) to GitHub Releases and update the published summary in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Build and contribute
 
