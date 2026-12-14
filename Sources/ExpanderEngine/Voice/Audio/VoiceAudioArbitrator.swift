@@ -274,15 +274,11 @@ public actor VoiceAudioArbitrator {
         while let existing = activeOutputLease {
             if Task.isCancelled { return }
             if preemptedOutputLeaseID != existing.id {
-                preemptedOutputLeaseID = existing.id
-                let handler = activeOutputPreemptHandler
-                diagnosticsRecorder.record(
-                    "audio.outputPreempted",
+                await preemptOutputLease(
+                    existing,
+                    requester: reason,
                     note: "requester=\(reason) outputGeneration=\(existing.generation.rawValue)"
                 )
-                if let handler {
-                    await handler()
-                }
                 continue
             }
             let waiterID = UUID()
@@ -414,6 +410,26 @@ public actor VoiceAudioArbitrator {
         }
     }
 
+    /// Runs the active output lease's preempt handler, then reclaims the lease if its owner did not
+    /// release it. A deallocated owner's weak handler is a no-op, and an owner that has already gone
+    /// idle may ignore the request; either way nobody is left to release the lease, and without this
+    /// every later capture or output request would wait on it forever.
+    private func preemptOutputLease(_ lease: OutputLease, requester: String, note: String) async {
+        preemptedOutputLeaseID = lease.id
+        let preemptHandler = activeOutputPreemptHandler
+        diagnosticsRecorder.record("audio.outputPreempted", note: note)
+        if let preemptHandler {
+            await preemptHandler()
+        }
+        guard activeOutputLease?.id == lease.id else { return }
+        diagnosticsRecorder.record(
+            "audio.outputLeaseReclaimed",
+            note: "requester=\(requester) outputGeneration=\(lease.generation.rawValue)"
+        )
+        clearActiveOutputLease()
+        wakeWaiters()
+    }
+
     private func clearActiveOutputLease() {
         activeOutputLease = nil
         activeOutputPreemptHandler = nil
@@ -428,15 +444,11 @@ public actor VoiceAudioArbitrator {
         while activeCaptureLease != nil || activeOutputCount > 0 || activeOutputLease != nil {
             try Task.checkCancellation()
             if let existingOutput = activeOutputLease, preemptedOutputLeaseID != existingOutput.id {
-                preemptedOutputLeaseID = existingOutput.id
-                let preemptHandler = activeOutputPreemptHandler
-                diagnosticsRecorder.record(
-                    "audio.outputPreempted",
+                await preemptOutputLease(
+                    existingOutput,
+                    requester: requester,
                     note: "requester=\(requester) generation=\(generation.rawValue) outputGeneration=\(existingOutput.generation.rawValue)"
                 )
-                if let preemptHandler {
-                    await preemptHandler()
-                }
                 continue
             }
             let waiterID = UUID()
@@ -474,15 +486,11 @@ public actor VoiceAudioArbitrator {
             if activeCaptureLease == nil,
                let existingOutput = activeOutputLease,
                preemptedOutputLeaseID != existingOutput.id {
-                preemptedOutputLeaseID = existingOutput.id
-                let preemptHandler = activeOutputPreemptHandler
-                diagnosticsRecorder.record(
-                    "audio.outputPreempted",
+                await preemptOutputLease(
+                    existingOutput,
+                    requester: requester,
                     note: "requester=\(requester) generation=\(generation.rawValue) outputGeneration=\(existingOutput.generation.rawValue)"
                 )
-                if let preemptHandler {
-                    await preemptHandler()
-                }
                 continue
             }
             let waiterID = UUID()

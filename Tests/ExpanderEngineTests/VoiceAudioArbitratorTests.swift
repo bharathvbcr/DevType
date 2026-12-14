@@ -823,4 +823,64 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         XCTAssertEqual(received, [bluetoothRoute])
         await arbitrator.releaseOutputLease(outputLease)
     }
+
+    func testStrandedOutputLeaseIsReclaimedSoPreemptionAndCaptureNeverHang() async throws {
+        let recorder = try makeDiagnosticsRecorder()
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: MockOutputDeviceInspector(
+                route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+            ),
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(timeline: EventTimeline()),
+            diagnosticsRecorder: recorder,
+            startCueSettlingNanoseconds: 0
+        )
+
+        // An owner that is gone: its weak preempt handler is a no-op, so it never releases.
+        _ = try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 1), onPreempt: {})
+        let preemptDone = StrandedLeaseFlag()
+        let preempt = Task {
+            await arbitrator.preemptActiveOutput(reason: "test")
+            preemptDone.set()
+        }
+        let preemptFinished = await waitForFlag(preemptDone, seconds: 2)
+        preempt.cancel()
+        XCTAssertTrue(preemptFinished, "preemptActiveOutput must not wait forever on a stranded output lease")
+        let leaseAfterPreempt = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseAfterPreempt)
+        // Without reclamation the stranded lease would also block the next output request forever.
+        guard preemptFinished, !leaseAfterPreempt else { return }
+
+        _ = try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 2))
+        let captureDone = StrandedLeaseFlag()
+        let capture = Task {
+            let lease = try await arbitrator.acquireCaptureLease(
+                for: SessionGeneration(rawValue: 3),
+                playStartCue: false
+            )
+            captureDone.set()
+            await arbitrator.releaseCaptureLease(lease)
+        }
+        let captureFinished = await waitForFlag(captureDone, seconds: 2)
+        capture.cancel()
+        XCTAssertTrue(captureFinished, "Capture must not wait forever on a stranded output lease")
+    }
+
+    private final class StrandedLeaseFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.withLock { value = true } }
+        var isSet: Bool { lock.withLock { value } }
+    }
+
+    private func waitForFlag(_ flag: StrandedLeaseFlag, seconds: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !flag.isSet && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return flag.isSet
+    }
+
 }
