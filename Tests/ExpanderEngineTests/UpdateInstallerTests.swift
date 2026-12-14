@@ -216,6 +216,38 @@ final class UpdateInstallerTests: XCTestCase {
         )
     }
 
+    /// The rollback copy must not sit next to the installed bundle: a `DevType.app.previous`
+    /// in /Applications is a second, older DevType that Spotlight, Launchpad and the user's
+    /// own Finder window all offer to launch, and it stays there forever because nothing
+    /// removes it once the update is confirmed.
+    func testRollbackBackupLivesInApplicationSupportRatherThanBesideTheInstalledApp() {
+        let installed = URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true)
+        let backup = UpdateInstaller.previousBackupURL(for: installed)
+        XCTAssertFalse(backup.path.hasPrefix("/Applications/"), backup.path)
+        XCTAssertEqual(backup.deletingLastPathComponent().standardizedFileURL, SupportDirectory.updateRollback.standardizedFileURL)
+        XCTAssertEqual(backup.lastPathComponent, "DevType.app")
+    }
+
+    func testInstallLeavesOnlyTheNewBundleInTheInstallFolder() async throws {
+        let installFolder = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        let targetApp = installFolder.appendingPathComponent("DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0", build: "100")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1", build: "101")
+        defer { try? FileManager.default.removeItem(at: UpdateInstaller.previousBackupURL(for: targetApp)) }
+
+        let installer = UpdateInstaller(processRunner: mockProcessRunner())
+        try await installer.installStagedBundle(
+            from: sourceApp,
+            to: targetApp,
+            expectedVersion: try XCTUnwrap(AppVersion("1.6.1"))
+        )
+
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: installFolder.path), ["DevType.app"])
+        let backup = await installer.verifiedPreviousBackup(for: targetApp)
+        XCTAssertEqual(backup?.version, "1.6.0")
+    }
+
     // MARK: - Offline ReleaseNotesProvider
 
     func testReleaseNotesProviderLoadsAndBoundsMarkdownFile() throws {

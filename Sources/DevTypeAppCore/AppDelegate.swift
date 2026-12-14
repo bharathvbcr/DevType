@@ -214,7 +214,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         DevLogMirror.shared.start()
         startResourceGovernance()
 
-        // Confirm clean launch after an in-app update swap (keeps `.previous` available for rollback).
+        // Confirm clean launch after an in-app update swap (keeps the rollback backup available).
         UpdateInstaller.confirmCleanLaunch()
 
         let currentShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String

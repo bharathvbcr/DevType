@@ -439,7 +439,7 @@ enum UpdateFlow {
 
     // MARK: - Rollback
 
-    /// Prompts for confirmation and restores a verified `.previous` backup, then relaunches.
+    /// Prompts for confirmation and restores the verified rollback backup, then relaunches.
     static func rollbackToPreviousVersion(
         backup: PreviousBackupInfo,
         window: NSWindow? = nil,

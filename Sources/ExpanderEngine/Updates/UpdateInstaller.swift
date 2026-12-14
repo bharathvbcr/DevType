@@ -20,7 +20,7 @@ public enum UpdateInstallProgress: Equatable, Sendable {
     case relaunching
 }
 
-/// Metadata for a verified `.previous` app backup sitting beside the installed bundle.
+/// Metadata for the verified previous-version backup kept in `SupportDirectory.updateRollback`.
 public struct PreviousBackupInfo: Equatable, Sendable {
     public let backupURL: URL
     public let version: String
@@ -174,7 +174,8 @@ private final class GitHubAssetRedirectDelegate: NSObject, URLSessionTaskDelegat
 
 /// Native staged in-app updater and rollback engine for DevType.
 ///
-/// Mirrors `Scripts/install-app.sh`'s atomic `.previous` backup and swap workflow, while
+/// Mirrors `Scripts/install-app.sh`'s backup-then-swap workflow (keeping the backup in
+/// `SupportDirectory.updateRollback` rather than beside the bundle), while
 /// enforcing canonical GitHub release URLs, bounded streaming downloads, SHA-256 checksum
 /// verification, bundle identity checks, code-signature verification, and Gatekeeper trust
 /// inspection before touching the installed app bundle.
@@ -227,10 +228,17 @@ public actor UpdateInstaller {
         return host.hasSuffix(".githubusercontent.com")
     }
 
-    /// Returns the canonical `.previous` backup URL adjacent to `targetAppURL`.
+    /// Returns where the previous version of `targetAppURL` is kept for rollback:
+    /// `~/Library/Application Support/DevType/UpdateRollback/<name>.app`.
+    ///
+    /// Not beside the installed bundle. A `DevType.app.previous` in /Applications is a second,
+    /// older DevType that Spotlight, Launchpad and Finder all offer to launch, and it would stay
+    /// there indefinitely because nothing removes it once the update is confirmed. Moving the
+    /// bundle there may cross volumes, in which case `FileManager.moveItem` copies and removes;
+    /// the swap of the new bundle into place stays a same-directory rename.
     public static func previousBackupURL(for targetAppURL: URL) -> URL {
-        targetAppURL.deletingLastPathComponent()
-            .appendingPathComponent("\(targetAppURL.lastPathComponent).previous", isDirectory: true)
+        SupportDirectory.updateRollback
+            .appendingPathComponent(targetAppURL.lastPathComponent, isDirectory: true)
     }
 
     /// Resolves the running packaged `.app` bundle URL, or `nil` for unpackaged `swift run` builds.
@@ -243,7 +251,7 @@ public actor UpdateInstaller {
         return url
     }
 
-    /// Confirms clean launch of an upgraded build. Keeps `.previous` available for manual rollback.
+    /// Confirms clean launch of an upgraded build. Keeps the rollback backup available for manual rollback.
     public static func confirmCleanLaunch(currentVersion: AppVersion? = AppVersion.current()) {
         UpdatePreferences.confirmCleanLaunch(currentVersion: currentVersion)
     }
@@ -362,13 +370,13 @@ public actor UpdateInstaller {
         try? FileManager.default.removeItem(at: stagingDirectory)
     }
 
-    // MARK: - Stage 2: Atomic .previous Backup, Swap & Validation
+    // MARK: - Stage 2: Rollback Backup, Atomic Swap & Validation
 
-    /// Installs a verified staged app bundle over `targetAppURL` using the atomic `.previous`
-    /// backup and swap workflow from `Scripts/install-app.sh`.
+    /// Installs a verified staged app bundle over `targetAppURL` using the backup-then-swap
+    /// workflow from `Scripts/install-app.sh`.
     ///
-    /// Preserves the prior bundle at `<targetAppURL>.previous`, validates the installed bundle
-    /// after swap, and restores `.previous` automatically if swap or validation fails.
+    /// Preserves the prior bundle at `previousBackupURL(for:)`, validates the installed bundle
+    /// after swap, and restores that backup automatically if swap or validation fails.
     public func installStagedBundle(
         from sourceAppURL: URL,
         to targetAppURL: URL,
@@ -410,8 +418,18 @@ public actor UpdateInstaller {
             throw error
         }
 
-        // 2. Preserve existing destination at `<target>.previous`.
+        // 2. Preserve the existing destination in the rollback folder.
         let previousURL = Self.previousBackupURL(for: targetAppURL)
+        do {
+            try fm.createDirectory(
+                at: previousURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            try? fm.removeItem(at: stagingURL)
+            throw UpdateInstallError.stagingFailed
+        }
         var displacedOldPreviousURL: URL?
         if fm.fileExists(atPath: previousURL.path) {
             let displaced = Self.uniqueAdjacentURL(for: previousURL, suffix: ".old")
@@ -446,7 +464,7 @@ public actor UpdateInstaller {
             throw UpdateInstallError.swapFailed(rolledBack: restored)
         }
 
-        // 4. Validate the installed bundle; automatically restore `.previous` if validation fails.
+        // 4. Validate the installed bundle; automatically restore the backup if validation fails.
         do {
             try await validateAppBundle(at: targetAppURL, expectedVersion: expectedVersion)
         } catch {
@@ -464,8 +482,8 @@ public actor UpdateInstaller {
             throw UpdateInstallError.postInstallValidationFailed(rolledBack: restored)
         }
 
-        // Clean up any displaced older `.previous` backup now that the new swap is verified.
-        // Keep the current `<target>.previous` intact until clean launch and for manual rollback.
+        // Clean up any displaced older backup now that the new swap is verified.
+        // Keep the current rollback backup intact until clean launch and for manual rollback.
         if let displacedOldPreviousURL {
             try? fm.removeItem(at: displacedOldPreviousURL)
         }
@@ -480,7 +498,7 @@ public actor UpdateInstaller {
 
     // MARK: - Rollback
 
-    /// Returns metadata for a verified `.previous` backup beside `targetAppURL`, or `nil` if
+    /// Returns metadata for the verified rollback backup of `targetAppURL`, or `nil` if
     /// no backup exists or it fails bundle identity / code signature verification.
     public func verifiedPreviousBackup(
         for targetAppURL: URL? = UpdateInstaller.currentInstalledAppURL()
@@ -508,7 +526,7 @@ public actor UpdateInstaller {
         )
     }
 
-    /// Restores the verified `.previous` backup into `targetAppURL` atomically.
+    /// Restores the verified rollback backup into `targetAppURL`.
     public func rollbackToPrevious(
         targetAppURL: URL
     ) async throws -> PreviousBackupInfo {

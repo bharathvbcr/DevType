@@ -190,7 +190,7 @@ public enum UpdatePreferences {
     }
 
     /// Version awaiting confirmation that its first launch after an in-app swap succeeded.
-    /// The `.previous` backup is never removed while this is set.
+    /// The rollback backup (`UpdateInstaller.previousBackupURL(for:)`) is never removed while this is set.
     public static var pendingCleanLaunchVersion: String? {
         get { defaults.string(forKey: pendingCleanLaunchVersionKey) }
         set {
