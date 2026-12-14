@@ -59,6 +59,56 @@ enum InlineSearchPanel {
         var copiesSelection: Bool { self != .insert }
     }
 
+    /// Resolves the effective palette mode for a given source-app unavailability state.
+    ///
+    /// When DevType itself is frontmost (`.ownProcess`), cross-app insertion would always be
+    /// refused by `SourceAppDelivery`. Routing `.insert` to `.copy` lets snippets and
+    /// text-producing commands copy cleanly to the clipboard instead of recording a false
+    /// Inject Issue refusal. `.copy` and `.copySecrets` are preserved unchanged.
+    static func resolvedMode(
+        requested: Mode,
+        sourceUnavailability: SelectionReader.SourceUnavailability?
+    ) -> Mode {
+        switch (requested, sourceUnavailability) {
+        case (.insert, .ownProcess):
+            return .copy
+        default:
+            return requested
+        }
+    }
+
+    static func resolvedMode(
+        requested: Mode,
+        sourceApp: NSRunningApplication?
+    ) -> Mode {
+        resolvedMode(
+            requested: requested,
+            sourceUnavailability: SourceAppDelivery.entryUnavailability(sourceApp: sourceApp)
+        )
+    }
+
+    /// How a palette command pick should be handled when the palette is operating in copy mode.
+    enum CopyCommandDispatch: Equatable {
+        case copyText(String)
+        case navigate(PaletteNavigateAction)
+        case ignore
+    }
+
+    static func copyCommandDispatch(
+        for command: PaletteCommand,
+        insertText: String
+    ) -> CopyCommandDispatch {
+        switch command.action {
+        case .date, .clipboard, .generate, .insert:
+            return insertText.isEmpty ? .ignore : .copyText(insertText)
+        case .navigate(let target):
+            return .navigate(target)
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection, .stopSpeaking,
+             .togglePauseSpeaking, .openTranscriptionStudio:
+            return .ignore
+        }
+    }
+
     /// Secondary and primary actions available for a selected snippet row in the palette.
     enum SnippetAction: Equatable {
         case expand
@@ -158,6 +208,7 @@ enum InlineSearchPanel {
         // Release the previous panel's matching suspension and dismissal observers first.
         close()
         let sourceApp = NSWorkspace.shared.frontmostApplication
+        let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
         // Read the selection HERE, before `NSApp.activate(ignoringOtherApps:)` in `present` makes
         // DevType frontmost. `SelectionReader` resolves the *system-wide* focused element,
         // so once our own panel is key it reads the search field — never the user's text.
@@ -177,7 +228,7 @@ enum InlineSearchPanel {
             present(
                 store: store,
                 loc: loc,
-                mode: mode,
+                mode: effectiveMode,
                 sourceApp: sourceApp,
                 sourceSelection: sourceSelection,
                 onPick: onPick

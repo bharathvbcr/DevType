@@ -1,0 +1,523 @@
+import AppKit
+import ExpanderEngine
+
+final class AISandboxKeyablePanel: FormKeyablePanel {
+    override var canBecomeMain: Bool { false }
+}
+
+/// Self-contained, always-editable AI Transform Sandbox sheet presented from Home.
+///
+/// Decouples on-device AI testing from `HomeViewController.scratchField` so users in
+/// Limited Mode, Accessibility-only mode, paused state, or active listening state can
+/// edit/paste custom text, run transforms via `AITransformFlow.presentFromSandbox`,
+/// copy the result, and complete the Getting Started AI milestone with zero macOS
+/// permissions required.
+final class AISandboxSheet: NSViewController, NSTextViewDelegate {
+    typealias SandboxTransformRunner = (
+        _ input: String,
+        _ aboveWindow: NSWindow?,
+        _ onComplete: @escaping (String) -> Void,
+        _ onCancel: @escaping () -> Void
+    ) -> Void
+
+    static let panelSize = NSSize(width: 600, height: 360)
+
+    private static let presenter = ModalSheetPresenter(context: "AISandbox")
+    private weak static var activeController: AISandboxSheet?
+
+    static var isOpen: Bool { presenter.isOpen }
+    static var activeControllerForTesting: AISandboxSheet? { activeController }
+    var hasActiveTransformSessionForTesting: Bool { hasActiveTransformSession }
+
+    static func present(
+        from hostWindow: NSWindow?,
+        initialText: String,
+        readinessText: String,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        clipboardWriter: @escaping (String) -> Bool = {
+            PasteboardBroker.shared.writeUserClipboardString($0)
+        },
+        launchTransform: SandboxTransformRunner? = nil,
+        onTransformCompleted: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        if presenter.isOpen { return }
+
+        var didFinish = false
+        let finishOnce = {
+            guard !didFinish else { return }
+            didFinish = true
+            onDismiss?()
+        }
+
+        let controller = AISandboxSheet(
+            initialText: initialText,
+            readinessText: readinessText,
+            loc: loc,
+            checklistStore: checklistStore,
+            clipboardWriter: clipboardWriter,
+            launchTransform: launchTransform,
+            onTransformCompleted: onTransformCompleted,
+            onRequestDismiss: {
+                presenter.dismiss {
+                    finishOnce()
+                }
+            }
+        )
+
+        let panel = AISandboxKeyablePanel(
+            contentRect: NSRect(origin: .zero, size: panelSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.keyboardPolicy = .form
+        DevTypeTheme.styleFloatingPanel(panel)
+        if hostWindow != nil {
+            // Let AppKit own sheet window layering relative to the parent window so
+            // elevated floating AI panels always order cleanly above the sheet.
+            panel.level = .normal
+        }
+        let sheetTitle = loc.s("home.aiSandbox.title")
+        panel.title = sheetTitle
+        panel.setAccessibilityTitle(sheetTitle)
+        panel.setAccessibilityLabel(sheetTitle)
+
+        panel.contentView = controller.view
+        panel.dtLockContentSize(panelSize)
+        controller.rebuildKeyViewLoop(in: panel)
+
+        panel.submitHandler = { [weak controller] in
+            controller?.tryTransformFromKeyboard()
+        }
+        panel.cancelHandler = { [weak controller] in
+            guard !AIActionPanel.isOpen, !AIPreviewPanel.isOpen else { return }
+            controller?.doneTapped()
+        }
+
+        activeController = controller
+
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                controller?.teardown()
+                if Self.activeController === controller {
+                    Self.activeController = nil
+                }
+            },
+            onExternalClose: finishOnce,
+            initialFocus: { [weak controller] in
+                controller?.focusEditor()
+            }
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
+    }
+
+    // MARK: - Instance state
+
+    private let initialText: String
+    private let readinessText: String
+    private let loc: LocalizationManager
+    private let checklistStore: OnboardingChecklistStore
+    private let clipboardWriter: (String) -> Bool
+    private let launchTransform: SandboxTransformRunner?
+    private let onTransformCompleted: (() -> Void)?
+    private let onRequestDismiss: () -> Void
+
+    private let keyViewLoop = KeyViewLoopCoordinator()
+    private var copyFeedbackResetWorkItem: DispatchWorkItem?
+    private var hasActiveTransformSession = false
+
+    let editorTextView = NSTextView()
+    private let statusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption,
+        color: DevTypeTheme.textSecondary
+    )
+    private let copyFeedbackLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        weight: .medium,
+        color: DevTypeTheme.accentBright
+    )
+    private var resetSampleButton: CapsuleButton!
+    private var copyButton: CapsuleButton!
+    private var doneButton: CapsuleButton!
+    private var tryTransformButton: CapsuleButton!
+
+    init(
+        initialText: String,
+        readinessText: String,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        clipboardWriter: @escaping (String) -> Bool = {
+            PasteboardBroker.shared.writeUserClipboardString($0)
+        },
+        launchTransform: SandboxTransformRunner? = nil,
+        onTransformCompleted: (() -> Void)? = nil,
+        onRequestDismiss: @escaping () -> Void = {}
+    ) {
+        self.initialText = initialText
+        self.readinessText = readinessText
+        self.loc = loc
+        self.checklistStore = checklistStore
+        self.clipboardWriter = clipboardWriter
+        self.launchTransform = launchTransform
+        self.onTransformCompleted = onTransformCompleted
+        self.onRequestDismiss = onRequestDismiss
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        copyFeedbackResetWorkItem?.cancel()
+    }
+
+    override func loadView() {
+        let glass = GlassContainerView(
+            cornerRadius: DevTypeTheme.Radius.panel,
+            tint: DevTypeTheme.accent.withAlphaComponent(0.08),
+            material: .popover
+        )
+        glass.frame = NSRect(origin: .zero, size: Self.panelSize)
+        let root = glass.contentView
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            loc.s("home.aiSandbox.title"),
+            style: .title3,
+            weight: .bold,
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let subtitleLabel = DevTypeTheme.makeLabel(
+            loc.s("home.aiSandbox.subtitle"),
+            style: .callout,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let editorWell = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 12,
+            observesDisplayOptions: true
+        )
+        editorWell.translatesAutoresizingMaskIntoConstraints = false
+
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        editorTextView.isEditable = true
+        editorTextView.isSelectable = true
+        editorTextView.isRichText = false
+        editorTextView.importsGraphics = false
+        editorTextView.allowsUndo = true
+        editorTextView.dtBindFont(style: .body)
+        editorTextView.textColor = DevTypeTheme.textPrimary
+        editorTextView.backgroundColor = .clear
+        editorTextView.insertionPointColor = DevTypeTheme.accentBright
+        editorTextView.string = initialText
+        editorTextView.delegate = self
+        editorTextView.textContainerInset = NSSize(width: 10, height: 10)
+        editorTextView.minSize = NSSize(width: 0, height: 0)
+        editorTextView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        editorTextView.isVerticallyResizable = true
+        editorTextView.isHorizontallyResizable = false
+        editorTextView.autoresizingMask = [.width]
+        editorTextView.textContainer?.containerSize = NSSize(
+            width: Self.panelSize.width - 68,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        editorTextView.textContainer?.widthTracksTextView = true
+        editorTextView.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.editor")
+        editorTextView.setAccessibilityLabel(loc.s("home.aiSandbox.editor.axLabel"))
+        scrollView.documentView = editorTextView
+
+        editorWell.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: editorWell.topAnchor, constant: 4),
+            scrollView.leadingAnchor.constraint(equalTo: editorWell.leadingAnchor, constant: 4),
+            scrollView.trailingAnchor.constraint(equalTo: editorWell.trailingAnchor, constant: -4),
+            scrollView.bottomAnchor.constraint(equalTo: editorWell.bottomAnchor, constant: -4)
+        ])
+
+        let statusIcon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "checkmark.seal",
+                size: 13,
+                weight: .medium,
+                color: DevTypeTheme.accent
+            ) ?? NSImage()
+        )
+        statusIcon.translatesAutoresizingMaskIntoConstraints = false
+        statusIcon.setAccessibilityElement(false)
+
+        statusLabel.stringValue = readinessText
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let statusLeft = NSStackView(views: [statusIcon, statusLabel])
+        statusLeft.orientation = .horizontal
+        statusLeft.alignment = .centerY
+        statusLeft.spacing = 6
+        statusLeft.translatesAutoresizingMaskIntoConstraints = false
+
+        copyFeedbackLabel.stringValue = loc.s("home.aiSandbox.status.copied")
+        copyFeedbackLabel.translatesAutoresizingMaskIntoConstraints = false
+        copyFeedbackLabel.isHidden = true
+        copyFeedbackLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let statusSpacer = NSView()
+        statusSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let statusRow = NSStackView(views: [statusLeft, statusSpacer, copyFeedbackLabel])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 8
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let footerDivider = DevTypeTheme.makeHairline()
+
+        resetSampleButton = CapsuleButton(
+            title: loc.s("home.aiSandbox.action.resetSample"),
+            style: .secondary,
+            target: self,
+            action: #selector(resetSampleTapped)
+        )
+        resetSampleButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+
+        copyButton = CapsuleButton(
+            title: loc.s("home.aiSandbox.action.copy"),
+            style: .secondary,
+            target: self,
+            action: #selector(copyTapped)
+        )
+        copyButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+
+        doneButton = CapsuleButton(
+            title: loc.s("home.aiSandbox.action.done"),
+            style: .secondary,
+            target: self,
+            action: #selector(doneTapped)
+        )
+        doneButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.done")
+
+        tryTransformButton = CapsuleButton(
+            title: loc.s("home.aiSandbox.action.transform"),
+            symbol: "sparkles",
+            style: .primary,
+            target: self,
+            action: #selector(tryTransformTapped)
+        )
+        tryTransformButton.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+
+        let leftActions = NSStackView(views: [resetSampleButton, copyButton])
+        leftActions.orientation = .horizontal
+        leftActions.alignment = .centerY
+        leftActions.spacing = 8
+
+        let rightActions = NSStackView(views: [doneButton, tryTransformButton])
+        rightActions.orientation = .horizontal
+        rightActions.alignment = .centerY
+        rightActions.spacing = 8
+
+        let actionSpacer = NSView()
+        actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let actionBar = NSStackView(views: [leftActions, actionSpacer, rightActions])
+        actionBar.orientation = .horizontal
+        actionBar.alignment = .centerY
+        actionBar.spacing = 8
+        actionBar.translatesAutoresizingMaskIntoConstraints = false
+
+        root.addSubview(titleLabel)
+        root.addSubview(subtitleLabel)
+        root.addSubview(editorWell)
+        root.addSubview(statusRow)
+        root.addSubview(footerDivider)
+        root.addSubview(actionBar)
+
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 22),
+            titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+            subtitleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            subtitleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+
+            editorWell.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 14),
+            editorWell.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            editorWell.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            editorWell.bottomAnchor.constraint(equalTo: statusRow.topAnchor, constant: -10),
+
+            statusIcon.widthAnchor.constraint(equalToConstant: 14),
+            statusIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            statusRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
+            statusRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -26),
+            statusRow.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -14),
+
+            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            footerDivider.bottomAnchor.constraint(equalTo: actionBar.topAnchor, constant: -14),
+
+            actionBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            actionBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            actionBar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20)
+        ])
+
+        view = glass
+        updateActionStates()
+    }
+
+    func rebuildKeyViewLoop(in panel: FormKeyablePanel) {
+        keyViewLoop.update(
+            sections: [
+                [editorTextView],
+                [resetSampleButton, copyButton, doneButton, tryTransformButton]
+            ],
+            in: panel,
+            preferredInitialFirstResponder: editorTextView
+        )
+    }
+
+    func focusEditor() {
+        view.window?.makeFirstResponder(editorTextView)
+    }
+
+    func restoreFocusToEditor() {
+        guard let window = view.window else { return }
+        WindowOrdering.makeKeyAndOrderFront(window, context: "AISandbox")
+        window.makeFirstResponder(editorTextView)
+    }
+
+    func teardown() {
+        copyFeedbackResetWorkItem?.cancel()
+        copyFeedbackResetWorkItem = nil
+        if hasActiveTransformSession {
+            hasActiveTransformSession = false
+            AIActionPanel.close()
+            AIPreviewPanel.close()
+        }
+    }
+
+    // MARK: - NSTextViewDelegate
+
+    func textDidChange(_ notification: Notification) {
+        updateActionStates()
+    }
+
+    func updateActionStates() {
+        let hasText = !editorTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        tryTransformButton?.isEnabled = hasText
+        copyButton?.isEnabled = hasText
+        keyViewLoop.apply(
+            to: view.window as? FormKeyablePanel,
+            preferredInitialFirstResponder: editorTextView
+        )
+    }
+
+    // MARK: - Actions
+
+    func tryTransformFromKeyboard() {
+        guard tryTransformButton.isEnabled else { return }
+        tryTransformTapped()
+    }
+
+    @objc func tryTransformTapped() {
+        let currentText = editorTextView.string
+        guard !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        hasActiveTransformSession = true
+
+        let handleComplete: (String) -> Void = { [weak self] transformed in
+            guard let self else { return }
+            self.hasActiveTransformSession = false
+            self.editorTextView.string = transformed
+            self.statusLabel.stringValue = self.loc.s("home.aiSandbox.status.transformed")
+            self.hideCopyFeedback()
+            self.updateActionStates()
+            self.checklistStore.markAITransformCompleted()
+            self.onTransformCompleted?()
+            self.restoreFocusToEditor()
+        }
+
+        let handleCancel: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.hasActiveTransformSession = false
+            self.restoreFocusToEditor()
+        }
+
+        if let launchTransform {
+            launchTransform(currentText, view.window, handleComplete, handleCancel)
+        } else {
+            AITransformFlow.presentFromSandbox(
+                input: currentText,
+                loc: loc,
+                checklistStore: checklistStore,
+                aboveWindow: view.window,
+                onComplete: handleComplete,
+                onCancel: handleCancel
+            )
+        }
+    }
+
+    @objc func resetSampleTapped() {
+        editorTextView.string = loc.s("home.try.aiSample")
+        statusLabel.stringValue = readinessText
+        hideCopyFeedback()
+        updateActionStates()
+        focusEditor()
+    }
+
+    @objc func copyTapped() {
+        let currentText = editorTextView.string
+        guard !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard clipboardWriter(currentText) else { return }
+
+        let feedback = loc.s("home.aiSandbox.status.copied")
+        copyFeedbackLabel.stringValue = feedback
+        copyFeedbackLabel.isHidden = false
+        DevTypeAccessibility.announce(feedback)
+
+        copyFeedbackResetWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.copyFeedbackLabel.isHidden = true
+        }
+        copyFeedbackResetWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: workItem)
+    }
+
+    @objc func doneTapped() {
+        onRequestDismiss()
+    }
+
+    private func hideCopyFeedback() {
+        copyFeedbackResetWorkItem?.cancel()
+        copyFeedbackResetWorkItem = nil
+        copyFeedbackLabel.isHidden = true
+    }
+}

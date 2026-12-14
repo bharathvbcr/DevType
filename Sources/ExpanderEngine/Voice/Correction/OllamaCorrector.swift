@@ -50,7 +50,8 @@ public final class OllamaCorrector: LocalHTTPCorrector, @unchecked Sendable {
         let systemInstruction = CorrectionPromptBuilder.systemPrompt(
             policy: request.policy,
             protectedSpans: request.protectedSpans,
-            locale: request.locale
+            locale: request.locale,
+            dictationLanguage: request.dictationLanguage
         )
         let userInstruction = CorrectionPromptBuilder.userPrompt(rawTranscript: request.rawTranscript)
 

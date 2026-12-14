@@ -123,13 +123,76 @@ public final class InjectTelemetryLog {
         public var isEmpty: Bool { unverifiedHolds == 0 && stallExtensions == 0 }
     }
 
+    /// One completed trigger-to-delivery expansion's stage durations, stored in the bounded ring.
+    /// Carries only numeric durations and the target bundle ID — never snippet or clipboard text.
+    public struct StageLatencyEntry: Equatable, Sendable {
+        public let timestamp: Date
+        public let bundleID: String?
+        public let durations: ExpansionTrace.StageDurations
+
+        public init(
+            timestamp: Date = Date(),
+            bundleID: String?,
+            durations: ExpansionTrace.StageDurations
+        ) {
+            self.timestamp = timestamp
+            self.bundleID = bundleID
+            self.durations = durations
+        }
+    }
+
+    /// Bounded per-bundle sample window for computing p50 and p90 stage latency rollups in
+    /// `DiagnosticReport`.
+    public struct StageLatencyRollup: Equatable, Sendable {
+        public static let maxSamplesPerBundle = 32
+
+        public private(set) var sampleCount: Int = 0
+        public private(set) var samples: [ExpansionTrace.StageDurations] = []
+
+        public init() {}
+
+        public var isEmpty: Bool { samples.isEmpty }
+
+        public mutating func record(_ durations: ExpansionTrace.StageDurations) {
+            sampleCount = Saturating.incrementing(sampleCount)
+            samples.append(durations)
+            if samples.count > Self.maxSamplesPerBundle {
+                samples.removeFirst(samples.count - Self.maxSamplesPerBundle)
+            }
+        }
+
+        public func percentileMillis(
+            _ fraction: Double,
+            stage: KeyPath<ExpansionTrace.StageDurations, TimeInterval>
+        ) -> Int {
+            let values = samples.map { $0[keyPath: stage] }
+            guard let seconds = InjectTimingStore.percentile(fraction, of: values) else { return 0 }
+            return InjectTelemetryLog.boundedMilliseconds(seconds)
+        }
+
+        public var axGateP50Millis: Int { percentileMillis(0.5, stage: \.axGate) }
+        public var axGateP90Millis: Int { percentileMillis(0.9, stage: \.axGate) }
+        public var macroRenderP50Millis: Int { percentileMillis(0.5, stage: \.macroRender) }
+        public var macroRenderP90Millis: Int { percentileMillis(0.9, stage: \.macroRender) }
+        public var rtfCompileP50Millis: Int { percentileMillis(0.5, stage: \.rtfCompile) }
+        public var rtfCompileP90Millis: Int { percentileMillis(0.9, stage: \.rtfCompile) }
+        public var eraseP50Millis: Int { percentileMillis(0.5, stage: \.erase) }
+        public var eraseP90Millis: Int { percentileMillis(0.9, stage: \.erase) }
+        public var pasteHoldP50Millis: Int { percentileMillis(0.5, stage: \.pasteHold) }
+        public var pasteHoldP90Millis: Int { percentileMillis(0.9, stage: \.pasteHold) }
+        public var totalP50Millis: Int { percentileMillis(0.5, stage: \.total) }
+        public var totalP90Millis: Int { percentileMillis(0.9, stage: \.total) }
+    }
+
     public let capacity: Int
     private let lock = UnfairLock()
     private var entries: [Entry] = []
+    private var stageLatencies: [StageLatencyEntry] = []
     private var duplicateRisk: [String: DuplicateRiskCounters] = [:]
     private var clipboardHolds: [String: ClipboardHoldCounters] = [:]
-    /// Shared LRU across both aggregate families. Sharing the key budget prevents two independent
-    /// maps from retaining twice as many hostile/one-off application identities.
+    private var stageLatencyByBundle: [String: StageLatencyRollup] = [:]
+    /// Shared LRU across all aggregate families. Sharing the key budget prevents independent
+    /// maps from retaining multiples of hostile/one-off application identities.
     private var aggregateRecency: [String] = []
     /// Number of admissions into the bounded aggregate set. A key that returns after eviction is
     /// a new admission; exact lifetime uniqueness would itself require an unbounded seen-key set.
@@ -139,6 +202,7 @@ public final class InjectTelemetryLog {
     public init(capacity: Int = InjectTelemetryLog.defaultCapacity) {
         self.capacity = max(1, capacity)
         entries.reserveCapacity(self.capacity)
+        stageLatencies.reserveCapacity(self.capacity)
         aggregateRecency.reserveCapacity(self.capacity)
     }
 
@@ -257,6 +321,46 @@ public final class InjectTelemetryLog {
         return clipboardHolds
     }
 
+    // MARK: - Stage latency telemetry
+
+    public func recordStageLatency(
+        _ durations: ExpansionTrace.StageDurations,
+        bundleID: String?,
+        at timestamp: Date = Date()
+    ) {
+        let key = Self.aggregateKey(bundleID)
+        let entry = StageLatencyEntry(
+            timestamp: timestamp,
+            bundleID: bundleID,
+            durations: durations
+        )
+        lock.lock()
+        stageLatencies.append(entry)
+        if stageLatencies.count > capacity {
+            stageLatencies.removeFirst(stageLatencies.count - capacity)
+        }
+        admitAggregateKeyLocked(key)
+        var rollup = stageLatencyByBundle[key] ?? StageLatencyRollup()
+        rollup.record(durations)
+        stageLatencyByBundle[key] = rollup
+        lock.unlock()
+    }
+
+    /// Newest-last. `limit` keeps the most recent N stage latency entries.
+    public func recentStageLatencies(limit: Int? = nil) -> [StageLatencyEntry] {
+        lock.lock()
+        let all = stageLatencies
+        lock.unlock()
+        guard let limit, limit < all.count else { return all }
+        return Array(all.suffix(max(0, limit)))
+    }
+
+    public func stageLatencyRollupsByBundle() -> [String: StageLatencyRollup] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stageLatencyByBundle
+    }
+
     private func mutateClipboardHold(bundleID: String?, _ body: (inout ClipboardHoldCounters) -> Void) {
         let key = Self.aggregateKey(bundleID)
         lock.lock()
@@ -300,6 +404,7 @@ public final class InjectTelemetryLog {
             let evicted = aggregateRecency.removeFirst()
             duplicateRisk.removeValue(forKey: evicted)
             clipboardHolds.removeValue(forKey: evicted)
+            stageLatencyByBundle.removeValue(forKey: evicted)
             aggregateDroppedCount = Saturating.incrementing(aggregateDroppedCount)
         }
         aggregateRecency.append(key)
@@ -455,6 +560,36 @@ public final class InjectTelemetryLog {
             }
         }
 
+        let latencyCount = stageLatencyByBundle.values.lazy.filter { !$0.isEmpty }.count
+        if latencyCount > 0 {
+            builder.observe(
+                "Expansion stage latency (p50/p90 ms; apps=\(latencyCount)):"
+            )
+            let rankedLatency = stageLatencyByBundle.lazy
+                .filter { !$0.value.isEmpty }
+                .sorted { lhs, rhs in
+                    let lhsP90 = lhs.value.totalP90Millis
+                    let rhsP90 = rhs.value.totalP90Millis
+                    return lhsP90 == rhsP90 ? lhs.key < rhs.key : lhsP90 > rhsP90
+                }
+            for (bundle, rollup) in rankedLatency {
+                let safeBundle = DiagnosticPrivacy.boundedIdentifier(
+                    bundle,
+                    label: "injectBundleID",
+                    domain: "inject-telemetry-bundle-id"
+                )
+                builder.observe(
+                    "  \(safeBundle) (n=\(rollup.sampleCount)): "
+                        + "total=\(rollup.totalP50Millis)/\(rollup.totalP90Millis) "
+                        + "ax=\(rollup.axGateP50Millis)/\(rollup.axGateP90Millis) "
+                        + "macro=\(rollup.macroRenderP50Millis)/\(rollup.macroRenderP90Millis) "
+                        + "rtf=\(rollup.rtfCompileP50Millis)/\(rollup.rtfCompileP90Millis) "
+                        + "erase=\(rollup.eraseP50Millis)/\(rollup.eraseP90Millis) "
+                        + "paste=\(rollup.pasteHoldP50Millis)/\(rollup.pasteHoldP90Millis)"
+                )
+            }
+        }
+
         if !byBundle.isEmpty {
             builder.observe("Per-app delivery:")
             // At most the bounded outcome-ring capacity (256) distinct entries; sorting this map
@@ -516,8 +651,10 @@ public final class InjectTelemetryLog {
     public func reset() {
         lock.lock()
         entries.removeAll(keepingCapacity: true)
+        stageLatencies.removeAll(keepingCapacity: true)
         duplicateRisk.removeAll(keepingCapacity: true)
         clipboardHolds.removeAll(keepingCapacity: true)
+        stageLatencyByBundle.removeAll(keepingCapacity: true)
         aggregateRecency.removeAll(keepingCapacity: true)
         aggregateObservedCount = 0
         aggregateDroppedCount = 0

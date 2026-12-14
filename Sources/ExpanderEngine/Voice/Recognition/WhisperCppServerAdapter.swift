@@ -11,6 +11,8 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
     private let transport: Transport
     private let managedInferenceURL: ManagedInferenceURL
     private let reachability: Reachability
+    private let beginActiveInference: @Sendable () -> Void
+    private let endActiveInference: @Sendable () -> Void
 
     /// Resolved per call so a Preferences change applies without relaunching.
     /// This is the saved spelling. A spawned child is addressed from `requestURL()`.
@@ -28,7 +30,9 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
             managedInferenceURL: { WhisperServerController.shared.managedInferenceURL },
             reachability: { url in
                 await WhisperServerSetup.isReachable(endpoint: url, timeout: 2.0)
-            }
+            },
+            beginActiveInference: { WhisperServerController.shared.beginActiveInference() },
+            endActiveInference: { WhisperServerController.shared.endActiveInference() }
         )
     }
 
@@ -39,13 +43,17 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
         managedInferenceURL: @escaping ManagedInferenceURL = { nil },
         reachability: @escaping Reachability = { url in
             await WhisperServerSetup.isReachable(endpoint: url, timeout: 2.0)
-        }
+        },
+        beginActiveInference: @escaping @Sendable () -> Void = {},
+        endActiveInference: @escaping @Sendable () -> Void = {}
     ) {
         self.endpointOverride = endpointURL
         self.maximumWAVBytes = maximumWAVBytes
         self.transport = transport
         self.managedInferenceURL = managedInferenceURL
         self.reachability = reachability
+        self.beginActiveInference = beginActiveInference
+        self.endActiveInference = endActiveInference
         self.descriptor = SpeechProviderDescriptor(
             id: "whispercpp.server",
             displayName: "Local whisper.cpp Server",
@@ -123,6 +131,8 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
         let endpoint = requestURL()
         return AsyncThrowingStream { continuation in
             let task = Task {
+                self.beginActiveInference()
+                defer { self.endActiveInference() }
                 let startTime = Date()
                 do {
                     try Task.checkCancellation()
@@ -170,8 +180,11 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
                     // and the decode below would fail on a perfectly good transcription.
                     field("response_format", "json")
                     field("temperature", "0.0")
-                    if !request.locale.identifier.isEmpty {
-                        field("language", String(request.locale.identifier.prefix(2)))
+                    let languageCode = request.dictationLanguage.whisperLanguageCode(
+                        systemLocale: request.locale
+                    )
+                    if !languageCode.isEmpty {
+                        field("language", languageCode)
                     }
                     if let prompt = Self.vocabularyPrompt(from: request.vocabulary.terms) {
                         field("prompt", prompt)

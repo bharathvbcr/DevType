@@ -15,7 +15,11 @@ enum TestExpansionLab {
     }
 
     /// Presents a sheet (or panel) with a lab field, injects a live starter snippet from `SnippetStore`, and reports the outcome.
-    static func run(from hostWindow: NSWindow?) {
+    static func run(
+        from hostWindow: NSWindow?,
+        checklistStore: OnboardingChecklistStore = .shared,
+        inSetup: Bool = false
+    ) {
         if presenter.isOpen { return }
         // §6.1: this file had zero `loc.s` calls — 308 lines of English shown to
         // a user who may not have got the app working yet.
@@ -89,6 +93,8 @@ enum TestExpansionLab {
             prepared: resolved,
             plan: plan,
             planLabel: planLabel,
+            checklistStore: checklistStore,
+            inSetup: inSetup,
             onDismiss: {
                 presenter.dismiss()
             }
@@ -121,6 +127,26 @@ enum TestExpansionLab {
         return presented
     }
 
+    /// Evaluates whether the lab text view received the exact expected expansion with a confirmed
+    /// terminal outcome, recording live expansion completion in `OnboardingChecklistStore` on success.
+    @discardableResult
+    static func evaluateInjectionResult(
+        actual: String,
+        expected: String,
+        outcome: PermissionCoordinator.InjectOutcome,
+        checklistStore: OnboardingChecklistStore,
+        inSetup: Bool
+    ) -> Bool {
+        // The lab controls the whole field, so accepting a suffix or substring could report a
+        // false positive after a partial or duplicated delivery. Require both exact text and a
+        // confirmed terminal outcome; posted-but-unverified is evidence, not proof.
+        let matched = actual == expected && outcome.isConfirmedSuccess
+        if matched {
+            checklistStore.markLiveExpansionCompleted(inSetup: inSetup)
+        }
+        return matched
+    }
+
     private static func presentResult(
         hostWindow: NSWindow?,
         title: String,
@@ -143,6 +169,8 @@ final class TestExpansionLabSession: NSObject {
     private var expected: String { prepared.text }
     private let plan: InjectionPlan
     private let planLabel: String
+    private let checklistStore: OnboardingChecklistStore
+    private let inSetup: Bool
     private let loc: LocalizationManager
     private let onDismiss: () -> Void
     private let announcement: (String) -> Void
@@ -163,6 +191,8 @@ final class TestExpansionLabSession: NSObject {
         prepared: MacroExpansionResult,
         plan: InjectionPlan,
         planLabel: String,
+        checklistStore: OnboardingChecklistStore = .shared,
+        inSetup: Bool = false,
         loc: LocalizationManager = .shared,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         onDismiss: @escaping () -> Void = { TestExpansionLab.dismiss() }
@@ -171,6 +201,8 @@ final class TestExpansionLabSession: NSObject {
         self.prepared = prepared
         self.plan = plan
         self.planLabel = planLabel
+        self.checklistStore = checklistStore
+        self.inSetup = inSetup
         self.loc = loc
         self.announcement = announcement
         self.onDismiss = onDismiss
@@ -515,10 +547,13 @@ final class TestExpansionLabSession: NSObject {
         let outcomeLabel = outcomeString(outcome)
         refreshAuditOutcome(outcome)
 
-        // The lab controls the whole field, so accepting a suffix or substring could report a
-        // false positive after a partial or duplicated delivery. Require both exact text and a
-        // confirmed terminal outcome; posted-but-unverified is evidence, not proof.
-        let matched = actual == expected && outcome.isConfirmedSuccess
+        let matched = TestExpansionLab.evaluateInjectionResult(
+            actual: actual,
+            expected: expected,
+            outcome: outcome,
+            checklistStore: checklistStore,
+            inSetup: inSetup
+        )
 
         if matched {
             let message = loc.s("lab.ok", outcomeLabel)

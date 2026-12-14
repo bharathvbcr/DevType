@@ -270,6 +270,10 @@ public enum DiagnosticReport {
         /// Previous-process exit facts from `UncleanExitSentinel`. Empty when this launch did
         /// not find a surviving sentinel. Lines are already path-free and bounded.
         public var uncleanExitLines: [String] = []
+        /// Point-in-time Mach `task_vm_info`, thread CPU, timer cadence, and `ResourceGovernor`
+        /// cache/subprocess summary. Aggregate numbers and finite state labels only — never paths
+        /// or user text.
+        public var resourceSummaryLines: [String] = []
 
         /// Production capture fills these at the subsystem boundary. Public/test callers keep the
         /// array initializer and are projected during formatting for source compatibility.
@@ -320,7 +324,8 @@ public enum DiagnosticReport {
             voicePermissions: VoicePermissionContext? = nil,
             activityHistoryLine: String? = nil,
             debugTraceHealth: DebugTrace.Health? = nil,
-            uncleanExitLines: [String] = []
+            uncleanExitLines: [String] = [],
+            resourceSummaryLines: [String] = []
         ) {
             self.generatedAt = generatedAt
             self.bundleID = bundleID
@@ -361,6 +366,7 @@ public enum DiagnosticReport {
             self.activityHistoryLine = activityHistoryLine
             self.debugTraceHealth = debugTraceHealth
             self.uncleanExitLines = uncleanExitLines
+            self.resourceSummaryLines = resourceSummaryLines
             self.mutedAppsProjection = nil
             self.siblingPathsProjection = nil
             self.injectTelemetryProjection = nil
@@ -571,6 +577,7 @@ public enum DiagnosticReport {
         context.axWriteVerdictProjection = axWriteVerdictProjection
         context.unreachableSnippetProjection = unreachableSnippetProjection
         context.uncleanExitLines = UncleanExitSentinel.lastDiagnosticLines()
+        context.resourceSummaryLines = ProcessResourceSnapshot.capture().diagnosticLines()
         return context
     }
 
@@ -902,6 +909,10 @@ public enum DiagnosticReport {
                 availability = "unavailable — appleIntelligenceNotEnabled"
             case .modelNotReady:
                 availability = "unavailable — modelNotReady (assets still downloading)"
+            case .localServerUnreachable:
+                availability = "unavailable — localServerUnreachable (local LLM server not reachable)"
+            case .localEndpointInvalid:
+                availability = "unavailable — localEndpointInvalid (local LLM endpoint is invalid)"
             }
         }
         let iso = ISO8601DateFormatter()
@@ -962,6 +973,14 @@ public enum DiagnosticReport {
     }
 
     public static func formatHeader(_ context: Context) -> String {
+        formatHeader(context, includeIdentity: true, includeLogMirror: true)
+    }
+
+    public static func formatHeader(
+        _ context: Context,
+        includeIdentity: Bool,
+        includeLogMirror: Bool
+    ) -> String {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var lines: [String] = [
@@ -969,7 +988,7 @@ public enum DiagnosticReport {
             "Generated: \(iso.string(from: context.generatedAt))",
             "macOS: \(boundedScalar(context.macOSVersion, label: "macOS", domain: "macos-version"))",
             "App version: \(boundedOptionalScalar(context.appVersion, label: "appVersion", domain: "app-version", nilValue: "unknown"))",
-            context.buildToolchain ?? formatToolchain(xcode: nil, sdk: nil),
+            context.buildToolchain ?? formatToolchain(xcode: nil, sdk: nil)
         ]
         if !context.uncleanExitLines.isEmpty {
             lines.append("")
@@ -981,14 +1000,18 @@ public enum DiagnosticReport {
                 to: &lines
             )
         }
+        if includeIdentity {
+            lines.append(contentsOf: [
+                "",
+                "-- Identity --",
+                "Bundle ID: \(boundedScalar(context.bundleID, label: "bundleID", domain: "process-bundle-id"))",
+                "App path: \(boundedScalar(context.appPath, label: "appPath", domain: "process-app-path"))",
+                "Executable: \(boundedScalar(context.executablePath, label: "executable", domain: "process-executable-path"))",
+                "CDHash: \(boundedOptionalScalar(context.cdHash, label: "cdHash", domain: "process-cdhash", nilValue: "(unknown)"))",
+                "Requirement: \(boundedOptionalScalar(context.designatedRequirement, label: "requirement", domain: "process-requirement", nilValue: "(unknown)"))"
+            ])
+        }
         lines.append(contentsOf: [
-            "",
-            "-- Identity --",
-            "Bundle ID: \(boundedScalar(context.bundleID, label: "bundleID", domain: "process-bundle-id"))",
-            "App path: \(boundedScalar(context.appPath, label: "appPath", domain: "process-app-path"))",
-            "Executable: \(boundedScalar(context.executablePath, label: "executable", domain: "process-executable-path"))",
-            "CDHash: \(boundedOptionalScalar(context.cdHash, label: "cdHash", domain: "process-cdhash", nilValue: "(unknown)"))",
-            "Requirement: \(boundedOptionalScalar(context.designatedRequirement, label: "requirement", domain: "process-requirement", nilValue: "(unknown)"))",
             "",
             "-- Capabilities --",
             "LIVE: \(PermissionCopy.livePreflightSummary(snapshot: context.snapshot))",
@@ -1039,6 +1062,18 @@ public enum DiagnosticReport {
         lines.append("-- Opt-in debug trace --")
         lines.append(context.debugTraceHealth?.diagnosticLine ?? "(not captured)")
         lines.append("")
+        lines.append("-- Process resources & governance (content-free) --")
+        if context.resourceSummaryLines.isEmpty {
+            lines.append("(not captured)")
+        } else {
+            appendBoundedHeaderProjection(
+                boundedHeaderProjection(context.resourceSummaryLines),
+                label: "resource-summary",
+                emptyLine: "(not captured)",
+                to: &lines
+            )
+        }
+        lines.append("")
         lines.append("-- Expand gate (live) --")
         lines.append(contentsOf: formatExpandGateLines(context.expandGate))
         lines.append("")
@@ -1078,15 +1113,17 @@ public enum DiagnosticReport {
             emptyLine: "(none)",
             to: &lines
         )
-        lines.append("")
-        lines.append("-- Sibling DevType paths --")
-        appendBoundedHeaderProjection(
-            context.siblingPathsProjection
-                ?? boundedHeaderProjection(context.siblingPaths),
-            label: "sibling-paths",
-            emptyLine: "(none)",
-            to: &lines
-        )
+        if includeIdentity {
+            lines.append("")
+            lines.append("-- Sibling DevType paths --")
+            appendBoundedHeaderProjection(
+                context.siblingPathsProjection
+                    ?? boundedHeaderProjection(context.siblingPaths),
+                label: "sibling-paths",
+                emptyLine: "(none)",
+                to: &lines
+            )
+        }
 
         // §2.10: tap-disable-by-timeout is the most likely silent field failure and used
         // to produce one indistinguishable `notice` line with no counter.
@@ -1233,21 +1270,23 @@ public enum DiagnosticReport {
         // §9.1: the mirror's own section. OSLog's direct fetch above is bounded by what logd
         // still holds; these lines were captured into process memory precisely so a report
         // generated after that window still shows what happened, in which app, at which level.
-        lines.append("")
-        lines.append("-- In-process log mirror (retained beyond OSLog) --")
-        if context.logMirrorLines.isEmpty {
-            lines.append("(mirror empty — not started or nothing logged yet)")
-        } else {
-            appendBoundedHeaderProjection(
-                boundedHeaderProjection(
-                    context.logMirrorLines,
-                    itemLimit: defaultMirrorLineLimit + 4,
-                    byteLimit: defaultLogByteLimit
-                ),
-                label: "log-mirror-lines",
-                emptyLine: "(mirror empty — not started or nothing logged yet)",
-                to: &lines
-            )
+        if includeLogMirror {
+            lines.append("")
+            lines.append("-- In-process log mirror (retained beyond OSLog) --")
+            if context.logMirrorLines.isEmpty {
+                lines.append("(mirror empty — not started or nothing logged yet)")
+            } else {
+                appendBoundedHeaderProjection(
+                    boundedHeaderProjection(
+                        context.logMirrorLines,
+                        itemLimit: defaultMirrorLineLimit + 4,
+                        byteLimit: defaultLogByteLimit
+                    ),
+                    label: "log-mirror-lines",
+                    emptyLine: "(mirror empty — not started or nothing logged yet)",
+                    to: &lines
+                )
+            }
         }
 
         return lines.joined(separator: "\n")
