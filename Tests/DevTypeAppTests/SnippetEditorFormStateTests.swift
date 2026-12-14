@@ -61,7 +61,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .empty,
                 hasImage: false,
                 replacement: "Hello",
-                isCustomAITransform: false
+                aiTransformKind: nil
             ),
             loc: loc
         )
@@ -83,7 +83,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .valid,
                 hasImage: false,
                 replacement: "",
-                isCustomAITransform: false
+                aiTransformKind: nil
             ),
             loc: loc
         )
@@ -113,7 +113,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .valid,
                 hasImage: false,
                 replacement: "   \n  ",
-                isCustomAITransform: true
+                aiTransformKind: .custom
             ),
             loc: loc
         )
@@ -128,6 +128,72 @@ final class SnippetEditorFormStateTests: XCTestCase {
         XCTAssertNil(state.bodyErrorMessage(loc: loc))
     }
 
+    func testBuiltInAITransformsAllowEmptyReplacementAndClearEmptyReplacementError() {
+        let loc = self.loc
+        for kind in AITransformKind.builtInPalette {
+            var state = SnippetEditorFormState()
+            state.reduce(.triggerEvaluated(.valid), loc: loc)
+            state.reduce(
+                .submitAttempted(
+                    triggerValidation: .valid,
+                    hasImage: false,
+                    replacement: "",
+                    aiTransformKind: kind
+                ),
+                loc: loc
+            )
+            XCTAssertEqual(state.bodyValidation, .valid, "\(kind.rawValue) must allow empty body")
+            XCTAssertEqual(state.savePhase, .saving, "\(kind.rawValue) must proceed to saving")
+        }
+
+        // Switching AI transform also clears a prior empty-replacement validation error.
+        var errorState = SnippetEditorFormState()
+        errorState.reduce(.triggerEvaluated(.valid), loc: loc)
+        errorState.reduce(
+            .submitAttempted(
+                triggerValidation: .valid,
+                hasImage: false,
+                replacement: "",
+                aiTransformKind: nil
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(errorState.bodyValidation, .emptyReplacement)
+        errorState.reduce(.aiTransformChanged, loc: loc)
+        XCTAssertEqual(errorState.bodyValidation, .valid)
+        XCTAssertNil(errorState.bodyErrorMessage(loc: loc))
+    }
+
+    func testCustomAITransformRejectsEmptyBodyWithCustomInstructionsErrorAndSavesWhenPopulated() {
+        let loc = self.loc
+        var state = SnippetEditorFormState()
+        state.reduce(.triggerEvaluated(.valid), loc: loc)
+
+        state.reduce(
+            .submitAttempted(
+                triggerValidation: .valid,
+                hasImage: false,
+                replacement: "",
+                aiTransformKind: .custom
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(state.bodyValidation, .missingCustomInstructions)
+        XCTAssertEqual(state.savePhase, .idle)
+
+        state.reduce(
+            .submitAttempted(
+                triggerValidation: .valid,
+                hasImage: false,
+                replacement: "Summarize in three bullets",
+                aiTransformKind: .custom
+            ),
+            loc: loc
+        )
+        XCTAssertEqual(state.bodyValidation, .valid)
+        XCTAssertEqual(state.savePhase, .saving)
+    }
+
     func testImageAttachmentExemptsEmptyReplacement() {
         let loc = self.loc
         var state = SnippetEditorFormState()
@@ -138,7 +204,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .valid,
                 hasImage: true,
                 replacement: "",
-                isCustomAITransform: false
+                aiTransformKind: nil
             ),
             loc: loc
         )
@@ -157,7 +223,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .valid,
                 hasImage: false,
                 replacement: "team@devtype.app",
-                isCustomAITransform: false
+                aiTransformKind: nil
             ),
             loc: loc
         )
@@ -173,7 +239,7 @@ final class SnippetEditorFormStateTests: XCTestCase {
                 triggerValidation: .valid,
                 hasImage: false,
                 replacement: "team@devtype.app",
-                isCustomAITransform: false
+                aiTransformKind: nil
             ),
             loc: loc
         )
@@ -455,5 +521,152 @@ final class SnippetEditorFormStateTests: XCTestCase {
             XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
             XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
         }
+    }
+
+    @MainActor
+    func testBuiltInAITransformShowsBannerUpdatesStagePreservesDraftAndSavesUntitledWithKindName() throws {
+        _ = NSApplication.shared
+        let loc = self.loc
+        var announcements: [String] = []
+        var savedSnippet: SnippetModel?
+        let dismissed = expectation(description: "dismissed after built-in AI save")
+
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [])],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { announcements.append($0) },
+            persist: { snippet, _ in
+                savedSnippet = snippet
+                return SnippetEditorPersistenceReceipt(
+                    outcome: .saved,
+                    rollback: { .saved },
+                    finalize: {}
+                )
+            },
+            onDismiss: {
+                dismissed.fulfill()
+            }
+        )
+        let panel = EditorKeyablePanel(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: SnippetEditorSheet.panelWidth,
+                height: SnippetEditorSheet.panelHeight
+            ),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = controller.view
+        panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
+        controller.rebuildKeyViewLoop(in: panel)
+        defer { panel.close() }
+
+        controller.triggerField.stringValue = ":pf"
+        controller.triggerDidChange()
+        controller.replacementView.string = "unsaved draft body"
+
+        // Switch to built-in Proofread transform.
+        let proofreadIdx = try XCTUnwrap(AITransformKind.allCases.firstIndex(of: .proofread))
+        controller.aiTransformPopup.selectItem(at: proofreadIdx + 1)
+        controller.aiTransformPopupChanged()
+
+        let kindName = loc.s(AITransformKind.proofread.localizationKey)
+        let expectedHint = loc.s("editor.aiTransform.hint", kindName)
+        XCTAssertFalse(controller.aiTransformBanner.isHidden)
+        XCTAssertTrue(controller.editorContainer.isHidden)
+        XCTAssertEqual(controller.aiTransformTitleLabel.stringValue, kindName)
+        XCTAssertEqual(controller.aiTransformHintLabel.stringValue, expectedHint)
+        XCTAssertEqual(announcements.last, expectedHint)
+        let stageAX = controller.stage.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(stageAX.contains("✦ \(kindName)"), "Expected stage AX '\(stageAX)' to contain AI mode")
+        XCTAssertFalse(controller.keyViewLoopCoordinator.activeViews.contains { $0 === controller.replacementView })
+
+        // Fixed panel size must hold when banner is active.
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.layoutIfNeeded()
+        XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
+
+        // Switching back to None restores the composer with unsaved draft text intact.
+        controller.aiTransformPopup.selectItem(at: 0)
+        controller.aiTransformPopupChanged()
+        XCTAssertTrue(controller.aiTransformBanner.isHidden)
+        XCTAssertFalse(controller.editorContainer.isHidden)
+        XCTAssertEqual(controller.replacementView.string, "unsaved draft body")
+
+        // Switch back to Proofread with blank title and save cleanly.
+        controller.aiTransformPopup.selectItem(at: proofreadIdx + 1)
+        controller.aiTransformPopupChanged()
+        controller.titleField.stringValue = ""
+        controller.saveTapped()
+
+        wait(for: [dismissed], timeout: 5)
+        XCTAssertEqual(savedSnippet?.title, kindName)
+        XCTAssertEqual(savedSnippet?.aiTransform, AITransformKind.proofread.rawValue)
+        XCTAssertEqual(savedSnippet?.replacementText, "")
+    }
+
+    @MainActor
+    func testCustomAITransformLabelsComposerUpdatesStageAndSavesWhenPopulated() throws {
+        _ = NSApplication.shared
+        let loc = self.loc
+        var savedSnippet: SnippetModel?
+        let dismissed = expectation(description: "dismissed after custom AI save")
+
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General", snippets: [])],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { _ in },
+            persist: { snippet, _ in
+                savedSnippet = snippet
+                return SnippetEditorPersistenceReceipt(
+                    outcome: .saved,
+                    rollback: { .saved },
+                    finalize: {}
+                )
+            },
+            onDismiss: {
+                dismissed.fulfill()
+            }
+        )
+        _ = controller.view
+
+        controller.triggerField.stringValue = ":haiku"
+        controller.triggerDidChange()
+
+        let customIdx = try XCTUnwrap(AITransformKind.allCases.firstIndex(of: .custom))
+        controller.aiTransformPopup.selectItem(at: customIdx + 1)
+        controller.aiTransformPopupChanged()
+
+        XCTAssertTrue(controller.aiTransformBanner.isHidden)
+        XCTAssertFalse(controller.editorContainer.isHidden)
+        XCTAssertEqual(controller.replacementCaption?.stringValue, loc.s("ai.panel.customPrompt"))
+        XCTAssertEqual(controller.replacementView.accessibilityLabel(), loc.s("ai.panel.customPrompt"))
+
+        // Blank custom instructions must fail validation.
+        controller.replacementView.string = ""
+        controller.saveTapped()
+        XCTAssertEqual(controller.bodyErrorStrip?.isHidden, false)
+        XCTAssertEqual(controller.bodyErrorLabel.stringValue, loc.s("editor.error.customInstructions"))
+        XCTAssertNil(savedSnippet)
+
+        // Populated instructions update stage preview and save cleanly.
+        controller.replacementView.string = "Rewrite as a haiku"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        let stageAX = controller.stage.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(stageAX.contains("✦ \(loc.s(AITransformKind.custom.localizationKey))"))
+
+        controller.saveTapped()
+        wait(for: [dismissed], timeout: 5)
+        XCTAssertEqual(savedSnippet?.aiTransform, AITransformKind.custom.rawValue)
+        XCTAssertEqual(savedSnippet?.replacementText, "Rewrite as a haiku")
     }
 }

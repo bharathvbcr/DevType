@@ -16,13 +16,22 @@ enum SnippetEditorSheet {
     /// typed-repetition offer builds a draft without ever opening one.
     static func derivedTitle(
         from replacement: String,
+        aiTransformKind: AITransformKind? = nil,
         localization loc: LocalizationManager = .shared
     ) -> String {
+        if let aiTransformKind, aiTransformKind != .custom {
+            return loc.s(aiTransformKind.localizationKey)
+        }
         let firstLine = replacement
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty } ?? ""
-        if firstLine.isEmpty { return loc.s("editor.untitled") }
+        if firstLine.isEmpty {
+            if let aiTransformKind {
+                return loc.s(aiTransformKind.localizationKey)
+            }
+            return loc.s("editor.untitled")
+        }
         return firstLine.count > 40 ? String(firstLine.prefix(40)) + "…" : firstLine
     }
     /// §1 / §3: sized once here so the panel and its glass container can never
@@ -172,7 +181,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let charCountLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+    weak var replacementCaption: NSTextField?
     var editorContainer: NSView!
+    var aiTransformBanner: NSView!
+    let aiTransformIconView = NSImageView()
+    let aiTransformTitleLabel = DevTypeTheme.makeLabel("", style: .caption, weight: .semibold, color: DevTypeTheme.textPrimary)
+    let aiTransformHintLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
     var bodyErrorStrip: NSView?
     var bodyErrorHeightConstraint: NSLayoutConstraint?
     var bodyErrorTopConstraint: NSLayoutConstraint?
@@ -433,16 +447,22 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // AI Transform control, which is a property *of* the replacement and now
         // rides on its header row instead of stacking under Group.
         let replacementCaption = caption(loc.s("editor.replacement"))
+        replacementCaption.lineBreakMode = .byTruncatingTail
+        replacementCaption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        self.replacementCaption = replacementCaption
         let editorContainer = makeEditorContainer()
         self.editorContainer = editorContainer
         let bodyErrorStrip = makeBodyErrorStrip()
         self.bodyErrorStrip = bodyErrorStrip
         let imageBar = makeImagePreviewBar()
         self.imagePreviewBar = imageBar
+        let aiBanner = makeAITransformBanner()
+        self.aiTransformBanner = aiBanner
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
         root.addSubview(bodyErrorStrip)
         root.addSubview(imageBar)
+        root.addSubview(aiBanner)
 
         let aiTransformRaw = seed?.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let aiCaption = caption(loc.s("editor.aiTransform"))
@@ -788,6 +808,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             imageBar.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
             imageBar.heightAnchor.constraint(equalTo: editorContainer.heightAnchor),
 
+            aiBanner.topAnchor.constraint(equalTo: editorContainer.topAnchor),
+            aiBanner.leadingAnchor.constraint(equalTo: editorContainer.leadingAnchor),
+            aiBanner.trailingAnchor.constraint(equalTo: editorContainer.trailingAnchor),
+            aiBanner.heightAnchor.constraint(equalTo: editorContainer.heightAnchor),
+
             bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
@@ -834,6 +859,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         stage.updateTrigger(triggerField.stringValue)
         applyGuideVisibility()
         updateImageUI()
+        updateAITransformUI()
         updateMarkdownBarVisibility()
         rebuildKeyViewLoop()
         view = glass
@@ -939,7 +965,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             return
         }
         let text = replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !hasImage, !text.isEmpty else {
+        guard !hasImage, !isBuiltInAITransform, !text.isEmpty else {
             updateListenButtonState()
             return
         }
@@ -956,7 +982,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     func updateListenButtonState() {
-        let hasText = !hasImage && !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !hasImage
+            && !isBuiltInAITransform
+            && !replacementView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         listenButton?.isEnabled = !isSaving && (isAuditioningSpeech || hasText)
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
@@ -1002,8 +1030,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// snippets use the localized untitled fallback.
     static func derivedTitle(
         from replacement: String,
+        aiTransformKind: AITransformKind? = nil,
         localization loc: LocalizationManager = .shared
     ) -> String {
-        SnippetEditorSheet.derivedTitle(from: replacement, localization: loc)
+        SnippetEditorSheet.derivedTitle(
+            from: replacement,
+            aiTransformKind: aiTransformKind,
+            localization: loc
+        )
     }
 }

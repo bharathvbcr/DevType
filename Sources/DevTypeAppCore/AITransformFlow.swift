@@ -122,6 +122,249 @@ enum AITransformFlow {
     /// The hotkey press whose selection read may still act. Main-thread only.
     private static var hotkeyReadGeneration: UInt64 = 0
 
+    /// The snippet AI launch whose focus wait / selection read may still act. Main-thread only.
+    private static var snippetReadGeneration: UInt64 = 0
+
+    /// Structured resolution of a snippet's `aiTransform` configuration.
+    enum SnippetTransformResolution: Equatable {
+        case notAITransform
+        case ready(AIActionSelection)
+        case unknownKind(String)
+        case missingCustomInstructions
+    }
+
+    /// How a snippet-triggered AI transform obtains the text to operate on.
+    enum SnippetSelectionSource {
+        /// Captured at Command Palette open time before the panel took focus.
+        case captured(SelectionReader.Outcome)
+        /// Read live off the main thread (e.g. menu-bar Recent Snippets).
+        case readLive
+    }
+
+    /// Resolves whether a snippet should execute through the AI transform pipeline.
+    ///
+    /// Matches `EventTapEngine+Expansion`: reads `snippet.replacementText` as
+    /// `customInstructions` only when `kind == .custom`, so legacy built-in AI snippets
+    /// carrying instructional `replacementText` never pass it to the model or paste it.
+    static func resolveSnippet(_ snippet: SnippetModel) -> SnippetTransformResolution {
+        let raw = snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return .notAITransform }
+        guard let kind = AITransformKind.named(raw) else {
+            return .unknownKind(raw)
+        }
+        if kind == .custom {
+            guard let instructions = AIActionSelection.normalized(snippet.replacementText) else {
+                return .missingCustomInstructions
+            }
+            return .ready(AIActionSelection(kind: .custom, customInstructions: instructions))
+        }
+        return .ready(AIActionSelection(kind: kind, customInstructions: nil))
+    }
+
+    /// Shared snippet execution coordinator for Command Palette and Recent Snippets.
+    ///
+    /// Enforces `AIPreferences.isEnabled`, `kind.requiresModel` availability, selection
+    /// capture/read off the main thread, and delivers through `onInject` (which enforces
+    /// `AIPromptLeakGuard` in `AppDelegate.injectAIReplacement`). Never holds
+    /// `EventTapEngine` expansion state during model inference.
+    static func presentFromSnippet(
+        _ snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        selectionSource: SnippetSelectionSource,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        isOwnProcess: (NSRunningApplication?) -> Bool = {
+            SourceAppDelivery.entryUnavailability(sourceApp: $0) == .ownProcess
+        },
+        readLiveSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void = {
+            SelectionReader.readSelectionForExplicitAIAction(completion: $0)
+        },
+        runTransform: ((
+            _ resolved: SelectionReader.Result,
+            _ picked: AIActionSelection,
+            _ sourceApp: NSRunningApplication?
+        ) -> Void)? = nil,
+        onInject: @escaping Inject
+    ) {
+        let picked: AIActionSelection
+        switch resolveSnippet(snippet) {
+        case .notAITransform:
+            return
+        case .unknownKind(let raw):
+            softAlert(
+                title: loc.s("ai.alert.failed.title"),
+                message: localizedError(.unknown(raw), loc: loc),
+                loc: loc
+            )
+            return
+        case .missingCustomInstructions:
+            softAlert(
+                title: loc.s("ai.alert.failed.title"),
+                message: loc.s(EventTapEngine.aiCustomInstructionsMissingHintKey),
+                loc: loc
+            )
+            return
+        case .ready(let selection):
+            picked = selection
+        }
+
+        guard AIPreferences.isEnabled else {
+            softAlert(
+                title: loc.s("ai.alert.disabled.title"),
+                message: loc.s("ai.alert.disabled.message"),
+                loc: loc
+            )
+            return
+        }
+
+        if picked.kind.requiresModel {
+            switch AITextTransformSupport.availability {
+            case .available:
+                break
+            case .unavailable(let reason):
+                softAlert(
+                    title: loc.s("ai.alert.unavailable.title"),
+                    message: localizedAvailability(reason, loc: loc),
+                    loc: loc
+                )
+                return
+            }
+        }
+
+        let execute: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, targetApp in
+            if let runTransform {
+                runTransform(resolved, picked, targetApp)
+                return
+            }
+            run(
+                input: resolved.text,
+                kind: picked.kind,
+                sourceApp: targetApp,
+                customInstructions: picked.customInstructions,
+                forcePreview: picked.requiresPreview,
+                replacing: resolved.replacement,
+                loc: loc,
+                checklistStore: checklistStore,
+                onInject: onInject
+            )
+        }
+
+        switch selectionSource {
+        case .captured(let outcome):
+            snippetReadGeneration &+= 1
+            let generation = snippetReadGeneration
+            switch outcome {
+            case .selection(let resolved):
+                execute(resolved, sourceApp)
+            case .failure(.noFocusedElement):
+                guard let sourceApp else {
+                    softAlert(
+                        title: SelectionReader.Failure.noFocusedElement.title(loc: loc),
+                        message: SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                        loc: loc
+                    )
+                    return
+                }
+                sourceApp.activate()
+                retrySnippetSelectionAfterFocus(
+                    sourceApp: sourceApp,
+                    generation: generation,
+                    loc: loc,
+                    readLiveSelection: readLiveSelection,
+                    onResolved: execute
+                )
+            case .failure(let failure):
+                softAlert(
+                    title: failure.title(loc: loc),
+                    message: failure.message(loc: loc),
+                    loc: loc
+                )
+                sourceApp?.activate()
+            }
+
+        case .readLive:
+            let targetApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
+            if isOwnProcess(targetApp) {
+                softAlert(
+                    title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
+                    message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
+                    loc: loc
+                )
+                return
+            }
+            snippetReadGeneration &+= 1
+            let generation = snippetReadGeneration
+            readLiveSelection { outcome in
+                guard snippetReadGeneration == generation else { return }
+                switch outcome {
+                case .selection(let resolved):
+                    execute(resolved, targetApp)
+                case .failure(let failure):
+                    softAlert(
+                        title: failure.title(loc: loc),
+                        message: failure.message(loc: loc),
+                        loc: loc
+                    )
+                }
+            }
+        }
+    }
+
+    private static func retrySnippetSelectionAfterFocus(
+        sourceApp: NSRunningApplication,
+        generation: UInt64,
+        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls,
+        loc: LocalizationManager,
+        readLiveSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void,
+        onResolved: @escaping (SelectionReader.Result, NSRunningApplication?) -> Void
+    ) {
+        switch SelectionReader.sourceFocusRetryDecision(
+            sourcePID: sourceApp.processIdentifier,
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            sourceTerminated: sourceApp.isTerminated,
+            remainingPolls: remainingPolls
+        ) {
+        case .wait(let nextRemainingPolls):
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + SelectionReader.sourceFocusPollInterval
+            ) {
+                guard snippetReadGeneration == generation else { return }
+                retrySnippetSelectionAfterFocus(
+                    sourceApp: sourceApp,
+                    generation: generation,
+                    remainingPolls: nextRemainingPolls,
+                    loc: loc,
+                    readLiveSelection: readLiveSelection,
+                    onResolved: onResolved
+                )
+            }
+
+        case .read:
+            readLiveSelection { outcome in
+                guard snippetReadGeneration == generation else { return }
+                switch outcome {
+                case .selection(let resolved):
+                    onResolved(resolved, sourceApp)
+                case .failure(let failure):
+                    softAlert(
+                        title: failure.title(loc: loc),
+                        message: failure.message(loc: loc),
+                        loc: loc
+                    )
+                    sourceApp.activate()
+                }
+            }
+
+        case .fail:
+            softAlert(
+                title: SelectionReader.Failure.noFocusedElement.title(loc: loc),
+                message: SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                loc: loc
+            )
+            sourceApp.activate()
+        }
+    }
+
     /// Typed / engine path: always preview in phase 1 (no headless direct-replace).
     /// `restoreOnCancel` is the erased trigger text — re-injected via `erasePlan: .empty` if
     /// the user dismisses the preview so they are not left with neither trigger nor result.

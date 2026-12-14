@@ -48,6 +48,10 @@ extension SnippetEditorController {
             }
             return
         }
+        if isBuiltInAITransform {
+            aiTransformPopup.selectItem(at: 0)
+            updateAITransformUI()
+        }
         triggerField.stringValue = starter.trigger
         if titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             titleField.stringValue = loc.s(starter.titleKey)
@@ -63,6 +67,23 @@ extension SnippetEditorController {
     }
 
     func refreshPreview() {
+        if let aiKind = selectedAITransformKind {
+            let kindName = loc.s(aiKind.localizationKey)
+            if aiKind == .custom {
+                let source = replacementView.string
+                charCountLabel.stringValue = loc.s("editor.chars", source.count)
+                if let instructions = AIActionSelection.normalized(source) {
+                    stage.updatePreview("✦ \(kindName): \(instructions)", fillInsText: nil)
+                } else {
+                    stage.updatePreview("✦ \(kindName)", fillInsText: nil)
+                }
+            } else {
+                charCountLabel.stringValue = ""
+                stage.updatePreview("✦ \(kindName)", fillInsText: nil)
+            }
+            updateListenButtonState()
+            return
+        }
         if hasImage {
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath

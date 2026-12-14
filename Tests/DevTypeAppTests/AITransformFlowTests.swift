@@ -328,4 +328,242 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertFalse(toast.canBecomeKey)
         XCTAssertFalse(toast.canBecomeMain)
     }
+
+    // MARK: - Shared AI Snippet Resolution & Execution Routing
+
+    func testResolveSnippetMatchesTypedExpansionContract() {
+        let plain = SnippetModel(title: "Sig", triggerKeyword: ";sig", replacementText: "Best")
+        XCTAssertEqual(AITransformFlow.resolveSnippet(plain), .notAITransform)
+
+        let builtIn = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        XCTAssertEqual(
+            AITransformFlow.resolveSnippet(builtIn),
+            .ready(AIActionSelection(kind: .proofread, customInstructions: nil))
+        )
+
+        // Legacy built-in AI snippets carrying instructional replacementText must never treat it
+        // as custom instructions.
+        let legacyBuiltIn = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "Select text, then type this trigger.",
+            aiTransform: "PROOFREAD"
+        )
+        XCTAssertEqual(
+            AITransformFlow.resolveSnippet(legacyBuiltIn),
+            .ready(AIActionSelection(kind: .proofread, customInstructions: nil))
+        )
+
+        let custom = SnippetModel(
+            title: "Haiku",
+            triggerKeyword: ":hk",
+            replacementText: "  Rewrite as a haiku  ",
+            aiTransform: AITransformKind.custom.rawValue
+        )
+        XCTAssertEqual(
+            AITransformFlow.resolveSnippet(custom),
+            .ready(AIActionSelection(kind: .custom, customInstructions: "Rewrite as a haiku"))
+        )
+
+        let blankCustom = SnippetModel(
+            title: "Blank Custom",
+            triggerKeyword: ":bc",
+            replacementText: "   \n ",
+            aiTransform: AITransformKind.custom.rawValue
+        )
+        XCTAssertEqual(AITransformFlow.resolveSnippet(blankCustom), .missingCustomInstructions)
+
+        let unknown = SnippetModel(
+            title: "Unknown",
+            triggerKeyword: ":unk",
+            replacementText: "Should never paste",
+            aiTransform: "doesnotexist"
+        )
+        XCTAssertEqual(AITransformFlow.resolveSnippet(unknown), .unknownKind("doesnotexist"))
+    }
+
+    func testPresentFromSnippetCommandPaletteRunsLocalTransformOnCapturedSelection() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
+        AIUndoStore.clear()
+        defer {
+            AIPreferences.isEnabled = originalEnabled
+            AIPreferences.resetOutputMode(for: .removeMarkdown)
+            AIUndoStore.clear()
+        }
+
+        // Legacy instructional replacementText must never be pasted when the AI snippet runs.
+        let snippet = SnippetModel(
+            title: "Remove Markdown",
+            triggerKeyword: ":md",
+            replacementText: "Select text, then type this trigger.",
+            aiTransform: AITransformKind.removeMarkdown.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "**bold** text",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        var injectedText: String?
+        var injectedReplacement: SelectionReplacement?
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            onInject: { text, _, replacing in
+                injectedText = text
+                injectedReplacement = replacing
+            }
+        )
+
+        XCTAssertEqual(injectedText, "bold text")
+        XCTAssertEqual(injectedReplacement?.original, "**bold** text")
+    }
+
+    func testPresentFromSnippetRecentMenuReadsLiveSelectionAndRunsTransform() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
+        AIUndoStore.clear()
+        defer {
+            AIPreferences.isEnabled = originalEnabled
+            AIPreferences.resetOutputMode(for: .removeMarkdown)
+            AIUndoStore.clear()
+        }
+
+        let snippet = SnippetModel(
+            title: "Remove Markdown",
+            triggerKeyword: ":md",
+            replacementText: "",
+            aiTransform: AITransformKind.removeMarkdown.rawValue
+        )
+        let liveSelection = SelectionReader.Result(
+            text: "_italic_ phrase",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        var didReadLive = false
+        var injectedText: String?
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .readLive,
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                didReadLive = true
+                completion(.selection(liveSelection))
+            },
+            onInject: { text, _, _ in
+                injectedText = text
+            }
+        )
+
+        XCTAssertTrue(didReadLive)
+        XCTAssertEqual(injectedText, "italic phrase")
+    }
+
+    func testPresentFromSnippetRespectsAIDisabledAndBlankCustomInstructions() {
+        let originalEnabled = AIPreferences.isEnabled
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            XCTFail("Snippet AI refusals must use ToastPanel instead of modal DevTypeAlert")
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        let loc = LocalizationManager.shared
+        let captured = SelectionReader.Result(
+            text: "Hello",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        // Disabled AI gate blocks execution.
+        AIPreferences.isEnabled = false
+        let builtIn = SnippetModel(
+            title: "Remove Markdown",
+            triggerKeyword: ":md",
+            replacementText: "Must never paste",
+            aiTransform: AITransformKind.removeMarkdown.rawValue
+        )
+        var injectedCount = 0
+        AITransformFlow.presentFromSnippet(
+            builtIn,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            onInject: { _, _, _ in injectedCount += 1 }
+        )
+        XCTAssertEqual(injectedCount, 0)
+        XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.disabled.title")))
+
+        // Blank custom instructions are refused without pasting.
+        ToastPanel.dismiss()
+        AIPreferences.isEnabled = true
+        let blankCustom = SnippetModel(
+            title: "Custom",
+            triggerKeyword: ":ai",
+            replacementText: "   ",
+            aiTransform: AITransformKind.custom.rawValue
+        )
+        AITransformFlow.presentFromSnippet(
+            blankCustom,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            onInject: { _, _, _ in injectedCount += 1 }
+        )
+        XCTAssertEqual(injectedCount, 0)
+        XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.failed.title")))
+    }
+
+    func testAppDelegatePaletteAndRecentRoutesAISnippetsToAITransformFlow() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = false
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let loc = LocalizationManager.shared
+        let delegate = AppDelegate()
+        let aiSnippet = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "Legacy prompt text that must never be pasted",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Teh quick brown fox",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        // Command Palette path forwards captured selection into AITransformFlow (hits AI disabled gate).
+        delegate.handlePaletteSnippetAction(
+            aiSnippet,
+            action: .expand,
+            sourceApp: nil,
+            selection: .selection(captured)
+        )
+        XCTAssertNotNil(
+            visibleToast(message: loc.s("ai.alert.disabled.title")),
+            "Command Palette AI snippet launch must route through AITransformFlow"
+        )
+
+        // Recent Snippets path (selection == nil) also routes through AITransformFlow.
+        ToastPanel.dismiss()
+        delegate.expandFromSearch(aiSnippet, sourceApp: nil)
+        XCTAssertNotNil(
+            visibleToast(message: loc.s("ai.alert.disabled.title")),
+            "Recent Snippets AI launch must route through AITransformFlow"
+        )
+    }
 }
