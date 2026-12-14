@@ -154,6 +154,9 @@ extension AppDelegate {
         hotkeyManager.onSpeakSelection = { [weak self] in
             self?.toggleSpeakSelection(nil)
         }
+        hotkeyManager.onPauseResumeSpeech = { [weak self] in
+            self?.togglePauseSpeaking(nil)
+        }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
         }

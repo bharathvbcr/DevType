@@ -250,6 +250,35 @@ final class SpeechTriggerEngineTests: XCTestCase {
         XCTAssertEqual(dictateHits.first?.command.id, "voice.dictation")
     }
 
+    func testPauseResumeSpeechPaletteCommandMatchesWithoutCollision() {
+        let pauseSpeechHits = CommandPaletteCatalog.matchCommands(
+            query: "pause speaking", loc: .shared, context: .none
+        )
+        XCTAssertEqual(pauseSpeechHits.first?.command.id, "speech.togglePause")
+        XCTAssertEqual(pauseSpeechHits.first?.command.action, .togglePauseSpeaking)
+        XCTAssertNil(pauseSpeechHits.first?.disabledReason)
+
+        let resumeSpeechHits = CommandPaletteCatalog.matchCommands(
+            query: "resume speaking", loc: .shared, context: .none
+        )
+        XCTAssertEqual(resumeSpeechHits.first?.command.id, "speech.togglePause")
+        XCTAssertEqual(resumeSpeechHits.first?.command.action, .togglePauseSpeaking)
+
+        let stopHits = CommandPaletteCatalog.matchCommands(
+            query: "stop speaking", loc: .shared, context: .none
+        )
+        XCTAssertEqual(stopHits.first?.command.id, "speech.stop")
+
+        let toggleExpansionHits = CommandPaletteCatalog.matchCommands(
+            query: "pause", loc: .shared, context: .none
+        )
+        XCTAssertEqual(
+            toggleExpansionHits.first?.command.id,
+            "nav.toggleExpansion",
+            "Bare 'pause' query must continue resolving Toggle Expansion first"
+        )
+    }
+
     func testSpeakSelectionSurfacedInSelectionContextWhenAIDisabled() {
         let rows = CommandPaletteCatalog.buildRows(
             query: "",

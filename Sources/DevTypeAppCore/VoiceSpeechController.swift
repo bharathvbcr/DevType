@@ -5,6 +5,10 @@ import ExpanderEngine
 /// Snippet Editor audition) to a speech synthesizer without coupling them to engine internals.
 protocol SpeechPlaybackControlling: AnyObject {
     var isSpeaking: Bool { get }
+    /// True while playback is active and paused. State observers are notified on pause and resume
+    /// as well as start and stop, so they can read this.
+    var isPaused: Bool { get }
+    func togglePause()
     func speak(_ text: String)
     /// Speaks a resolved selection; the coordinator re-validates it (clipboard privacy markers,
     /// secure input) so this is the one enforcement point however the selection was read.
@@ -34,6 +38,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var activeGeneration: SessionGeneration?
     private var isActivePlayback = false
     private var suppressHUDForActiveUtterance = false
+    private var isPlaybackPaused = false
     private var isCoordinatorWired = false
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
 
@@ -61,6 +66,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
     /// True while speech synthesis is preparing, speaking, or paused.
     public var isSpeaking: Bool {
         lock.withLock { isActivePlayback }
+    }
+
+    /// True while active speech synthesis is paused.
+    public var isPaused: Bool {
+        lock.withLock { isActivePlayback && isPlaybackPaused }
     }
 
     // MARK: - State Observers
@@ -287,6 +297,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let wasActive = lock.withLock { () -> Bool in
             guard isActivePlayback else { return false }
             isActivePlayback = false
+            isPlaybackPaused = false
             activeGeneration = nil
             activeText = ""
             return true
@@ -335,6 +346,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let wasActive = lock.withLock { () -> Bool in
             let active = isActivePlayback
             isActivePlayback = false
+            isPlaybackPaused = false
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
@@ -366,6 +378,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let active = isActivePlayback
             let hideHUD = active && !suppressHUDForActiveUtterance
             isActivePlayback = false
+            isPlaybackPaused = false
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
@@ -405,6 +418,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let wasActive = isActivePlayback
                 activeGeneration = generation
                 isActivePlayback = true
+                isPlaybackPaused = false
                 return !wasActive
             }
             if didBecomeActive {
@@ -416,6 +430,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let wasActive = isActivePlayback
                 activeGeneration = generation
                 isActivePlayback = true
+                isPlaybackPaused = false
                 return (activeText, !suppressHUDForActiveUtterance, !wasActive)
             }
             if didBecomeActive {
@@ -431,6 +446,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     guard let self else { return }
                     guard let hud = self.hudProvider() else { return }
                     hud.onStopSpeaking = { [weak self] in self?.stop() }
+                    hud.onTogglePause = { [weak self] in self?.togglePause() }
                     hud.updateState(.speaking(
                         text: text,
                         progress: progress,
@@ -445,6 +461,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let wasActive = isActivePlayback
                 activeGeneration = generation
                 isActivePlayback = true
+                isPlaybackPaused = true
                 return (activeText, !suppressHUDForActiveUtterance, !wasActive)
             }
             if didBecomeActive {
@@ -458,6 +475,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     guard let self else { return }
                     guard let hud = self.hudProvider() else { return }
                     hud.onStopSpeaking = { [weak self] in self?.stop() }
+                    hud.onTogglePause = { [weak self] in self?.togglePause() }
                     hud.updateState(.speaking(
                         text: text,
                         progress: progress,
@@ -475,6 +493,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let active = isActivePlayback
                 let hideHUD = active && !suppressHUDForActiveUtterance
                 isActivePlayback = false
+                isPlaybackPaused = false
                 activeGeneration = nil
                 activeText = ""
                 suppressHUDForActiveUtterance = false
@@ -495,6 +514,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private func handleCancellation() {
         lock.withLock {
             isActivePlayback = false
+            isPlaybackPaused = false
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
@@ -509,6 +529,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let shouldShowHUD = lock.withLock { () -> Bool in
             let showHUD = !suppressHUDForActiveUtterance
             isActivePlayback = false
+            isPlaybackPaused = false
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false

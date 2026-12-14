@@ -172,6 +172,7 @@ enum BuiltInHotkey: CaseIterable {
     case aiPalette
     case voiceDictation
     case speakSelection
+    case pauseResumeSpeech
 
     var logName: String {
         switch self {
@@ -179,6 +180,7 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return "AI palette"
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
+        case .pauseResumeSpeech: return "Pause or resume speech"
         }
     }
 
@@ -188,15 +190,17 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return HotkeyPreferences.aiPaletteKey
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
+        case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
         }
     }
 
-    var fallback: DevTypeShortcut {
+    var fallback: DevTypeShortcut? {
         switch self {
         case .inlineSearch: return .inlineSearchDefault
         case .aiPalette: return .aiPaletteDefault
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
+        case .pauseResumeSpeech: return nil
         }
     }
 }
@@ -210,6 +214,7 @@ enum HotkeyPreferences {
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
+    static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -233,7 +238,7 @@ enum HotkeyPreferences {
     /// while an explicit unbound record resolves to `nil`.
     private static func storedShortcut(
         forKey key: String,
-        fallback: DevTypeShortcut,
+        fallback: DevTypeShortcut?,
         allowModifierOnly: Bool = false
     ) -> DevTypeShortcut? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return fallback }
@@ -305,6 +310,15 @@ enum HotkeyPreferences {
     }
 
     static func resetSpeakSelectionShortcut() { reset(.speakSelection) }
+
+    /// Optional global shortcut to pause or resume active speech playback. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var pauseResumeSpeechShortcut: DevTypeShortcut? {
+        get { shortcut(for: .pauseResumeSpeech) }
+        set { setShortcut(newValue, for: .pauseResumeSpeech) }
+    }
+
+    static func resetPauseResumeSpeechShortcut() { reset(.pauseResumeSpeech) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI

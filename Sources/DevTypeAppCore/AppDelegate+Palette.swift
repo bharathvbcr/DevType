@@ -80,6 +80,10 @@ extension AppDelegate {
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
+        case .togglePauseSpeaking:
+            togglePauseSpeaking(nil)
+            sourceApp?.activate()
+
         case .stopSpeaking:
             speechSelectionGeneration &+= 1
             speechController.stop()

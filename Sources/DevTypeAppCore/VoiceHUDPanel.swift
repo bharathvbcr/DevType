@@ -74,6 +74,7 @@ public final class VoiceHUDPanel: NSPanel {
     private var isPinned = false
     private var isCompactMode = false
     private var isSpeakingMode = false
+    private var isSpeechPaused = false
     private var recordingTimer: DispatchSourceTimer?
     private var elapsedSeconds = 0
 
@@ -82,9 +83,12 @@ public final class VoiceHUDPanel: NSPanel {
 
     /// Injectable stop hook for speech playback; defaults to `VoiceSpeechController.shared.stop()`.
     var onStopSpeaking: (() -> Void)?
+    /// Injectable pause/resume hook for speech playback; defaults to `VoiceSpeechController.shared.togglePause()`.
+    var onTogglePause: (() -> Void)?
     private var pinBtn: NSButton!
     private var compactBtn: NSButton!
     private var copyBtn: NSButton!
+    private var pauseBtn: NSButton!
     private var cancelBtn: NSButton!
     private var recoverBtn: HUDActionPillButton!
     private var activeAction: VoiceHUDActionKind?
@@ -276,6 +280,11 @@ public final class VoiceHUDPanel: NSPanel {
         copyBtn.setAccessibilityLabel(loc.s("voice.hud.copy"))
         copyBtn.isEnabled = false
 
+        pauseBtn = makeHeaderButton(symbol: "pause.fill", action: #selector(togglePauseSpeaking), size: 22)
+        pauseBtn.toolTip = loc.s("voice.hud.pauseSpeaking")
+        pauseBtn.setAccessibilityLabel(loc.s("voice.hud.pauseSpeaking"))
+        pauseBtn.isHidden = true
+
         cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording), size: 22)
         cancelBtn.identifier = NSUserInterfaceItemIdentifier("voice.hud.cancel")
         cancelBtn.toolTip = loc.s("voice.hud.cancel")
@@ -300,6 +309,7 @@ public final class VoiceHUDPanel: NSPanel {
         headerStack.addArrangedSubview(copyBtn)
         headerStack.addArrangedSubview(compactBtn)
         headerStack.addArrangedSubview(pinBtn)
+        headerStack.addArrangedSubview(pauseBtn)
         headerStack.addArrangedSubview(cancelBtn)
 
         transcriptLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -459,11 +469,22 @@ public final class VoiceHUDPanel: NSPanel {
         VoiceDictationController.shared.lockInHandsFree()
     }
 
+    @objc private func togglePauseSpeaking() {
+        guard isSpeakingMode else { return }
+        if let onTogglePause {
+            onTogglePause()
+        } else {
+            VoiceSpeechController.shared.togglePause()
+        }
+    }
+
     @objc private func cancelRecording() {
         stopTimer()
         closeRecoveryPopover()
         if isSpeakingMode {
             isSpeakingMode = false
+            isSpeechPaused = false
+            pauseBtn.isHidden = true
             if let onStopSpeaking {
                 onStopSpeaking()
             } else {
@@ -588,6 +609,7 @@ public final class VoiceHUDPanel: NSPanel {
             currentDictationMode = mode
             applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
@@ -611,6 +633,7 @@ public final class VoiceHUDPanel: NSPanel {
             currentDictationMode = mode
             applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
@@ -633,6 +656,7 @@ public final class VoiceHUDPanel: NSPanel {
             applyModePresentation(isCaptureActive: false, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
             fluidWaveView.isHidden = false
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             fluidWaveView.isTranscribing = true
             stopTimer()
@@ -656,6 +680,7 @@ public final class VoiceHUDPanel: NSPanel {
             let statusColor = isPaused ? DevTypeTheme.textSecondary : DevTypeTheme.accent
             let symbolName = isPaused ? "pause.fill" : "speaker.wave.2.fill"
             updateStatus(statusText, color: statusColor, symbol: symbolName)
+            updatePauseButton(isSpeaking: true, isPaused: isPaused, loc: loc)
             updateCancelButton(isSpeaking: true, loc: loc)
             transcriptLabel.attributedStringValue = Self.highlightedSpokenText(text, progress: progress)
             fluidWaveView.isTranscribing = false
@@ -686,6 +711,7 @@ public final class VoiceHUDPanel: NSPanel {
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.inserted"), color: DevTypeTheme.statusGreen)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             if let diffSegments, diffSegments.contains(where: { $0.isCut }) {
                 let attrStr = NSMutableAttributedString()
@@ -735,6 +761,7 @@ public final class VoiceHUDPanel: NSPanel {
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             transcriptLabel.stringValue = message
             transcriptLabel.textColor = DevTypeTheme.textPrimary
@@ -783,6 +810,23 @@ public final class VoiceHUDPanel: NSPanel {
         }
         micImageView.contentTintColor = color
         fluidWaveView.tintColor = color
+    }
+
+    private func updatePauseButton(isSpeaking: Bool, isPaused: Bool, loc: LocalizationManager) {
+        isSpeechPaused = isSpeaking && isPaused
+        pauseBtn.isHidden = !isSpeaking
+        guard isSpeaking else { return }
+        let symbol = isPaused ? "play.fill" : "pause.fill"
+        let title = loc.s(isPaused ? "voice.hud.resumeSpeaking" : "voice.hud.pauseSpeaking")
+        let iconColor: NSColor = isPaused ? .white : DevTypeTheme.textSecondary
+        pauseBtn.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .medium, color: iconColor)
+        if let themedPause = pauseBtn as? ThemedButton {
+            themedPause.backgroundColorProvider = isPaused
+                ? { DevTypeTheme.accent }
+                : { DevTypeTheme.contrastOverlay(0.06) }
+        }
+        pauseBtn.toolTip = title
+        pauseBtn.setAccessibilityLabel(title)
     }
 
     private func updateCancelButton(isSpeaking: Bool, loc: LocalizationManager) {
@@ -1040,6 +1084,8 @@ public final class VoiceHUDPanel: NSPanel {
         activeAction = nil
         recoverBtn.isHidden = true
         isSpeakingMode = false
+        isSpeechPaused = false
+        pauseBtn.isHidden = true
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         applyModePresentation(isCaptureActive: false, showEscHint: false)
@@ -1053,6 +1099,7 @@ public final class VoiceHUDPanel: NSPanel {
     var modeBadgeViewForTesting: NSView { modeBadgeView }
     var lockButtonForTesting: NSButton { lockBtn }
     var escHintBadgeForTesting: NSView { escHintBadge }
+    var pauseButtonForTesting: NSButton { pauseBtn }
     var cancelButtonForTesting: NSButton { cancelBtn }
 }
 
