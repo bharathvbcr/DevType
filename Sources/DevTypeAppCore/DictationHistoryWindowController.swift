@@ -143,7 +143,7 @@ final class DictationHistoryWindowController: NSWindowController,
     init(
         recoveryService: VoiceRecoveryService = .shared,
         baseDirectory: URL? = nil,
-        audioPlayer: DictationAudioPlayer = DictationAudioPlayer(),
+        audioPlayer: DictationAudioPlayer? = nil,
         retranscribeHandler: (@Sendable (
             RecoverableVoiceSession,
             TranscriptionEngine,
@@ -160,7 +160,7 @@ final class DictationHistoryWindowController: NSWindowController,
     ) {
         self.recoveryService = recoveryService
         self.baseDirectory = baseDirectory
-        self.audioPlayer = audioPlayer
+        self.audioPlayer = audioPlayer ?? DictationAudioPlayer()
         self.retranscribeHandler = retranscribeHandler ?? { session, engine, tone in
             try await VoiceSessionCoordinator.shared.retranscribe(
                 session: session,

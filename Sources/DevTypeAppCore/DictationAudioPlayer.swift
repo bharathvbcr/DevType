@@ -71,7 +71,7 @@ final class DictationAudioPlayer {
         static let empty = State(loadedURL: nil, isPlaying: false, currentTime: 0, duration: 0)
     }
 
-    private let backendFactory: (URL) throws -> DictationAudioPlaybackBackend
+    private let backendFactory: @MainActor (URL) throws -> DictationAudioPlaybackBackend
     private var backend: DictationAudioPlaybackBackend?
     private var progressTimer: Timer?
     private(set) var state: State = .empty {
@@ -85,7 +85,7 @@ final class DictationAudioPlayer {
     var onStateChange: ((State) -> Void)?
 
     init(
-        backendFactory: @escaping (URL) throws -> DictationAudioPlaybackBackend = { url in
+        backendFactory: @escaping @MainActor (URL) throws -> DictationAudioPlaybackBackend = { url in
             try AVDictationAudioBackend(url: url)
         }
     ) {
