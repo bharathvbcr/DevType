@@ -67,7 +67,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tabControl = NSSegmentedControl()
     private let filterStack = NSStackView()
-    private var filterButtons: [(filter: DiagnosticFilter, button: NSButton)] = []
+    private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)] = []
     private let tableView = NSTableView()
     private let emptyDiagnosticsLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
@@ -396,13 +396,17 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         for (filter, label, count) in specs {
             let title = loc.s("import.preview.filter.count", label, count)
-            let btn = NSButton(title: title, target: self, action: #selector(filterChipTapped(_:)))
+            let btn = ThemedButton(
+                background: nil,
+                borderWidth: 1,
+                cornerRadius: 11
+            )
+            btn.title = title
+            btn.target = self
+            btn.action = #selector(filterChipTapped(_:))
             btn.tag = filter.rawValue
             btn.isBordered = false
-            btn.wantsLayer = true
             btn.dtBindFont(style: .caption2, weight: .semibold)
-            btn.layer?.cornerRadius = 11
-            btn.layer?.borderWidth = 1
             btn.setAccessibilityRole(.radioButton)
             btn.setAccessibilityLabel(title)
             btn.translatesAutoresizingMaskIntoConstraints = false

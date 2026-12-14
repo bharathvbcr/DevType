@@ -1384,6 +1384,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 private final class PaletteFooterActionsButton: NSButton {
     private let titleLabel: NSTextField
     private let shortcutLabel: NSTextField
+    private let focusRing = DevTypeFocusRing()
     var isPopoverOpen = false {
         didSet { applyColors() }
     }
@@ -1398,6 +1399,7 @@ private final class PaletteFooterActionsButton: NSButton {
         self.title = ""
         bezelStyle = .regularSquare
         wantsLayer = true
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 7
         layer?.borderWidth = 1
@@ -1425,9 +1427,36 @@ private final class PaletteFooterActionsButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 7, policy: focusRing)
     }
 
     private func applyColors() {
@@ -1604,6 +1633,7 @@ private final class PaletteActionRowView: NSButton {
     private let onClick: () -> Void
     private let onHover: () -> Void
     private var hoverArea: NSTrackingArea?
+    private let focusRing = DevTypeFocusRing()
 
     var isRowSelected = false {
         didSet { applyColors() }
@@ -1633,6 +1663,7 @@ private final class PaletteActionRowView: NSButton {
         target = self
         self.action = #selector(rowClicked)
         wantsLayer = true
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 7
         layer?.borderWidth = 1
@@ -1693,9 +1724,36 @@ private final class PaletteActionRowView: NSButton {
         onHover()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 7, policy: focusRing)
     }
 
     private func applyColors() {

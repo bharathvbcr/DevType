@@ -88,10 +88,13 @@ enum GroupEditorSheet {
 /// §4: this is a one-of-many picker whose entire state was carried by a border
 /// and a tint — image-only, unlabelled, and invisible to VoiceOver. It is now a
 /// `.radioButton` with a spoken symbol name and a selected / not-selected value.
-private final class IconChoiceButton: NSButton {
+final class IconChoiceButton: NSButton {
     let symbolName: String
     private var isChoiceSelected = false
     private var selectedTint: NSColor = DevTypeTheme.accent
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(symbolName: String, target: AnyObject?, action: Selector?) {
         self.symbolName = symbolName
@@ -100,6 +103,7 @@ private final class IconChoiceButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 8
         applyAppearance()
@@ -123,9 +127,36 @@ private final class IconChoiceButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 8, policy: focusRing)
     }
 
     func setSelected(_ selected: Bool, tint: NSColor) {
@@ -167,9 +198,12 @@ private final class IconChoiceButton: NSButton {
 /// §4 / §5.2: a swatch whose only content is a fill colour is the textbook case
 /// of "state conveyed by colour alone". Each one now carries a spoken colour
 /// name and a selected / not-selected value.
-private final class ColorSwatchButton: NSButton {
+final class ColorSwatchButton: NSButton {
     let colorHex: String
     private var isSwatchSelected = false
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     /// Localization keys for the palette in `DevTypeTheme.groupColorPalette`
     /// order. Keyed by hex so a palette reorder cannot silently mislabel them.
@@ -198,6 +232,7 @@ private final class ColorSwatchButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 10
         applyAppearance()
@@ -217,9 +252,36 @@ private final class ColorSwatchButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 
     func setSelected(_ selected: Bool) {

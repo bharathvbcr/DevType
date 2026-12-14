@@ -936,6 +936,10 @@ final class ThemedImageView: NSImageView, ThemeReactive {
 
 /// Layer-backed `NSButton` that re-resolves dynamic `NSColor` fills/borders on appearance changes.
 final class ThemedButton: NSButton, ThemeReactive {
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
@@ -946,6 +950,7 @@ final class ThemedButton: NSButton, ThemeReactive {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        focusRingType = .none
     }
 
     convenience init(
@@ -973,9 +978,36 @@ final class ThemedButton: NSButton, ThemeReactive {
         applyThemeColors()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyThemeColors()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: layer?.cornerRadius ?? 0, policy: focusRing)
     }
 
     func applyThemeColors() {
@@ -2613,7 +2645,11 @@ final class RoundedSelectionRowView: NSTableRowView, ThemeReactive {
 
 /// Rounded, crimson-focus text field matching the glass theme.
 final class GlassTextField: NSTextField {
+    private let focusRing = DevTypeFocusRing(requiresFullKeyboardAccess: false)
+    var focusRingCornerRadius: CGFloat = 5
     var onFocus: (() -> Void)?
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2628,11 +2664,42 @@ final class GlassTextField: NSTextField {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
-        if result { onFocus?() }
+        if result {
+            onFocus?()
+            focusRing.didBecomeFirstResponder(in: self)
+        }
         needsDisplay = true
         return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        focusRing.didResignFirstResponder(in: self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: focusRingCornerRadius, policy: focusRing)
     }
 }
 
