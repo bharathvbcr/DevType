@@ -205,7 +205,7 @@
 "macro.calc.detail" = "簡単な算術式を計算します。";
 "macro.keyEscape" = "キー: Escape";
 "macro.keySpace" = "キー: Space";
-"macro.key.detail" = "スニペット挿入後にこのキーを押します。イベント送信の権限が必要です。";
+"macro.key.detail" = "末尾キー専用 — スニペットの末尾に配置すると、テキスト展開後にこのキーを押します。イベント送信の権限が必要です。";
 "macro.nested.detail" = "トリガーで別のスニペットを挿入します。最大 10 段階までです。";
 "shortcut.record" = "クリックして記録";
 "shortcut.recording" = "キーを押してください…（esc でキャンセル）";

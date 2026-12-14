@@ -207,6 +207,14 @@ extension AppDelegate {
             ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
             return
         }
+        if resolved.hasInlineKey {
+            ToastPanel.show(
+                TextInjectionPipeline.inlineKeyRefusalMessage,
+                symbol: "exclamationmark.triangle.fill",
+                preempt: true
+            )
+            return
+        }
         SourceAppDelivery.perform(
             sourceApp: sourceApp,
             allowInitialThirdApp: allowInitialThirdApp,

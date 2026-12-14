@@ -205,7 +205,7 @@
 "macro.calc.detail" = "Evaluates a small arithmetic expression.";
 "macro.keyEscape" = "Key: Escape";
 "macro.keySpace" = "Key: Space";
-"macro.key.detail" = "Presses this key after the snippet is inserted. Needs the Post Events permission.";
+"macro.key.detail" = "Trailing key only — place at the end of the snippet to press this key after text expansion. Needs the Post Events permission.";
 "macro.nested.detail" = "Inserts another snippet by its trigger, up to ten levels deep.";
 
 /* §4.2: shortcut recorder. */

@@ -2343,9 +2343,14 @@ public final class TextInjectionPipeline {
         }
     }
 
+    /// Refusal reason returned when a snippet contains a `%key:` macro before trailing position.
+    public static let inlineKeyRefusalMessage =
+        "Inline key macros are not supported — only trailing %key: macros at the end of a snippet can be expanded"
+
     /// Renders the snippet (unless the caller already did) and refuses an inject that cannot
-    /// proceed: a macro failure, a fill-in that was never presented, or an empty body with no
-    /// caret marker. `nil` means the inject was refused and `completion` already ran.
+    /// proceed: a macro failure, a fill-in that was never presented, an inline `%key:` macro,
+    /// or an empty body with no caret marker. `nil` means the inject was refused and `completion`
+    /// already ran.
     private func resolveText(
         context: InjectContext,
         completion: @escaping InjectionCompletion
@@ -2378,6 +2383,15 @@ public final class TextInjectionPipeline {
                 refuseInject(
                     "Fill-in required — present FillInPanel before inject",
                     path: "fillInRequired",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return nil
+            }
+            if expanded.hasInlineKey {
+                refuseInject(
+                    Self.inlineKeyRefusalMessage,
+                    path: "inlineKeyMacro",
                     swallowed: swallowed,
                     completion: completion
                 )
@@ -2578,6 +2592,15 @@ public final class TextInjectionPipeline {
                 refuseInject(
                     "Fill-in required — present FillInPanel before inject",
                     path: "secureClipboardPaste",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
+            if expanded.hasInlineKey {
+                refuseInject(
+                    Self.inlineKeyRefusalMessage,
+                    path: "inlineKeyMacro",
                     swallowed: swallowed,
                     completion: completion
                 )
