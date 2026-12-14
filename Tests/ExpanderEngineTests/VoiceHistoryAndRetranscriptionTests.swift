@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -392,7 +393,7 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
 
         let speechRegistry = SpeechProviderRegistry()
         let stubRecognizer = StubSpeechRecognizer(
-            id: VoiceSessionSnapshotFactory.ProviderID.whisperLocal,
+            id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
             privacyRoute: .onDeviceOnly,
             behavior: .segments([
                 SpeechSegment(segmentID: "seg-1", text: "retranscribed raw text", finality: .final)
@@ -409,6 +410,7 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         await correctionRegistry.register(stubCorrector)
 
         let coordinator = VoiceSessionCoordinator(
+            capture: UnusedCaptureEngine(),
             store: store,
             speechRegistry: speechRegistry,
             correctionRegistry: correctionRegistry
@@ -420,12 +422,15 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         let result = try await coordinator.retranscribe(
             session: session,
             engine: .whisperLocal,
-            tone: .formal
+            tone: .email
         )
 
         XCTAssertEqual(stubRecognizer.transcribeCallCount, 1)
         XCTAssertEqual(stubCorrector.correctCallCount, 1)
-        XCTAssertEqual(stubCorrector.lastRequest?.policy.toneProfile, .formal)
+        XCTAssertEqual(
+            stubCorrector.lastRequest?.policy,
+            VoiceSessionSnapshotFactory.correctionPolicy(tone: .email, verbatim: false)
+        )
         XCTAssertEqual(result.rawTranscript.text, "retranscribed raw text")
         XCTAssertEqual(result.finalTranscript.text, "Polished: retranscribed raw text")
 
@@ -468,13 +473,14 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
 
         let speechRegistry = SpeechProviderRegistry()
         let cloudStub = StubSpeechRecognizer(
-            id: VoiceSessionSnapshotFactory.ProviderID.cloudWhisper,
-            privacyRoute: .cloudAllowed,
+            id: VoiceSessionSnapshotFactory.ProviderID.gemini,
+            privacyRoute: .cloudPermitted,
             behavior: .segments([SpeechSegment(segmentID: "seg-1", text: "should not run", finality: .final)])
         )
         await speechRegistry.register(cloudStub)
 
         let coordinator = VoiceSessionCoordinator(
+            capture: UnusedCaptureEngine(),
             store: store,
             speechRegistry: speechRegistry,
             correctionRegistry: CorrectionProviderRegistry()
@@ -485,8 +491,8 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         do {
             _ = try await coordinator.retranscribe(
                 session: session,
-                engine: .cloudOpenAI,
-                tone: .casual
+                engine: .gemini,
+                tone: .chat
             )
             XCTFail("Expected CloudAudioConsentRequiredError when cloud audio consent is absent")
         } catch is CloudAudioConsentRequiredError {
@@ -580,4 +586,19 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         }
         return sessionID
     }
+}
+
+/// Re-transcription never captures; the coordinator only needs an engine to exist.
+private actor UnusedCaptureEngine: VoiceCaptureEngine {
+    func setOnPCMBuffer(_ handler: (@Sendable (AVAudioPCMBuffer) -> Void)?) {}
+    func setOnAudioLevelUpdate(_ handler: (@Sendable (Float) -> Void)?) {}
+    func setOnInterruption(_ handler: (@Sendable (CaptureInterruption) -> Void)?) {}
+    func startCapture(sessionDirectory: URL) throws {
+        XCTFail("re-transcription must not start live capture")
+    }
+    func stopCapture() async throws -> AudioArtifact {
+        XCTFail("re-transcription must not stop live capture")
+        return AudioArtifact(fileURL: URL(fileURLWithPath: "/dev/null"), frameCount: 0, durationSeconds: 0, byteCount: 0)
+    }
+    func cancelCapture() {}
 }
