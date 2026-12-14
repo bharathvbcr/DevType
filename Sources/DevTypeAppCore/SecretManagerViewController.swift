@@ -1113,7 +1113,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     func performDelete(
         of secret: SecretModel,
-        completion: ((GroupMutationResult) -> Void)? = nil
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
     ) {
         pendingMutationSelectionClamp = true
         store.mutateGroupsAsync({ groups in

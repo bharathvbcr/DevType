@@ -15,7 +15,7 @@ final class SecretAccessCoordinator {
         _ lookup: ((String) -> String?)?,
         _ renderContext: MacroRenderContext?,
         _ loc: LocalizationManager,
-        _ completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+        _ completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) -> Void
     typealias KeychainUnlockHandler = (_ thenRetry: @escaping () -> Void) -> Void
     typealias SecretMigrationHandler = (
@@ -109,7 +109,7 @@ final class SecretAccessCoordinator {
         renderContext: MacroRenderContext? = nil,
         loc: LocalizationManager = .shared,
         allowInteractiveRecovery: Bool = true,
-        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) {
         resolveWithRecoveryTracking(
             snippet,
@@ -161,7 +161,7 @@ final class SecretAccessCoordinator {
         allowInteractiveRecovery: Bool,
         attemptedUnlock: Bool,
         attemptedMigration: Bool,
-        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) {
         resolver(snippet, clipboardText, lookup, renderContext, loc) { [weak self] result in
             guard let self else { return }
@@ -282,7 +282,7 @@ final class SecretAccessCoordinator {
         lookup: ((String) -> String?)?,
         renderContext: MacroRenderContext?,
         loc: LocalizationManager,
-        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) {
         SecretMenuFlow.resolve(
             snippet,

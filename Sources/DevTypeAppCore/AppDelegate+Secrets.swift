@@ -104,7 +104,7 @@ extension AppDelegate {
         lookup: ((String) -> String?)?,
         renderContext: MacroRenderContext?,
         loc: LocalizationManager,
-        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) {
         SecretMenuFlow.resolve(
             snippet,
@@ -121,7 +121,7 @@ extension AppDelegate {
         clipboardText: String? = nil,
         lookup: ((String) -> String?)? = nil,
         renderContext: MacroRenderContext? = nil,
-        completion: @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) {
         if !secretAccessCoordinator.hasConfiguredRecovery {
             bindSecretAccessCoordinator()

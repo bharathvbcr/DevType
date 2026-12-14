@@ -1072,7 +1072,7 @@ final class SecretManagementTests: XCTestCase {
                 gate.authorize(reason: "reveal") { outcome in
                     switch outcome {
                     case .authorized:
-                        completion(.success("synthetic-stored-value"))
+                        completion(.success(.secret("synthetic-stored-value")))
                     case .cancelled:
                         completion(.failure(.authenticationCancelled))
                     case .failed(let reason):
@@ -1138,7 +1138,7 @@ final class SecretManagementTests: XCTestCase {
             resources: Values().access,
             revealStoredValue: { _, completion in
                 gate.authorize(reason: "reveal") { _ in
-                    completion(.success("synthetic-original"))
+                    completion(.success(.secret("synthetic-original")))
                 }
             },
             announce: { _, _ in },
@@ -1190,7 +1190,7 @@ final class SecretManagementTests: XCTestCase {
                     if revealAttempts == 1 {
                         completion(.failure(failure))
                     } else {
-                        completion(.success("synthetic-recovered"))
+                        completion(.success(.secret("synthetic-recovered")))
                     }
                 },
                 announce: { _, _ in },
@@ -1233,7 +1233,7 @@ final class SecretManagementTests: XCTestCase {
             gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
             resolver: { _, _, _, _, _, completion in
                 unlockResolveCalls += 1
-                completion(unlockResolveCalls == 1 ? .failure(.keychainLocked) : .success("unlocked-token"))
+                completion(unlockResolveCalls == 1 ? .failure(.keychainLocked) : .success(.secret("unlocked-token")))
             },
             offerKeychainUnlock: { retry in
                 unlockAttempts += 1
@@ -1242,11 +1242,11 @@ final class SecretManagementTests: XCTestCase {
         )
         let delegate = AppDelegate()
         delegate.secretAccessCoordinator = unlockCoordinator
-        var unlockResult: Result<String, SecretMenuFlow.ResolveFailure>?
+        var unlockResult: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         delegate.resolveWithSecretCoordinator(secret) { unlockResult = $0 }
         XCTAssertEqual(unlockAttempts, 1)
         XCTAssertEqual(unlockResolveCalls, 2)
-        XCTAssertEqual(unlockResult, .success("unlocked-token"))
+        XCTAssertEqual(unlockResult, .success(.secret("unlocked-token")))
 
         // Legacy migration recovery + retry
         var migrationAttempts: [(UUID, Int)] = []
@@ -1258,7 +1258,7 @@ final class SecretManagementTests: XCTestCase {
                 completion(
                     migrationResolveCalls == 1
                         ? .failure(.migrationRequired(pendingCount: 3))
-                        : .success("migrated-token")
+                        : .success(.secret("migrated-token"))
                 )
             },
             offerSecretMigration: { snippet, pendingCount, retry in
@@ -1267,13 +1267,13 @@ final class SecretManagementTests: XCTestCase {
             }
         )
         delegate.secretAccessCoordinator = migrationCoordinator
-        var migrationResult: Result<String, SecretMenuFlow.ResolveFailure>?
+        var migrationResult: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         delegate.resolveWithSecretCoordinator(secret) { migrationResult = $0 }
         XCTAssertEqual(migrationAttempts.count, 1)
         XCTAssertEqual(migrationAttempts.first?.0, secret.id)
         XCTAssertEqual(migrationAttempts.first?.1, 3)
         XCTAssertEqual(migrationResolveCalls, 2)
-        XCTAssertEqual(migrationResult, .success("migrated-token"))
+        XCTAssertEqual(migrationResult, .success(.secret("migrated-token")))
 
         // Binding an unconfigured coordinator wires AppDelegate's single recovery doorways.
         let freshDelegate = AppDelegate()
