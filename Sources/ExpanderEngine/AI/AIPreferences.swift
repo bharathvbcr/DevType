@@ -65,6 +65,25 @@ public enum AIPreferences {
         }
     }
 
+    /// One-time upgrade step for the split between the master switch and passive selection
+    /// caching. Before the split, an explicit `enabledKey == true` also ran `SelectionMonitor`
+    /// for typed AI triggers; afterwards that needs `typedTriggersEnabledKey`, which an
+    /// upgraded install does not have, so typed triggers would silently lose their cached
+    /// selection. Carries the old behaviour forward when the user had explicitly turned AI on.
+    ///
+    /// Always writes the key when it is absent, so it runs once: a fresh install records
+    /// `false` and a later explicit AI toggle can never opt it into background monitoring.
+    ///
+    /// - Returns: `true` when this call wrote the key.
+    @discardableResult
+    public static func migrateTypedTriggersOptInIfNeeded(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: typedTriggersEnabledKey) == nil else { return false }
+        let explicitlyEnabled = defaults.object(forKey: enabledKey) != nil
+            && defaults.bool(forKey: enabledKey)
+        defaults.set(explicitlyEnabled, forKey: typedTriggersEnabledKey)
+        return true
+    }
+
     // MARK: - Output mode
 
     public static func outputMode(for kind: AITransformKind) -> AIOutputMode {

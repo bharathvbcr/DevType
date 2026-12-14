@@ -79,6 +79,38 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertEqual(readiness, .requiresConfiguration(.missingModelDownload))
     }
 
+    func testTypedTriggersMigrationKeepsPassiveCachingForExplicitlyEnabledUpgrades() throws {
+        let suite = "AIPreferencesCoverageTests.typedTriggersMigration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Upgrade from a build where devtype.ai.enabled = true also ran passive caching.
+        defaults.set(true, forKey: AIPreferences.enabledKey)
+        XCTAssertTrue(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+        XCTAssertEqual(defaults.object(forKey: AIPreferences.typedTriggersEnabledKey) as? Bool, true)
+        XCTAssertTrue(SelectionMonitor(defaults: defaults).isFeatureEnabled)
+        // Runs once: a later explicit opt-out survives the next launch.
+        defaults.set(false, forKey: AIPreferences.typedTriggersEnabledKey)
+        XCTAssertFalse(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+        XCTAssertEqual(defaults.object(forKey: AIPreferences.typedTriggersEnabledKey) as? Bool, false)
+    }
+
+    func testTypedTriggersMigrationLeavesFreshAndDisabledInstallsOptedOut() throws {
+        for enabled in [nil, false] as [Bool?] {
+            let suite = "AIPreferencesCoverageTests.typedTriggersFresh.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            if let enabled { defaults.set(enabled, forKey: AIPreferences.enabledKey) }
+
+            XCTAssertTrue(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+            XCTAssertEqual(defaults.object(forKey: AIPreferences.typedTriggersEnabledKey) as? Bool, false)
+            // A later explicit AI toggle must not opt a fresh install into background monitoring.
+            defaults.set(true, forKey: AIPreferences.enabledKey)
+            XCTAssertFalse(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+            XCTAssertFalse(SelectionMonitor(defaults: defaults).isFeatureEnabled)
+        }
+    }
+
     func testAIPreferencesOutputMode() {
         let original = AIPreferences.outputMode(for: .proofread)
         AIPreferences.setOutputMode(.direct, for: .proofread)
