@@ -519,4 +519,192 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         manager.copy(nil)
         XCTAssertEqual(copied, [enabledSecret.id])
     }
+
+    // MARK: - Extended KeyboardNavigation & Snippet Manager Ergonomics
+
+    func testKeyboardNavigationSelectAllDuplicateAndUnmodifiedActionKeys() throws {
+        // Non-QWERTY layout: AZERTY sends "a" from physical Q keyCode.
+        let azertyCmdA = try keyDown("a", keyCode: kVK_ANSI_Q, modifiers: [.command, .capsLock])
+        XCTAssertTrue(KeyboardNavigation.isSelectAllShortcut(azertyCmdA))
+        XCTAssertFalse(KeyboardNavigation.isDuplicateShortcut(azertyCmdA))
+
+        // ANSI fallback when charactersIgnoringModifiers is empty.
+        let fallbackCmdD = try keyDown("", keyCode: kVK_ANSI_D, modifiers: [.command, .capsLock])
+        XCTAssertTrue(KeyboardNavigation.isDuplicateShortcut(fallbackCmdD))
+        XCTAssertFalse(KeyboardNavigation.isSelectAllShortcut(fallbackCmdD))
+
+        // Extra chord modifiers reject Command+A / Command+D.
+        for extra: NSEvent.ModifierFlags in [.option, .shift, .control] {
+            XCTAssertFalse(KeyboardNavigation.isSelectAllShortcut(
+                try keyDown("a", keyCode: kVK_ANSI_A, modifiers: [.command, extra])
+            ))
+            XCTAssertFalse(KeyboardNavigation.isDuplicateShortcut(
+                try keyDown("d", keyCode: kVK_ANSI_D, modifiers: [.command, extra])
+            ))
+        }
+
+        // Unmodified action keys succeed with Caps Lock, numericPad, and function flags.
+        XCTAssertTrue(KeyboardNavigation.isDeleteKey(
+            try keyDown("\u{8}", keyCode: kVK_Delete, modifiers: [.capsLock])
+        ))
+        XCTAssertTrue(KeyboardNavigation.isDeleteKey(
+            try keyDown("\u{7F}", keyCode: kVK_ForwardDelete, modifiers: [.capsLock, .function])
+        ))
+        XCTAssertTrue(KeyboardNavigation.isConfirmKey(
+            try keyDown("\r", keyCode: kVK_Return, modifiers: [.capsLock])
+        ))
+        XCTAssertTrue(KeyboardNavigation.isConfirmKey(
+            try keyDown("\r", keyCode: kVK_ANSI_KeypadEnter, modifiers: [.capsLock, .numericPad])
+        ))
+        XCTAssertTrue(KeyboardNavigation.isSpaceKey(
+            try keyDown(" ", keyCode: kVK_Space, modifiers: [.capsLock])
+        ))
+
+        // Chord modifiers reject unmodified action keys.
+        for mod: NSEvent.ModifierFlags in [.command, .option, .control, .shift] {
+            XCTAssertFalse(KeyboardNavigation.isDeleteKey(
+                try keyDown("\u{8}", keyCode: kVK_Delete, modifiers: [mod])
+            ))
+            XCTAssertFalse(KeyboardNavigation.isConfirmKey(
+                try keyDown("\r", keyCode: kVK_Return, modifiers: [mod])
+            ))
+            XCTAssertFalse(KeyboardNavigation.isSpaceKey(
+                try keyDown(" ", keyCode: kVK_Space, modifiers: [mod])
+            ))
+        }
+    }
+
+    // MARK: - Preferences Sidebar Accessibility, Arrow Navigation & Key-View Loop
+
+    func testPreferencesSidebarRadioRoleArrowNavigationAndKeyViewLoop() throws {
+        let controller = PreferencesViewController(hotkeyManager: nil)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 680),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        _ = controller.view
+
+        let rows = controller.navRows
+        XCTAssertGreaterThanOrEqual(rows.count, 3)
+
+        for row in rows {
+            XCTAssertEqual(row.accessibilityRole(), .radioButton)
+            XCTAssertEqual(row.isAccessibilitySelected(), row.tab == controller.selectedTab)
+        }
+
+        // Down Arrow moves selection to the next tab and updates focus + accessibility selection.
+        let downEvent = try keyDown("", keyCode: kVK_DownArrow, modifiers: [.numericPad, .function])
+        rows[0].keyDown(with: downEvent)
+        XCTAssertEqual(controller.selectedTab, rows[1].tab)
+        XCTAssertFalse(rows[0].isAccessibilitySelected())
+        XCTAssertTrue(rows[1].isAccessibilitySelected())
+        XCTAssertTrue(window.firstResponder === rows[1])
+
+        // Up Arrow moves back to the first tab.
+        let upEvent = try keyDown("", keyCode: kVK_UpArrow, modifiers: [.numericPad, .function])
+        rows[1].keyDown(with: upEvent)
+        XCTAssertEqual(controller.selectedTab, rows[0].tab)
+        XCTAssertTrue(rows[0].isAccessibilitySelected())
+
+        // End jumps to last tab; Home jumps back to first tab.
+        let endEvent = try keyDown("", keyCode: kVK_End, modifiers: [.function])
+        rows[0].keyDown(with: endEvent)
+        XCTAssertEqual(controller.selectedTab, rows.last?.tab)
+
+        let homeEvent = try keyDown("", keyCode: kVK_Home, modifiers: [.function])
+        rows.last?.keyDown(with: homeEvent)
+        XCTAssertEqual(controller.selectedTab, rows[0].tab)
+
+        // Switching to Snippets connects sidebar rows and active pane controls into a closed loop.
+        controller.select(.snippets)
+        let loop = walkKeyViewLoop(startingAt: rows[0], limit: 128)
+        XCTAssertTrue(loop.last?.nextKeyView === rows[0], "Preferences key-view loop must close back to the first sidebar row.")
+        for row in rows {
+            XCTAssertTrue(loop.contains(where: { $0 === row }))
+        }
+        XCTAssertGreaterThan(loop.count, rows.count, "Closed key-view loop must include active pane controls.")
+    }
+
+    // MARK: - Shortcut Reference Ergonomics & Row Accessibility
+
+    private final class CloseSpyWindow: NSWindow {
+        var didClose = false
+        override func close() {
+            didClose = true
+            super.close()
+        }
+    }
+
+    func testShortcutReferenceInitialFocusCommandFHandoffEscapeAndRowLabels() throws {
+        let controller = ShortcutReferenceViewController(localization: .shared)
+        let window = CloseSpyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 480),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        window.initialFirstResponder = controller.searchField
+        _ = controller.view
+
+        // Shared window controller configures initialFirstResponder on searchField.
+        if let sharedWindow = ShortcutReferenceWindowController.shared.window,
+           let sharedVC = sharedWindow.contentViewController as? ShortcutReferenceViewController {
+            XCTAssertTrue(sharedWindow.initialFirstResponder === sharedVC.searchField)
+        }
+
+        // Closed key-view loop connects searchField -> tableView -> openHotkeysButton -> searchField.
+        let loop = walkKeyViewLoop(startingAt: controller.searchField)
+        XCTAssertEqual(loop.count, 3)
+        XCTAssertTrue(loop[0] === controller.searchField)
+        XCTAssertTrue(loop[1] === controller.tableView)
+        XCTAssertTrue(loop.last?.nextKeyView === controller.searchField)
+
+        // Command+F focuses searchField.
+        let cmdF = try makeCommandKeyEvent(
+            character: "f",
+            keyCode: kVK_ANSI_F,
+            windowNumber: window.windowNumber
+        )
+        XCTAssertTrue(controller.view.performKeyEquivalent(with: cmdF))
+        XCTAssertTrue(
+            window.firstResponder === controller.searchField ||
+            window.firstResponder === controller.searchField.currentEditor()
+        )
+
+        // Handoff moves focus from searchField to tableView and selects row 0.
+        let handoff = try XCTUnwrap(controller.searchFieldHandoff)
+        XCTAssertTrue(handoff.handoffToTable())
+        XCTAssertTrue(window.firstResponder === controller.tableView)
+        XCTAssertEqual(controller.tableView.selectedRow, 0)
+
+        // First Escape clears non-empty search text without closing the window.
+        controller.searchField.stringValue = "Duplicate"
+        _ = controller.searchField.sendAction(controller.searchField.action, to: controller.searchField.target)
+        XCTAssertTrue(handoff.handleEscape())
+        XCTAssertTrue(controller.searchField.stringValue.isEmpty)
+        XCTAssertFalse(window.didClose)
+
+        // Second Escape with empty search text closes the window.
+        XCTAssertTrue(handoff.handleEscape())
+        XCTAssertTrue(window.didClose)
+
+        // Every table cell collapses its subviews into a single VoiceOver accessibility label.
+        let rowCount = controller.numberOfRows(in: controller.tableView)
+        XCTAssertGreaterThan(rowCount, 0)
+        for row in 0..<rowCount {
+            let cell = try XCTUnwrap(
+                controller.tableView(controller.tableView, viewFor: nil, row: row)
+            )
+            XCTAssertTrue(cell.isAccessibilityElement())
+            let label = try XCTUnwrap(cell.accessibilityLabel())
+            XCTAssertFalse(label.isEmpty)
+            for subview in cell.subviews {
+                XCTAssertFalse(subview.isAccessibilityElement())
+            }
+        }
+    }
 }
