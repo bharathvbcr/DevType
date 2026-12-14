@@ -5,6 +5,7 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
     public let snapshot: VoiceSessionSnapshot
     public let directoryURL: URL
     public let audioFileURL: URL?
+    public let audioArtifact: AudioArtifact?
     public let rawTranscript: RawTranscript?
     public let finalTranscript: FinalTranscript?
     public let receipt: DeliveryReceipt?
@@ -14,6 +15,7 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
         snapshot: VoiceSessionSnapshot,
         directoryURL: URL,
         audioFileURL: URL?,
+        audioArtifact: AudioArtifact? = nil,
         rawTranscript: RawTranscript?,
         finalTranscript: FinalTranscript?,
         receipt: DeliveryReceipt?,
@@ -22,6 +24,7 @@ public struct RecoverableVoiceSession: Sendable, Identifiable {
         self.snapshot = snapshot
         self.directoryURL = directoryURL
         self.audioFileURL = audioFileURL
+        self.audioArtifact = audioArtifact
         self.rawTranscript = rawTranscript
         self.finalTranscript = finalTranscript
         self.receipt = receipt
@@ -166,11 +169,103 @@ public final class VoiceRecoveryService: Sendable {
         }
     }
 
+    /// Delivered and undelivered dictation sessions for the Dictation History browser,
+    /// ordered newest first and optionally filtered by a case-insensitive search query.
+    public func recentHistory(
+        query: String? = nil,
+        limit: Int? = nil,
+        baseDirectory: URL? = nil
+    ) -> [RecoverableVoiceSession] {
+        let cap = max(0, limit ?? VoicePreferences.historyMaxSessions)
+        guard cap > 0 else { return [] }
+
+        let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sessions = scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
+            let hasTranscript = !Self.recoveredText(session).isEmpty
+            let hasAudio = session.audioFileURL != nil
+            guard hasTranscript || hasAudio else { return false }
+            guard !trimmedQuery.isEmpty else { return true }
+            return Self.matchesSearchQuery(trimmedQuery, session: session)
+        }
+        return Array(sessions.prefix(cap))
+    }
+
+    /// Loads a single persisted session by ID so the history browser can refresh after
+    /// re-transcription or audio-only deletion without rescanning the entire store.
+    public func session(
+        id: VoiceSessionID,
+        baseDirectory: URL? = nil
+    ) -> RecoverableVoiceSession? {
+        let baseDir = baseDirectory ?? SupportDirectory.voiceSessions
+        let directURL = baseDir.appendingPathComponent(id.description, isDirectory: true)
+        var issues = ArtifactIssueCounts()
+        if let direct = readSession(at: directURL, issues: &issues), direct.id == id {
+            return direct
+        }
+        return scanRecoverableSessions(baseDirectory: baseDirectory)
+            .first(where: { $0.id == id })
+    }
+
+    private static func matchesSearchQuery(
+        _ query: String,
+        session: RecoverableVoiceSession
+    ) -> Bool {
+        if recoveredText(session).localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if let raw = session.rawTranscript?.text,
+           raw.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if session.snapshot.effectiveSpeechProvider.displayName
+            .localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if session.snapshot.toneCategory.rawValue.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if let bundleID = session.snapshot.targetLease.bundleIdentifier,
+           bundleID.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        return false
+    }
+
     /// The best text a recovered session can offer.
     public static func recoveredText(_ session: RecoverableVoiceSession) -> String {
         let final = session.finalTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !final.isEmpty { return final }
         return session.rawTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Summary of a retention pruning pass. Content-free: counts and byte totals only.
+    public struct PruneReport: Sendable, Equatable {
+        public let removedSessions: Int
+        public let removedAudioFiles: Int
+        public let freedBytes: Int64
+
+        public init(removedSessions: Int, removedAudioFiles: Int, freedBytes: Int64) {
+            self.removedSessions = removedSessions
+            self.removedAudioFiles = removedAudioFiles
+            self.freedBytes = freedBytes
+        }
+    }
+
+    /// Runs retention pruning using the user's persisted `VoicePreferences` settings for
+    /// transcript retention, independent audio retention, session cap, and disk-size cap.
+    @discardableResult
+    public func pruneWithPreferences(
+        baseDirectory: URL? = nil,
+        now: Date = Date()
+    ) -> PruneReport {
+        pruneReport(
+            olderThan: VoicePreferences.transcriptRetentionSeconds,
+            audioOlderThan: VoicePreferences.audioRetentionSeconds,
+            keepingAtMost: VoicePreferences.historyMaxSessions,
+            maxDiskBytes: VoicePreferences.historyMaxDiskBytes,
+            baseDirectory: baseDirectory,
+            now: now
+        )
     }
 
     /// Deletes session directories that are no longer useful.
@@ -182,18 +277,46 @@ public final class VoiceRecoveryService: Sendable {
     /// Delivered sessions past `olderThan` go first. Undelivered ones are kept longer
     /// because they are the only copy of something the user said and never received, but
     /// they are still bounded: past `keepingAtMost` the oldest are dropped.
+    ///
+    /// When `audioOlderThan` is provided, expired `capture.caf` files are deleted while
+    /// preserving lightweight JSON transcripts until `olderThan` expires. When `maxDiskBytes`
+    /// is provided, oldest audio files are evicted first to satisfy the cap before any
+    /// remaining session directories are removed.
     @discardableResult
     public func prune(
         olderThan maxAge: TimeInterval = 7 * 24 * 60 * 60,
+        audioOlderThan audioMaxAge: TimeInterval? = nil,
         keepingAtMost limit: Int = 50,
+        maxDiskBytes: Int64? = nil,
         baseDirectory: URL? = nil,
         now: Date = Date()
     ) -> Int {
+        pruneReport(
+            olderThan: maxAge,
+            audioOlderThan: audioMaxAge,
+            keepingAtMost: limit,
+            maxDiskBytes: maxDiskBytes,
+            baseDirectory: baseDirectory,
+            now: now
+        ).removedSessions
+    }
+
+    @discardableResult
+    public func pruneReport(
+        olderThan maxAge: TimeInterval = VoicePreferences.transcriptRetentionSeconds,
+        audioOlderThan audioMaxAge: TimeInterval? = VoicePreferences.audioRetentionSeconds,
+        keepingAtMost limit: Int = VoicePreferences.historyMaxSessions,
+        maxDiskBytes: Int64? = VoicePreferences.historyMaxDiskBytes,
+        baseDirectory: URL? = nil,
+        now: Date = Date()
+    ) -> PruneReport {
         let baseDir = baseDirectory ?? SupportDirectory.voiceSessions
         let boundedLimit = max(0, limit)
         var retained: [RetentionCandidate] = []
         retained.reserveCapacity(min(boundedLimit, ScanLimits.standard.maximumCandidateDirectories))
-        var removed = 0
+        var removedSessions = 0
+        var removedAudioFiles = 0
+        var freedBytes: Int64 = 0
         var issues = ArtifactIssueCounts()
 
         // Unlike launch recovery, retention must visit the complete directory stream: reusing the
@@ -203,31 +326,86 @@ public final class VoiceRecoveryService: Sendable {
             guard let session = readSession(at: candidate.url, issues: &issues) else { return }
             let age = now.timeIntervalSince(session.snapshot.createdAt)
             let expired = session.isDelivered && age > maxAge
+            let sizes = directoryByteUsage(at: session.directoryURL, audioFileURL: session.audioFileURL)
             if expired {
-                if discard(session) { removed += 1 }
+                if discard(session) {
+                    removedSessions += 1
+                    freedBytes += sizes.totalBytes
+                }
                 return
+            }
+
+            var currentAudioURL = session.audioFileURL
+            var currentAudioBytes = sizes.audioBytes
+            var currentTotalBytes = sizes.totalBytes
+
+            if let audioMaxAge,
+               age > audioMaxAge,
+               let audioURL = currentAudioURL,
+               discardAudioFile(at: audioURL) {
+                removedAudioFiles += 1
+                freedBytes += currentAudioBytes
+                currentTotalBytes = max(0, currentTotalBytes - currentAudioBytes)
+                currentAudioBytes = 0
+                currentAudioURL = nil
             }
 
             let retentionCandidate = RetentionCandidate(
                 directoryURL: session.directoryURL,
+                audioFileURL: currentAudioURL,
                 createdAt: session.snapshot.createdAt,
-                isRecovery: !session.isDelivered && !Self.recoveredText(session).isEmpty
+                isRecovery: !session.isDelivered && !Self.recoveredText(session).isEmpty,
+                audioBytes: currentAudioBytes,
+                totalBytes: currentTotalBytes
             )
             if let rejected = insertRetentionCandidate(
                 retentionCandidate,
                 into: &retained,
                 limit: boundedLimit
             ), discardDirectory(at: rejected.directoryURL) {
-                removed += 1
+                removedSessions += 1
+                freedBytes += rejected.totalBytes
             }
         }
 
-        if issues.candidateDirectoriesRejected > 0
+        if let maxDiskBytes, maxDiskBytes >= 0 {
+            var totalRetainedBytes = retained.reduce(Int64(0)) { $0 + $1.totalBytes }
+
+            // Phase 1: Evict oldest/lowest-priority `capture.caf` files first so transcripts stay readable.
+            if totalRetainedBytes > maxDiskBytes {
+                for index in retained.indices.reversed() {
+                    guard totalRetainedBytes > maxDiskBytes else { break }
+                    guard let audioURL = retained[index].audioFileURL else { continue }
+                    if discardAudioFile(at: audioURL) {
+                        let audioBytes = retained[index].audioBytes
+                        removedAudioFiles += 1
+                        freedBytes += audioBytes
+                        totalRetainedBytes = max(0, totalRetainedBytes - audioBytes)
+                        retained[index].audioFileURL = nil
+                        retained[index].audioBytes = 0
+                        retained[index].totalBytes = max(0, retained[index].totalBytes - audioBytes)
+                    }
+                }
+            }
+
+            // Phase 2: If lightweight JSON still exceeds the disk cap, evict oldest sessions.
+            while totalRetainedBytes > maxDiskBytes, let evicted = retained.popLast() {
+                if discardDirectory(at: evicted.directoryURL) {
+                    removedSessions += 1
+                    freedBytes += evicted.totalBytes
+                    totalRetainedBytes = max(0, totalRetainedBytes - evicted.totalBytes)
+                }
+            }
+        }
+
+        if removedAudioFiles > 0
+            || issues.candidateDirectoriesRejected > 0
             || issues.corruptArtifactCount > 0
             || issues.oversizedArtifactCount > 0
             || !enumeration.wasComplete {
             let diagnosticSummary = "observed=\(enumeration.observedCount) "
-                + "retained=\(retained.count) removed=\(removed) "
+                + "retained=\(retained.count) removedSessions=\(removedSessions) "
+                + "removedAudio=\(removedAudioFiles) freedBytes=\(freedBytes) "
                 + "rejected=\(issues.candidateDirectoriesRejected) "
                 + "corruptArtifacts=\(issues.corruptArtifactCount) "
                 + "oversizedArtifacts=\(issues.oversizedArtifactCount) "
@@ -236,7 +414,19 @@ public final class VoiceRecoveryService: Sendable {
                 "[Voice] bounded recovery prune: \(diagnosticSummary, privacy: .public)"
             )
         }
-        return removed
+        return PruneReport(
+            removedSessions: removedSessions,
+            removedAudioFiles: removedAudioFiles,
+            freedBytes: freedBytes
+        )
+    }
+
+    /// Removes only the `capture.caf` audio recording for one session, preserving its
+    /// manifest, transcripts, and delivery receipt.
+    @discardableResult
+    public func discardAudio(for session: RecoverableVoiceSession) -> Bool {
+        let audioURL = session.audioFileURL ?? session.directoryURL.appendingPathComponent("capture.caf")
+        return discardAudioFile(at: audioURL)
     }
 
     /// Removes one session's directory. Returns whether anything was deleted.
@@ -245,14 +435,57 @@ public final class VoiceRecoveryService: Sendable {
         discardDirectory(at: session.directoryURL)
     }
 
+    private func discardAudioFile(at audioURL: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: audioURL.path) else { return false }
+        do {
+            try FileManager.default.removeItem(at: audioURL)
+            return true
+        } catch {
+            DevTypeLog.app.error(
+                "[Voice] could not remove session audio \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return false
+        }
+    }
+
     private func discardDirectory(at directoryURL: URL) -> Bool {
         do {
             try FileManager.default.removeItem(at: directoryURL)
             return true
         } catch {
-            DevTypeLog.app.error("[Voice] could not remove recovered session directory: \(error)")
+            DevTypeLog.app.error(
+                "[Voice] could not remove recovered session directory \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
             return false
         }
+    }
+
+    private func directoryByteUsage(
+        at directoryURL: URL,
+        audioFileURL: URL?
+    ) -> (audioBytes: Int64, totalBytes: Int64) {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else {
+            return (0, 0)
+        }
+        let standardizedAudioPath = audioFileURL?.standardizedFileURL.path
+        var audioBytes: Int64 = 0
+        var totalBytes: Int64 = 0
+        for entry in entries {
+            guard let values = try? entry.resourceValues(forKeys: keys),
+                  values.isRegularFile == true,
+                  let size = values.fileSize else { continue }
+            let bytes = Int64(max(0, size))
+            totalBytes += bytes
+            if entry.standardizedFileURL.path == standardizedAudioPath {
+                audioBytes = bytes
+            }
+        }
+        return (audioBytes, totalBytes)
     }
 
     private struct CandidateDirectory {
@@ -279,8 +512,11 @@ public final class VoiceRecoveryService: Sendable {
 
     private struct RetentionCandidate {
         let directoryURL: URL
+        var audioFileURL: URL?
         let createdAt: Date
         let isRecovery: Bool
+        var audioBytes: Int64
+        var totalBytes: Int64
     }
 
     private enum ArtifactRead<Value> {
@@ -486,12 +722,22 @@ public final class VoiceRecoveryService: Sendable {
             corruptArtifactCount: &issues.corruptArtifactCount,
             oversizedArtifactCount: &issues.oversizedArtifactCount
         )
+        let audioArtifact = optionalArtifactValue(
+            readArtifact(
+                AudioArtifact.self,
+                at: sessionDirectory.appendingPathComponent("audio-artifact.json"),
+                maximumBytes: scanLimits.maximumManifestBytes
+            ),
+            corruptArtifactCount: &issues.corruptArtifactCount,
+            oversizedArtifactCount: &issues.oversizedArtifactCount
+        )
         let cafURL = sessionDirectory.appendingPathComponent("capture.caf")
 
         return RecoverableVoiceSession(
             snapshot: snapshot,
             directoryURL: sessionDirectory,
             audioFileURL: FileManager.default.fileExists(atPath: cafURL.path) ? cafURL : nil,
+            audioArtifact: audioArtifact,
             rawTranscript: rawTranscript,
             finalTranscript: finalTranscript,
             receipt: receipt,

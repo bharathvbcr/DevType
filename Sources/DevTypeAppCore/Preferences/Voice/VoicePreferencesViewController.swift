@@ -18,6 +18,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceLanguagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceLiveDeliveryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceAudioRetentionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceTranscriptRetentionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceHistoryDiskCapPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceTracingSwitch = NSSwitch()
     let voiceTraceStatusLabel = DevTypeTheme.makeLabel(
         "",
@@ -251,13 +254,24 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let permCard = makeVoicePermissionCard()
         let modelsCard = makeVoiceModelsCard()
         let optionsCard = makeVoiceOptionsCard()
+        let historyCard = makeVoiceHistoryCard()
         let perAppToneCard = makeVoicePerAppToneCard()
         let hotkeyCard = makeVoiceHotkeyCard()
         let dictCard = makeVoiceDictionaryCard()
         let triggersCard = makeVoiceTriggersCard()
         let speechOutputCard = makeVoiceSpeechOutputCard()
 
-        let cards = [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard, speechOutputCard]
+        let cards = [
+            permCard,
+            modelsCard,
+            optionsCard,
+            historyCard,
+            perAppToneCard,
+            hotkeyCard,
+            dictCard,
+            triggersCard,
+            speechOutputCard
+        ]
         for card in cards {
             stack.addArrangedSubview(card)
         }
@@ -390,6 +404,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         refreshRemovalButton(for: voiceTriggersTable)
 
         reloadSpeechOutputControls()
+        reloadHistoryRetentionControls()
     }
 
     func controlTextDidChange(_ notification: Notification) {

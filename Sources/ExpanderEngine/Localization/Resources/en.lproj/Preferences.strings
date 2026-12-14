@@ -426,6 +426,24 @@
 "prefs.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "Pause active speech playback and resume from the same position. Leave unset if you prefer using the Voice HUD or menu bar.";
 
+/* Voice History & Storage */
+"prefs.voice.history.card" = "Dictation History & Storage";
+"prefs.voice.history.audioRetention" = "Keep audio recordings for";
+"prefs.voice.history.transcriptRetention" = "Keep transcripts for";
+"prefs.voice.history.diskCap" = "Storage limit";
+"prefs.voice.history.hint" = "Expired audio files are pruned automatically while transcripts remain searchable until their own retention window ends. When storage reaches the cap, oldest audio recordings are removed first.";
+"prefs.voice.history.open" = "Open Dictation History…";
+"prefs.voice.history.retention.1h" = "1 hour";
+"prefs.voice.history.retention.24h" = "24 hours";
+"prefs.voice.history.retention.3d" = "3 days";
+"prefs.voice.history.retention.7d" = "7 days";
+"prefs.voice.history.retention.30d" = "30 days";
+"prefs.voice.history.retention.90d" = "90 days";
+"prefs.voice.history.diskCap.100mb" = "100 MB";
+"prefs.voice.history.diskCap.250mb" = "250 MB";
+"prefs.voice.history.diskCap.500mb" = "500 MB";
+"prefs.voice.history.diskCap.1gb" = "1 GB";
+
 /* Vault Sync */
 "prefs.advanced.vaultSync.card" = "Vault Sync";
 "prefs.advanced.vaultSync.toggle" = "Sync secret vault master key with iCloud Keychain";
