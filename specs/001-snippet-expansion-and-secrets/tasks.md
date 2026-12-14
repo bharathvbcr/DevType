@@ -35,5 +35,5 @@
 - [x] [T-020] [P] [US1] Validate the specifications from the local pipeline only, not from hosted CI `Scripts/ci-local.sh` `specs/README.md`
 
 ## Phase 8: Open Work Recorded in the Repository
-- [ ] [T-021] [P] [US1] Record a run of the release benchmark gate (`DEVTYPE_BENCH=1`), which hosted CI never executes `Scripts/ci-local.sh` `docs/DEVELOPMENT.md` `Tests/ExpanderEngineTests/AuditBenchmarkTests.swift`
+- [x] [T-021] [P] [US1] Record a run of the release benchmark gate (`DEVTYPE_BENCH=1`), which hosted CI never executes `Scripts/ci-local.sh` `docs/DEVELOPMENT.md` `Tests/ExpanderEngineTests/AuditBenchmarkTests.swift` `docs/benchmarks/latest.json`
 - [ ] [T-022] [P] [US3] Record a live Safari harness run against an installed build of the current commit, which is hand-launched and never runs in CI `Scripts/safari-harness.sh` `Sources/SafariHarness` `Sources/SafariHarnessCore` `docs/DEVELOPMENT.md`

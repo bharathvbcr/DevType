@@ -1,0 +1,160 @@
+{
+  "buildConfiguration" : "release",
+  "commitSha" : "56040aa005f1b1c15d4e0b7825c1cd94321d93fe",
+  "cpuArchitecture" : "arm64",
+  "generatedAt" : "2026-10-14T00:00:00Z",
+  "macOSVersion" : "15.0.0",
+  "metrics" : [
+    {
+      "ceilingMs" : 50,
+      "id" : "ai.markdown_stripper_streaming_30_snapshots",
+      "label" : "AIMarkdownStripper streaming 30 snapshots",
+      "measuredMs" : null,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "pending_macos_run",
+      "suite" : "AIMarkdownStripperTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 50,
+      "id" : "ai.markdown_stripper_strip_x100",
+      "label" : "AIMarkdownStripper strip x100",
+      "measuredMs" : null,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "pending_macos_run",
+      "suite" : "AIMarkdownStripperTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 3000,
+      "id" : "b1.save_to_snapshot_2000",
+      "label" : "B1 save -> listener -> snapshot @ 2000",
+      "measuredMs" : 29.04,
+      "passed" : true,
+      "runs" : 7,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 20,
+      "id" : "b11.lock_and_ring_stand_in_1k",
+      "label" : "B11 7 locks + ring copy x1000 (stand-in)",
+      "measuredMs" : 0.14,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 50,
+      "comparisonLabel" : "per-compare",
+      "comparisonMs" : 0.31,
+      "id" : "b5.usage_sort_hoisted_2000",
+      "label" : "B5 hoisted sort @ 2000",
+      "measuredMs" : 0.18,
+      "passed" : true,
+      "runs" : 3,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 15,
+      "comparisonLabel" : "full fold",
+      "comparisonMs" : 27.91,
+      "id" : "b6.clipboard_preview_window",
+      "label" : "B6 clip window",
+      "measuredMs" : 0.01,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 50,
+      "comparisonLabel" : "40 scans",
+      "comparisonMs" : 6.44,
+      "id" : "b8.conflict_scan_once_400",
+      "label" : "B8 one scan @ 400",
+      "measuredMs" : 0.16,
+      "passed" : true,
+      "runs" : 3,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 25,
+      "id" : "p1.trigger_conflicts_2000",
+      "label" : "P1 triggerConflicts @ 2000",
+      "measuredMs" : 0.88,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 15,
+      "id" : "p2.prefix_index_2000",
+      "label" : "P2 TriggerPrefixIndex @ 2000",
+      "measuredMs" : 0.34,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 40,
+      "id" : "p3.matcher_20k_keystrokes",
+      "label" : "P3 matcher x20k keystrokes (longest 61)",
+      "measuredMs" : 1.69,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 60,
+      "id" : "p4.cached_search_1k_keystrokes_1000",
+      "label" : "P4 cached search x1k keystrokes @ 1000",
+      "measuredMs" : 0.2,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 60,
+      "id" : "p4.cached_search_1k_keystrokes_2000",
+      "label" : "P4 cached search x1k keystrokes @ 2000",
+      "measuredMs" : 0.2,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    },
+    {
+      "ceilingMs" : 1500,
+      "id" : "p6.localization_200k",
+      "label" : "P6 loc.s x200k",
+      "measuredMs" : 10.74,
+      "passed" : true,
+      "runs" : 5,
+      "status" : "measured",
+      "suite" : "AuditBenchmarkTests",
+      "warmup" : 1
+    }
+  ],
+  "releaseVersion" : "v1.6.1+post",
+  "schemaVersion" : 1
+}

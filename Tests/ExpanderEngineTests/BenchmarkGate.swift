@@ -31,6 +31,217 @@ enum BenchmarkGate {
         var passed: Bool { measuredMs <= ceilingMs }
     }
 
+    struct ManifestMetric: Codable, Equatable {
+        let id: String
+        let label: String
+        let suite: String
+        let measuredMs: Double?
+        let ceilingMs: Double
+        let runs: Int
+        let warmup: Int
+        let passed: Bool
+        let comparisonLabel: String?
+        let comparisonMs: Double?
+        let status: String?
+
+        init(
+            id: String,
+            label: String,
+            suite: String,
+            measuredMs: Double?,
+            ceilingMs: Double,
+            runs: Int,
+            warmup: Int,
+            passed: Bool,
+            comparisonLabel: String? = nil,
+            comparisonMs: Double? = nil,
+            status: String? = nil
+        ) {
+            self.id = id
+            self.label = label
+            self.suite = suite
+            self.measuredMs = measuredMs
+            self.ceilingMs = ceilingMs
+            self.runs = runs
+            self.warmup = warmup
+            self.passed = passed
+            self.comparisonLabel = comparisonLabel
+            self.comparisonMs = comparisonMs
+            self.status = status
+        }
+    }
+
+    struct Manifest: Codable, Equatable {
+        let schemaVersion: Int
+        let generatedAt: String
+        let commitSha: String
+        let releaseVersion: String
+        let macOSVersion: String
+        let cpuArchitecture: String
+        let buildConfiguration: String
+        let metrics: [ManifestMetric]
+    }
+
+    private final class ManifestStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recordedByPath: [String: [String: ManifestMetric]] = [:]
+
+        func record(metric: ManifestMetric, manifestURL: URL) throws {
+            let key = manifestURL.standardizedFileURL.path
+            let snapshot: [ManifestMetric] = lock.withLock {
+                var table = recordedByPath[key] ?? [:]
+                table[metric.id] = metric
+                recordedByPath[key] = table
+                return table.values.sorted { $0.id < $1.id }
+            }
+            let manifest = BenchmarkGate.buildManifest(metrics: snapshot)
+            try BenchmarkGate.writeManifest(manifest, to: manifestURL)
+        }
+
+        func reset(manifestURL: URL) {
+            let key = manifestURL.standardizedFileURL.path
+            lock.withLock {
+                recordedByPath.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private static let manifestStore = ManifestStore()
+
+    static func defaultManifestURL(sourceFile: StaticString = #filePath) -> URL {
+        if let override = ProcessInfo.processInfo.environment["DEVTYPE_BENCH_MANIFEST"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        let repoRoot = URL(fileURLWithPath: "\(sourceFile)")
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return repoRoot
+            .appendingPathComponent("docs", isDirectory: true)
+            .appendingPathComponent("benchmarks", isDirectory: true)
+            .appendingPathComponent("latest.json", isDirectory: false)
+    }
+
+    private static func repoRootURL(sourceFile: StaticString = #filePath) -> URL {
+        URL(fileURLWithPath: "\(sourceFile)")
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private static func runGit(_ arguments: [String], in directory: URL) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (output?.isEmpty == false) ? output : nil
+        } catch {
+            return nil
+        }
+    }
+
+    static func buildManifest(
+        metrics: [ManifestMetric],
+        now: Date = Date(),
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        sourceFile: StaticString = #filePath
+    ) -> Manifest {
+        let root = repoRootURL(sourceFile: sourceFile)
+        let commitSha = environment["DEVTYPE_BENCH_COMMIT"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty ?? runGit(["rev-parse", "HEAD"], in: root) ?? "unknown"
+        let releaseVersion = environment["DEVTYPE_BENCH_VERSION"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty ?? runGit(["describe", "--tags", "--always"], in: root) ?? "unknown"
+
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let macOSVersion = "\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)"
+
+        #if arch(arm64)
+        let cpuArchitecture = "arm64"
+        #elseif arch(x86_64)
+        let cpuArchitecture = "x86_64"
+        #else
+        let cpuArchitecture = "unknown"
+        #endif
+
+        let defaultBuildConfig: String
+        #if DEBUG
+        defaultBuildConfig = "debug"
+        #else
+        defaultBuildConfig = "release"
+        #endif
+        let buildConfiguration = environment["DEVTYPE_BENCH_BUILD_CONFIG"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty ?? defaultBuildConfig
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+
+        return Manifest(
+            schemaVersion: 1,
+            generatedAt: formatter.string(from: now),
+            commitSha: commitSha,
+            releaseVersion: releaseVersion,
+            macOSVersion: macOSVersion,
+            cpuArchitecture: cpuArchitecture,
+            buildConfiguration: buildConfiguration,
+            metrics: metrics
+        )
+    }
+
+    static func writeManifest(_ manifest: Manifest, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(manifest)
+        data.append(0x0A)
+        try data.write(to: url, options: .atomic)
+    }
+
+    static func slugifyMetricID(_ label: String) -> String {
+        let lowered = label.lowercased()
+        var result = ""
+        var previousWasUnderscore = false
+        for scalar in lowered.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                result.unicodeScalars.append(scalar)
+                previousWasUnderscore = false
+            } else if !previousWasUnderscore && !result.isEmpty {
+                result.append("_")
+                previousWasUnderscore = true
+            }
+        }
+        while result.hasSuffix("_") {
+            result.removeLast()
+        }
+        return result.isEmpty ? "benchmark" : result
+    }
+
+    static func recordMetric(
+        _ metric: ManifestMetric,
+        manifestURL: URL? = nil,
+        forceWrite: Bool = false
+    ) {
+        guard forceWrite || ProcessInfo.processInfo.environment["DEVTYPE_BENCH"] == "1" else {
+            return
+        }
+        let targetURL = manifestURL ?? defaultManifestURL()
+        try? manifestStore.record(metric: metric, manifestURL: targetURL)
+    }
+
+    static func resetManifestStore(for manifestURL: URL) {
+        manifestStore.reset(manifestURL: manifestURL)
+    }
+
     static func requireBenchMode() throws {
         guard ProcessInfo.processInfo.environment["DEVTYPE_BENCH"] == "1" else {
             throw XCTSkip("set DEVTYPE_BENCH=1 to run benchmarks")
@@ -118,12 +329,33 @@ enum BenchmarkGate {
 
     @discardableResult
     static func assertWithin(
-        _ label: String, ceilingMs: Double, warmup: Int = 1, runs: Int = 5,
-        file: StaticString = #filePath, line: UInt = #line, _ body: () -> Void
+        _ label: String,
+        metricID: String? = nil,
+        suite: String = "ExpanderEngineTests",
+        ceilingMs: Double,
+        warmup: Int = 1,
+        runs: Int = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () -> Void
     ) -> Double {
         let ms = measure(warmup: warmup, runs: runs, body)
         print(String(format: "  %-46@ %8.2f ms (ceiling %.0f ms)", label as NSString, ms, ceilingMs))
         let result = verdict(measuredMs: ms, ceilingMs: ceilingMs)
+        let roundedMs = (ms * 10_000).rounded() / 10_000
+        recordMetric(
+            ManifestMetric(
+                id: metricID ?? slugifyMetricID(label),
+                label: label,
+                suite: suite,
+                measuredMs: roundedMs,
+                ceilingMs: ceilingMs,
+                runs: runs,
+                warmup: warmup,
+                passed: result.passed,
+                status: "measured"
+            )
+        )
         if !result.passed {
             XCTFail(
                 String(format: "%@: min-of-%d %.2f ms exceeds ceiling %.0f ms", label, runs, ms, ceilingMs),
@@ -131,6 +363,42 @@ enum BenchmarkGate {
             )
         }
         return ms
+    }
+
+    static func recordInterleaved(
+        id: String,
+        label: String,
+        suite: String = "ExpanderEngineTests",
+        measuredMs: Double,
+        comparisonLabel: String,
+        comparisonMs: Double,
+        ceilingMs: Double,
+        warmup: Int = 1,
+        rounds: Int
+    ) {
+        let roundedMeasured = (measuredMs * 10_000).rounded() / 10_000
+        let roundedComparison = (comparisonMs * 10_000).rounded() / 10_000
+        recordMetric(
+            ManifestMetric(
+                id: id,
+                label: label,
+                suite: suite,
+                measuredMs: roundedMeasured,
+                ceilingMs: ceilingMs,
+                runs: rounds,
+                warmup: warmup,
+                passed: verdict(measuredMs: measuredMs, ceilingMs: ceilingMs).passed,
+                comparisonLabel: comparisonLabel,
+                comparisonMs: roundedComparison,
+                status: "measured"
+            )
+        )
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }
 
@@ -201,5 +469,36 @@ final class BenchmarkGateSelfTests: XCTestCase {
     func testVerdictBoundary() {
         XCTAssertTrue(BenchmarkGate.verdict(measuredMs: 10, ceilingMs: 10).passed)
         XCTAssertFalse(BenchmarkGate.verdict(measuredMs: 10.01, ceilingMs: 10).passed)
+    }
+
+    func testManifestWriterProducesStructuredJSON() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BenchmarkManifestSelfTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+
+        let manifestURL = directory.appendingPathComponent("latest.json")
+        BenchmarkGate.resetManifestStore(for: manifestURL)
+
+        let metric = BenchmarkGate.ManifestMetric(
+            id: "self_test.sample",
+            label: "Self test sample",
+            suite: "BenchmarkGateSelfTests",
+            measuredMs: 1.25,
+            ceilingMs: 15,
+            runs: 5,
+            warmup: 1,
+            passed: true,
+            status: "measured"
+        )
+        BenchmarkGate.recordMetric(metric, manifestURL: manifestURL, forceWrite: true)
+
+        let data = try Data(contentsOf: manifestURL)
+        let decoded = try JSONDecoder().decode(BenchmarkGate.Manifest.self, from: data)
+        XCTAssertEqual(decoded.schemaVersion, 1)
+        XCTAssertFalse(decoded.macOSVersion.isEmpty)
+        XCTAssertFalse(decoded.cpuArchitecture.isEmpty)
+        XCTAssertFalse(decoded.buildConfiguration.isEmpty)
+        XCTAssertEqual(decoded.metrics, [metric])
     }
 }

@@ -49,6 +49,9 @@ echo "==> Python static analysis (ruff)"
 require_tool ruff
 ruff check --no-cache "${PYTHON_SCRIPTS[@]}"
 
+echo "==> Documentation and benchmark claim verification"
+python3 "${ROOT}/Scripts/verify-doc-claims.py" --repo-root "${ROOT}"
+
 echo "==> GitHub workflow linting (actionlint)"
 require_tool actionlint
 actionlint

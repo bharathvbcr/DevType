@@ -56,5 +56,9 @@ python3 -c 'import pathlib, sys
 sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes().endswith(b"\n") else 1)
 ' "${NOTES}" || die "release notes must end with a newline: ${NOTES}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 "${SCRIPT_DIR}/verify-doc-claims.py" --repo-root "${ROOT}" --release-notes "${NOTES}" \
+  || die "release notes failed claim verification: ${NOTES}"
+
 echo "release preflight passed: ${TAG} at ${HEAD_COMMIT}"
 echo "release notes: ${NOTES}"

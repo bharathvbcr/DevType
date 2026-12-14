@@ -653,4 +653,63 @@ final class AIMarkdownStripperTests: XCTestCase {
             )
         )
     }
+
+    /// Opt-in absolute-latency benchmark (`DEVTYPE_BENCH=1`) so `docs/benchmarks/latest.json`
+    /// records concrete min-of-N timings for `AIMarkdownStripper` rather than relying only on
+    /// the relative >4x speedup check above.
+    func testMarkdownStripperAbsoluteLatencyBenchmark() throws {
+        try BenchmarkGate.requireBenchMode()
+        let sample = """
+        # Release Summary
+
+        DevType formats **bold**, _italic_, `inline_code()`, and [links](https://example.com) into plain prose.
+
+        - Item one with **emphasis** and `code`
+        - Item two with ~~strikethrough~~ and _italics_
+
+        ```swift
+        let answer = 42
+        ```
+        """
+        let repeatedSample = String(repeating: sample + "\n\n", count: 8)
+        let preservedNone: Set<AIMarkdownStripper.Construct> = []
+
+        BenchmarkGate.assertWithin(
+            "AIMarkdownStripper strip x100",
+            metricID: "ai.markdown_stripper_strip_x100",
+            suite: "AIMarkdownStripperTests",
+            ceilingMs: 50
+        ) {
+            for _ in 0..<100 {
+                _ = AIMarkdownStripper.strip(
+                    repeatedSample,
+                    policy: .strip,
+                    preservedConstructs: preservedNone
+                )
+            }
+        }
+
+        let largeInput = String(
+            repeating: "The quick brown fox jumps over the lazy dog in plain prose.\n",
+            count: 150
+        )
+        let snapshots = (1...30).map { index in
+            "## Summary \(index)\n\nThe **quick** brown fox _jumps_ over `code`."
+        }
+        BenchmarkGate.assertWithin(
+            "AIMarkdownStripper streaming 30 snapshots",
+            metricID: "ai.markdown_stripper_streaming_30_snapshots",
+            suite: "AIMarkdownStripperTests",
+            ceilingMs: 50
+        ) {
+            let preserved = AIMarkdownStripper.constructs(in: largeInput)
+            for snapshot in snapshots {
+                _ = AIMarkdownStripper.strip(
+                    snapshot,
+                    policy: .strip,
+                    preservedConstructs: preserved
+                )
+            }
+        }
+    }
 }
