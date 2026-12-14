@@ -115,6 +115,7 @@
 "onboarding.continueAXOnly" = "続ける（基本モード）";
 "onboarding.finish" = "完了してホームを開く";
 "onboarding.request" = "リクエスト";
+"onboarding.requestInputMonitoring" = "入力監視をリクエスト";
 "onboarding.requestAccessibility" = "アクセシビリティをリクエスト";
 "onboarding.requestPostEvents" = "イベント送信をリクエスト";
 "onboarding.openSettings" = "設定を開く";
@@ -169,7 +170,7 @@
 "onboarding.verify.incomplete" = "このまま続けられます — 自動スニペット展開を使うときにキーボード監視をオンにしてください。";
 "onboarding.verify.cannotContinue" = "続けるにはテキスト置換が必要です。アクセシビリティで DevType をオンにしてからもう一度お試しください。";
 "onboarding.done.title" = "セットアップ完了";
-"onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。キーボード監視は自動トリガーに推奨されますが、あとからでも有効にできます。\n\n「展開をテスト」を押すと DevType 内で安全にスニペットを試せます。";
+"onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。下の「アクセシビリティをリクエスト」または「アクセシビリティを開く」から有効にしてください。キーボード監視は今すぐでもあとからでも有効にできます。";
 "onboarding.done.body.pending" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。";
 "onboarding.done.body.ready" = "完了の準備が整いました。セットアップ完了が記録されるため、このウィンドウは再表示されません。\n\n権限の設定はいつでも「権限の復旧（⌘⇧P）」から見直せます。";
 "onboarding.done.summary.allReady" = "すべての権限が有効です。";
@@ -188,6 +189,7 @@
 "onboarding.sandbox.hint" = "スタータートリガーをクリックするか下に入力してライブ展開を確認してください:";
 "onboarding.sandbox.empty" = "有効なスニペットのトリガーを下に入力してライブ展開を確認してください:";
 "onboarding.sandbox.inactiveHint" = "キーボード監視はまだ有効ではありません。ライブ入力には入力監視を有効にするか、DevType 内で展開をテストしてください。";
+"onboarding.sandbox.blockedAXHint" = "テストやセットアップの完了にはテキスト置換（アクセシビリティ）が必要です。下の「アクセシビリティをリクエスト」または「アクセシビリティを開く」を押してください。";
 "onboarding.sandbox.placeholder" = "ここにスニペットのトリガーを入力…";
 "onboarding.sandbox.placeholder.single" = "ここに %@ と入力してライブ展開を確認…";
 "onboarding.sandbox.inactivePlaceholder" = "ライブ入力を試すにはキーボード監視を有効にしてください…";

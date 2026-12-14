@@ -115,6 +115,7 @@
 "onboarding.continueAXOnly" = "계속 (기본 모드)";
 "onboarding.finish" = "완료하고 홈 열기";
 "onboarding.request" = "요청";
+"onboarding.requestInputMonitoring" = "입력 모니터링 요청";
 "onboarding.requestAccessibility" = "손쉬운 사용 요청";
 "onboarding.requestPostEvents" = "이벤트 전송 요청";
 "onboarding.openSettings" = "설정 열기";
@@ -169,7 +170,7 @@
 "onboarding.verify.incomplete" = "지금 계속할 수 있습니다 — 자동 스니펫 확장을 사용하려면 언제든 키보드 감지를 켜세요.";
 "onboarding.verify.cannotContinue" = "계속하려면 텍스트 대체 권한이 필요합니다. 손쉬운 사용에서 DevType를 켠 뒤 다시 시도하세요.";
 "onboarding.done.title" = "설정 완료";
-"onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 키보드 감지는 자동 트리거를 위해 권장되지만 나중에 켤 수 있습니다.\n\n확장 테스트를 누르면 DevType 안에서 안전하게 스니펫을 시험해 볼 수 있습니다.";
+"onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 아래의 손쉬운 사용 요청 또는 손쉬운 사용 열기를 사용해 활성화하세요. 키보드 감지는 지금 또는 나중에 켤 수 있습니다.";
 "onboarding.done.body.pending" = "텍스트 대체가 준비되면 바로 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.";
 "onboarding.done.body.ready" = "완료할 준비가 되었습니다. 설정 완료 상태가 저장되므로 이 창은 다시 나타나지 않습니다.\n\n권한은 언제든 권한 복구(⌘⇧P)에서 다시 확인할 수 있습니다.";
 "onboarding.done.summary.allReady" = "모든 권한이 활성화되었습니다.";
@@ -188,6 +189,7 @@
 "onboarding.sandbox.hint" = "시작 트리거를 클릭하거나 아래에 입력하여 실시간 확장을 확인해 보세요:";
 "onboarding.sandbox.empty" = "아래에 활성화된 스니펫 트리거를 입력하여 실시간 확장을 확인해 보세요:";
 "onboarding.sandbox.inactiveHint" = "키보드 감지가 아직 활성화되지 않았습니다. 실시간 입력을 사용하려면 입력 모니터링을 켜거나 DevType 안에서 확장 테스트를 사용해 보세요.";
+"onboarding.sandbox.blockedAXHint" = "테스트하거나 설정을 완료하려면 텍스트 대체(손쉬운 사용)가 필요합니다. 아래의 손쉬운 사용 요청 또는 손쉬운 사용 열기를 누르세요.";
 "onboarding.sandbox.placeholder" = "여기에 스니펫 트리거 입력…";
 "onboarding.sandbox.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 확인…";
 "onboarding.sandbox.inactivePlaceholder" = "실시간 입력을 테스트하려면 키보드 감지를 켜세요…";
