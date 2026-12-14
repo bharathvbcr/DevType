@@ -108,7 +108,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         let secretStore = SecretStore(backing: backing)
         let gate = BiometricGate()
 
-        var resolved: Result<String, SecretMenuFlow.ResolveFailure>?
+        var resolved: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(
             secret.snippetAdapter,
             secretStore: secretStore,
