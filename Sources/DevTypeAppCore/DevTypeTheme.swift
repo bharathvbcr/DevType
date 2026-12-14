@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 
 // MARK: - Crimson Glass Design System
 //
@@ -1228,10 +1229,11 @@ extension DevTypeTheme {
     /// The app's one focus-ring primitive: draws a consistent, `increaseContrast`-aware ring
     /// inside `bounds` when `view` should show focus.
     ///
-    /// Without a `policy` the ring shows whenever `view` is the window's first responder. A
-    /// `DevTypeFocusRing` policy adds its rules (key window, Full Keyboard Access, a text
-    /// field's field editor) and owns the redraw observers, but painting always happens here,
-    /// so there is one stroke, one geometry and one colour for every control.
+    /// Every control evaluates focus visibility through a `DevTypeFocusRing` policy (key window,
+    /// Full Keyboard Access, and a text field's field editor). Omitting `policy` resolves the
+    /// view's lazily associated `DevTypeFocusRing` via `NSView.dtFocusRing()`, so no control can
+    /// fall back to an unchecked `firstResponder` check while painting always stays centralized
+    /// here with one stroke, one geometry, and one colour.
     /// A `nil` `cornerRadius` draws a full capsule.
     static func drawFocusRing(
         for view: NSView,
@@ -1239,11 +1241,8 @@ extension DevTypeTheme {
         cornerRadius: CGFloat?,
         policy: DevTypeFocusRing? = nil
     ) {
-        if let policy {
-            guard policy.shouldDraw(for: view) else { return }
-        } else {
-            guard view.window?.firstResponder === view else { return }
-        }
+        let resolvedPolicy = policy ?? view.dtFocusRing()
+        guard resolvedPolicy.shouldDraw(for: view) else { return }
         drawFocusRingPath(in: bounds ?? view.bounds, cornerRadius: cornerRadius)
     }
 
@@ -1395,14 +1394,25 @@ final class CapsuleButton: NSButton, ThemeReactive {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1628,14 +1638,25 @@ final class GlassIconButton: NSButton, ThemeReactive {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1890,14 +1911,25 @@ private final class SplitCapsuleSegmentButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -3026,6 +3058,50 @@ final class FocusRingTextField: NSTextField {
 extension DevTypeFocusRing: ThemeReactive {
     func applyTheme(_ snapshot: ThemeSnapshot) {
         observedView?.needsDisplay = true
+    }
+}
+
+private var dtFocusRingKey: UInt8 = 0
+
+extension NSView {
+    /// Lazily associates a `DevTypeFocusRing` policy with this view so custom borderless
+    /// controls share key-window, Full Keyboard Access, and scroll-into-view behavior
+    /// without duplicating stored policy properties.
+    func dtFocusRing(requiresFullKeyboardAccess: Bool = true) -> DevTypeFocusRing {
+        if let existing = objc_getAssociatedObject(self, &dtFocusRingKey) as? DevTypeFocusRing {
+            return existing
+        }
+        let ring = DevTypeFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess)
+        objc_setAssociatedObject(
+            self,
+            &dtFocusRingKey,
+            ring,
+            .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        )
+        return ring
+    }
+
+    /// Re-attaches window key observers for this view's associated `DevTypeFocusRing`.
+    /// Call from `viewDidMoveToWindow()`.
+    func dtAttachFocusRing(requiresFullKeyboardAccess: Bool = true) {
+        dtFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess).attach(to: self)
+    }
+
+    /// Scrolls this view into view and redraws its associated `DevTypeFocusRing`.
+    /// Call from `becomeFirstResponder()` after `super.becomeFirstResponder()` succeeds.
+    func dtFocusRingDidBecomeFirstResponder() {
+        dtFocusRing().didBecomeFirstResponder(in: self)
+    }
+
+    /// Redraws this view to clear its associated `DevTypeFocusRing`.
+    /// Call from `resignFirstResponder()` after `super.resignFirstResponder()` succeeds.
+    func dtFocusRingDidResignFirstResponder() {
+        dtFocusRing().didResignFirstResponder(in: self)
+    }
+
+    /// Returns `true` when this view's associated `DevTypeFocusRing` should currently render.
+    var dtIsShowingFocusRing: Bool {
+        dtFocusRing().shouldDraw(for: self)
     }
 }
 
