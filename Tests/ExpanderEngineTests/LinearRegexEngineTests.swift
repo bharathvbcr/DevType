@@ -312,4 +312,41 @@ final class LinearRegexEngineTests: XCTestCase {
         XCTAssertNil(AbbreviationMatcher(snippets: [wordOnly]).match(characters: Array("at42 "), bundleID: nil))
         XCTAssertNotNil(AbbreviationMatcher(snippets: [wordOnly]).match(characters: Array(" t42 "), bundleID: nil))
     }
+
+    /// #179 compiled every regex trigger into the snapshot and ran each on every missed keystroke
+    /// on the CGEventTap thread, with no bound, and dropped a pattern that failed to compile
+    /// without a word. Both are now bounded and named in the silent-no-expand diagnostics.
+    func testRegexTriggersAreBoundedPerSnapshotAndTheRestAreReported() {
+        let bound = AbbreviationMatcher.maxCompiledRegexTriggers
+        var snippets = [SnippetModel(
+            title: "Broken",
+            triggerKeyword: ":bad(?=x)",
+            replacementText: "never",
+            isRegexTrigger: true
+        )]
+        for index in 0..<(bound + 2) {
+            snippets.append(SnippetModel(
+                title: "Regex \(index)",
+                triggerKeyword: ":r\(index)-(?P<n>[0-9]+)",
+                replacementText: "{{n}}",
+                delimiterModeOverride: .keepDelimiter,
+                isRegexTrigger: true
+            ))
+        }
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.compiledRegexCount, bound)
+        XCTAssertEqual(matcher.uncompilableRegexTriggers, [":bad(?=x)"])
+        XCTAssertEqual(matcher.regexTriggersOverBudget, [":r\(bound)-(?P<n>[0-9]+)", ":r\(bound + 1)-(?P<n>[0-9]+)"])
+        // Library order decides which ones compile: the first stays live, the overflow never fires.
+        XCTAssertNotNil(matcher.match(characters: Array(" :r0-5 "), bundleID: nil))
+        XCTAssertNil(matcher.match(characters: Array(" :r\(bound)-5 "), bundleID: nil))
+
+        let engine = EventTapEngine()
+        engine.snippets = snippets
+        let lines = engine.silentNoExpandDiagnostics(library: snippets)
+        XCTAssertTrue(lines.contains { $0.contains("2 regex trigger(s) exceed the \(bound)-per-library regex budget") })
+        XCTAssertEqual(lines.filter { $0.contains("reason=regex-trigger-budget") }.count, 2)
+        XCTAssertEqual(lines.filter { $0.contains("reason=regex-does-not-compile") }.count, 1)
+        XCTAssertFalse(lines.contains { $0.contains(":bad") }, "diagnostics carry hashes, never trigger text")
+    }
 }

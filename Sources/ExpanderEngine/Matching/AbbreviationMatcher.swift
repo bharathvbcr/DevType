@@ -100,6 +100,20 @@ public struct AbbreviationMatcher {
     /// Number of compiled regex triggers in this snapshot.
     public var compiledRegexCount: Int { compiledRegexEntries.count }
 
+    /// Upper bound on regex triggers compiled into one snapshot. Every keystroke that misses the
+    /// literal and parameterized tables runs each compiled regex over the (≤ 64-character) buffer
+    /// on the `CGEventTap` thread, so the per-keystroke cost grows with this count;
+    /// `AuditBenchmarkTests.testRegexTriggerKeystrokeCostAtTheSnapshotBound` pins it at the bound.
+    public static let maxCompiledRegexTriggers = 32
+
+    /// Enabled regex triggers past `maxCompiledRegexTriggers` (in library order). They never fire,
+    /// and `EventTapEngine.silentNoExpandDiagnostics` names them rather than dropping them quietly.
+    public let regexTriggersOverBudget: [String]
+
+    /// Enabled regex triggers the linear engine refused (a hand-edited library can carry one the
+    /// editor and importer would never write). They never fire, and diagnostics name them.
+    public let uncompilableRegexTriggers: [String]
+
     /// Longest trigger the engine's fixed-capacity buffers can ever hold.
     /// Kept in sync with `EventTapEngine.maxBufferCapacity` / `LayoutBuffer.defaultMaxCount`.
     public static let matchableTriggerLimit = 64
@@ -160,6 +174,8 @@ public struct AbbreviationMatcher {
         var compiledDelimiters: [UUID: CompiledDelimiterSet] = [:]
         var hasCustomDelimiters = false
         var regexEntries: [CompiledRegexEntry] = []
+        var overBudgetRegex: [String] = []
+        var uncompilableRegex: [String] = []
         var literalTriggers: [(trigger: String, requiresWordBoundary: Bool)] = []
         for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
             if !snippet.includeApps.isEmpty || !snippet.excludeApps.isEmpty {
@@ -179,15 +195,22 @@ public struct AbbreviationMatcher {
             }
             if snippet.isRegexTrigger {
                 guard !snippet.isSecret else { continue }
-                if let compiled = try? LinearRegex(
+                guard regexEntries.count < Self.maxCompiledRegexTriggers else {
+                    overBudgetRegex.append(snippet.triggerKeyword)
+                    continue
+                }
+                switch LinearRegex.compile(
                     pattern: snippet.triggerKeyword,
                     caseInsensitive: !snippet.isCaseSensitive
                 ) {
+                case .success(let compiled):
                     regexEntries.append(CompiledRegexEntry(
                         snippet: snippet,
                         regex: compiled,
                         delimiterMode: snippet.resolvedDelimiterMode
                     ))
+                case .failure:
+                    uncompilableRegex.append(snippet.triggerKeyword)
                 }
                 continue
             }
@@ -230,6 +253,8 @@ public struct AbbreviationMatcher {
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
         self.compiledRegexEntries = regexEntries
+        self.regexTriggersOverBudget = overBudgetRegex
+        self.uncompilableRegexTriggers = uncompilableRegex
         self.parameterizedMatcher = parameterizedMatcher ?? ParameterizedTriggerMatcher(snippets: snippets)
     }
 
@@ -297,6 +322,8 @@ public struct AbbreviationMatcher {
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
         self.compiledRegexEntries = []
+        self.regexTriggersOverBudget = []
+        self.uncompilableRegexTriggers = []
         self.parameterizedMatcher = .empty
     }
 

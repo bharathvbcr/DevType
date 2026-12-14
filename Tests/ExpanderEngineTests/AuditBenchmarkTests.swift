@@ -25,6 +25,7 @@ final class AuditBenchmarkTests: XCTestCase {
         static let p3Matcher20kKeystrokes: Double = 40            // 2026-10-14 release 1.69 ms; 2026-10-12 was 3.39
         static let p4CachedSearch1kKeystrokes2000: Double = 60    // 2026-10-14 release 0.20 ms at 1,000 and at 2,000; 2026-10-12 was 5.57 / 2.82
         static let p6Localization200k: Double = 1_500             // 2026-10-14 release 10.74 ms; 2026-10-12 was 131.76
+        static let r1RegexBound1kKeystrokes: Double = 5_000        // 2026-12-14 debug 1,492 ms (min of 5, loaded host) at 32 regexes; 64 measured 3,476 ms; release not measured
         static let b1SaveToSnapshot2000: Double = 3_000           // 2026-10-14 release 29.04 ms (min of 7); 2026-10-12 was 266.12 before the off-main hop
     }
 
@@ -125,6 +126,36 @@ final class AuditBenchmarkTests: XCTestCase {
         let chars = Array("hello world this is what a user types while working ok now!")
         BenchmarkGate.assertWithin("P3 matcher x20k keystrokes (longest 61)", ceilingMs: Ceiling.p3Matcher20kKeystrokes) {
             for _ in 0..<20_000 { _ = matcher.match(characters: chars) }
+        }
+    }
+
+    /// #179: regex triggers run on the CGEventTap thread for every keystroke the literal and
+    /// parameterized tables miss. This pins that cost at the per-snapshot compile bound, with a
+    /// delimiter as the last character so every delimiter-mode regex actually runs.
+    func testRegexTriggerKeystrokeCostAtTheSnapshotBound() throws {
+        try BenchmarkGate.requireBenchMode()
+        var snippets = library(500)[0].snippets
+        for index in 0..<(AbbreviationMatcher.maxCompiledRegexTriggers + 8) {
+            snippets.append(SnippetModel(
+                title: "Regex \(index)",
+                triggerKeyword: #":t"# + "\(index)" + #"-(?P<a>[a-z0-9]+)(?:-(?P<b>\d{1,8}))?"#,
+                replacementText: "{{a}} {{b}}",
+                delimiterModeOverride: index.isMultiple(of: 4) ? .immediate : .keepDelimiter,
+                isRegexTrigger: true
+            ))
+        }
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.uncompilableRegexTriggers, [])
+        XCTAssertEqual(matcher.compiledRegexCount, AbbreviationMatcher.maxCompiledRegexTriggers)
+        XCTAssertEqual(matcher.regexTriggersOverBudget.count, 8)
+        let chars = Array("hello world this is what a user types while working on it now o ")
+        XCTAssertEqual(chars.count, 64)
+        XCTAssertNil(matcher.match(characters: chars))
+        BenchmarkGate.assertWithin(
+            "R1 matcher x1k keystrokes, \(AbbreviationMatcher.maxCompiledRegexTriggers) regex triggers, 64-char buffer",
+            ceilingMs: Ceiling.r1RegexBound1kKeystrokes
+        ) {
+            for _ in 0..<1_000 { _ = matcher.match(characters: chars) }
         }
     }
 
