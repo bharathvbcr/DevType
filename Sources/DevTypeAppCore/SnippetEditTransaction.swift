@@ -495,7 +495,8 @@ enum SnippetTriggerAuthoringValidator {
         enabled: Bool = true,
         excludingID: UUID?,
         groups: [SnippetGroup],
-        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
+        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled,
+        isParameterizedTrigger: Bool = false
     ) -> SnippetStore.TriggerConflict? {
         let candidate = SnippetModel(
             id: excludingID ?? UUID(),
@@ -506,7 +507,8 @@ enum SnippetTriggerAuthoringValidator {
             requireWordBoundary: requireWordBoundary,
             delimiterModeOverride: delimiterModeOverride,
             enabled: enabled,
-            isRegexTrigger: isRegexTrigger
+            isRegexTrigger: isRegexTrigger,
+            isParameterizedTrigger: isParameterizedTrigger
         )
         return conflict(
             for: candidate,

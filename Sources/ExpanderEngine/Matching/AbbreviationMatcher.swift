@@ -82,6 +82,8 @@ public struct AbbreviationMatcher {
     /// True when at least one enabled snippet uses `.custom(...)` delimiters (which may include
     /// word characters, so the boundary fast-path cannot skip word characters before lookup).
     private let hasCustomDelimiterSets: Bool
+    /// Precompiled prefix-indexed matcher for structured parameterized triggers.
+    public let parameterizedMatcher: ParameterizedTriggerMatcher
 
     private struct CompiledRegexEntry {
         let snippet: SnippetModel
@@ -147,7 +149,7 @@ public struct AbbreviationMatcher {
         )
     }
 
-    public init(snippets: [SnippetModel]) {
+    public init(snippets: [SnippetModel], parameterizedMatcher: ParameterizedTriggerMatcher? = nil) {
         var exact: [String: SnippetModel] = [:]
         var insensitive: [String: SnippetModel] = [:]
         var exactVariants: [String: [SnippetModel]] = [:]
@@ -162,6 +164,13 @@ public struct AbbreviationMatcher {
         for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
             if !snippet.includeApps.isEmpty || !snippet.excludeApps.isEmpty {
                 scoped = true
+            }
+            // Parameterized triggers are matched by `parameterizedMatcher`, never as literal keys.
+            if snippet.isParameterizedTrigger {
+                if snippet.triggerKeyword.count > AbbreviationMatcher.matchableTriggerLimit {
+                    overlong.append(snippet.triggerKeyword)
+                }
+                continue
             }
             let delimiterSet = snippet.resolvedDelimiterSet
             if delimiterSet != .allNonWord {
@@ -221,6 +230,7 @@ public struct AbbreviationMatcher {
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
         self.compiledRegexEntries = regexEntries
+        self.parameterizedMatcher = parameterizedMatcher ?? ParameterizedTriggerMatcher(snippets: snippets)
     }
 
     public init(maxLength: Int, exact: [String: SnippetModel], insensitive: [String: SnippetModel]) {
@@ -287,6 +297,7 @@ public struct AbbreviationMatcher {
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
         self.compiledRegexEntries = []
+        self.parameterizedMatcher = .empty
     }
 
     /// Evaluates whether `character` is a valid trailing delimiter for `snippet` without allocating.
@@ -398,7 +409,9 @@ public struct AbbreviationMatcher {
     /// §4.4: `bundleID` is the cached frontmost app. `nil` means "unknown", which only matches
     /// snippets that are not restricted to a specific app list.
     public func match(characters chars: [Character], bundleID: String? = nil) -> AbbreviationMatch? {
-        guard !chars.isEmpty, maxLength > 0 || !compiledRegexEntries.isEmpty else { return nil }
+        guard !chars.isEmpty,
+              maxLength > 0 || !parameterizedMatcher.isEmpty || !compiledRegexEntries.isEmpty
+        else { return nil }
         let n = chars.count
 
         if maxLength > 0 {
@@ -481,6 +494,12 @@ public struct AbbreviationMatcher {
             }
         }
 
+        // (3) Structured parameterized triggers — always delimiter-terminated and prefix-indexed.
+        if !parameterizedMatcher.isEmpty,
+           let parameterized = parameterizedMatcher.match(characters: chars, bundleID: bundleID) {
+            return parameterized
+        }
+        // (4) Linear-time regex triggers, in library order, only after every structured form missed.
         if !compiledRegexEntries.isEmpty {
             return matchRegex(characters: chars, bundleID: bundleID)
         }

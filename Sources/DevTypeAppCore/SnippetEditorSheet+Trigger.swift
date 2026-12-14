@@ -45,6 +45,20 @@ extension SnippetEditorController {
             return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         }
         let effectiveMode = effectiveDelimiterModeForDraft()
+        // Literal, parameterized and regex triggers are mutually exclusive: with the Regex chip on,
+        // braces are regex quantifiers (`\d{2}`), never placeholders.
+        var isParameterized = false
+        if !isRegex, ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
+            switch ParameterizedTriggerParser.parse(trigger) {
+            case .failure(let error):
+                return .invalidParameterizedTrigger(error)
+            case .success:
+                guard effectiveMode.requiresDelimiter else {
+                    return .parameterizedRequiresDelimiter
+                }
+                isParameterized = true
+            }
+        }
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trigger,
             caseSensitive: caseChip?.isOn ?? false,
@@ -54,7 +68,8 @@ extension SnippetEditorController {
             groupID: selectedGroupID,
             enabled: enabledChip?.isOn ?? true,
             excludingID: existing?.id,
-            groups: groups
+            groups: groups,
+            isParameterizedTrigger: isParameterized
         ) {
             return SnippetEditorTriggerValidation.fromConflict(
                 conflict,
@@ -148,6 +163,10 @@ extension SnippetEditorController {
                 }
             }
             return loc.s("editor.trigger.regexRule")
+        }
+        if case .success(let template) = ParameterizedTriggerParser.parse(trigger) {
+            let placeholders = template.slots.map { "{{\($0.name)}}" }.joined(separator: ", ")
+            return loc.s("editor.trigger.parameterizedHint", placeholders)
         }
         let effectiveMode = effectiveDelimiterModeForDraft()
         if selectedDelimiterModeOverride == nil, let group = selectedGroup, let policy = group.expansionPolicy {

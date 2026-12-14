@@ -22,6 +22,10 @@ enum SnippetEditorTriggerValidation: Equatable {
     case unsupportedRegexFeature(detail: String)
     /// Regex pattern has invalid syntax or exceeds compilation limits.
     case invalidRegex(detail: String)
+    /// Parameterized trigger has invalid placeholder syntax.
+    case invalidParameterizedTrigger(ParameterizedTriggerError)
+    /// Parameterized trigger requires a trailing delimiter mode (not immediate).
+    case parameterizedRequiresDelimiter
 
     var isValid: Bool {
         self == .valid
@@ -32,7 +36,8 @@ enum SnippetEditorTriggerValidation: Equatable {
         case .empty, .valid:
             return false
         case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow,
-             .unsupportedRegexFeature, .invalidRegex:
+             .unsupportedRegexFeature, .invalidRegex,
+             .invalidParameterizedTrigger, .parameterizedRequiresDelimiter:
             return true
         }
     }
@@ -55,6 +60,30 @@ enum SnippetEditorTriggerValidation: Equatable {
             return loc.s("editor.error.regex.unsupported", detail)
         case .invalidRegex(let detail):
             return loc.s("editor.error.regex.invalid", detail)
+        case .invalidParameterizedTrigger(let error):
+            switch error {
+            case .missingPrefix:
+                return loc.s(
+                    "editor.error.parameterized.missingPrefix",
+                    ParameterizedTriggerTemplate.minimumPrefixLength
+                )
+            case .missingSlot:
+                return loc.s("editor.error.parameterized.missingSlot")
+            case .tooManySlots(let max):
+                return loc.s("editor.error.parameterized.tooManySlots", max)
+            case .unbalancedBraces:
+                return loc.s("editor.error.parameterized.unbalancedBraces")
+            case .malformedPlaceholder(let raw):
+                return loc.s("editor.error.parameterized.malformed", raw)
+            case .unknownSlotKind(let kind):
+                return loc.s("editor.error.parameterized.unknownKind", kind)
+            case .duplicateSlotName(let name):
+                return loc.s("editor.error.parameterized.duplicateName", name)
+            case .adjacentSlots:
+                return loc.s("editor.error.parameterized.adjacentSlots")
+            }
+        case .parameterizedRequiresDelimiter:
+            return loc.s("editor.error.parameterized.requiresDelimiter")
         }
     }
 

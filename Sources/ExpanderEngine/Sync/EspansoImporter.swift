@@ -459,6 +459,9 @@ public enum EspansoImporter {
         let label = (match["label"] as? String) ?? ""
         var diagnosticTitle = label.isEmpty ? primaryTrigger : label
         var isRegexTrigger = false
+        var isParameterizedTrigger = false
+        var translatedRegex = false
+        // Capture names a regex or parameterized trigger hands the replacement as `{{name}}`.
         var regexCaptureNames: Set<String> = []
 
         if let rawRegex = match["regex"] {
@@ -485,23 +488,34 @@ public enum EspansoImporter {
                 ))
                 return
             }
-            switch LinearRegex.compile(pattern: regexTrigger) {
-            case .success(let compiled):
-                isRegexTrigger = true
-                regexCaptureNames = Set(compiled.captureGroupNames)
-                rawTriggers = [regexTrigger]
-                primaryTrigger = regexTrigger
-                diagnosticTitle = label.isEmpty ? regexTrigger : label
-            case .failure:
-                counters.skippedRegex += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: regexTrigger,
-                    title: label.isEmpty ? regexTrigger : label,
-                    groupName: groupName,
-                    severity: .skipped,
-                    reason: .regexTrigger
-                ))
-                return
+            // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
+            // engine); anything else must compile on the linear-time engine, or it is skipped.
+            if let translated = translateSimpleRegex(regexTrigger) {
+                isParameterizedTrigger = true
+                translatedRegex = true
+                regexCaptureNames = translated.slotNames
+                rawTriggers = [translated.trigger]
+                primaryTrigger = translated.trigger
+                diagnosticTitle = label.isEmpty ? translated.trigger : label
+            } else {
+                switch LinearRegex.compile(pattern: regexTrigger) {
+                case .success(let compiled):
+                    isRegexTrigger = true
+                    regexCaptureNames = Set(compiled.captureGroupNames)
+                    rawTriggers = [regexTrigger]
+                    primaryTrigger = regexTrigger
+                    diagnosticTitle = label.isEmpty ? regexTrigger : label
+                case .failure:
+                    counters.skippedRegex += 1
+                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: regexTrigger,
+                        title: label.isEmpty ? regexTrigger : label,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .regexTrigger
+                    ))
+                    return
+                }
             }
         }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
@@ -686,10 +700,11 @@ public enum EspansoImporter {
         }
 
         // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
+        // Parameterized triggers always require a trailing delimiter.
         let word = boolValue(match["word"])
         let leftWord = boolValue(match["left_word"])
         let rightWord = boolValue(match["right_word"])
-        let requireWordBoundary = word || leftWord || rightWord
+        let requireWordBoundary = isParameterizedTrigger || word || leftWord || rightWord
         // §3.8 / enhancement plan 1.4: `propagate_case` implies case-insensitive matching and maps
         // onto `SnippetModel.propagateCase`, whose shapes are Espanso's under its default
         // `uppercase_style: uppercase`. The two other styles change how a one-letter or Capitalized
@@ -747,14 +762,15 @@ public enum EspansoImporter {
                 isCaseSensitive: isRegexTrigger ? !propagateCase : false,
                 propagateCase: propagateCase,
                 requireWordBoundary: requireWordBoundary,
-                delimiterModeOverride: requireWordBoundary ? .keepDelimiter : nil,
+                delimiterModeOverride: (isParameterizedTrigger || requireWordBoundary) ? .keepDelimiter : nil,
                 isPlainText: !isMarkdownFormatted,
                 contentFormat: isMarkdownFormatted ? .markdown : nil,
                 enabled: true,
                 tags: tags,
                 includeApps: includeApps,
                 excludeApps: excludeApps,
-                isRegexTrigger: isRegexTrigger
+                isRegexTrigger: isRegexTrigger,
+                isParameterizedTrigger: isParameterizedTrigger
             ))
             counters.snippetCount += 1
 
@@ -767,7 +783,15 @@ public enum EspansoImporter {
                     reason: .uppercaseStyleNotAdapted
                 ))
             }
-            if translatedForm {
+            if translatedRegex {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .regexTriggerTranslated
+                ))
+            } else if translatedForm {
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: trimmed,
                     title: title,
@@ -1324,6 +1348,128 @@ public enum EspansoImporter {
             if !devTypeResolvableTags.contains(root) { return true }
         }
         return false
+    }
+
+    // MARK: - Conservative Regex-to-Parameterized Trigger Translation
+
+    private static let regexMetaCharacters: Set<Character> = [
+        "^", "$", "(", ")", "[", "]", "|", "*", "+", "?", ".", "{", "}", "\\"
+    ]
+
+    private static let escapableLiteralPunctuation: Set<Character> = [
+        ".", "/", "-", ":", "_", "#", "@"
+    ]
+
+    /// Conservatively translates simple Espanso `regex:` patterns of the form
+    /// `prefix + (?P<name>\d+|\w+|[a-zA-Z0-9_-]+)` (1 or 2 named capture groups with literal
+    /// prefix >= 2 chars and non-empty literal separator between groups) into DevType's structured
+    /// parameterized trigger syntax. Any complex regex feature (alternations, quantifiers, custom
+    /// character classes, lookarounds, anchors) returns `nil` so it stays skipped with `.regexTrigger`.
+    static func translateSimpleRegex(_ rawPattern: String) -> (trigger: String, slotNames: Set<String>)? {
+        let pattern = rawPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pattern.isEmpty else { return nil }
+
+        let chars = Array(pattern)
+        var index = 0
+        var result = ""
+        var slotNames: Set<String> = []
+        var slotCount = 0
+
+        func scanLiteral() -> String? {
+            var literal = ""
+            while index < chars.count {
+                let c = chars[index]
+                if c == "(" {
+                    // Only `(?P<name>...)` named capture groups are supported.
+                    break
+                }
+                if c == "\\" {
+                    guard index + 1 < chars.count else { return nil }
+                    let escaped = chars[index + 1]
+                    guard escapableLiteralPunctuation.contains(escaped) else { return nil }
+                    literal.append(escaped)
+                    index += 2
+                    continue
+                }
+                if regexMetaCharacters.contains(c) {
+                    return nil
+                }
+                literal.append(c)
+                index += 1
+            }
+            return literal
+        }
+
+        func mapCaptureBody(_ body: String) -> ParameterizedSlotKind? {
+            switch body {
+            case "\\d+", "[0-9]+":
+                return .digits
+            case "\\w+":
+                return .word
+            case "[a-zA-Z0-9]+", "[A-Za-z0-9]+":
+                return .alnum
+            case "[a-zA-Z0-9_-]+", "[A-Za-z0-9_-]+", "[a-zA-Z0-9-_]+", "[A-Za-z0-9-_]+":
+                return .any
+            default:
+                return nil
+            }
+        }
+
+        guard let prefix = scanLiteral(), prefix.count >= ParameterizedTriggerTemplate.minimumPrefixLength else {
+            return nil
+        }
+        result += prefix
+
+        while index < chars.count {
+            guard slotCount < ParameterizedTriggerTemplate.maximumSlotCount else { return nil }
+            // Expect `(?P<name>body)`
+            guard index + 4 < chars.count,
+                  chars[index] == "(",
+                  chars[index + 1] == "?",
+                  chars[index + 2] == "P",
+                  chars[index + 3] == "<" else {
+                return nil
+            }
+            index += 4
+
+            let nameStart = index
+            while index < chars.count && chars[index] != ">" {
+                index += 1
+            }
+            guard index < chars.count, chars[index] == ">" else { return nil }
+            let name = String(chars[nameStart..<index])
+            index += 1 // consume '>'
+
+            let bodyStart = index
+            while index < chars.count && chars[index] != ")" {
+                // Reject nested groups or alternations inside the capture body.
+                if chars[index] == "(" || chars[index] == "|" {
+                    return nil
+                }
+                index += 1
+            }
+            guard index < chars.count, chars[index] == ")" else { return nil }
+            let body = String(chars[bodyStart..<index])
+            index += 1 // consume ')'
+
+            guard let kind = mapCaptureBody(body) else { return nil }
+            result += "{\(name):\(kind.rawValue)}"
+            slotNames.insert(name)
+            slotCount += 1
+
+            if index < chars.count {
+                guard let literalBetween = scanLiteral(), !literalBetween.isEmpty else { return nil }
+                result += literalBetween
+                // If there are no more capture groups after this trailing literal, reject unless
+                // it is strictly a simple literal suffix.
+            }
+        }
+
+        guard slotCount >= 1 else { return nil }
+        guard case .success(let template) = ParameterizedTriggerParser.parse(result) else {
+            return nil
+        }
+        return (template.rawTrigger, slotNames)
     }
 
     /// Tags DevType's own template engine resolves (`DynamicTemplateEngine` / `MacroRenderer`).
