@@ -17,6 +17,7 @@ final class HomeViewController: NSViewController {
     private let openSnippetFilter: (SnippetFilterChip) -> Void
     private let openSnippet: (UUID) -> Void
     private let openSecretManager: () -> Void
+    private let openSecretManagerForSetup: () -> Void
     private let aiAvailabilityProvider: () -> AIModelAvailability
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
@@ -51,16 +52,16 @@ final class HomeViewController: NSViewController {
         resolveAction: #selector(resolveConflictsTapped)
     )
     private let searchShortcutPill = PillBadgeView(
-        text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
+        text: HomeViewController.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut),
         tint: DevTypeTheme.accent
     )
     private let aiShortcutPill = PillBadgeView(
-        text: HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " "),
+        text: HomeViewController.shortcutBadgeText(HotkeyPreferences.aiPaletteShortcut),
         tint: DevTypeTheme.accent
     )
     private var aiShortcutButton: HomeShortcutPillButton?
     private let voiceShortcutPill = PillBadgeView(
-        text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
+        text: HomeViewController.shortcutBadgeText(HotkeyPreferences.voiceShortcut),
         tint: DevTypeTheme.accent
     )
 
@@ -85,9 +86,8 @@ final class HomeViewController: NSViewController {
         openSnippet: @escaping (UUID) -> Void = { snippetID in
             (NSApp.delegate as? AppDelegate)?.openSnippetManager(selecting: snippetID)
         },
-        openSecretManager: @escaping () -> Void = {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-        },
+        openSecretManager: (() -> Void)? = nil,
+        openSecretManagerForSetup: (() -> Void)? = nil,
         aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
             AITextTransformSupport.availability
         },
@@ -114,7 +114,12 @@ final class HomeViewController: NSViewController {
         self.openSnippetManager = openSnippetManager
         self.openSnippetFilter = openSnippetFilter
         self.openSnippet = openSnippet
-        self.openSecretManager = openSecretManager
+        self.openSecretManager = openSecretManager ?? {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(highlightSetup: false)
+        }
+        self.openSecretManagerForSetup = openSecretManagerForSetup ?? openSecretManager ?? {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(highlightSetup: true)
+        }
         self.aiAvailabilityProvider = aiAvailabilityProvider
         self.biometricAvailabilityProvider = biometricAvailabilityProvider
         self.requireBiometryProvider = requireBiometryProvider
@@ -759,6 +764,10 @@ final class HomeViewController: NSViewController {
         openSecretManager()
     }
 
+    @objc private func openSecretVaultMilestoneTapped() {
+        openSecretManagerForSetup()
+    }
+
     @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
         guard isLiveExpansionReady else { return }
         selectedStarterTrigger = sender.snippet.triggerKeyword
@@ -927,8 +936,16 @@ final class HomeViewController: NSViewController {
         isRefreshingChecklist = true
         defer { isRefreshingChecklist = false }
 
-        if !checklistStore.isSecretVaultConfigured && !store.loadSecrets().isEmpty {
-            checklistStore.markSecretVaultConfigured()
+        if !checklistStore.isSecretVaultConfigured {
+            let availability = biometricAvailabilityProvider()
+            let requireBiometry = requireBiometryProvider(availability)
+            if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: !store.loadSecrets().isEmpty,
+                availability: availability,
+                requireBiometry: requireBiometry
+            ) {
+                checklistStore.markSecretVaultConfigured()
+            }
         }
         let shouldShow = checklistStore.shouldShowChecklist
         gettingStartedCard?.isHidden = !shouldShow
@@ -974,7 +991,7 @@ final class HomeViewController: NSViewController {
         )
 
         let paletteDone = checklistStore.isSearchPaletteOpened
-        let shortcutText = HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " ")
+        let shortcutText = Self.shortcutBadgeText(HotkeyPreferences.inlineSearchShortcut, loc: loc)
 
         let paletteRow = makeChecklistRow(
             title: loc.s("home.checklist.step.searchPalette"),
@@ -1014,21 +1031,17 @@ final class HomeViewController: NSViewController {
             actionBadgeTitle: vaultDone ? nil : loc.s("home.checklist.action.setUp"),
             actionBadgeTint: DevTypeTheme.accent,
             actionBadgeFont: DevTypeTheme.font(.caption, .semibold),
-            rowAction: #selector(openSecretVaultTapped)
+            rowAction: #selector(openSecretVaultMilestoneTapped)
         )
         vaultRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
 
         let rows = [expansionRow, snippetRow, paletteRow, aiRow, vaultRow]
         for (index, row) in rows.enumerated() {
             if index > 0 {
-                let divider = NSView()
-                divider.wantsLayer = true
-                divider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
-                divider.translatesAutoresizingMaskIntoConstraints = false
+                let divider = HairlineView()
                 checklistRowsStack.addArrangedSubview(divider)
                 NSLayoutConstraint.activate([
-                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor),
-                    divider.heightAnchor.constraint(equalToConstant: 1)
+                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor)
                 ])
             }
             checklistRowsStack.addArrangedSubview(row)
@@ -1138,23 +1151,31 @@ final class HomeViewController: NSViewController {
         }
     }
 
+    private static func shortcutBadgeText(
+        _ shortcut: DevTypeShortcut?,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        shortcut?.keyCaps.joined(separator: " ") ?? loc.s("shortcut.none")
+    }
+
     private func refreshShortcutPresentation() {
-        let tint = HotkeyPreferences.shortcutsDisabled
-            ? DevTypeTheme.textTertiary
-            : DevTypeTheme.accent
+        let disabled = HotkeyPreferences.shortcutsDisabled
+        let inlineShortcut = HotkeyPreferences.inlineSearchShortcut
         searchShortcutPill.update(
-            text: HotkeyPreferences.inlineSearchShortcut.keyCaps.joined(separator: " "),
-            tint: tint
+            text: Self.shortcutBadgeText(inlineShortcut, loc: loc),
+            tint: (disabled || inlineShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
-        let aiShortcutText = HotkeyPreferences.aiPaletteShortcut.keyCaps.joined(separator: " ")
+        let aiShortcut = HotkeyPreferences.aiPaletteShortcut
+        let aiShortcutText = Self.shortcutBadgeText(aiShortcut, loc: loc)
         aiShortcutPill.update(
             text: aiShortcutText,
-            tint: tint
+            tint: (disabled || aiShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
         aiShortcutButton?.setAccessibilityLabel("\(loc.s("home.hotkeys.ai")) (\(aiShortcutText))")
+        let voiceShortcut = HotkeyPreferences.voiceShortcut
         voiceShortcutPill.update(
-            text: HotkeyPreferences.voiceShortcut.keyCaps.joined(separator: " "),
-            tint: tint
+            text: Self.shortcutBadgeText(voiceShortcut, loc: loc),
+            tint: (disabled || voiceShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
     }
 
@@ -1672,7 +1693,44 @@ final class HomeSnippetRowButton: NSButton {
 /// Interactive wrapper around `PillBadgeView` so the AI shortcut badge launches the Home
 /// sandbox transform on click while keeping its embedded shortcut label intact.
 final class HomeShortcutPillButton: NSButton {
+    private final class FocusRingOverlayView: NSView {
+        weak var owner: NSView?
+        private let focusRing: DevTypeFocusRing
+
+        init(focusRing: DevTypeFocusRing) {
+            self.focusRing = focusRing
+            super.init(frame: .zero)
+            wantsLayer = true
+            translatesAutoresizingMaskIntoConstraints = false
+            setAccessibilityElement(false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var isOpaque: Bool { false }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let owner else { return }
+            DevTypeTheme.drawFocusRing(for: owner, in: bounds, cornerRadius: nil, policy: focusRing)
+        }
+    }
+
     private var hovering = false { didSet { updateAppearance() } }
+    private let focusRing: DevTypeFocusRing
+    private let focusRingOverlay: FocusRingOverlayView
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
+    override var needsDisplay: Bool {
+        didSet {
+            if needsDisplay {
+                focusRingOverlay.needsDisplay = true
+            }
+        }
+    }
 
     init(
         pill: PillBadgeView,
@@ -1680,11 +1738,15 @@ final class HomeShortcutPillButton: NSButton {
         target: AnyObject?,
         action: Selector?
     ) {
+        let focusRing = DevTypeFocusRing()
+        self.focusRing = focusRing
+        self.focusRingOverlay = FocusRingOverlayView(focusRing: focusRing)
         super.init(frame: .zero)
+        focusRingOverlay.owner = self
         isBordered = false
         title = ""
         wantsLayer = true
-        focusRingType = .exterior
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         self.target = target
         self.action = action
@@ -1695,12 +1757,18 @@ final class HomeShortcutPillButton: NSButton {
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.setAccessibilityElement(false)
         addSubview(pill)
+        addSubview(focusRingOverlay)
 
         NSLayoutConstraint.activate([
             pill.topAnchor.constraint(equalTo: topAnchor),
             pill.bottomAnchor.constraint(equalTo: bottomAnchor),
             pill.leadingAnchor.constraint(equalTo: leadingAnchor),
-            pill.trailingAnchor.constraint(equalTo: trailingAnchor)
+            pill.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            focusRingOverlay.topAnchor.constraint(equalTo: topAnchor),
+            focusRingOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
+            focusRingOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+            focusRingOverlay.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
 
         setAccessibilityRole(.button)
@@ -1722,6 +1790,33 @@ final class HomeShortcutPillButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
 
     private func updateAppearance() {
         layer?.backgroundColor = hovering

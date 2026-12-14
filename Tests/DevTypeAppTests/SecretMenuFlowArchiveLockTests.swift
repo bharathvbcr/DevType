@@ -65,17 +65,17 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         let secret = SecretModel(title: "Inline")
         let library = try library(secret)
         let (store, _, _) = try archiveStore(secret, value: "synthetic")
-        var ungated: Result<String, SecretMenuFlow.ResolveFailure>?
+        var ungated: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(secret.snippetAdapter, secretStore: store, libraryStore: library,
                                preferenceEnabled: false) { ungated = $0 }
-        XCTAssertEqual(ungated, .success("synthetic"), "an uncontended read must not hop")
+        XCTAssertEqual(ungated, .success(.secret("synthetic")), "an uncontended read must not hop")
 
-        var gated: Result<String, SecretMenuFlow.ResolveFailure>?
+        var gated: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(
             secret.snippetAdapter, secretStore: store, libraryStore: library,
             gate: BiometricGate(authenticator: InlineAuthorizer()), preferenceEnabled: true
         ) { gated = $0 }
-        XCTAssertEqual(gated, .success("synthetic"), "Touch ID's inline success must not hop when the lease is free")
+        XCTAssertEqual(gated, .success(.secret("synthetic")), "Touch ID's inline success must not hop when the lease is free")
     }
 
     func testAuthorizedResolveWaitsOffMainWhileTheArchiveLeaseIsHeld() throws {
@@ -107,7 +107,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         defer { close(fd) }
         XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
 
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         let started = Date()
         SecretMenuFlow.resolve(
             secret.snippetAdapter, secretStore: store, libraryStore: library,
@@ -146,7 +146,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
             })
         }
         XCTAssertEqual(holding.wait(timeout: .now() + 2), .success)
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         let gate = BiometricGate(authenticator: InlineAuthorizer())
         let started = Date()
         SecretMenuFlow.resolve(
@@ -164,7 +164,7 @@ final class SecretMenuFlowArchiveLockTests: XCTestCase {
         while result == nil && Date() < deadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }
-        XCTAssertEqual(result, .success("synthetic"))
+        XCTAssertEqual(result, .success(.secret("synthetic")))
         XCTAssertTrue(Thread.isMainThread)
     }
 }

@@ -16,7 +16,7 @@ extension SnippetStore {
     /// before/after pair and must not present success unless this result is `.saved`.
     @discardableResult
     public func resetToDefaults() -> GroupMutationResult {
-        mutateGroups { groups in
+        mutateGroups(safetyKind: .preReset) { groups in
             let secrets = SnippetDocument(groups: groups).secrets
             groups = SnippetDocument(groups: [SnippetGroup(
                 name: SnippetDocument.defaultGroupName,
@@ -32,6 +32,7 @@ extension SnippetStore {
         completion: ((GroupMutationResult) -> Void)? = nil
     ) {
         mutateGroupsAsync(
+            safetyKind: .preReset,
             { [weak self] groups in
                 guard let self else { return false }
                 let secrets = SnippetDocument(groups: groups).secrets
@@ -100,12 +101,128 @@ extension SnippetStore {
         return result
     }
 
-    /// §3.7: deletes stored images no live snippet references. Returns the file
-    /// names removed (or that would be removed when `dryRun` is true).
+    /// §3.7: deletes stored images referenced by neither the live library nor any retained
+    /// backup, but only when the store has verified authority over the current on-disk library.
+    ///
+    /// Unreadable, corrupt, evicted, blank, or conflicted libraries return
+    /// `.refusedUnhealthy` without touching the image store. A changed disk digest (or a save
+    /// blocked by a remote change) returns `.deferredRemoteChange` and schedules an external
+    /// reload after releasing `rmwLock`. Any retained backup that cannot be scanned returns
+    /// `.refusedUnreadableBackup`, so an attachment a backup still needs is never deleted.
+    /// Files referenced only by retained backups are kept and reported as protected.
+    @discardableResult
+    public func collectOrphanedImagesChecked(
+        dryRun: Bool = false,
+        imageStore: ImageAttachmentStore = .shared
+    ) -> OrphanImageCleanupResult {
+        collectOrphanedImagesChecked(dryRun: dryRun, imageStore: imageStore, modifiedBefore: nil)
+    }
+
+    /// How old an unreferenced attachment must be before the automatic post-prune sweep may
+    /// collect it. The editor writes a picked image into `Images/` before the library commit that
+    /// references it (and may wait on a Keychain prompt in between), so a sweep triggered by an
+    /// unrelated save must not treat a just-staged file as an orphan.
+    static let deferredImageCollectionGracePeriod: TimeInterval = 15 * 60
+
+    /// The automatic sweep `LibraryBackupStore.onDidPrune` runs: the same gates as the manual
+    /// cleanup, restricted to files older than `deferredImageCollectionGracePeriod`.
+    @discardableResult
+    func collectDeferredOrphanedImages(
+        imageStore: ImageAttachmentStore = .shared,
+        now: Date = Date()
+    ) -> OrphanImageCleanupResult {
+        collectOrphanedImagesChecked(
+            dryRun: false,
+            imageStore: imageStore,
+            modifiedBefore: now.addingTimeInterval(-Self.deferredImageCollectionGracePeriod)
+        )
+    }
+
+    private func collectOrphanedImagesChecked(
+        dryRun: Bool,
+        imageStore: ImageAttachmentStore,
+        modifiedBefore cutoff: Date?
+    ) -> OrphanImageCleanupResult {
+        rmwLock.lock()
+        let groups = loadGroups()
+        let knownDigest = lastKnownDigest()
+        let result: OrphanImageCleanupResult
+        var shouldNotifyExternalChange = false
+
+        // Not gated on `isSecretCleanupHeld`: that hold is persisted and only lifts when a document
+        // DevType did not write is loaded, so it stays on for good for a library DevType created
+        // on this Mac. The states it stands for are refused here anyway: a blank file latches a
+        // save block (#237) and a missing or evicted one has no `.sha` digest.
+        if hardFailure() != nil || !pendingConflicts().isEmpty {
+            result = .refusedUnhealthy
+        } else if let blocked = blockedReason() {
+            if blocked == .blockedByRemoteChange {
+                result = .deferredRemoteChange
+                shouldNotifyExternalChange = true
+            } else {
+                result = .refusedUnhealthy
+            }
+        } else if case .sha = knownDigest {
+            if Self.currentDigest(at: fileURL) != knownDigest {
+                result = .deferredRemoteChange
+                shouldNotifyExternalChange = true
+            } else {
+                switch backups.referencedImagePaths() {
+                case .failedUnreadableBackup:
+                    result = .refusedUnreadableBackup
+                case .failedUnsupportedBackup:
+                    result = .refusedUnsupportedBackup
+                case .scanned(let backupPaths):
+                    let livePaths = Set(
+                        groups
+                            .flatMap(\.snippets)
+                            .map(\.imagePath)
+                            .filter { !$0.isEmpty }
+                    )
+                    result = .completed(imageStore.collectOrphans(
+                        liveReferencedPaths: livePaths,
+                        backupReferencedPaths: backupPaths,
+                        dryRun: dryRun,
+                        modifiedBefore: cutoff
+                    ))
+                }
+            }
+        } else {
+            result = .refusedUnhealthy
+        }
+        rmwLock.unlock()
+
+        if shouldNotifyExternalChange {
+            externalChangeDetected()
+        }
+        return result
+    }
+
+    /// §3.7: thin adapter over `collectOrphanedImagesChecked`. Returns the file names removed
+    /// (or that would be removed when `dryRun` is true), or `[]` when cleanup was refused or
+    /// deferred.
     @discardableResult
     public func collectOrphanedImages(dryRun: Bool = false) -> [String] {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-        return ImageAttachmentStore.shared.collectOrphans(for: loadGroups(), dryRun: dryRun)
+        switch collectOrphanedImagesChecked(dryRun: dryRun) {
+        case .completed(let report): return report.removed
+        case .deferredRemoteChange, .refusedUnhealthy, .refusedUnreadableBackup, .refusedUnsupportedBackup:
+            return []
+        }
+    }
+
+    /// Runs the checked, backup-aware orphan image collection off the main thread on
+    /// `LibraryBackupStore`'s `pruneQueue` and delivers the result on the main thread.
+    public func collectOrphanedImagesAsync(
+        dryRun: Bool = false,
+        imageStore: ImageAttachmentStore = .shared,
+        completion: @escaping (OrphanImageCleanupResult) -> Void
+    ) {
+        backups.runOnPruneQueue { [weak self] in
+            guard let self else { return }
+            let result = self.collectOrphanedImagesChecked(dryRun: dryRun, imageStore: imageStore)
+            DispatchQueue.main.async {
+                completion(result)
+            }
+        }
     }
 }

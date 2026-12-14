@@ -6,11 +6,11 @@ import ExpanderEngine
 ///
 /// The manager owns whole-library model changes, while the snippet editor owns staged Keychain
 /// and attachment edits. Duplication is the one manager action that stages a new attachment before
-/// persistence, so refused or no-op writes must compensate it. Conversely, attachments removed by
-/// a successful delete are cleaned only after the new library is durable. A model-only undo is
-/// offered only when the UUID-to-resource mapping is identical before and after; otherwise undo
-/// could recreate a secret without its Keychain value, or redo an image snippet after its file was
-/// deleted.
+/// persistence, so refused or no-op writes must compensate it. Attachments removed by a committed
+/// edit are deliberately retained on disk for backup recovery and collected later by backup-aware
+/// deferred garbage collection (`LibraryBackupStore.prune` / `SnippetStore.collectOrphanedImages`).
+/// A model-only undo is offered only when the UUID-to-resource mapping is identical before and
+/// after; otherwise undo could recreate a secret without its Keychain value.
 enum SnippetManagerMutationCommitter {
     enum Outcome: Equatable {
         case unchanged(cleanupFailures: Int)
@@ -41,13 +41,9 @@ enum SnippetManagerMutationCommitter {
                 cleanupFailures: cleanup(stagedImagePaths, using: deleteImage)
             )
         case .saved(let before, let after):
-            let beforeImages = imagePaths(in: before)
-            let afterImages = imagePaths(in: after)
-            let removedImages = beforeImages.subtracting(afterImages).sorted()
-            let cleanupFailures = cleanup(removedImages, using: deleteImage)
             return .committed(
                 allowsModelOnlyUndo: resourceProjection(in: before) == resourceProjection(in: after),
-                cleanupFailures: cleanupFailures
+                cleanupFailures: 0
             )
         }
     }
@@ -65,10 +61,6 @@ enum SnippetManagerMutationCommitter {
             if left.isSecret != right.isSecret { return !left.isSecret && right.isSecret }
             return left.imagePath < right.imagePath
         }
-    }
-
-    private static func imagePaths(in groups: [SnippetGroup]) -> Set<String> {
-        Set(groups.flatMap(\.snippets).map(\.imagePath).filter { !$0.isEmpty })
     }
 
     private static func cleanup(_ paths: [String], using deleteImage: (String) -> Bool) -> Int {
