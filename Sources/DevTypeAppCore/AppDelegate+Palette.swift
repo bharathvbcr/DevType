@@ -200,6 +200,7 @@ extension AppDelegate {
                 continuePaletteAI(
                     kind: kind,
                     customInstructions: customInstructions,
+                    snippet: snippet,
                     sourceApp: sourceApp,
                     selection: selection
                 )
@@ -214,6 +215,7 @@ extension AppDelegate {
                     self.continuePaletteAI(
                         kind: kind,
                         customInstructions: customInstructions,
+                        snippet: snippet,
                         sourceApp: sourceApp,
                         selection: selection
                     )
@@ -230,6 +232,7 @@ extension AppDelegate {
         continuePaletteAI(
             kind: kind,
             customInstructions: customInstructions,
+            snippet: snippet,
             sourceApp: sourceApp,
             selection: selection
         )
@@ -238,6 +241,7 @@ extension AppDelegate {
     private func continuePaletteAI(
         kind: AITransformKind,
         customInstructions: String?,
+        snippet: SnippetModel?,
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
