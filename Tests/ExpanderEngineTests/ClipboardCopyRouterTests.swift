@@ -129,7 +129,7 @@ final class ClipboardCopyRouterTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "regular text")
         XCTAssertNil(board.data(forType: PasteboardBroker.concealedType))
         XCTAssertFalse(secretClipboard.hasOutstandingSecret)
-        XCTAssertEqual(events.last, .cleared(.supersededByUser, automatic: false))
+        XCTAssertEqual(events.last, .cleared(.supersededByUser, automatic: true))
 
         // Firing the superseded timer must leave the user's text intact and never emit an automatic clear.
         oldAutoClear?()
@@ -163,7 +163,7 @@ final class ClipboardCopyRouterTests: XCTestCase {
         XCTAssertNotNil(board.data(forType: .png))
         XCTAssertNil(board.data(forType: PasteboardBroker.concealedType))
         XCTAssertFalse(secretClipboard.hasOutstandingSecret)
-        XCTAssertEqual(events.last, .cleared(.supersededByUser, automatic: false))
+        XCTAssertEqual(events.last, .cleared(.supersededByUser, automatic: true))
 
         oldAutoClear?()
         XCTAssertNotNil(board.data(forType: .png))

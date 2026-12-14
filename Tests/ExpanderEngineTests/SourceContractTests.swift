@@ -1415,6 +1415,14 @@ final class SourceContractTests: XCTestCase {
             router.contains("pasteboardBroker.writeUserClipboardImage("),
             "ClipboardCopyRouter must dispatch .userImage requests to PasteboardBroker.writeUserClipboardImage."
         )
+        XCTAssertTrue(
+            router.contains("secretClipboard.reconcileSupersededOwnership("),
+            "A user copy must reconcile superseded secret ownership without going through the clear path."
+        )
+        XCTAssertFalse(
+            router.contains("clearIfStillOurs("),
+            "The router must never reach the pasteboard-clearing path after a user copy."
+        )
     }
 
     /// The toast must never become key or activate the app — that is the whole reason it exists.

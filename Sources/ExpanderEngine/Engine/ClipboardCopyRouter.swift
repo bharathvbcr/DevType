@@ -95,6 +95,8 @@ public final class ClipboardCopyRouter {
 
     private func reconcileSupersededSecretIfNeeded(pasteboard: NSPasteboard) {
         guard secretClipboard.hasOutstandingSecret else { return }
-        _ = secretClipboard.clearIfStillOurs(pasteboard: pasteboard)
+        // Only drops ownership when the board has moved past our secret write; never touches
+        // the pasteboard, so it cannot clear the user content that was just written.
+        secretClipboard.reconcileSupersededOwnership(pasteboard: pasteboard)
     }
 }
