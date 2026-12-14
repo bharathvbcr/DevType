@@ -101,6 +101,128 @@ final class LibraryRecoveryUITests: XCTestCase {
                       "a refused overwrite must not clear the latch — the next save would replace the file")
     }
 
+    func testRetryReadReReadsDiskAndPreservesCorruptionGuard() throws {
+        let file = root.appendingPathComponent("snippets.json")
+        let initial = SnippetModel(title: "Initial", triggerKeyword: ":init", replacementText: "v1")
+        try JSONEncoder().encode(SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [initial])]))
+            .write(to: file)
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertEqual(store.loadSnippets().map(\.triggerKeyword), [":init"])
+
+        let corrupt = Data("{not-json".utf8)
+        try corrupt.write(to: file)
+        store.reloadFromDisk()
+        XCTAssertTrue(store.isLibraryReadFailed)
+
+        // Read-blocked alert → "Retry" (index 0); failure alert → "OK" (index 0).
+        let shown = script([0, 0])
+        LibraryHealthPresenter.present(.readBlocked(reason: "corrupt"), window: nil, store: store)
+
+        let alerts = shown()
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertEqual(alerts.last?.title, loc.s("library.blocked.title"))
+        XCTAssertTrue(
+            alerts.last?.message.hasPrefix(loc.s("library.retry.failed", "")) ?? false,
+            "Retry must re-read disk and report failure while the file is still corrupt"
+        )
+        XCTAssertTrue(store.isLibraryReadFailed)
+        XCTAssertEqual(store.loadSnippets().map(\.triggerKeyword), [":init"])
+        XCTAssertFalse(store.saveGroups([]).didSave)
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
+    }
+
+    func testRetryReadReReadsDiskAndAdoptsRepairedLibrary() throws {
+        let file = root.appendingPathComponent("snippets.json")
+        let initial = SnippetModel(title: "Initial", triggerKeyword: ":init", replacementText: "v1")
+        try JSONEncoder().encode(SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [initial])]))
+            .write(to: file)
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+
+        try Data("{not-json".utf8).write(to: file)
+        store.reloadFromDisk()
+        XCTAssertTrue(store.isLibraryReadFailed)
+
+        let repaired = SnippetModel(title: "Repaired", triggerKeyword: ":fixed", replacementText: "v2")
+        try JSONEncoder().encode(SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [repaired])]))
+            .write(to: file)
+
+        // Read-blocked alert → "Retry" (index 0); success alert → "OK" (index 0).
+        let shown = script([0, 0])
+        LibraryHealthPresenter.present(.readBlocked(reason: "corrupt"), window: nil, store: store)
+
+        let alerts = shown()
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertEqual(alerts.last?.message, loc.s("library.retry.ok"))
+        XCTAssertFalse(store.isLibraryReadFailed)
+        XCTAssertEqual(store.loadSnippets().map(\.triggerKeyword), [":fixed"])
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "General", snippets: [repaired])]).didSave)
+    }
+
+    func testReloadFromDiskPreservesNewerSchemaGuard() throws {
+        let file = root.appendingPathComponent("future-snippets.json")
+        let baseline = [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Protected", triggerKeyword: ":future", replacementText: "keep")
+            ])
+        ]
+        let futureBytes = try JSONEncoder().encode(
+            SnippetDocument(schemaVersion: SnippetDocument.currentSchemaVersion + 1, groups: baseline)
+        )
+        try futureBytes.write(to: file)
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertEqual(store.saveGroups([]), .blockedByNewerSchema)
+
+        // Save-failure alert → "Reload From Disk" (index 0).
+        let shown = script([0])
+        LibraryHealthPresenter.present(.saveFailed(.blockedByNewerSchema), window: nil, store: store)
+
+        XCTAssertEqual(shown().count, 1)
+        XCTAssertEqual(store.lastSaveFailure, .blockedByNewerSchema)
+        XCTAssertEqual(store.saveGroups([]), .blockedByNewerSchema)
+        XCTAssertEqual(try Data(contentsOf: file), futureBytes)
+    }
+
+    func testReloadFromDiskPreservesCorruptionGuard() throws {
+        let file = root.appendingPathComponent("snippets.json")
+        let initial = SnippetModel(title: "Initial", triggerKeyword: ":init", replacementText: "v1")
+        try JSONEncoder().encode(SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [initial])]))
+            .write(to: file)
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil }
+        )
+
+        let corrupt = Data("{not-json".utf8)
+        try corrupt.write(to: file)
+
+        // Save-failure alert → "Reload From Disk" (index 0).
+        let shown = script([0])
+        LibraryHealthPresenter.present(.saveFailed(.blockedByRemoteChange), window: nil, store: store)
+
+        XCTAssertEqual(shown().count, 1)
+        XCTAssertTrue(store.isLibraryReadFailed)
+        XCTAssertEqual(store.loadSnippets().map(\.triggerKeyword), [":init"])
+        XCTAssertFalse(store.saveGroups([]).didSave)
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
+    }
+
+    func testEmptyFileConditionIsBlocking() {
+        XCTAssertTrue(LibraryCondition.emptyFile(path: "/tmp/snippets.json").isBlocking)
+    }
+
     func testRecoveryStringsResolveInEveryLanguage() {
         var keys = [
             "library.overwrite.confirm.message",

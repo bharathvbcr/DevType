@@ -2,6 +2,41 @@ import CryptoKit
 import Foundation
 
 extension SnippetStore {
+    /// Classifies whole-library mutations inside `commitGroupsSerialized` so destructive writes
+    /// cannot silently fall back to best-effort rolling backups.
+    enum LibraryMutationPolicy {
+        static func backupRequirement(
+            before: [SnippetGroup]?,
+            after: [SnippetGroup],
+            explicitSafetyKind: LibraryBackupStore.Kind?
+        ) -> BackupRequirement {
+            if let explicitSafetyKind {
+                return .required(explicitSafetyKind)
+            }
+            guard let before else { return .rolling }
+
+            let beforeUserGroups = before.filter { $0.id != SnippetDocument.secretGroupID }
+            let afterUserGroups = after.filter { $0.id != SnippetDocument.secretGroupID }
+
+            let afterGroupIDs = Set(afterUserGroups.map(\.id))
+            let afterGroupNames = Set(afterUserGroups.map(\.name))
+            let deletedAnyGroup = beforeUserGroups.contains {
+                !afterGroupIDs.contains($0.id) && !afterGroupNames.contains($0.name)
+            }
+            if deletedAnyGroup {
+                return .required(.preBulkDelete)
+            }
+
+            let beforeSnippetCount = beforeUserGroups.reduce(0) { $0 + $1.snippets.count }
+            let afterSnippetCount = afterUserGroups.reduce(0) { $0 + $1.snippets.count }
+            if beforeSnippetCount - afterSnippetCount >= 2 {
+                return .required(.preBulkDelete)
+            }
+
+            return .rolling
+        }
+    }
+
     struct SerializedCommit {
         let write: DiskWrite
         let notify: (() -> Void)?
@@ -101,6 +136,14 @@ extension SnippetStore {
     public func mutateGroups(
         _ mutation: (inout [SnippetGroup]) -> Bool
     ) -> GroupMutationResult {
+        mutateGroups(safetyKind: nil, mutation)
+    }
+
+    @discardableResult
+    func mutateGroups(
+        safetyKind: LibraryBackupStore.Kind?,
+        _ mutation: (inout [SnippetGroup]) -> Bool
+    ) -> GroupMutationResult {
         withRMWLock {
             lock.lock()
             let before = _cachedGroups ?? loadGroupsUnlocked()
@@ -112,7 +155,7 @@ extension SnippetStore {
             guard after != before else { return (.unchanged(current: before), nil) }
 
             let sanitized = Self.sanitizeGroups(after)
-            let commit = saveGroupsSerialized(sanitized)
+            let commit = commitGroupsSerialized(sanitized, safetyKind: safetyKind, bypassLatch: false)
             guard commit.write.outcome.didSave else {
                 return (.refused(commit.write.outcome), commit.notify)
             }
@@ -127,9 +170,17 @@ extension SnippetStore {
         _ mutation: @escaping (inout [SnippetGroup]) -> Bool,
         completion: ((GroupMutationResult) -> Void)? = nil
     ) {
+        mutateGroupsAsync(safetyKind: nil, mutation, completion: completion)
+    }
+
+    func mutateGroupsAsync(
+        safetyKind: LibraryBackupStore.Kind?,
+        _ mutation: @escaping (inout [SnippetGroup]) -> Bool,
+        completion: ((GroupMutationResult) -> Void)? = nil
+    ) {
         mutationQueue.async { [weak self] in
             guard let self else { return }
-            let result = self.mutateGroups(mutation)
+            let result = self.mutateGroups(safetyKind: safetyKind, mutation)
             if let completion {
                 DispatchQueue.main.async {
                     completion(result)
@@ -242,11 +293,27 @@ extension SnippetStore {
             }
         }
 
+        lock.lock()
+        let beforeGroups = _cachedGroups
+        lock.unlock()
+
+        let effectiveSafetyKind: LibraryBackupStore.Kind?
+        switch LibraryMutationPolicy.backupRequirement(
+            before: beforeGroups,
+            after: sanitized,
+            explicitSafetyKind: safetyKind
+        ) {
+        case .rolling:
+            effectiveSafetyKind = nil
+        case .required(let kind):
+            effectiveSafetyKind = kind
+        }
+
         let write = writeGroupsToDisk(
             sanitized,
             force: bypassLatch,
             bypassHardFailure: bypassLatch,
-            safetyKind: safetyKind
+            safetyKind: effectiveSafetyKind
         )
         let outcome = write.outcome
 
@@ -277,6 +344,13 @@ extension SnippetStore {
         lock.unlock()
 
         let failureNotify = recordSaveFailureNotification(nil)
+        let backupWarning: String?
+        if case .savedWithoutBackup(let reason) = outcome {
+            backupWarning = reason
+        } else {
+            backupWarning = nil
+        }
+        let backupWarningNotify = recordBackupWarningNotification(backupWarning)
         let flat = sanitized.flatMap(\.snippets)
 
         // Only after bytes, cache, and deterministic notifications have committed. Keychain and
@@ -287,6 +361,7 @@ extension SnippetStore {
         }
         let notify: () -> Void = {
             failureNotify?()
+            backupWarningNotify?()
             for listener in snippetListeners.values { listener(flat) }
             for listener in groupListenersCopy.values { listener(sanitized) }
         }

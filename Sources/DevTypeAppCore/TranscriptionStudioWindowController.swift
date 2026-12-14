@@ -665,11 +665,15 @@ final class TranscriptionStudioWindowController: NSWindowController {
             topBar.topAnchor.constraint(equalTo: root.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 52),
+            topBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
 
             titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            titleLabel.topAnchor.constraint(greaterThanOrEqualTo: topBar.topAnchor, constant: 10),
+            titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor, constant: -10),
             titleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 18),
             topBarRight.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            topBarRight.topAnchor.constraint(greaterThanOrEqualTo: topBar.topAnchor, constant: 10),
+            topBarRight.bottomAnchor.constraint(lessThanOrEqualTo: topBar.bottomAnchor, constant: -10),
             topBarRight.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
             topBarRight.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
 
@@ -703,11 +707,15 @@ final class TranscriptionStudioWindowController: NSWindowController {
             detailHeader.topAnchor.constraint(equalTo: detailPane.topAnchor),
             detailHeader.leadingAnchor.constraint(equalTo: detailPane.leadingAnchor),
             detailHeader.trailingAnchor.constraint(equalTo: detailPane.trailingAnchor),
-            detailHeader.heightAnchor.constraint(equalToConstant: 46),
+            detailHeader.heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
 
             detailMetaLabel.centerYAnchor.constraint(equalTo: detailHeader.centerYAnchor),
+            detailMetaLabel.topAnchor.constraint(greaterThanOrEqualTo: detailHeader.topAnchor, constant: 8),
+            detailMetaLabel.bottomAnchor.constraint(lessThanOrEqualTo: detailHeader.bottomAnchor, constant: -8),
             detailMetaLabel.leadingAnchor.constraint(equalTo: detailHeader.leadingAnchor, constant: 16),
             exportSegmentedControl.centerYAnchor.constraint(equalTo: detailHeader.centerYAnchor),
+            exportSegmentedControl.topAnchor.constraint(greaterThanOrEqualTo: detailHeader.topAnchor, constant: 8),
+            exportSegmentedControl.bottomAnchor.constraint(lessThanOrEqualTo: detailHeader.bottomAnchor, constant: -8),
             exportSegmentedControl.trailingAnchor.constraint(equalTo: detailHeader.trailingAnchor, constant: -16),
             detailMetaLabel.trailingAnchor.constraint(lessThanOrEqualTo: exportSegmentedControl.leadingAnchor, constant: -12),
 
@@ -731,11 +739,15 @@ final class TranscriptionStudioWindowController: NSWindowController {
             footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            footerBar.heightAnchor.constraint(equalToConstant: 52),
+            footerBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
 
             footerStatusLabel.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            footerStatusLabel.topAnchor.constraint(greaterThanOrEqualTo: footerBar.topAnchor, constant: 10),
+            footerStatusLabel.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.bottomAnchor, constant: -10),
             footerStatusLabel.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 16),
             footerButtons.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            footerButtons.topAnchor.constraint(greaterThanOrEqualTo: footerBar.topAnchor, constant: 10),
+            footerButtons.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.bottomAnchor, constant: -10),
             footerButtons.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -16),
             footerStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: footerButtons.leadingAnchor, constant: -12)
         ])
@@ -807,6 +819,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
     func showAndActivate() {
         guard let window else { return }
         populateProviderSelector()
+        AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "TranscriptionStudio")
         NSApp.activate(ignoringOtherApps: true)
     }

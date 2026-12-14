@@ -599,7 +599,8 @@ extension CommandPaletteCatalog {
                 insertText: "",
                 preview: preview
             )
-        case .textOp, .navigate, .voiceDictation, .openTranscriptionStudio, .speakSelection, .stopSpeaking:
+        case .textOp, .navigate, .voiceDictation, .openTranscriptionStudio,
+             .speakSelection, .togglePauseSpeaking, .stopSpeaking:
             return PaletteCommandHit(
                 command: command,
                 score: score,

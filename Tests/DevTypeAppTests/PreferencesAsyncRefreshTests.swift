@@ -480,5 +480,81 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
             source.contains("Self(statusKey: \"prefs.advanced.copyFailed\", tintRole: .failure)"),
             "A refused pasteboard write must surface a localized failure instead of success."
         )
+
+        let repairStart = try XCTUnwrap(
+            source.range(of: "@objc private func repairSecretStorage()", range: collectStart.upperBound..<source.endIndex)
+        )
+        let collectBody = source[collectStart.lowerBound..<repairStart.lowerBound]
+        XCTAssertTrue(
+            collectBody.contains("store.collectOrphanedImagesAsync(dryRun: true)"),
+            "Orphan cleanup must preview candidates with a checked dry run first, off the main thread."
+        )
+        XCTAssertTrue(
+            collectBody.contains("DevTypeAlert.confirm(") && collectBody.contains("destructive: true"),
+            "Orphan cleanup must require destructive confirmation before deleting image files."
+        )
+        XCTAssertTrue(
+            collectBody.contains("self.store.collectOrphanedImagesAsync(dryRun: false)"),
+            "Confirmed orphan cleanup must re-verify store health and digest before deleting, off the main thread."
+        )
+        XCTAssertTrue(
+            collectBody.contains("OrphanImageCleanupPresentation.resolve(result)"),
+            "Orphan cleanup must project typed outcomes through OrphanImageCleanupPresentation."
+        )
+        XCTAssertTrue(
+            collectBody.contains("LibraryHealthMonitor.shared.refresh()"),
+            "Refused orphan cleanup must refresh library health surfacing."
+        )
+    }
+
+    func testOrphanImageCleanupPresentationMapsAllCheckedOutcomes() {
+        let none = OrphanImageCleanupPresentation.resolve(.completed(.init()))
+        XCTAssertEqual(none.statusKey, "prefs.advanced.orphans.none")
+        XCTAssertNil(none.count)
+        XCTAssertEqual(none.tintRole, .success)
+        XCTAssertFalse(none.refreshesLibraryHealth)
+
+        let removed = OrphanImageCleanupPresentation.resolve(.completed(.init(removed: ["a.png", "b.png"])))
+        XCTAssertEqual(removed.statusKey, "prefs.advanced.orphans.result")
+        XCTAssertEqual(removed.count, 2)
+        XCTAssertEqual(removed.tintRole, .success)
+        XCTAssertFalse(removed.refreshesLibraryHealth)
+
+        let deferred = OrphanImageCleanupPresentation.resolve(.deferredRemoteChange)
+        XCTAssertEqual(deferred.statusKey, "manager.action.stale.message")
+        XCTAssertNil(deferred.count)
+        XCTAssertEqual(deferred.tintRole, .warning)
+        XCTAssertFalse(deferred.refreshesLibraryHealth)
+
+        let refused = OrphanImageCleanupPresentation.resolve(.refusedUnhealthy)
+        XCTAssertEqual(refused.statusKey, "prefs.advanced.orphans.blocked")
+        XCTAssertNil(refused.count)
+        XCTAssertEqual(refused.tintRole, .warning)
+        XCTAssertTrue(refused.refreshesLibraryHealth)
+
+        let protectedOnly = OrphanImageCleanupPresentation.resolve(
+            .completed(.init(removed: [], protectedByBackups: ["kept.png"]))
+        )
+        XCTAssertEqual(protectedOnly.statusKey, "prefs.advanced.orphans.protectedOnly")
+        XCTAssertNil(protectedOnly.count)
+        XCTAssertEqual(protectedOnly.protectedCount, 1)
+        XCTAssertEqual(protectedOnly.tintRole, .success)
+
+        let withProtected = OrphanImageCleanupPresentation.resolve(
+            .completed(.init(removed: ["a.png", "b.png"], protectedByBackups: ["kept.png"]))
+        )
+        XCTAssertEqual(withProtected.statusKey, "prefs.advanced.orphans.resultWithProtected")
+        XCTAssertEqual(withProtected.count, 2)
+        XCTAssertEqual(withProtected.protectedCount, 1)
+
+        let unreadable = OrphanImageCleanupPresentation.resolve(.refusedUnreadableBackup)
+        XCTAssertEqual(unreadable.statusKey, "prefs.advanced.orphans.skippedUnreadable")
+        XCTAssertEqual(unreadable.tintRole, .warning)
+        XCTAssertFalse(unreadable.refreshesLibraryHealth,
+                       "An unreadable backup is not a library-health failure and must not say so.")
+
+        let unsupported = OrphanImageCleanupPresentation.resolve(.refusedUnsupportedBackup)
+        XCTAssertEqual(unsupported.statusKey, "prefs.advanced.orphans.skippedUnsupported")
+        XCTAssertEqual(unsupported.tintRole, .warning)
     }
 }

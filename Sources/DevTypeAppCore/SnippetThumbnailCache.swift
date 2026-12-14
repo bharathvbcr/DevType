@@ -29,10 +29,38 @@ final class SnippetThumbnailCache {
     private var inFlight: Set<String> = []
     private let lock = NSLock()
 
+    private var materializationObserver: NSObjectProtocol?
+    private var directoryObserver: NSObjectProtocol?
+
     private init() {
         // Bounded by count as well as by memory pressure: a library of thousands of image
         // snippets should not be able to fill the cache just by being scrolled through.
         cache.countLimit = 400
+        materializationObserver = NotificationCenter.default.addObserver(
+            forName: ImageAttachmentStore.didMaterializeImageNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  let path = notification.userInfo?["path"] as? String else { return }
+            self.invalidate(path: path)
+        }
+        directoryObserver = NotificationCenter.default.addObserver(
+            forName: ImageAttachmentStore.didChangeDirectoryNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.removeAll()
+        }
+    }
+
+    deinit {
+        if let materializationObserver {
+            NotificationCenter.default.removeObserver(materializationObserver)
+        }
+        if let directoryObserver {
+            NotificationCenter.default.removeObserver(directoryObserver)
+        }
     }
 
     private func key(_ path: String, edge: CGFloat) -> NSString {

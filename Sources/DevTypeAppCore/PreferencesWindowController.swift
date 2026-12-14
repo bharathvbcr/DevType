@@ -149,10 +149,16 @@ final class PreferencesWindowController: NSWindowController {
     private var renderedLanguage: AppLanguage?
     private var localizationRefreshDeferred = false
     private var sheetEndObserver: NSObjectProtocol?
+    private let speechSynthesizerFactory: () -> SpeechSynthesizing
 
     /// Internal rather than private so tests can open a window of their own instead of sharing the
     /// singleton's state; production code goes through `shared`.
-    init() {
+    init(
+        speechSynthesizerFactory: @escaping () -> SpeechSynthesizing = {
+            VoiceSpeechController.shared.makePreviewSynthesizer()
+        }
+    ) {
+        self.speechSynthesizerFactory = speechSynthesizerFactory
         super.init(window: nil)
         sheetEndObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didEndSheetNotification,
@@ -203,6 +209,7 @@ final class PreferencesWindowController: NSWindowController {
         // The single full reload per open. `viewDidLoad`/`viewWillAppear` deliberately do not
         // reload: they ran in addition to this call and tripled the work of opening the window.
         preferences?.reloadAll()
+        AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "Preferences")
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -229,6 +236,11 @@ final class PreferencesWindowController: NSWindowController {
     /// Refreshes the maintenance debt after an asynchronous Keychain cleanup pass completes.
     func refreshMaintenanceState() {
         preferences?.refreshMaintenanceState()
+    }
+
+    /// Stops any active speech preview without loading the Preferences window when unopened.
+    func stopSpeechPreview() {
+        preferences?.stopSpeechPreview()
     }
 
     /// Rebuilds the long-lived Preferences controller after the string table changes. AppKit
@@ -278,7 +290,8 @@ final class PreferencesWindowController: NSWindowController {
             restorationState: restorationState,
             onLocalizationBlockingOperationDidEnd: { [weak self] in
                 self?.retryDeferredLocalizationRefresh()
-            }
+            },
+            speechSynthesizer: speechSynthesizerFactory()
         )
     }
 

@@ -123,19 +123,25 @@ final class P1UICompletionTests: XCTestCase {
             keyCode: UInt32(kVK_ANSI_S),
             carbonModifiers: UInt32(cmdKey | optionKey)
         )
+        let pauseSpeech = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_P),
+            carbonModifiers: UInt32(cmdKey | optionKey)
+        )
 
         let actual = ShortcutReferenceCatalog.make(
             loc: loc,
             inlineSearch: search,
             aiPalette: ai,
             voice: voice,
-            speakSelection: speak
+            speakSelection: speak,
+            pauseResumeSpeech: pauseSpeech
         ).map { ($0.title, $0.keyCaps) }
         let expected: [(String, [String])] = [
             (loc.s("home.hotkeys.search"), search.keyCaps),
             (loc.s("home.hotkeys.ai"), ai.keyCaps),
             (loc.s("home.hotkeys.dictation"), voice.keyCaps),
             (loc.s("home.hotkeys.speakSelection"), ["⌥", "⌘", "S"]),
+            (loc.s("home.hotkeys.pauseResumeSpeech"), ["⌥", "⌘", "P"]),
 
             (loc.s("common.edit"), ["↩"]),
             (loc.s("manager.context.duplicate"), ["⌘", "D"]),
@@ -158,7 +164,17 @@ final class P1UICompletionTests: XCTestCase {
             (loc.s("common.cancel"), ["⎋"]),
 
             (loc.s("editor.save"), ["⌘", "↩"]),
-            (loc.s("editor.macroGuide"), ["⇧", "⌘", "/"])
+            (loc.s("editor.macroGuide"), ["⇧", "⌘", "/"]),
+
+            (loc.s("menu.preferences"), ["⌘", ","]),
+            (loc.s("menu.manage"), ["⇧", "⌘", "M"]),
+            (loc.s("menu.recovery"), ["⇧", "⌘", "P"]),
+            (loc.s("menu.diagnostics"), ["⇧", "⌘", "D"]),
+            (loc.s("mainMenu.closeWindow"), ["⌘", "W"]),
+            (loc.s("mainMenu.minimize"), ["⌘", "M"]),
+            (loc.s("mainMenu.hideApp"), ["⌘", "H"]),
+            (loc.s("mainMenu.hideOthers"), ["⌥", "⌘", "H"]),
+            (loc.s("menu.quit"), ["⌘", "Q"])
         ]
 
         XCTAssertEqual(actual.count, expected.count)
