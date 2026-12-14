@@ -129,12 +129,13 @@ class FormKeyablePanel: NSPanel {
 }
 
 /// Declaratively builds and maintains an explicit closed key-view loop for
-/// borderless `FormKeyablePanel` forms.
+/// modal sheets and floating panels (`NSWindow`, including `FormKeyablePanel`
+/// and `ModalSheetWindow`).
 ///
 /// Accepts ordered sections of candidate views in reading order, filters out
 /// hidden or disabled controls, clears stale `nextKeyView` links on excluded
 /// views, disables `autorecalculatesKeyViewLoop` and sets `initialFirstResponder`
-/// on `FormKeyablePanel`, and links the active controls into a closed cycle.
+/// on the target window, and links the active controls into a closed cycle.
 final class KeyViewLoopCoordinator {
     private struct WeakView {
         weak var view: NSView?
@@ -163,20 +164,20 @@ final class KeyViewLoopCoordinator {
     @discardableResult
     func update(
         sections: [[NSView]],
-        in panel: FormKeyablePanel? = nil,
+        in window: NSWindow? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         registeredSections = sections.map { section in
             section.map { WeakView(view: $0) }
         }
-        return apply(to: panel, preferredInitialFirstResponder: preferredInitialFirstResponder)
+        return apply(to: window, preferredInitialFirstResponder: preferredInitialFirstResponder)
     }
 
     /// Re-evaluates eligibility for the currently registered sections and re-links
     /// `nextKeyView` in reading order.
     @discardableResult
     func apply(
-        to panel: FormKeyablePanel? = nil,
+        to window: NSWindow? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         let allCandidates = registeredSections.flatMap { section in
@@ -207,13 +208,13 @@ final class KeyViewLoopCoordinator {
             active[index].nextKeyView = active[(index + 1) % active.count]
         }
 
-        if let panel {
-            panel.autorecalculatesKeyViewLoop = false
+        if let window {
+            window.autorecalculatesKeyViewLoop = false
             if let preferred = preferredInitialFirstResponder,
                active.contains(where: { $0 === preferred }) {
-                panel.initialFirstResponder = preferred
+                window.initialFirstResponder = preferred
             } else {
-                panel.initialFirstResponder = active.first
+                window.initialFirstResponder = active.first
             }
         }
 

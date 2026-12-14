@@ -48,12 +48,16 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         sheetWindow.cancelHandler = { [weak controller] in
             controller?.closeTapped()
         }
+        controller.rebuildKeyViewLoop(in: sheetWindow)
 
         presenter.present(
             window: sheetWindow,
             controller: controller,
             from: window,
-            onExternalClose: finishOnce
+            onExternalClose: finishOnce,
+            initialFocus: {
+                controller.focusInitialControl()
+            }
         )
     }
 
@@ -66,6 +70,8 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private let onDismiss: (() -> Void)?
     private let loc = LocalizationManager.shared
     private let tableView = NSTableView()
+    private var closeButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let summaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption, weight: .medium,
@@ -114,6 +120,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             action: #selector(closeTapped)
         )
         closeButton.translatesAutoresizingMaskIntoConstraints = false
+        self.closeButton = closeButton
 
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -170,6 +177,24 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         tableView.needsLayout = true
     }
 
+    func focusInitialControl() {
+        view.window?.makeFirstResponder(tableView)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let headerSection: [NSView] = [closeButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                headerSection,
+                [tableView]
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: tableView
+        )
+    }
+
     private func reloadConflicts() {
         activeInlineRename = nil
         // Exactly one store read: detector output, item details, group names, and counts cannot
@@ -189,6 +214,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             )
         }
         tableView.reloadData()
+        rebuildKeyViewLoop()
     }
 
     @objc func closeTapped() {

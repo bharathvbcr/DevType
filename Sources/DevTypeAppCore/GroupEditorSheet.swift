@@ -70,6 +70,7 @@ enum GroupEditorSheet {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelFromKeyboard()
         }
+        controller.rebuildKeyViewLoop(in: panel)
 
         presenter.present(window: panel, controller: controller, from: hostWindow) {
             controller.focusNameField()
@@ -346,6 +347,9 @@ private final class GroupEditorController: NSViewController {
     )
     private var iconButtons: [IconChoiceButton] = []
     private var swatchButtons: [ColorSwatchButton] = []
+    private var cancelButton: CapsuleButton?
+    private var saveButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     /// The policy the controls were seeded with. A group with no stored policy is shown
     /// `.default`, but that must not be written back unless the user changes the controls.
     private var shownExpansionPolicy: ExpansionPolicy = .default
@@ -614,6 +618,8 @@ private final class GroupEditorController: NSViewController {
             action: #selector(saveTapped)
         )
         saveButton.keyEquivalent = "\r"
+        self.cancelButton = cancelButton
+        self.saveButton = saveButton
         footer.addSubview(cancelButton)
         footer.addSubview(saveButton)
 
@@ -692,6 +698,30 @@ private final class GroupEditorController: NSViewController {
 
         refreshPickers()
         view = glass
+        rebuildKeyViewLoop()
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        guard let cancelButton, let saveButton else { return [] }
+        let iconSection: [NSView] = iconButtons + [symbolField]
+        let colorSection: [NSView] = swatchButtons + [colorWell]
+        let toggleSection: [NSView] = [enabledSwitch, scopeButton].compactMap { $0 }
+        let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField]
+        let footerSection: [NSView] = [cancelButton, saveButton]
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [nameField],
+                iconSection,
+                colorSection,
+                toggleSection,
+                policySection,
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: nameField
+        )
     }
 
     private func caption(_ text: String) -> NSTextField { DevTypeTheme.makeFieldCaption(text) }
@@ -801,6 +831,7 @@ private final class GroupEditorController: NSViewController {
                 delimiterHelpLabel.stringValue = loc.s("groupeditor.delimiterSet.help.allNonWord")
             }
         }
+        rebuildKeyViewLoop()
     }
 
     func cancelFromKeyboard() { cancelTapped() }

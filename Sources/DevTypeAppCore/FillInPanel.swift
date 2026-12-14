@@ -7,7 +7,7 @@ private final class PanelCloseWatcher: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { onClose() }
 }
 
-private final class FillInTextView: NSTextView {
+private final class FillInTextView: FormMultilineTextView {
     var onFocus: (() -> Void)?
 
     override func becomeFirstResponder() -> Bool {
@@ -57,6 +57,7 @@ enum FillInPanel {
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
@@ -111,7 +112,10 @@ enum FillInPanel {
         panel.submitHandler = { [weak controller] in
             controller?.submitFromKeyboard()
         }
-        panel.initialFirstResponder = controller.firstFocusableControl
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        controller.rebuildKeyViewLoop(in: panel)
         panel.center()
 
         NSApp.activate(ignoringOtherApps: true)
@@ -217,6 +221,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
     private var insertButton: CapsuleButton?
     private var formScrollTopToHeader: NSLayoutConstraint?
     private var formScrollTopToBanner: NSLayoutConstraint?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
     private(set) var isPinned = false
     var hadRestoredDraft: Bool { restoredDraft != nil }
@@ -582,6 +587,10 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         submitTapped()
     }
 
+    func cancelFromKeyboard() {
+        cancelTapped()
+    }
+
     @objc private func submitTapped() { onSubmit(collectValues()) }
     @objc private func cancelTapped() { onCancel() }
 
@@ -670,6 +679,10 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             activeFieldID = id
         }
         refreshPreview()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 
     private func refreshPreview() {
@@ -813,18 +826,20 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         return row
     }
 
-    private func rebuildKeyViewLoop() {
-        var loop: [NSView] = orderedControls
-        if let cancelButton { loop.append(cancelButton) }
-        if let insertButton { loop.append(insertButton) }
-        if let pinButton { loop.append(pinButton) }
-        if let clearDraftButton, draftBanner?.isHidden == false {
-            loop.append(clearDraftButton)
-        }
-        guard !loop.isEmpty else { return }
-        for index in loop.indices {
-            loop[index].nextKeyView = loop[(index + 1) % loop.count]
-        }
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let footerControls = [cancelButton, insertButton, pinButton].compactMap { $0 as NSView? }
+        let bannerControls = [clearDraftButton].compactMap { $0 as NSView? }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                orderedControls,
+                footerControls,
+                bannerControls
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: firstFocusableControl
+        )
     }
 
     private func makeFieldView(_ field: FillField, initialValue: String) -> NSView {
