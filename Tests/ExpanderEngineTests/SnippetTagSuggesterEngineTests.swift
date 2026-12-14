@@ -224,4 +224,81 @@ final class SnippetTagSuggesterEngineTests: XCTestCase {
         let result = await suggest(engine: ok.engine())
         XCTAssertEqual(result.tags, ["invoice"], "a thrown call must not strand the latch")
     }
+
+    // MARK: - Timeout & Telemetry
+
+    func testDefaultTimeoutConstantIsBounded() {
+        XCTAssertEqual(SnippetTagSuggester.timeoutSeconds, 8)
+    }
+
+    func testHungEngineAbortsAtTimeoutAndReleasesLatch() async {
+        let hung = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: ["Work"],
+            engine: { _ in
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                return SnippetTagSuggester.RawTagging(tags: ["never"], group: nil)
+            },
+            timeout: 0.05
+        )
+        XCTAssertEqual(hung.suggestion, .none)
+        XCTAssertEqual(hung.outcome, .timedOut)
+        XCTAssertGreaterThan(hung.latencyMs, 0)
+
+        let ok = EngineSpy(tags: ["invoice"], group: "Work")
+        let recovered = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: ["Work"],
+            engine: ok.engine(),
+            timeout: 1.0
+        )
+        XCTAssertEqual(recovered.outcome, .tagged)
+        XCTAssertEqual(recovered.suggestion.tags, ["invoice"])
+        XCTAssertEqual(recovered.suggestion.groupName, "Work")
+        XCTAssertGreaterThanOrEqual(recovered.latencyMs, 0)
+    }
+
+    func testTelemetryOutcomesDistinguishTaggedEmptyAndFailed() async {
+        let tagged = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: EngineSpy(tags: ["invoice"]).engine()
+        )
+        XCTAssertEqual(tagged.outcome, .tagged)
+        XCTAssertGreaterThanOrEqual(tagged.latencyMs, 0)
+
+        let empty = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: EngineSpy(tags: [], group: nil).engine()
+        )
+        XCTAssertEqual(empty.outcome, .empty)
+        XCTAssertEqual(empty.suggestion, .none)
+
+        struct Refused: Error {}
+        let failing = EngineSpy()
+        failing.result = .failure(Refused())
+        let failed = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: failing.engine()
+        )
+        XCTAssertEqual(failed.outcome, .failed)
+        XCTAssertEqual(failed.suggestion, .none)
+    }
 }

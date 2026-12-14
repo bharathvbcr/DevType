@@ -49,6 +49,9 @@ public enum SnippetTagSuggester {
     /// Long enough for `"meeting-notes"`, short enough that a leaked sentence is refused.
     public static let maximumTagLength = 24
 
+    /// Longest a single tag suggestion round trip may take before it is abandoned.
+    public static let timeoutSeconds: Double = 8
+
     /// Below this a body carries no topic to tag — a `":brb"` → `"be right back"` snippet
     /// would get tags invented out of nothing.
     public static let minimumBodyCharacters = 24
@@ -81,6 +84,42 @@ public enum SnippetTagSuggester {
         public init(tags: [String], groupName: String?) {
             self.tags = tags
             self.groupName = groupName
+        }
+    }
+
+    public enum Outcome: String, Codable, Equatable, Sendable {
+        case tagged
+        case empty
+        case timedOut
+        case failed
+    }
+
+    public struct SuggestionResult: Equatable, Sendable {
+        public let suggestion: Suggestion
+        public let outcome: Outcome
+        public let latencyMs: Double
+
+        public init(suggestion: Suggestion, outcome: Outcome, latencyMs: Double) {
+            self.suggestion = suggestion
+            self.outcome = outcome
+            self.latencyMs = latencyMs
+        }
+    }
+
+    private final class AdmissionFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entered = false
+
+        func markEntered() {
+            lock.lock()
+            entered = true
+            lock.unlock()
+        }
+
+        var didEnter: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return entered
         }
     }
 
@@ -184,8 +223,8 @@ public enum SnippetTagSuggester {
     static let latch = SingleFlightLatch()
 
     /// Best-effort. Returns `.none` for every failure — no engine, an unsupported UI language,
-    /// a refusal, a busy latch — because a snippet saving without tags is the normal case, not
-    /// an error worth showing anyone.
+    /// a refusal, a timeout, a busy latch — because a snippet saving without tags is the normal
+    /// case, not an error worth showing anyone.
     ///
     /// A `nil` engine means "no model available here" and is the normal state below macOS 26.
     static func suggest(
@@ -194,33 +233,71 @@ public enum SnippetTagSuggester {
         isSecret: Bool,
         existingTags: [String],
         groupNames: [String],
-        engine: TaggingEngine?
+        engine: TaggingEngine?,
+        timeout: Double = timeoutSeconds
     ) async -> Suggestion {
-        guard isActive, shouldSuggest(body: body, isSecret: isSecret), let engine else {
-            return .none
-        }
-        guard await latch.acquire() else { return .none }
+        await suggestWithTelemetry(
+            title: title,
+            body: body,
+            isSecret: isSecret,
+            existingTags: existingTags,
+            groupNames: groupNames,
+            engine: engine,
+            timeout: timeout
+        ).suggestion
+    }
 
-        // Released with `await`, not from a detached `Task` in a `defer`. A deferred release is
-        // ordered *after* the caller resumes, so a second call made straight away — which is
-        // exactly what `SnippetLibraryTagger` does — found the latch still held and was dropped
-        // as if the model were busy. The editor never saw it, because its calls are a debounce
-        // apart. `defer` cannot `await`, so the release is spelled out on both paths instead.
+    /// Executes tag suggestion behind `SingleFlightLatch.run(timeout:)` and returns per-item
+    /// latency and outcome telemetry alongside the normalized suggestion.
+    public static func suggestWithTelemetry(
+        title: String,
+        body: String,
+        isSecret: Bool,
+        existingTags: [String],
+        groupNames: [String],
+        engine: TaggingEngine?,
+        timeout: Double = timeoutSeconds
+    ) async -> SuggestionResult {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        guard isActive, shouldSuggest(body: body, isSecret: isSecret), let engine else {
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+            return SuggestionResult(suggestion: .none, outcome: .empty, latencyMs: elapsedMs)
+        }
+
+        let promptText = prompt(title: title, body: body, groupNames: groupNames)
+        let admitted = AdmissionFlag()
         let suggestion: Suggestion
+        let outcome: Outcome
+
         do {
-            let raw = try await engine(prompt(title: title, body: body, groupNames: groupNames))
-            suggestion = Suggestion(
-                tags: normalizedTags(raw.tags, existing: existingTags),
-                groupName: resolvedGroupName(raw.group, in: groupNames)
-            )
+            let raw: RawTagging? = try await latch.run(timeout: timeout) {
+                admitted.markEntered()
+                return try await engine(promptText)
+            }
+            if let raw {
+                let normalized = Suggestion(
+                    tags: normalizedTags(raw.tags, existing: existingTags),
+                    groupName: resolvedGroupName(raw.group, in: groupNames)
+                )
+                suggestion = normalized
+                outcome = normalized.isEmpty ? .empty : .tagged
+            } else {
+                suggestion = .none
+                outcome = admitted.didEnter ? .timedOut : .empty
+            }
         } catch {
             DevTypeLog.store.debug(
                 "[AI] tag suggestion declined \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
             suggestion = .none
+            outcome = .failed
         }
-        await latch.release()
-        return suggestion
+
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+        DevTypeLog.store.debug(
+            "[AI] tag suggestion outcome=\(outcome.rawValue, privacy: .public) latencyMs=\(String(format: "%.1f", elapsedMs), privacy: .public)"
+        )
+        return SuggestionResult(suggestion: suggestion, outcome: outcome, latencyMs: elapsedMs)
     }
 
     #if canImport(FoundationModels)
