@@ -134,8 +134,8 @@ final class DevTypeArchiveTests: XCTestCase {
             title: "Polish Tone",
             triggerKeyword: ";polish",
             replacementText: "{{clipboard}}",
-            aiTransform: "rewrite.professional",
-            includeApps: ["com.apple.mail"]
+            includeApps: ["com.apple.mail"],
+            aiTransform: "rewrite.professional"
         )
 
         let sourceGroup = SnippetGroup(
