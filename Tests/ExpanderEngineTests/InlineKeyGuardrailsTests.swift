@@ -204,6 +204,16 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         )
     }
 
+    func testInlineKeyRefusalMessageIsLocalizedInEveryTable() {
+        let key = TextInjectionPipeline.inlineKeyRefusalMessageKey
+        for language in AppLanguage.concreteCases {
+            let value = LocalizationManager.stringTable(for: language)[key]
+            XCTAssertFalse(value?.isEmpty ?? true, "\(language.rawValue) is missing \(key)")
+        }
+        XCTAssertNotEqual(TextInjectionPipeline.inlineKeyRefusalMessage, key)
+        XCTAssertEqual(TextInjectionPipeline.inlineKeyRefusalMessage, LocalizationManager.shared.s(key))
+    }
+
     // MARK: - TextInjectionPipeline refusal before trigger mutation
 
     func testPipelineRefusesInlineKeySnippetWithoutErasingTriggerOrMutatingClipboard() throws {

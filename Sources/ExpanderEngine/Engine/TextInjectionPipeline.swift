@@ -2344,8 +2344,13 @@ public final class TextInjectionPipeline {
     }
 
     /// Refusal reason returned when a snippet contains a `%key:` macro before trailing position.
-    public static let inlineKeyRefusalMessage =
-        "Inline key macros are not supported — only trailing %key: macros at the end of a snippet can be expanded"
+    /// Shown to the user (toast / inject outcome), so it is read from the string tables in the
+    /// current UI language rather than being an English literal.
+    public static var inlineKeyRefusalMessage: String {
+        LocalizationManager.shared.s(inlineKeyRefusalMessageKey)
+    }
+
+    static let inlineKeyRefusalMessageKey = "inject.refused.inlineKey"
 
     /// Renders the snippet (unless the caller already did) and refuses an inject that cannot
     /// proceed: a macro failure, a fill-in that was never presented, an inline `%key:` macro,

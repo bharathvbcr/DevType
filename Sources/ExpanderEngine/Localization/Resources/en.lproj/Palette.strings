@@ -206,6 +206,7 @@
 "macro.keyEscape" = "Key: Escape";
 "macro.keySpace" = "Key: Space";
 "macro.key.detail" = "Trailing key only — place at the end of the snippet to press this key after text expansion. Needs the Post Events permission.";
+"inject.refused.inlineKey" = "Inline key macros are not supported — only %key: macros at the very end of a snippet can be pressed after it expands.";
 "macro.nested.detail" = "Inserts another snippet by its trigger, up to ten levels deep.";
 
 /* §4.2: shortcut recorder. */
