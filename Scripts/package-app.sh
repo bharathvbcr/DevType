@@ -188,6 +188,21 @@ is_excluded_resource() {
 }
 PROVISIONING_PROFILE="${DEVTYPE_PROVISIONING_PROFILE:-}"
 ENTITLEMENTS="$(devtype_select_entitlements "${SIGN_KIND}" "${ROOT}" "${PROVISIONING_PROFILE}")"
+USES_RELEASE_ENTITLEMENTS=0
+if [[ "${ENTITLEMENTS}" == "${ROOT}/Resources/DevType.release.entitlements" ]]; then
+  # The release profile is a template; sign the copy rendered against this profile's team.
+  USES_RELEASE_ENTITLEMENTS=1
+  PROFILE_DECODED="$(mktemp -t devtype-profile)"
+  ENTITLEMENTS_RENDERED="$(mktemp -t devtype-release-entitlements)"
+  trap 'rm -f "${PLIST_STAGED}" "${PROFILE_DECODED}" "${ENTITLEMENTS_RENDERED}"' EXIT
+  if ! security cms -D -i "${PROVISIONING_PROFILE}" > "${PROFILE_DECODED}" 2>/dev/null; then
+    echo "error: could not decode provisioning profile ${PROVISIONING_PROFILE}" >&2
+    exit 1
+  fi
+  devtype_render_release_entitlements \
+    "${ROOT}/Resources/DevType.release.entitlements" "${PROFILE_DECODED}" "${ENTITLEMENTS_RENDERED}"
+  ENTITLEMENTS="${ENTITLEMENTS_RENDERED}"
+fi
 
 # codesign prints several lines; piping it into a consumer that exits early (awk exit,
 # head) SIGPIPEs codesign, and under `set -o pipefail` that non-zero status propagates
@@ -493,7 +508,7 @@ else
 
   # Embed the provisioning profile only when signing a provisioned Developer ID build
   # with Data Protection Keychain entitlements; remove any stale profile on local builds.
-  if [[ "${ENTITLEMENTS}" == "${ROOT}/Resources/DevType.release.entitlements" && -f "${PROVISIONING_PROFILE}" ]]; then
+  if [[ "${USES_RELEASE_ENTITLEMENTS}" -eq 1 && -f "${PROVISIONING_PROFILE}" ]]; then
     cp "${PROVISIONING_PROFILE}" "${CONTENTS}/embedded.provisionprofile"
   else
     rm -f "${CONTENTS}/embedded.provisionprofile"
