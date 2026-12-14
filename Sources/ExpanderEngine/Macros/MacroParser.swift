@@ -726,7 +726,11 @@ public enum MacroParser {
                 out.addCase(open.transform, from: open.start)
             case .shell(let command):
                 guard let resolver = environment.scriptResolver else {
-                    out.append("%shell:\(command)%", literal: true)
+                    if environment.rendersScriptPlaceholders {
+                        out.append("%shell:\(command)%", literal: true)
+                    } else {
+                        out.failure = .scriptExecutionFailed
+                    }
                     break
                 }
                 switch resolver(.shell, command) {
@@ -737,7 +741,11 @@ public enum MacroParser {
                 }
             case .script(let command):
                 guard let resolver = environment.scriptResolver else {
-                    out.append("%script:\(command)%", literal: true)
+                    if environment.rendersScriptPlaceholders {
+                        out.append("%script:\(command)%", literal: true)
+                    } else {
+                        out.failure = .scriptExecutionFailed
+                    }
                     break
                 }
                 switch resolver(.script, command) {

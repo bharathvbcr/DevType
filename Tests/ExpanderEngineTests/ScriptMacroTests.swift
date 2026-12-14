@@ -229,4 +229,19 @@ final class ScriptMacroTests: XCTestCase {
         _ = MacroRenderer.preview(content: "Out: {{shell:echo nope}} %script:echo nope%", environment: env)
         XCTAssertFalse(resolverCalled, "MacroRenderer.preview must never execute script macros")
     }
+
+    /// Without a resolver every script macro, in either syntax, is a render failure: the source of a
+    /// command that never ran must not be typed into the user's document. Only the preview keeps it
+    /// as a placeholder.
+    func testResolverlessRenderOfEitherSyntaxFailsAndOnlyThePreviewShowsThePlaceholder() {
+        for content in ["Out: %shell:echo nope%", "Out: %script:applescript:return 1%",
+                        "Out: {{shell:echo nope}}", "Out: {{script:echo nope}}"] {
+            let rendered = MacroRenderer.expand(content: content)
+            XCTAssertEqual(rendered.failure, .scriptExecutionFailed, content)
+        }
+        let preview = MacroRenderer.preview(content: "Out: %shell:echo nope% {{shell:echo nope}}")
+        XCTAssertNil(preview.failure)
+        XCTAssertTrue(preview.text.contains("%shell:echo nope%"), preview.text)
+        XCTAssertTrue(preview.text.contains("{{shell:echo nope}}"), preview.text)
+    }
 }

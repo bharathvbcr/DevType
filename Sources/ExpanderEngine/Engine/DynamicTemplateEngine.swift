@@ -294,6 +294,8 @@ public final class DynamicTemplateEngine {
                             case .failure:
                                 document.failure = .scriptExecutionFailed
                             }
+                        } else if !environment.rendersScriptPlaceholders {
+                            document.failure = .scriptExecutionFailed
                         }
                     case "script":
                         if let spec, let resolver = environment.scriptResolver {
@@ -303,6 +305,8 @@ public final class DynamicTemplateEngine {
                             case .failure:
                                 document.failure = .scriptExecutionFailed
                             }
+                        } else if !environment.rendersScriptPlaceholders {
+                            document.failure = .scriptExecutionFailed
                         }
                     default: break
                     }

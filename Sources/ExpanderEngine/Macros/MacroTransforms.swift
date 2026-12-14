@@ -341,6 +341,11 @@ public struct MacroEnvironment {
     /// `{{shell:...}}`, and `{{script:...}}`. Nil by default so previews, tests, and default
     /// rendering paths never spawn subprocesses.
     public var scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)?
+    /// What a script macro renders to when there is no `scriptResolver`. False (every delivery
+    /// path): the render fails with `.scriptExecutionFailed`, so a command that was not run is
+    /// never typed into the user's document as its own source text. True only for
+    /// `MacroRenderer.preview`, which shows the macro's source as a placeholder.
+    public var rendersScriptPlaceholders: Bool = false
 
     public init(
         locale: Locale = .current,
