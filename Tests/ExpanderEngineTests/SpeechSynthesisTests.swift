@@ -1359,6 +1359,47 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, englishPinned.identifier)
     }
 
+    func testExplicitVoiceIdentifierIsNeverOverriddenByLanguageAutoDetect() async throws {
+        let englishVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let japaneseVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.enhanced.ja-JP.Otoya",
+            name: "Otoya",
+            language: "ja-JP",
+            quality: 2
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [englishVoice, japaneseVoice])
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: VoiceResolutionPolicy(
+                languageDetector: StubLanguageDetector(
+                    result: DetectedLanguageResult(languageCode: "ja", confidence: 0.96)
+                )
+            ),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            autoDetectLanguageProvider: { true }
+        )
+
+        _ = try await coordinator.speak(
+            "こんにちは世界、テスト読み上げです。",
+            voiceIdentifier: englishVoice.identifier
+        )
+        XCTAssertEqual(
+            backend.spokenCalls.last?.voiceIdentifier,
+            englishVoice.identifier,
+            "A voice the caller names must be spoken even when the text is in another language"
+        )
+
+        await coordinator.stop()
+    }
+
     func testThirdPartyAndMalformedIdentifiersFailClosedWithoutMutatingVoicePreferences() async {
         let appleBuiltIn = SynthesisVoiceCandidate(
             identifier: "com.apple.voice.compact.en-US.Samantha",

@@ -257,7 +257,9 @@ public actor SpeechSynthesisCoordinator {
             text: text,
             candidates: backend.availableVoices(),
             preferredLanguage: preferredLanguageProvider(),
-            autoDetectLanguage: autoDetectLanguageProvider(),
+            // A voice the caller names (a Preferences preview, an audition) is the voice the user
+            // asked to hear; only the persisted default may be swapped for the text's language.
+            autoDetectLanguage: voiceIdentifier == nil && autoDetectLanguageProvider(),
             privacyRoute: privacyRoute,
             descriptor: providerDescriptor
         ) {
