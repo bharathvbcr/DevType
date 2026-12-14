@@ -163,27 +163,6 @@ extension SnippetEditorController {
         return (expanded.text, expanded.literalRanges)
     }
 
-    func refreshMarkdownPreviewContent() {
-        guard isMarkdownPreviewActive, !(plainChip?.isOn ?? true) else { return }
-        let source = replacementView.string
-        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            markdownPreviewView.textStorage?.setAttributedString(NSAttributedString())
-            return
-        }
-        let lookup: (String) -> String? = { abbreviation in
-            SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
-        }
-        let previewInput = resolveMarkdownPreviewInput(for: source, lookup: lookup)
-        let compiled = MarkdownRichTextCompiler.compilePreview(
-            previewInput.markdown,
-            literalRanges: previewInput.literalRanges,
-            baseFont: DevTypeTheme.font(.callout),
-            textColor: DevTypeTheme.textPrimary
-        )
-        markdownPreviewView.textStorage?.setAttributedString(compiled.attributedString)
-    }
-
     @objc func toggleMarkdownPreview(_ sender: Any?) {
         guard !(plainChip?.isOn ?? true) else { return }
         isMarkdownPreviewActive.toggle()
