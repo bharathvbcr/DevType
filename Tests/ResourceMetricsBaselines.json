@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan. Generous ceilings account for shared GitHub macOS runner variance while catching sustained memory leaks or algorithmic CPU regressions.",
+  "baselines": {
+    "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 65536,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 131072,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 5.0,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testKeystrokeRingBufferMatchingResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 16384,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 65536,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 2.0,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testWhisperAudioPayloadWAVConversionResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 32768,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 98304,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 3.0,
+        "units": "s"
+      }
+    },
+    "ThumbnailResourceMetricBenchmarks/testThumbnailDecodingResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 32768,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 98304,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 3.0,
+        "units": "s"
+      }
+    }
+  }
+}

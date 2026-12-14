@@ -297,6 +297,8 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
             return (.appleSpeech, .onDevice)
         case VoiceSessionSnapshotFactory.ProviderID.gemini:
             return (.gemini, .cloud)
+        case VoiceSessionSnapshotFactory.ProviderID.whisperInProcess:
+            return (.whisperCpp, .onDevice)
         case VoiceSessionSnapshotFactory.ProviderID.whisperServer:
             return (.whisperCpp, .localNetwork)
         case VoiceSessionSnapshotFactory.ProviderID.deterministicCorrector,
