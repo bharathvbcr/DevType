@@ -377,6 +377,49 @@ final class SecretVaultSyncTests: XCTestCase {
 
     // MARK: - Explicit Reset Vault
 
+    /// A reset is scoped to this Mac: it turns Vault Sync off and replaces only the local key.
+    /// Deleting the iCloud-synchronizable key would orphan every other Mac still sealing with it.
+    func testResetVaultNeverDeletesTheSyncedMasterKey() throws {
+        let tier = InMemorySecretBackingStore()
+        let mockSync = MockMasterKeySyncBacking(isAvailable: true)
+        let (store, _) = makeStore(tier: tier, syncBacking: mockSync)
+        XCTAssertEqual(store.set("synced-secret", account: UUID().uuidString), errSecSuccess)
+        XCTAssertEqual(store.enableVaultSync(), .migratedToICloud)
+        let syncedKey = try XCTUnwrap(mockSync.stored[ConsolidatedSecretBackingStore.masterKeyAccount])
+
+        XCTAssertTrue(store.resetVault())
+
+        XCTAssertEqual(mockSync.deleteCallCount, 0)
+        XCTAssertEqual(mockSync.stored[ConsolidatedSecretBackingStore.masterKeyAccount], syncedKey)
+        XCTAssertFalse(SecretPreferences.isICloudVaultSyncEnabled(defaults: defaults))
+        XCTAssertEqual(store.vaultSyncStatus().tier, .localLoginKeychain)
+        let localKey = try XCTUnwrap(tier.value(account: ConsolidatedSecretBackingStore.masterKeyAccount))
+        XCTAssertNotEqual(localKey, syncedKey, "the reset mints a fresh local key")
+        let freshID = UUID().uuidString
+        XCTAssertEqual(store.set("fresh-secret", account: freshID), errSecSuccess)
+        XCTAssertEqual(store.value(account: freshID), "fresh-secret")
+    }
+
+    /// An untagged v1 archive carries no fingerprint, so the key check must sample-decrypt
+    /// (#248) rather than trust any key (#249 reported such an archive as "legacy-v1", healthy).
+    func testUntaggedV1ArchiveUnderAForeignKeyReportsAMismatch() throws {
+        let ownerKey = SymmetricKey(size: .bits256)
+        let secretID = UUID().uuidString
+        let blob = try XCTUnwrap(EncryptedSecretArchive.seal("v1-secret", key: ownerKey))
+        let legacy = Data(#"{"version":1,"entries":{"\#(secretID)":"\#(blob)"}}"#.utf8)
+
+        let tier = InMemorySecretBackingStore()
+        let foreign = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() }
+        XCTAssertEqual(tier.set(foreign, account: ConsolidatedSecretBackingStore.masterKeyAccount), errSecSuccess)
+        let (store, archiveURL) = makeStore(tier: tier)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try legacy.write(to: archiveURL)
+
+        XCTAssertEqual(store.vaultSyncStatus().keyEpochStatus, .keyFingerprintMismatch)
+        XCTAssertEqual(store.set("new", account: UUID().uuidString), errSecSuccess)
+        XCTAssertEqual(try Data(contentsOf: archiveURL), legacy)
+    }
+
     func testResetVaultQuarantinesMismatchedArchiveAndAllowsFreshSecrets() throws {
         let tierA = InMemorySecretBackingStore()
         let (storeA, archiveURL) = makeStore(tier: tierA)
