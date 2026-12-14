@@ -51,7 +51,7 @@ final class PreferencesViewController: NSViewController {
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService(),
+        speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
         operationCenter: AsyncOperationCenter = .shared
     ) {
         self.operationCenter = operationCenter
@@ -122,6 +122,10 @@ final class PreferencesViewController: NSViewController {
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
         )
+        voice.stopSpeechPreview()
+    }
+
+    func stopSpeechPreview() {
         voice.stopSpeechPreview()
     }
 

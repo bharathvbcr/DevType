@@ -396,6 +396,16 @@ final class PermissionsSecurityRegressionTests: XCTestCase {
             controller.contains("pending.prefix(ActivityHistoryStore.maxEvents)"),
             "Silently truncating before pruning leaves retained recovery sessions unreachable."
         )
+        // #157: Activity Center now shows only the newest `maxEvents` undelivered rows. That is
+        // acceptable only because pruning keeps the full session cap and the Dictation History
+        // browser lists every retained session, so nothing retained is unreachable.
+        XCTAssertFalse(
+            controller.contains("prune(keepingAtMost: ActivityHistoryStore.maxEvents)"),
+            "Pruning to the Activity row cap would delete sessions the History browser still lists."
+        )
+        XCTAssertTrue(controller.contains("service.pruneWithPreferences()"))
+        let recovery = try source("Sources/ExpanderEngine/Voice/Persistence/VoiceRecoveryService.swift")
+        XCTAssertTrue(recovery.contains("let cap = max(0, limit ?? VoicePreferences.historyMaxSessions)"))
         XCTAssertTrue(controller.contains("recordBatch"))
         XCTAssertTrue(controller.contains("RecoveredVoiceActivityMetadata"))
         XCTAssertTrue(controller.contains("signal: .voiceRecovery("))

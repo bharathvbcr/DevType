@@ -1,6 +1,7 @@
 import AppKit
 import ExpanderEngine
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One canonical projection for both the on-screen diagnostics preview and Copy.
 /// Keeping the exact text here prevents a filtered preview from silently copying a
@@ -66,11 +67,18 @@ final class PermissionDiagnosticsController: NSViewController {
     private var isBuildingReport = false
     private var pendingEvidence: Evidence?
 
+    private let crashHistoryStore: CrashHistoryStore
+    private var crashRecords: [CrashIncidentRecord] = []
+    private var lastExportedCrashBundleURL: URL?
+    private var isExportingCrashBundle = false
+    private var crashReporterController: CrashReporterWindowController?
+
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
 
-    override init(nibName nibNameOrNil: NSNib.Name?, bundle nibBundleOrNil: Bundle?) {
-        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+    init(crashHistoryStore: CrashHistoryStore = .shared) {
+        self.crashHistoryStore = crashHistoryStore
+        super.init(nibName: nil, bundle: nil)
         wireViewModelCallbacks()
     }
 
@@ -78,6 +86,18 @@ final class PermissionDiagnosticsController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func wireViewModelCallbacks() {
+        viewModel.onSelectCrash = { [weak self] crashID in
+            self?.crashHistorySelectionChanged(crashID)
+        }
+        viewModel.onExportCrashBundle = { [weak self] in
+            self?.exportSelectedCrashBundle()
+        }
+        viewModel.onInspectCrash = { [weak self] in
+            self?.inspectSelectedCrash()
+        }
+        viewModel.onRevealCrashBundle = { [weak self] in
+            self?.revealExportedCrashBundle()
+        }
         viewModel.onFilterChanged = { [weak self] _ in
             self?.applyLogFilter(updateStatus: true)
         }
@@ -115,8 +135,8 @@ final class PermissionDiagnosticsController: NSViewController {
         ])
 
         view = root
+        reloadCrashHistory()
     }
-
     // MARK: - Log filter
 
     @objc private func logFilterChanged(_ sender: NSSearchField) {
@@ -176,8 +196,149 @@ final class PermissionDiagnosticsController: NSViewController {
     func didBecomeVisible() {
         if let pendingEvidence { apply(pendingEvidence) }
         viewModel.requestFocus()
+        reloadCrashHistory()
         reloadReport(copyToPasteboard: false)
     }
+
+    // MARK: - Crash History
+
+    func reloadCrashHistory() {
+        crashRecords = crashHistoryStore.records()
+
+        guard !crashRecords.isEmpty else {
+            viewModel.crashItems = []
+            viewModel.selectedCrashID = nil
+            viewModel.crashMetadataSummary = ""
+            viewModel.crashStatusText = ""
+            viewModel.isExportCrashEnabled = false
+            viewModel.isInspectCrashEnabled = false
+            viewModel.showRevealCrashBundle = false
+            return
+        }
+
+        viewModel.crashItems = crashRecords.map { incident in
+            let presentation = CrashIncidentPresentation(incident: incident, localization: loc)
+            return PermissionDiagnosticsViewModel.CrashHistoryItem(
+                id: incident.id,
+                menuTitle: presentation.menuTitle
+            )
+        }
+        viewModel.selectedCrashID = crashRecords[0].id
+        updateSelectedCrashMetadata()
+    }
+
+    private var selectedCrashIncident: CrashIncidentRecord? {
+        guard let selectedID = viewModel.selectedCrashID else { return nil }
+        return crashRecords.first { $0.id == selectedID }
+    }
+
+    private func crashHistorySelectionChanged(_ crashID: UUID?) {
+        viewModel.selectedCrashID = crashID
+        lastExportedCrashBundleURL = nil
+        viewModel.showRevealCrashBundle = false
+        viewModel.crashStatusText = ""
+        updateSelectedCrashMetadata()
+    }
+
+    private func updateSelectedCrashMetadata() {
+        guard let incident = selectedCrashIncident else {
+            viewModel.crashMetadataSummary = ""
+            viewModel.isExportCrashEnabled = false
+            viewModel.isInspectCrashEnabled = false
+            return
+        }
+        let presentation = CrashIncidentPresentation(incident: incident, localization: loc)
+        viewModel.crashMetadataSummary = presentation.metadataSummary
+        viewModel.isExportCrashEnabled = !isExportingCrashBundle
+        viewModel.isInspectCrashEnabled = true
+    }
+
+    @objc private func exportSelectedCrashBundle() {
+        guard !isExportingCrashBundle, let incident = selectedCrashIncident else { return }
+
+        let panel = NSSavePanel()
+        panel.title = loc.s("crash.export.panel.title")
+        panel.prompt = loc.s("crash.export.panel.prompt")
+        panel.message = loc.s("crash.export.panel.message")
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowedContentTypes = [.zip]
+        panel.nameFieldStringValue = CrashBundleExporter.suggestedFilename(for: incident)
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let destinationURL = panel.url else { return }
+            self.performCrashBundleExport(incident: incident, to: destinationURL)
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
+    private func performCrashBundleExport(incident: CrashIncidentRecord, to destinationURL: URL) {
+        isExportingCrashBundle = true
+        viewModel.isExportCrashEnabled = false
+        viewModel.crashStatusText = loc.s("crash.status.exporting")
+        viewModel.crashStatusColor = DevTypeTheme.textSecondary
+
+        CrashBundleExporter.exportBundleAsync(
+            incident: incident,
+            options: CrashBundleOptions(),
+            cdHash: pendingEvidence?.cdHash,
+            to: destinationURL
+        ) { [weak self] result in
+            guard let self else { return }
+            self.isExportingCrashBundle = false
+            self.viewModel.isExportCrashEnabled = self.selectedCrashIncident != nil
+
+            switch result {
+            case .success(let exported):
+                self.lastExportedCrashBundleURL = exported.destinationURL
+                self.viewModel.showRevealCrashBundle = true
+                let exportedStatus = self.loc.s(
+                    "crash.status.exported",
+                    exported.destinationURL.lastPathComponent
+                )
+                self.viewModel.crashStatusText = exportedStatus
+                self.viewModel.crashStatusColor = DevTypeTheme.statusGreen
+                DevTypeAccessibility.announce(exportedStatus, in: self.view.window)
+                DevTypeLog.app.info(
+                    "[Diagnostics] exported historical crash bundle entries=\(exported.entryNames.count, privacy: .public) ipsIncluded=\(exported.ipsIncluded, privacy: .public) bytes=\(exported.totalBytes, privacy: .public)"
+                )
+            case .failure(let error):
+                let failedStatus = self.loc.s("crash.status.exportFailed")
+                self.viewModel.crashStatusText = failedStatus
+                self.viewModel.crashStatusColor = DevTypeTheme.accentBright
+                DevTypeAccessibility.announce(failedStatus, in: self.view.window)
+                DevTypeLog.app.error(
+                    "[Diagnostics] historical crash bundle export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+            }
+        }
+    }
+
+    @objc private func revealExportedCrashBundle() {
+        guard let url = lastExportedCrashBundleURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc private func inspectSelectedCrash() {
+        guard let incident = selectedCrashIncident else { return }
+        let controller = CrashReporterWindowController(incident: incident) { [weak self] dismissedID in
+            if self?.crashReporterController?.incident.id == dismissedID {
+                self?.crashReporterController = nil
+            }
+        }
+        crashReporterController = controller
+        guard let window = controller.window else { return }
+        WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    var crashHistoryCountForTesting: Int { crashRecords.count }
+    var isCrashHistoryEmptyStateVisibleForTesting: Bool { viewModel.crashItems.isEmpty }
 
     // MARK: - Report
 

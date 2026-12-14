@@ -6,15 +6,18 @@ import SwiftUI
 final class RecoveredDictationViewModel: ObservableObject {
     let guidance: String
     let transcript: String
+    let isDelivered: Bool
     @Published var focusRequestToken: Int = 0
 
     var onCopy: (() -> Void)?
+    var onInsert: (() -> Void)?
     var onDelete: (() -> Void)?
     var onClose: (() -> Void)?
 
-    init(guidance: String, transcript: String) {
+    init(guidance: String, transcript: String, isDelivered: Bool = false) {
         self.guidance = guidance
         self.transcript = transcript
+        self.isDelivered = isDelivered
     }
 
     func requestInitialFocus() {
@@ -24,7 +27,7 @@ final class RecoveredDictationViewModel: ObservableObject {
 
 // MARK: - Recovered Dictation SwiftUI View
 
-/// SwiftUI review surface for a retained, undelivered voice dictation session.
+/// SwiftUI review surface for a retained voice dictation session (delivered or undelivered).
 struct RecoveredDictationView: View {
     private enum FocusControl: Hashable {
         case copyButton
@@ -36,10 +39,14 @@ struct RecoveredDictationView: View {
     @FocusState private var focusedControl: FocusControl?
 
     var body: some View {
+        let subtitleKey = viewModel.isDelivered
+            ? "activity.recovery.subtitle.delivered"
+            : "activity.recovery.subtitle"
+
         VStack(alignment: .leading, spacing: 14) {
             DevTypeBrandHeader(
                 title: loc.s("activity.recovery.title"),
-                subtitle: loc.s("activity.recovery.subtitle"),
+                subtitle: loc.s(subtitleKey),
                 logoSize: 36
             )
 
@@ -86,6 +93,17 @@ struct RecoveredDictationView: View {
                     .buttonStyle(DevTypeCapsuleButtonStyle(.secondary))
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel(loc.s("common.close"))
+
+                    Button {
+                        viewModel.onInsert?()
+                    } label: {
+                        DevTypeCapsuleLabel(
+                            loc.s("activity.recovery.insertPreviousApp"),
+                            symbolName: "text.insert"
+                        )
+                    }
+                    .buttonStyle(DevTypeCapsuleButtonStyle(.secondary))
+                    .accessibilityLabel(loc.s("activity.recovery.insertPreviousApp"))
 
                     Button {
                         viewModel.onCopy?()

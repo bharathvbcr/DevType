@@ -4,14 +4,40 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
+private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var count = 0
+    var speakCount: Int { lock.withLock { count } }
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func availableVoices() -> [SynthesisVoiceCandidate] {
+        [SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")]
+    }
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        generation: SessionGeneration
+    ) -> Bool {
+        lock.withLock { count += 1 }
+        return true
+    }
+    func pause() -> Bool { true }
+    func resume() -> Bool { true }
+    func stopImmediately() -> Bool { true }
+}
+
 @MainActor
 final class SpeechTriggersAppTests: XCTestCase {
     private var savedSpeakSelectionDefault: Any?
+    private var savedPauseResumeDefault: Any?
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         savedSpeakSelectionDefault = UserDefaults.standard.object(forKey: HotkeyPreferences.speakSelectionKey)
+        savedPauseResumeDefault = UserDefaults.standard.object(forKey: HotkeyPreferences.pauseResumeSpeechKey)
     }
 
     override func tearDown() {
@@ -20,24 +46,46 @@ final class SpeechTriggersAppTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: HotkeyPreferences.speakSelectionKey)
         }
+        if let saved = savedPauseResumeDefault {
+            UserDefaults.standard.set(saved, forKey: HotkeyPreferences.pauseResumeSpeechKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: HotkeyPreferences.pauseResumeSpeechKey)
+        }
         super.tearDown()
     }
 
     private final class MockSpeechPlaybackController: SpeechPlaybackControlling {
         private(set) var isSpeaking = false
+        private(set) var isPaused = false
         private(set) var spokenTexts: [String] = []
         private(set) var stopCount = 0
+        private(set) var togglePauseCount = 0
         private var observers: [UUID: (Bool) -> Void] = [:]
 
         func speak(_ text: String) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             spokenTexts.append(trimmed)
+            isPaused = false
             setSpeaking(true)
+        }
+
+        private(set) var spokenSelections: [SelectionReader.Result] = []
+
+        func speak(selection: SelectionReader.Result) {
+            spokenSelections.append(selection)
+            speak(selection.text)
+        }
+
+        func togglePause() {
+            guard isSpeaking else { return }
+            togglePauseCount += 1
+            isPaused.toggle()
         }
 
         func stop() {
             stopCount += 1
+            isPaused = false
             setSpeaking(false)
         }
 
@@ -53,12 +101,16 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func simulateFinishedSpeaking() {
+            isPaused = false
             setSpeaking(false)
         }
+
+        var observerCount: Int { observers.count }
 
         private func setSpeaking(_ speaking: Bool) {
             guard isSpeaking != speaking else { return }
             isSpeaking = speaking
+            if !speaking { isPaused = false }
             for observer in observers.values {
                 observer(speaking)
             }
@@ -173,5 +225,666 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testAppDelegateAndSnippetEditorDefaultToVoiceSpeechControllerShared() {
+        let delegate = AppDelegate()
+        XCTAssertTrue(delegate.speechController === VoiceSpeechController.shared)
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        XCTAssertTrue(editor.speechController === VoiceSpeechController.shared)
+    }
+
+    func testSnippetEditorAuditionThroughVoiceSpeechControllerRefusesSecureInputAndResetsButton() throws {
+        let backend = TriggerTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+        let listenButton = try XCTUnwrap(editor.listenButton)
+
+        editor.replacementView.string = "Sensitive snippet body"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.replacementView))
+        listenButton.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertFalse(editor.isAuditioningSpeech)
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+    }
+
+    // MARK: - Speech Macro & Markdown Rendering Pipeline
+
+    func testSnippetEditorListenAuditionsRenderedMacrosMarkdownAndNestedSnippets() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            speechSnippetLookup: { abbrev in
+                abbrev == "sig" ? "Best regards, **DevType**" : nil
+            },
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+        controller.plainChip?.isOn = false
+        controller.replacementView.string = "# Hello %filltext:name=Customer%\n\n- Check %clipboard\n- Visit [Docs](https://devtype.app)\n\n%snippet:sig%%|"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+
+        XCTAssertTrue(listenButton.isEnabled)
+        listenButton.performClick(nil)
+
+        let clipboardLabel = LocalizationManager.shared.s("voice.speech.macro.clipboard")
+        XCTAssertEqual(
+            speech.spokenTexts,
+            ["Hello Customer\nCheck \(clipboardLabel)\nVisit Docs\nBest regards, DevType"]
+        )
+    }
+
+    func testSnippetEditorDisablesListenWhenSpokenOutputIsEmpty() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            speechSnippetLookup: { _ in nil },
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+
+        // Non-spoken tokens only (`%|` and `%key:...%`) must render empty and disable Listen.
+        controller.replacementView.string = "%|%key:enter%"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertFalse(listenButton.isEnabled)
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+
+        // Formatting-only Markdown (`---`) must also render empty and disable Listen in Markdown mode.
+        controller.plainChip?.isOn = false
+        controller.replacementView.string = "---"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertFalse(listenButton.isEnabled)
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+    }
+
+    func testVoiceSpeechControllerSpeakSnippetAlignsHUDActiveTextWithRenderedSpeech() async {
+        final class CapturingSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var spokenStorage: [String] = []
+            var spokenTexts: [String] { lock.withLock { spokenStorage } }
+
+            func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+                _ = handler
+            }
+
+            func availableVoices() -> [SynthesisVoiceCandidate] {
+                [
+                    SynthesisVoiceCandidate(
+                        identifier: "com.apple.voice.compact.en-US.Samantha",
+                        name: "Samantha",
+                        language: "en-US"
+                    )
+                ]
+            }
+
+            func speak(
+                text: String,
+                voiceIdentifier: String,
+                rate: Float,
+                pitchMultiplier: Float,
+                volume: Float,
+                generation: SessionGeneration
+            ) -> Bool {
+                _ = (voiceIdentifier, rate, pitchMultiplier, volume, generation)
+                lock.withLock { spokenStorage.append(text) }
+                return true
+            }
+
+            func pause() -> Bool { true }
+            func resume() -> Bool { true }
+            func stopImmediately() -> Bool { true }
+        }
+
+        let backend = CapturingSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            speechRenderer: SnippetSpeechRenderer(
+                macroRenderer: SpeechMacroRenderer(
+                    labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
+                )
+            ),
+            snippetLookup: { abbrev in
+                abbrev == "sig" ? "Thanks, **Team**" : nil
+            },
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let snippet = SnippetModel(
+            title: "Markdown Reply",
+            triggerKeyword: ";md",
+            replacementText: "# Hello %filltext:name=Customer%\n\n- Check %clipboard\n\n%snippet:sig%",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+
+        let expected = "Hello Customer\nCheck clipboard\nThanks, Team"
+        let task = speechController.speak(snippet: snippet)
+        await task.value
+        let gen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 8), generation: gen)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(backend.spokenTexts, [expected])
+        XCTAssertEqual(hud.accessibilityValue() as? String, expected)
+    }
+
+    func testToggleSpeakSelectionRefusesConcealedSelectionAndShowsErrorToast() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "super-secret-password",
+                bundleID: "com.example.vault",
+                isWeakAX: true,
+                source: .clipboard,
+                via: .clipboardCopy,
+                clipboardPrivacyMarkers: [.concealed]
+            )))
+        }
+
+        delegate.toggleSpeakSelection(nil)
+
+        XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
+    func testRetryPaletteSpeechSelectionAfterFocusRefusesConcealedSelectionAndShowsErrorToast() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+        let sourceApp = NSRunningApplication.current
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.frontmostPIDProvider = { sourceApp.processIdentifier }
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "palette-secret-value",
+                bundleID: "com.example.vault",
+                isWeakAX: true,
+                source: .clipboard,
+                via: .clipboardCopy,
+                clipboardPrivacyMarkers: [.concealed]
+            )))
+        }
+
+        delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+
+        XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
+    func testRunPaletteSpeakSelectionRefusesConcealedAndAdmitsNonConcealedSelection() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+
+        let concealed = SelectionReader.Result(
+            text: "secret-from-palette",
+            bundleID: "com.example.vault",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.concealed]
+        )
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(concealed))
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+
+        let allowed = SelectionReader.Result(
+            text: "Normal selection text",
+            bundleID: "com.example.editor",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+        XCTAssertEqual(speech.spokenTexts, ["Normal selection text"])
+        XCTAssertEqual(shownToasts.count, 1)
+    }
+
+    func testEscapeKeyWiringPassesThroughWhenDictationAndSpeechAreIdle() throws {
+        // #154's escape chain, adapted to #150: `SpeechPlaybackController` is gone and
+        // `AppDelegate.speechController` is `VoiceSpeechController.shared`, so the chain is
+        // dictation, then `VoiceSpeechController.cancelActiveSpeechIfNeeded()`. Cancelling active
+        // speech is covered in VoiceSpeechControllerTests against an injected coordinator.
+        let savedOnExpansionSucceeded = EventTapEngine.shared.onExpansionSucceeded
+        let savedPresentFillIn = EventTapEngine.shared.presentFillIn
+        let savedPresentAITransform = EventTapEngine.shared.presentAITransform
+        let savedPresentAITransformHint = EventTapEngine.shared.presentAITransformHint
+        let savedOnEscapeKey = EventTapEngine.shared.onEscapeKey
+        defer {
+            EventTapEngine.shared.onExpansionSucceeded = savedOnExpansionSucceeded
+            EventTapEngine.shared.presentFillIn = savedPresentFillIn
+            EventTapEngine.shared.presentAITransform = savedPresentAITransform
+            EventTapEngine.shared.presentAITransformHint = savedPresentAITransformHint
+            EventTapEngine.shared.onEscapeKey = savedOnEscapeKey
+        }
+
+        let delegate = AppDelegate()
+        delegate.wireExpansionUsage()
+
+        let onEscapeKey = try XCTUnwrap(EventTapEngine.shared.onEscapeKey)
+        XCTAssertFalse(VoiceSpeechController.shared.isSpeaking)
+        XCTAssertFalse(onEscapeKey(), "Escape must pass through when dictation and speech are idle")
+        XCTAssertFalse(onEscapeKey(), "A second Escape must pass through as well")
+    }
+
+    func testBindSpeechControllerDrivesMenuBarSpeakingStatusAndStopsThroughTheController() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let stopMenuItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopMenuItem.isHidden)
+
+        speech.speak("Menu bar speaking status check")
+        XCTAssertTrue(delegate.isSpeaking)
+        XCTAssertFalse(stopMenuItem.isHidden)
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopMenuItem.isHidden)
+
+        // Playback ending on its own (not via the menu) clears the status too.
+        speech.speak("Second utterance")
+        XCTAssertTrue(delegate.isSpeaking)
+        speech.stop()
+        XCTAssertFalse(delegate.isSpeaking)
+    }
+
+    func testBindSpeechControllerSyncsAlreadyActivePlaybackAndRebindingDoesNotDoubleRegister() {
+        let speech = MockSpeechPlaybackController()
+        speech.speak("Already speaking before launch finished")
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+
+        delegate.bindSpeechController()
+        XCTAssertTrue(delegate.isSpeaking, "The initial sync must reflect playback already in progress")
+
+        delegate.bindSpeechController()
+        XCTAssertEqual(speech.observerCount, 1, "Rebinding must replace, not add, the observer")
+    }
+
+    func testBindSpeechControllerSyncsPausedPlaybackAndRoutesMenuPauseResumeThroughTheController() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let speech = MockSpeechPlaybackController()
+        speech.speak("Paused before the menu bar was bound")
+        speech.togglePause()
+        XCTAssertTrue(speech.isPaused)
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let pauseItem = try XCTUnwrap(delegate.pauseResumeSpeakingMenuItemForTesting)
+        XCTAssertFalse(pauseItem.isHidden)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"), "The initial sync must carry the paused state")
+
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(speech.togglePauseCount, 2, "Menu Resume must reach the bound controller")
+        XCTAssertFalse(speech.isPaused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1, "Menu Stop must reach the bound controller")
+        XCTAssertTrue(pauseItem.isHidden)
+    }
+
+    func testCommandPaletteTogglePauseSpeakingReachesTheBoundController() throws {
+        // #202's palette test, adapted to #217: the handlers come from bindSpeechController, not
+        // from a hand-built setSpeakingStatus call.
+        LocalizationManager.shared.language = .en
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        speech.speak("Long passage for command palette pause")
+
+        let command = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+        delegate.handlePaletteCommand(command, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(speech.togglePauseCount, 1)
+        XCTAssertTrue(speech.isPaused)
+        XCTAssertEqual(
+            delegate.pauseResumeSpeakingMenuItemForTesting?.title,
+            LocalizationManager.shared.s("menu.resumeSpeaking")
+        )
+
+        delegate.handlePaletteCommand(command, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertFalse(speech.isPaused)
+        XCTAssertEqual(
+            delegate.pauseResumeSpeakingMenuItemForTesting?.title,
+            LocalizationManager.shared.s("menu.pauseSpeaking")
+        )
+    }
+
+    func testAdmittedSpeakSelectionIsHandedToTheControllerAsASelectionForCoordinatorEnforcement() {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.speakSelectionToastPresenter = { _, _ in }
+
+        let allowed = SelectionReader.Result(
+            text: "Normal selection text",
+            bundleID: "com.example.editor",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        delegate.speakSelectionReader = { completion in completion(.selection(allowed)) }
+        delegate.toggleSpeakSelection(nil)
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+
+        XCTAssertEqual(
+            speech.spokenSelections,
+            [allowed, allowed],
+            "Hotkey and palette Speak Selection must pass the selection itself, so the coordinator's speak(selection:) re-checks its privacy markers"
+        )
+    }
+
+    // MARK: - Pause / Resume Speech Hotkey, Menu, Catalog, and Preferences
+
+    func testPauseResumeSpeechHotkeyUnboundByDefaultPersistsAndClears() {
+        HotkeyPreferences.resetPauseResumeSpeechShortcut()
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+
+        let custom = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_P),
+            carbonModifiers: UInt32(cmdKey | optionKey)
+        )
+        HotkeyPreferences.pauseResumeSpeechShortcut = custom
+        XCTAssertEqual(HotkeyPreferences.pauseResumeSpeechShortcut, custom)
+
+        HotkeyPreferences.pauseResumeSpeechShortcut = nil
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+
+        // BuiltInHotkey.pauseResumeSpeech allows nil clearing via HotkeyBindingApply.commit.
+        HotkeyPreferences.pauseResumeSpeechShortcut = custom
+        var didReload = false
+        HotkeyBindingApply.commit(nil, kind: .pauseResumeSpeech, manager: nil) {
+            didReload = true
+        }
+        XCTAssertTrue(didReload)
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+    }
+
+    func testUnusableStoredPauseResumeShortcutFailsLoudlyInsteadOfVanishing() throws {
+        let saved = HotkeyPreferences.invalidStoredShortcutWithoutDefault
+        defer { HotkeyPreferences.invalidStoredShortcutWithoutDefault = saved }
+        var reported: [String] = []
+        HotkeyPreferences.invalidStoredShortcutWithoutDefault = { reported.append($0) }
+
+        // A modifier-less key is not a usable global hotkey, and Pause/Resume Speech has no default.
+        let modifierless = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: 0)
+        UserDefaults.standard.set(
+            try JSONEncoder().encode(modifierless),
+            forKey: HotkeyPreferences.pauseResumeSpeechKey
+        )
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertEqual(reported, [HotkeyPreferences.pauseResumeSpeechKey])
+
+        UserDefaults.standard.set(Data("not a shortcut".utf8), forKey: HotkeyPreferences.pauseResumeSpeechKey)
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertEqual(reported.count, 2)
+
+        // Deliberately unbound and never-set are not failures.
+        HotkeyPreferences.pauseResumeSpeechShortcut = nil
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        HotkeyPreferences.resetPauseResumeSpeechShortcut()
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertEqual(reported.count, 2)
+
+        // A hotkey with a default keeps recovering to it quietly.
+        let savedSpeak = UserDefaults.standard.object(forKey: HotkeyPreferences.speakSelectionKey)
+        defer {
+            if let savedSpeak {
+                UserDefaults.standard.set(savedSpeak, forKey: HotkeyPreferences.speakSelectionKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: HotkeyPreferences.speakSelectionKey)
+            }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(modifierless), forKey: HotkeyPreferences.speakSelectionKey)
+        XCTAssertEqual(HotkeyPreferences.shortcut(for: .speakSelection), .speakSelectionDefault)
+        XCTAssertEqual(reported.count, 2)
+    }
+
+    func testHotkeyManagerTracksAndClearsPauseResumeSpeechShortcut() {
+        HotkeyPreferences.resetPauseResumeSpeechShortcut()
+        let manager = HotkeyManager()
+        XCTAssertNil(manager.pauseResumeSpeechShortcut)
+
+        let custom = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_P),
+            carbonModifiers: UInt32(controlKey | optionKey)
+        )
+        _ = manager.apply(custom, to: .pauseResumeSpeech)
+        XCTAssertEqual(manager.pauseResumeSpeechShortcut, custom)
+
+        manager.clear(.pauseResumeSpeech)
+        XCTAssertNil(manager.pauseResumeSpeechShortcut)
+    }
+
+    func testShortcutReferenceCatalogIncludesPauseResumeSpeechBoundAndUnbound() {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let search = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_S), carbonModifiers: UInt32(controlKey))
+        let ai = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_A), carbonModifiers: UInt32(optionKey))
+        let voice = DevTypeShortcut(keyCode: UInt32(kVK_F9), carbonModifiers: UInt32(cmdKey))
+        let speak = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_S), carbonModifiers: UInt32(cmdKey | optionKey))
+
+        let unboundEntries = ShortcutReferenceCatalog.make(
+            loc: loc,
+            inlineSearch: search,
+            aiPalette: ai,
+            voice: voice,
+            speakSelection: speak,
+            pauseResumeSpeech: nil
+        )
+        XCTAssertEqual(unboundEntries[4].title, loc.s("home.hotkeys.pauseResumeSpeech"))
+        XCTAssertEqual(unboundEntries[4].keyCaps, [loc.s("shortcut.none")])
+        XCTAssertNil(unboundEntries[4].note)
+
+        let pause = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: UInt32(cmdKey | optionKey))
+        let boundEntries = ShortcutReferenceCatalog.make(
+            loc: loc,
+            inlineSearch: search,
+            aiPalette: ai,
+            voice: voice,
+            speakSelection: speak,
+            pauseResumeSpeech: pause
+        )
+        XCTAssertEqual(boundEntries[4].title, loc.s("home.hotkeys.pauseResumeSpeech"))
+        XCTAssertEqual(boundEntries[4].keyCaps, pause.keyCaps)
+        XCTAssertNil(boundEntries[4].note)
+    }
+
+    func testAppDelegatePauseResumeMenuItemSyncAndTogglePause() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+
+        let pauseItem = try XCTUnwrap(delegate.pauseResumeSpeakingMenuItemForTesting)
+        XCTAssertTrue(pauseItem.isHidden, "Pause/Resume menu item must be hidden when idle")
+
+        speech.speak("Reading long paragraph")
+        delegate.setSpeakingStatus(true, isPaused: false, onStop: { speech.stop() }, onTogglePause: {
+            speech.togglePause()
+            delegate.setSpeakingStatus(
+                speech.isSpeaking,
+                isPaused: speech.isPaused,
+                onStop: { speech.stop() }
+            )
+        })
+        XCTAssertFalse(pauseItem.isHidden)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(speech.togglePauseCount, 1)
+        XCTAssertTrue(speech.isPaused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"))
+
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertFalse(speech.isPaused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.stopSpeaking(nil)
+        XCTAssertTrue(pauseItem.isHidden)
+        XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testHotkeysPreferencesPauseResumeCardRecorderClearAndKeyViewLoop() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        HotkeyPreferences.resetPauseResumeSpeechShortcut()
+
+        let controller = HotkeysPreferencesViewController()
+        controller.hotkeyManager = nil
+        let root = controller.view
+
+        func descendants(of view: NSView) -> [NSView] {
+            var all: [NSView] = [view]
+            for sub in view.subviews {
+                all.append(contentsOf: descendants(of: sub))
+            }
+            return all
+        }
+
+        let allViews = descendants(of: root)
+        let pauseRecorder = try XCTUnwrap(
+            allViews.compactMap { $0 as? ShortcutRecorderView }
+                .first { $0.accessibilityLabel() == loc.s("prefs.hotkeys.pauseResumeSpeech") }
+        )
+        let clearButton = try XCTUnwrap(
+            allViews.compactMap { $0 as? CapsuleButton }
+                .first { $0.title == loc.s("shortcut.clear") }
+        )
+
+        XCTAssertNil(pauseRecorder.shortcut)
+        XCTAssertFalse(clearButton.isEnabled, "Clear button must be disabled when shortcut is unbound")
+
+        let custom = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_P),
+            carbonModifiers: UInt32(cmdKey | optionKey)
+        )
+        HotkeyPreferences.pauseResumeSpeechShortcut = custom
+        controller.reload()
+
+        XCTAssertEqual(pauseRecorder.shortcut, custom)
+        XCTAssertTrue(clearButton.isEnabled, "Clear button must enable when shortcut is bound")
+
+        clearButton.performClick(nil)
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertNil(pauseRecorder.shortcut)
+        XCTAssertFalse(clearButton.isEnabled)
     }
 }

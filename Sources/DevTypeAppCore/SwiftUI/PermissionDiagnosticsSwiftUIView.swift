@@ -5,12 +5,26 @@ import SwiftUI
 
 @MainActor
 final class PermissionDiagnosticsViewModel: ObservableObject {
+    struct CrashHistoryItem: Identifiable, Equatable {
+        let id: UUID
+        let menuTitle: String
+    }
+
     @Published var bundleIDText: String = ""
     @Published var appPathText: String = ""
     @Published var cdHashText: String = LocalizationManager.shared.s("diagnostics.cdHash.loading")
     @Published var designatedRequirementText: String = ""
     @Published var siblingPaths: [String] = []
     @Published var injectHealthText: String = ""
+
+    @Published var crashItems: [CrashHistoryItem] = []
+    @Published var selectedCrashID: UUID?
+    @Published var crashMetadataSummary: String = ""
+    @Published var crashStatusText: String = ""
+    @Published var crashStatusColor: NSColor = DevTypeTheme.textSecondary
+    @Published var isExportCrashEnabled: Bool = false
+    @Published var isInspectCrashEnabled: Bool = false
+    @Published var showRevealCrashBundle: Bool = false
 
     @Published var filterQuery: String = ""
     @Published var logPreviewText: String = LocalizationManager.shared.s("diagnostics.logs.loading")
@@ -21,6 +35,10 @@ final class PermissionDiagnosticsViewModel: ObservableObject {
     @Published var isRefreshEnabled: Bool = true
     @Published var focusRequestToken: Int = 0
 
+    var onSelectCrash: ((UUID?) -> Void)?
+    var onExportCrashBundle: (() -> Void)?
+    var onInspectCrash: (() -> Void)?
+    var onRevealCrashBundle: (() -> Void)?
     var onFilterChanged: ((String) -> Void)?
     var onCopyLogs: (() -> Void)?
     var onRefreshLogs: (() -> Void)?
@@ -48,6 +66,7 @@ struct PermissionDiagnosticsView: View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 14) {
                 identityCard
+                crashHistoryCard
                 logsCard
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -126,6 +145,111 @@ struct PermissionDiagnosticsView: View {
                             .devTypeFont(.caption2, weight: .medium)
                             .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private var crashHistoryCard: some View {
+        DevTypeGlassCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    DevTypeIconBadge(
+                        symbolName: "clock.arrow.circlepath",
+                        tint: DevTypeSwiftUIColors.statusOrange,
+                        size: 30,
+                        pointSize: 13
+                    )
+                    Text(loc.s("diagnostics.crashes.title"))
+                        .devTypeFont(.body, weight: .bold)
+                        .foregroundStyle(DevTypeSwiftUIColors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(loc.s("diagnostics.crashes.hint"))
+                        .devTypeFont(.caption2)
+                        .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if viewModel.crashItems.isEmpty {
+                        Text(loc.s("diagnostics.crashes.empty"))
+                            .devTypeFont(.caption2)
+                            .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Picker(
+                            loc.s("diagnostics.crashes.selector"),
+                            selection: Binding(
+                                get: { viewModel.selectedCrashID },
+                                set: { newValue in
+                                    viewModel.onSelectCrash?(newValue)
+                                }
+                            )
+                        ) {
+                            ForEach(viewModel.crashItems) { item in
+                                Text(item.menuTitle).tag(Optional(item.id))
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(loc.s("diagnostics.crashes.selector"))
+
+                        if !viewModel.crashMetadataSummary.isEmpty {
+                            Text(viewModel.crashMetadataSummary)
+                                .devTypeFont(.caption2, family: .monospaced)
+                                .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        if !viewModel.crashStatusText.isEmpty {
+                            Text(viewModel.crashStatusText)
+                                .devTypeFont(.caption2)
+                                .foregroundStyle(Color(nsColor: viewModel.crashStatusColor))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        DevTypeAdaptiveButtonGroup(horizontalSpacing: 8, verticalSpacing: 8) {
+                            Button {
+                                viewModel.onExportCrashBundle?()
+                            } label: {
+                                DevTypeCapsuleLabel(
+                                    loc.s("diagnostics.crashes.export"),
+                                    symbolName: "square.and.arrow.down"
+                                )
+                            }
+                            .buttonStyle(DevTypeCapsuleButtonStyle(.primary))
+                            .disabled(!viewModel.isExportCrashEnabled)
+                            .accessibilityLabel(loc.s("diagnostics.crashes.export"))
+
+                            Button {
+                                viewModel.onInspectCrash?()
+                            } label: {
+                                DevTypeCapsuleLabel(
+                                    loc.s("diagnostics.crashes.inspect"),
+                                    symbolName: "exclamationmark.triangle"
+                                )
+                            }
+                            .buttonStyle(DevTypeCapsuleButtonStyle(.secondary))
+                            .disabled(!viewModel.isInspectCrashEnabled)
+                            .accessibilityLabel(loc.s("diagnostics.crashes.inspect"))
+
+                            if viewModel.showRevealCrashBundle {
+                                Button {
+                                    viewModel.onRevealCrashBundle?()
+                                } label: {
+                                    DevTypeCapsuleLabel(
+                                        loc.s("crash.action.reveal"),
+                                        symbolName: "folder"
+                                    )
+                                }
+                                .buttonStyle(DevTypeCapsuleButtonStyle(.secondary))
+                                .accessibilityLabel(loc.s("crash.action.reveal"))
+                            }
+                        }
                     }
                 }
             }

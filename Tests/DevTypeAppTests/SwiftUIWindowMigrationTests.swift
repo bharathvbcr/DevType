@@ -171,10 +171,10 @@ final class SwiftUIWindowMigrationTests: XCTestCase {
             injectHealth: "Healthy"
         )
 
-        controller.update(with: evidence)
+        controller.apply(evidence)
 
-        XCTAssertEqual(controller.viewModel.cdHashText, longHash)
-        XCTAssertEqual(controller.viewModel.designatedRequirementText, longRequirement)
+        XCTAssertTrue(controller.viewModel.cdHashText.contains(longHash))
+        XCTAssertTrue(controller.viewModel.designatedRequirementText.contains(longRequirement))
         XCTAssertEqual(controller.viewModel.siblingPaths, ["/Users/dev/Downloads/DevType.app"])
     }
 

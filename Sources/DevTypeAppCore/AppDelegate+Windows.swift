@@ -68,6 +68,29 @@ extension AppDelegate {
         ActivityCenterViewController.show()
     }
 
+    @MainActor
+    @objc func openDictationHistory(_ sender: Any?) {
+        DictationHistoryWindowController.show()
+    }
+
+    @objc func openTranscriptionStudio(_ sender: Any?) {
+        openTranscriptionStudio(enqueueing: [])
+    }
+
+    func openTranscriptionStudio(
+        enqueueing urls: [URL],
+        origin: TranscriptionStudioWindowController.EnqueueOrigin = .studio
+    ) {
+        if transcriptionStudioWindowController == nil || transcriptionStudioWindowController?.window == nil {
+            transcriptionStudioWindowController = TranscriptionStudioWindowController()
+        }
+        guard let controller = transcriptionStudioWindowController else { return }
+        controller.showAndActivate()
+        if !urls.isEmpty {
+            controller.enqueueFiles(urls, origin: origin)
+        }
+    }
+
     /// Menu-bar "Diagnostics…": same window as Recovery, pre-selected on the
     /// Diagnostics tab so the OSLog dump is one click from the menu bar.
     @objc func openDiagnostics(_ sender: Any?) {
@@ -99,6 +122,18 @@ extension AppDelegate {
             DevTypeTheme.styleWindow(window, title: loc.s("window.recovery"))
             window.dtRestoreFrame(named: "DevTypePermissionRecoveryWindow")
             window.isReleasedWhenClosed = false
+            if let permissionRecoveryCloseObserver {
+                NotificationCenter.default.removeObserver(permissionRecoveryCloseObserver)
+            }
+            permissionRecoveryCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentCrashReporterIfNeeded()
+                }
+            }
             permissionWindowController = NSWindowController(window: window)
         }
 
@@ -175,6 +210,9 @@ extension AppDelegate {
                         self?.openPreferences(nil, tab: .home)
                     }
                 }
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentCrashReporterIfNeeded()
+                }
             }
             onboardingWindowController = NSWindowController(window: window)
         }
@@ -183,5 +221,60 @@ extension AppDelegate {
         WindowOrdering.makeKeyAndOrderFront(onboardingWindowController?.window, context: "Onboarding")
         NSApp.activate(ignoringOtherApps: true)
         onboardingPresentationInFlight = false
+    }
+
+    /// Presents the Crash Reporter window once per newly detected crash incident.
+    /// Defers automatically while Setup or Permission Recovery is open and resumes when closed.
+    func presentCrashReporterIfNeeded() {
+        guard let incident = deferredCrashIncident ?? UncleanExitSentinel.pendingCrashIncident() else {
+            return
+        }
+        // An unclean exit with no validated .ips (Force Quit, kill, power loss, a debugger stop)
+        // is not a crash worth interrupting launch for. It stays in Diagnostics > Crash History.
+        guard CrashReporterWindowController.shouldAutoPresent(
+            ipsStatus: CrashBundleExporter.inspectIPSAttachment(for: incident)
+        ) else {
+            deferredCrashIncident = nil
+            UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)
+            DevTypeLog.app.info(
+                "[Diagnostics] unclean exit without a crash report; not presenting Crash Reporter"
+            )
+            return
+        }
+        if isOnboardingVisible || onboardingPresentationInFlight || isPermissionRecoveryVisible {
+            deferredCrashIncident = incident
+            DevTypeLog.app.info(
+                "[Diagnostics] deferring Crash Reporter while Setup or Permission Recovery is open"
+            )
+            return
+        }
+        deferredCrashIncident = nil
+        UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)
+        openCrashReporter(for: incident)
+    }
+
+    func openCrashReporter(for incident: CrashIncidentRecord) {
+        if let existing = crashReporterWindowController,
+           existing.incident.id == incident.id,
+           let window = existing.window {
+            WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let controller = CrashReporterWindowController(incident: incident) { [weak self] dismissedID in
+            UncleanExitSentinel.markPendingCrashIncidentHandled(id: dismissedID)
+            if self?.crashReporterWindowController?.incident.id == dismissedID {
+                self?.crashReporterWindowController = nil
+            }
+        }
+        crashReporterWindowController = controller
+        guard let window = controller.window else { return }
+        WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
