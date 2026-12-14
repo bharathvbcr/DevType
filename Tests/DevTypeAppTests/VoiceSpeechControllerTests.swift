@@ -74,6 +74,13 @@ private final class LockedSpeechCounter: @unchecked Sendable {
 
 @MainActor
 final class VoiceSpeechControllerTests: XCTestCase {
+    /// Suspends the test so queued main-queue and main-actor work can run. A nested
+    /// `RunLoop.main.run(until:)` inside an async `@MainActor` test drains neither, so
+    /// observer callbacks and HUD updates hopped to the main thread never land during it.
+    private func yieldMainActor(for seconds: TimeInterval) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
 
     private func descendants(of view: NSView) -> [NSView] {
         var result: [NSView] = [view]
@@ -479,13 +486,13 @@ final class VoiceSpeechControllerTests: XCTestCase {
         }
 
         playback.speak("Speak through protocol conformance")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        await yieldMainActor(for: 0.08)
         XCTAssertTrue(playback.isSpeaking)
         XCTAssertEqual(observedStates, [true])
 
         let gen = await coordinator.currentGeneration
         await coordinator.handleDelegateEvent(.didFinish, generation: gen)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        await yieldMainActor(for: 0.08)
 
         XCTAssertFalse(playback.isSpeaking)
         XCTAssertEqual(observedStates, [true, false])
@@ -493,7 +500,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         playback.removeStateObserver(token)
         playback.speak("After removing observer")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        await yieldMainActor(for: 0.08)
         XCTAssertEqual(observedStates, [true, false])
 
         await speechController.stopForDictationHandoff()
@@ -529,7 +536,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let liveTask = speechController.speak("Live speech showing HUD")
         await liveTask.value
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await yieldMainActor(for: 0.05)
         XCTAssertTrue(hud.isVisible)
 
         let preview = speechController.makePreviewSynthesizer(
@@ -542,14 +549,14 @@ final class VoiceSpeechControllerTests: XCTestCase {
             configuration: SpeechOutputConfiguration(voiceIdentifier: appleVoice.identifier)
         )
         XCTAssertTrue(started)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        await yieldMainActor(for: 0.08)
 
         XCTAssertFalse(hud.isVisible, "Preferences preview must suppress VoiceHUDPanel and hide any prior live HUD")
         XCTAssertEqual(backend.stopCount, 1, "Preview must stop active live speech on the shared coordinator")
         XCTAssertEqual(backend.speakCount, 2)
 
         preview.stop()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        await yieldMainActor(for: 0.08)
         XCTAssertFalse(preview.isSpeaking)
         let state = await coordinator.currentState
         XCTAssertEqual(state, .idle)
@@ -706,12 +713,12 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let sleepSpeakTask = speechController.speak("Reading before sleep")
         await sleepSpeakTask.value
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await yieldMainActor(for: 0.05)
         XCTAssertTrue(speechController.isSpeaking)
         XCTAssertTrue(hud.isVisible)
 
         workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         XCTAssertFalse(speechController.isSpeaking)
         XCTAssertFalse(hud.isVisible)
@@ -721,12 +728,12 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let lockSpeakTask = speechController.speak("Reading before lock")
         await lockSpeakTask.value
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await yieldMainActor(for: 0.05)
         XCTAssertTrue(speechController.isSpeaking)
         XCTAssertTrue(hud.isVisible)
 
         distributedCenter.post(name: VoiceSystemLifecycleObserver.screenIsLockedNotification, object: nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         XCTAssertFalse(speechController.isSpeaking)
         XCTAssertFalse(hud.isVisible)
