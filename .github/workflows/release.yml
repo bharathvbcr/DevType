@@ -261,24 +261,40 @@ jobs:
           echo "dispatched devtype-release-published for ${RELEASE_TAG} to bharathvbcr/Portfolio-VBCR"
 
       - name: Update Homebrew Cask
+        # Advisory: the release is already public when this runs. A refused write to main
+        # (branch protection, a concurrent cask edit answering 409) must not turn a published
+        # release red; rerun Scripts/update-homebrew-cask.sh against main's cask instead.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          ./Scripts/update-homebrew-cask.sh "${GITHUB_REF_NAME}" dist Casks/devtype.rb
-          ENCODED="$(base64 < Casks/devtype.rb | tr -d '\n')"
-          CURRENT_SHA="$(gh api "repos/${GH_REPO}/contents/Casks/devtype.rb?ref=main" --jq '.sha' 2>/dev/null || true)"
-          if [[ -n "${CURRENT_SHA}" ]]; then
-            gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" \
-              -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}" \
-              -f content="${ENCODED}" \
-              -f sha="${CURRENT_SHA}" \
-              -f branch="main"
+          # Edit main's cask, not this tag checkout's copy: main may have changed the cask
+          # since the tag was cut, and writing the tag's copy back would revert that. The
+          # blob sha from the same read makes the PUT fail rather than overwrite a newer edit.
+          CASK="${RUNNER_TEMP}/devtype.rb"
+          CASK_JSON="${RUNNER_TEMP}/devtype-cask.json"
+          CURRENT_SHA=""
+          if gh api "repos/${GH_REPO}/contents/Casks/devtype.rb?ref=main" > "${CASK_JSON}"; then
+            CURRENT_SHA="$(jq -r '.sha' "${CASK_JSON}")"
+            jq -r '.content' "${CASK_JSON}" | base64 --decode > "${CASK}"
           else
-            gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" \
-              -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}" \
-              -f content="${ENCODED}" \
-              -f branch="main"
+            echo "::warning::main has no Casks/devtype.rb; creating it from the tagged copy"
+            cp Casks/devtype.rb "${CASK}"
+          fi
+          ./Scripts/update-homebrew-cask.sh "${GITHUB_REF_NAME}" dist "${CASK}"
+          ENCODED="$(base64 < "${CASK}" | tr -d '\n')"
+          PUT_ARGS=(
+            -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}"
+            -f content="${ENCODED}"
+            -f branch="main"
+          )
+          if [[ -n "${CURRENT_SHA}" ]]; then
+            PUT_ARGS+=(-f sha="${CURRENT_SHA}")
+          fi
+          if ! gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${PUT_ARGS[@]}" > /dev/null; then
+            echo "::warning::could not update Casks/devtype.rb on main; the published release is unaffected"
+            exit 1
           fi
 
       - name: Clean up signing keychain and credentials

@@ -140,7 +140,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_unregistered_baseline_runner_cannot_hold_or_break_a_release(self):
         """baseline-benchmark runs on a self-hosted GUI runner that may not exist. It must be
-        opt-in, a skip must not block publication, and nothing may push to main after publish."""
+        opt-in, a skip must not block publication, and its result is never committed to main after publish."""
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         jobs = workflow.split("\njobs:\n", 1)[1]
         bench_job = jobs.split("\n  baseline-benchmark:\n", 1)[1].split("\n\n", 1)[0]
@@ -164,6 +164,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
         on_block = bench.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
         self.assertNotIn("push:", on_block)
         self.assertIn("workflow_call:", on_block)
+
+    def test_homebrew_cask_update_is_advisory_and_starts_from_main(self):
+        """The cask write runs after the release is public. A refused write to main (branch
+        protection, a concurrent edit) must not turn a published release red, and the edit must
+        start from main's cask: the tag checkout's copy would revert anything main changed since."""
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        step = release_job.split("- name: Update Homebrew Cask", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn("contents/Casks/devtype.rb?ref=main", step)
+        self.assertNotIn("dist Casks/devtype.rb", step)
+        fetch = step.index("contents/Casks/devtype.rb?ref=main")
+        self.assertLess(fetch, step.index("./Scripts/update-homebrew-cask.sh"))
+        self.assertLess(release_job.index("- name: Verify draft and publish release"),
+                        release_job.index("- name: Update Homebrew Cask"))
 
     def test_provenance_covers_every_published_asset(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
