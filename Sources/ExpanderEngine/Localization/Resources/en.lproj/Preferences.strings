@@ -115,6 +115,10 @@
 "prefs.advanced.orphans.protectedOnly" = "No unused images removed. %d image file(s) remain protected by backups.";
 "prefs.advanced.orphans.resultWithProtected" = "Removed %d unused image file(s). %d image file(s) remain protected by backups.";
 "prefs.advanced.orphans.skippedUnreadable" = "Skipped image cleanup because a retained backup could not be read.";
+"prefs.advanced.orphans.confirm.title" = "Remove Unused Images?";
+"prefs.advanced.orphans.confirm.message" = "Permanently delete %d unused image file(s)? Image attachments are not included in library backups, so this cannot be undone.";
+"prefs.advanced.orphans.confirm.action" = "Remove Images";
+"prefs.advanced.orphans.blocked" = "Image cleanup is paused until the library is healthy and up to date.";
 "prefs.advanced.secretCleanup.retry" = "Retry Secret Cleanup";
 "prefs.advanced.secretRepair" = "Repair Secret Storage";
 "prefs.advanced.secretRepair.none" = "Secret storage is healthy — nothing to repair";

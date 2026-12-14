@@ -40,6 +40,86 @@ struct AdvancedDiagnosticsCopyPresentation: Equatable {
     }
 }
 
+/// Maps a checked orphan-image cleanup result to its localized status message and semantic tint.
+struct OrphanImageCleanupPresentation: Equatable {
+    enum TintRole: Equatable { case success, warning }
+
+    let statusKey: String
+    /// Files removed (or that would be removed), when the status reports them.
+    let count: Int?
+    /// Files kept because a retained backup still references them, when the status reports them.
+    let protectedCount: Int?
+    let tintRole: TintRole
+    let refreshesLibraryHealth: Bool
+
+    init(
+        statusKey: String,
+        count: Int? = nil,
+        protectedCount: Int? = nil,
+        tintRole: TintRole,
+        refreshesLibraryHealth: Bool
+    ) {
+        self.statusKey = statusKey
+        self.count = count
+        self.protectedCount = protectedCount
+        self.tintRole = tintRole
+        self.refreshesLibraryHealth = refreshesLibraryHealth
+    }
+
+    static func resolve(_ result: SnippetStore.OrphanImageCleanupResult) -> Self {
+        switch result {
+        case .completed(let report):
+            let removed = report.removed.count
+            let protected = report.protectedByBackups.count
+            switch (removed, protected) {
+            case (0, 0):
+                return Self(statusKey: "prefs.advanced.orphans.none", tintRole: .success, refreshesLibraryHealth: false)
+            case (0, _):
+                return Self(
+                    statusKey: "prefs.advanced.orphans.protectedOnly",
+                    protectedCount: protected,
+                    tintRole: .success,
+                    refreshesLibraryHealth: false
+                )
+            case (_, 0):
+                return Self(
+                    statusKey: "prefs.advanced.orphans.result",
+                    count: removed,
+                    tintRole: .success,
+                    refreshesLibraryHealth: false
+                )
+            default:
+                return Self(
+                    statusKey: "prefs.advanced.orphans.resultWithProtected",
+                    count: removed,
+                    protectedCount: protected,
+                    tintRole: .success,
+                    refreshesLibraryHealth: false
+                )
+            }
+        case .deferredRemoteChange:
+            return Self(statusKey: "manager.action.stale.message", tintRole: .warning, refreshesLibraryHealth: false)
+        case .refusedUnhealthy:
+            return Self(statusKey: "prefs.advanced.orphans.blocked", tintRole: .warning, refreshesLibraryHealth: true)
+        case .refusedUnreadableBackup:
+            return Self(
+                statusKey: "prefs.advanced.orphans.skippedUnreadable",
+                tintRole: .warning,
+                refreshesLibraryHealth: false
+            )
+        }
+    }
+
+    func formattedText(localization: LocalizationManager = .shared) -> String {
+        switch (count, protectedCount) {
+        case let (count?, protected?): return localization.s(statusKey, count, protected)
+        case let (count?, nil): return localization.s(statusKey, count)
+        case let (nil, protected?): return localization.s(statusKey, protected)
+        case (nil, nil): return localization.s(statusKey)
+        }
+    }
+}
+
 // MARK: - Advanced (§2.10 / §3.9 / §3.2 / §3.7 readouts)
 
 /// Engine diagnostics and library / Keychain maintenance.
@@ -339,36 +419,39 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func collectOrphans() {
-        store.collectOrphanedImagesAsync(dryRun: false) { [weak self] report in
+        // The dry-run preview and the confirmed delete both run on the backup prune queue so a
+        // large Images folder or backup scan never blocks the main thread.
+        store.collectOrphanedImagesAsync(dryRun: true) { [weak self] preview in
             guard let self else { return }
-            if report.skippedDueToUnreadableBackup {
-                self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.orphans.skippedUnreadable")
-                self.maintenanceStatus.textColor = DevTypeTheme.statusOrange
-            } else if report.removed.isEmpty {
-                if report.protectedByBackups.isEmpty {
-                    self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.orphans.none")
-                } else {
-                    self.maintenanceStatus.stringValue = self.loc.s(
-                        "prefs.advanced.orphans.protectedOnly",
-                        report.protectedByBackups.count
-                    )
+            switch preview {
+            case .completed(let candidates) where !candidates.removed.isEmpty:
+                DevTypeAlert.confirm(
+                    title: self.loc.s("prefs.advanced.orphans.confirm.title"),
+                    message: self.loc.s("prefs.advanced.orphans.confirm.message", candidates.removed.count),
+                    confirmTitle: self.loc.s("prefs.advanced.orphans.confirm.action"),
+                    destructive: true,
+                    window: self.view.window
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.store.collectOrphanedImagesAsync(dryRun: false) { [weak self] result in
+                        self?.applyOrphanCleanupResult(result)
+                    }
                 }
-                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
-            } else if !report.protectedByBackups.isEmpty {
-                self.maintenanceStatus.stringValue = self.loc.s(
-                    "prefs.advanced.orphans.resultWithProtected",
-                    report.removed.count,
-                    report.protectedByBackups.count
-                )
-                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
-            } else {
-                self.maintenanceStatus.stringValue = self.loc.s(
-                    "prefs.advanced.orphans.result",
-                    report.removed.count
-                )
-                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+            case .completed, .deferredRemoteChange, .refusedUnhealthy, .refusedUnreadableBackup:
+                self.applyOrphanCleanupResult(preview)
             }
         }
+    }
+
+    private func applyOrphanCleanupResult(_ result: SnippetStore.OrphanImageCleanupResult) {
+        let presentation = OrphanImageCleanupPresentation.resolve(result)
+        if presentation.refreshesLibraryHealth {
+            LibraryHealthMonitor.shared.refresh()
+        }
+        maintenanceStatus.stringValue = presentation.formattedText(localization: loc)
+        maintenanceStatus.textColor = presentation.tintRole == .success
+            ? DevTypeTheme.statusGreen
+            : DevTypeTheme.accentBright
     }
 
     private func refreshRepairButtonState() {

@@ -592,20 +592,16 @@ public final class ImageAttachmentStore {
         /// File names removed (or that would be removed when `dryRun` is true), sorted.
         public let removed: [String]
         /// File names not referenced by the live library but still referenced by at least one
-        /// retained backup, sorted.
+        /// retained backup, sorted. An unreadable backup is reported by
+        /// `SnippetStore.OrphanImageCleanupResult.refusedUnreadableBackup`, never here.
         public let protectedByBackups: [String]
-        /// True when any retained backup was unreadable or undecodable and deletion was skipped
-        /// to fail closed.
-        public let skippedDueToUnreadableBackup: Bool
 
         public init(
             removed: [String] = [],
-            protectedByBackups: [String] = [],
-            skippedDueToUnreadableBackup: Bool = false
+            protectedByBackups: [String] = []
         ) {
             self.removed = removed
             self.protectedByBackups = protectedByBackups
-            self.skippedDueToUnreadableBackup = skippedDueToUnreadableBackup
         }
     }
 
@@ -686,8 +682,7 @@ public final class ImageAttachmentStore {
         }
         return OrphanCollectionReport(
             removed: removed.sorted(),
-            protectedByBackups: protectedByBackups.sorted(),
-            skippedDueToUnreadableBackup: false
+            protectedByBackups: protectedByBackups.sorted()
         )
     }
 

@@ -224,6 +224,18 @@ public final class SnippetStore {
         case failed
     }
 
+    /// Result of an orphan-image sweep gated on verified library authority.
+    public enum OrphanImageCleanupResult: Equatable {
+        /// The sweep ran (or, for a dry run, was computed) against a verified library.
+        case completed(ImageAttachmentStore.OrphanCollectionReport)
+        /// The on-disk library changed since it was last read; a reload has been scheduled.
+        case deferredRemoteChange
+        /// The library is unreadable, blank, conflicted, held, or otherwise not authoritative.
+        case refusedUnhealthy
+        /// A retained backup could not be scanned for references, so nothing was deleted.
+        case refusedUnreadableBackup
+    }
+
     /// Deterministic synchronization points for concurrency regression tests. Production leaves
     /// this unset, so the persistence path pays only a lock-and-nil-check at each boundary.
     struct ConcurrencyProbe {
@@ -796,7 +808,7 @@ public final class SnippetStore {
         startWatching()
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
         backups.onDidPrune = { [weak self] _ in
-            _ = self?.collectOrphanedImagesReport(dryRun: false)
+            _ = self?.collectOrphanedImagesChecked(dryRun: false)
         }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it

@@ -113,6 +113,10 @@
 "prefs.advanced.orphans.protectedOnly" = "削除対象の未使用画像はありません。%d 件の画像ファイルはバックアップにより保護されています。";
 "prefs.advanced.orphans.resultWithProtected" = "未使用の画像ファイルを %d 件削除しました。%d 件の画像ファイルはバックアップにより保護されています。";
 "prefs.advanced.orphans.skippedUnreadable" = "保持されているバックアップを読み込めなかったため、画像の整理をスキップしました。";
+"prefs.advanced.orphans.confirm.title" = "未使用の画像を削除しますか？";
+"prefs.advanced.orphans.confirm.message" = "未使用の画像ファイルを %d 件完全に削除しますか？画像添付ファイルはライブラリのバックアップに含まれないため、この操作は取り消せません。";
+"prefs.advanced.orphans.confirm.action" = "画像を削除";
+"prefs.advanced.orphans.blocked" = "ライブラリが正常かつ最新の状態になるまで、画像の整理は一時停止されます。";
 "prefs.advanced.secretCleanup.retry" = "シークレット整理を再試行";
 "prefs.advanced.secretRepair" = "シークレット保存領域を修復";
 "prefs.advanced.secretRepair.none" = "シークレット保存領域は正常です — 修復は不要です";

@@ -235,8 +235,9 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         }
 
         // Running orphan GC must delete only the truly unreferenced orphan, keeping imageName protected.
-        let report = store.collectOrphanedImagesReport(dryRun: false)
-        XCTAssertFalse(report.skippedDueToUnreadableBackup)
+        guard case .completed(let report) = store.collectOrphanedImagesChecked(dryRun: false, imageStore: imageStore) else {
+            return XCTFail("Expected a completed, backup-aware orphan collection")
+        }
         XCTAssertEqual(report.removed, [orphanName])
         XCTAssertEqual(report.protectedByBackups, [imageName])
         XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(imageName).path))
@@ -261,7 +262,10 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet(":plain")])]).didSave)
 
         // Image is protected while the rolling backup referencing it still exists.
-        XCTAssertEqual(store.collectOrphanedImagesReport(dryRun: true).protectedByBackups, [imageName])
+        XCTAssertEqual(
+            store.collectOrphanedImagesChecked(dryRun: true, imageStore: imageStore),
+            .completed(.init(removed: [], protectedByBackups: [imageName]))
+        )
         XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(imageName).path))
 
         // Delete all backup files that reference the image, then prune — onDidPrune must collect it.
@@ -286,9 +290,10 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         // Corrupt backup inside Backups/
         _ = try store.backups.backUp(Data("{not valid json".utf8), kind: .save)
 
-        let report = store.collectOrphanedImagesReport(dryRun: false)
-        XCTAssertTrue(report.skippedDueToUnreadableBackup)
-        XCTAssertTrue(report.removed.isEmpty)
+        XCTAssertEqual(
+            store.collectOrphanedImagesChecked(dryRun: false, imageStore: imageStore),
+            .refusedUnreadableBackup
+        )
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(orphanName).path),
             "An unreadable retained backup must fail closed and delete nothing"
@@ -303,16 +308,14 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet(":plain")])]).didSave)
 
         let done = expectation(description: "async orphan collection completes on main thread")
-        var deliveredReport: ImageAttachmentStore.OrphanCollectionReport?
-        store.collectOrphanedImagesAsync(dryRun: false) { report in
+        var delivered: SnippetStore.OrphanImageCleanupResult?
+        store.collectOrphanedImagesAsync(dryRun: false, imageStore: imageStore) { result in
             XCTAssertTrue(Thread.isMainThread)
-            deliveredReport = report
+            delivered = result
             done.fulfill()
         }
         wait(for: [done], timeout: 5)
 
-        XCTAssertEqual(deliveredReport?.removed, [orphanName])
-        XCTAssertEqual(deliveredReport?.protectedByBackups, [])
-        XCTAssertEqual(deliveredReport?.skippedDueToUnreadableBackup, false)
+        XCTAssertEqual(delivered, .completed(.init(removed: [orphanName], protectedByBackups: [])))
     }
 }
