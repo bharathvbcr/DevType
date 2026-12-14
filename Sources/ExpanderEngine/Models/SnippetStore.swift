@@ -729,7 +729,7 @@ public final class SnippetStore {
         // purge treats every keychain account as an orphan. Leave the cache nil —
         // distinct from a decoded empty library — for every hard failure, not only
         // a blank file. The latch, digest, and load issue are still recorded.
-        if loaded.hardFailure == nil {
+        if loaded.decodeSucceeded {
             _cachedGroups = loaded.groups
         }
         _lastLoadIssue = loaded.loadIssue
@@ -741,9 +741,10 @@ public final class SnippetStore {
         recordLoadedDigest(loaded)
 
         // §0.3: only re-enter the load path to seed a genuinely absent local
-        // library. A hard failure must not be re-read (it would take a second
-        // backup) and must never be "recovered" by writing demo snippets.
-        if (_cachedGroups ?? []).isEmpty && !expectsExistingLibrary && loaded.hardFailure == nil {
+        // library. A hard failure or blank file must not be re-read (a hard
+        // failure would take a second backup) and must never be "recovered" by
+        // writing demo snippets.
+        if !loaded.fileWasPresent && !expectsExistingLibrary && loaded.hardFailure == nil {
             _cachedGroups = loadGroupsUnlocked()
         }
 
