@@ -413,6 +413,15 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         operationCenter.cancel(id: id)
     }
 
+    /// The HUD never becomes key, so its local Escape monitor sees Escape aimed at DevType's own
+    /// windows too. It may take Escape only when no other DevType window is key; otherwise
+    /// Escape belongs to that window (closing a sheet, cancelling an edit) and must not also
+    /// cancel a background operation.
+    static func mayConsumeEscape(keyWindow: NSWindow?) -> Bool {
+        guard let keyWindow else { return true }
+        return keyWindow is ActivityStatusHUDPanel
+    }
+
     private static func isPlainEscapeKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         return event.keyCode == 53 && flags.isEmpty
@@ -439,6 +448,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self,
                   Self.isPlainEscapeKey(event),
+                  Self.mayConsumeEscape(keyWindow: NSApp.keyWindow),
                   let cancellable = self.renderedOperations.first(where: \.isCancellable) else {
                 return event
             }

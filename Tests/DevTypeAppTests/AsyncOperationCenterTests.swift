@@ -665,6 +665,26 @@ final class AsyncOperationCenterTests: XCTestCase {
 
     // MARK: - Localization parity for all new keys
 
+    func testActivityStatusHUDEscapeYieldsToAnyKeyDevTypeWindow() {
+        // No key window (DevType in the background): the HUD may take Escape.
+        XCTAssertTrue(ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: nil))
+        // A DevType window is key (editor, sheet, palette): Escape is that window's.
+        let editor = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        editor.isReleasedWhenClosed = false
+        XCTAssertFalse(
+            ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: editor),
+            "Escape in a key DevType window must not also cancel a background operation"
+        )
+        let hud = ActivityStatusHUDPanel(operationCenter: AsyncOperationCenter())
+        XCTAssertTrue(ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: hud))
+        hud.close()
+    }
+
     func testAsyncActivityLocalizationKeysResolveInAllLanguages() {
         let keys = [
             "activity.ops.header",
