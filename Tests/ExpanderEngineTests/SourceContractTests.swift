@@ -1936,9 +1936,11 @@ final class SourceContractTests: XCTestCase {
             "VoicePreferencesViewController must default to the coordinator-backed HUD-suppressed preview synthesizer"
         )
         let voicePrefsSpeechOutput = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+SpeechOutput.swift")
+        // #231 routes the picker through VoiceResolutionPolicy, whose admittedDescriptors applies
+        // OnDeviceVoiceFilter.admittedVoices before quality ranking.
         XCTAssertTrue(
-            voicePrefsSpeechOutput.contains("OnDeviceVoiceFilter.isPermittedIdentifier("),
-            "Voice Preferences must filter its voice picker through OnDeviceVoiceFilter"
+            voicePrefsSpeechOutput.contains("VoiceResolutionPolicy.shared.admittedDescriptors("),
+            "Voice Preferences must filter its voice picker through OnDeviceVoiceFilter (via VoiceResolutionPolicy)"
         )
 
         let dictation = try source("Sources/DevTypeAppCore/VoiceDictationController.swift")

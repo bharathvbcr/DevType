@@ -5,17 +5,49 @@ public struct SpeechVoiceDescriptor: Equatable, Hashable, Sendable {
     public let identifier: String
     public let name: String
     public let language: String
+    public let quality: Int
 
-    public init(identifier: String, name: String, language: String) {
+    public init(identifier: String, name: String, language: String, quality: Int = 1) {
         self.identifier = identifier
         self.name = name
         self.language = language
+        self.quality = quality
     }
 
-    /// Human-readable label shown in the Voice preferences popup.
+    public init(candidate: SynthesisVoiceCandidate) {
+        self.identifier = candidate.identifier
+        self.name = candidate.name
+        self.language = candidate.language
+        self.quality = candidate.quality
+    }
+
+    public var qualityTier: SpeechVoiceQualityTier {
+        SpeechVoiceQualityTier(rawQuality: quality)
+    }
+
+    public var asSynthesisCandidate: SynthesisVoiceCandidate {
+        SynthesisVoiceCandidate(
+            identifier: identifier,
+            name: name,
+            language: language,
+            quality: quality,
+            isThirdPartyAudioUnitExtension: !identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix)
+        )
+    }
+
+    /// Human-readable label shown in the Voice preferences popup, including quality tier when
+    /// Enhanced or Premium.
     public var displayName: String {
+        displayName(localization: .shared)
+    }
+
+    public func displayName(localization: LocalizationManager) -> String {
         let localizedLanguage = Locale.current.localizedString(forIdentifier: language) ?? language
-        return "\(name) (\(localizedLanguage))"
+        let base = "\(name) (\(localizedLanguage))"
+        guard let tierKey = qualityTier.localizationKey else {
+            return base
+        }
+        return "\(base) — \(localization.s(tierKey))"
     }
 }
 

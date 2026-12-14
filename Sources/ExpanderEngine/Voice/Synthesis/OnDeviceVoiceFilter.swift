@@ -52,6 +52,26 @@ public enum OnDeviceVoiceFilter {
         supportsProgressCallbacks: true
     )
 
+    /// Returns true only when `identifier` belongs to Apple's `com.apple.` namespace with a
+    /// non-empty suffix and contains no whitespace, control characters, or path separators.
+    public static func isValidAppleVoiceIdentifier(_ identifier: String) -> Bool {
+        guard identifier.hasPrefix(appleVoicePrefix) else {
+            return false
+        }
+        let suffix = identifier.dropFirst(appleVoicePrefix.count)
+        guard !suffix.isEmpty else {
+            return false
+        }
+        // Reject malformed identifiers containing whitespace, control characters, or path separators.
+        let hasDisallowedCharacters = identifier.unicodeScalars.contains { scalar in
+            CharacterSet.whitespacesAndNewlines.contains(scalar)
+                || CharacterSet.controlCharacters.contains(scalar)
+                || scalar == "/"
+                || scalar == "\\"
+        }
+        return !hasDisallowedCharacters
+    }
+
     /// Returns true only when the provider descriptor is permitted by `privacyRoute`,
     /// the voice is not a third-party `AVSpeechSynthesisProviderAudioUnit` extension,
     /// and its identifier belongs to Apple's built-in `com.apple.` namespace.
@@ -66,25 +86,7 @@ public enum OnDeviceVoiceFilter {
         guard !candidate.isThirdPartyAudioUnitExtension else {
             return false
         }
-        let id = candidate.identifier
-        guard id.hasPrefix(appleVoicePrefix) else {
-            return false
-        }
-        let suffix = id.dropFirst(appleVoicePrefix.count)
-        guard !suffix.isEmpty else {
-            return false
-        }
-        // Reject malformed identifiers containing whitespace, control characters, or path separators.
-        let hasDisallowedCharacters = id.unicodeScalars.contains { scalar in
-            CharacterSet.whitespacesAndNewlines.contains(scalar)
-                || CharacterSet.controlCharacters.contains(scalar)
-                || scalar == "/"
-                || scalar == "\\"
-        }
-        guard !hasDisallowedCharacters else {
-            return false
-        }
-        return true
+        return isValidAppleVoiceIdentifier(candidate.identifier)
     }
 
     /// Returns true only when `identifier` satisfies the built-in `com.apple.` voice
@@ -122,11 +124,12 @@ public enum OnDeviceVoiceFilter {
         return admittedVoices(from: all, privacyRoute: privacyRoute)
     }
 
-    /// Resolves a voice from `candidates` enforcing `privacyRoute` and built-in Apple voice rules.
+    /// Resolves a voice from `candidates` enforcing `privacyRoute` and built-in Apple voice rules
+    /// via `VoiceResolutionPolicy`.
     ///
-    /// If `preferredIdentifier` is specified, it must match an admitted voice; selecting a
-    /// third-party or non-Apple identifier fails closed with `.voiceNotPermitted` rather than
-    /// silently falling back.
+    /// Third-party bundle IDs, malformed identifiers, and third-party audio unit extensions fail
+    /// closed with `.voiceNotPermitted`. Syntactically valid removed `com.apple.` voices fall back
+    /// to the highest-quality available admitted voice.
     public static func resolveVoice(
         preferredIdentifier: String?,
         candidates: [SynthesisVoiceCandidate],
@@ -134,51 +137,13 @@ public enum OnDeviceVoiceFilter {
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         descriptor: SynthesisProviderDescriptor = providerDescriptor
     ) -> Result<SynthesisVoiceCandidate, SpeechSynthesisFailure> {
-        guard privacyRoute.permits(descriptor.privacyRoute) else {
-            return .failure(.privacyRouteDenied)
-        }
-
-        let admitted = admittedVoices(
-            from: candidates,
+        VoiceResolutionPolicy.shared.resolveVoice(
+            preferredIdentifier: preferredIdentifier,
+            candidates: candidates,
+            preferredLanguage: preferredLanguage,
+            autoDetectLanguage: false,
             privacyRoute: privacyRoute,
             descriptor: descriptor
-        )
-
-        if let preferredIdentifier {
-            let trimmed = preferredIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                guard let match = admitted.first(where: { $0.identifier == trimmed }) else {
-                    return .failure(.voiceNotPermitted)
-                }
-                return .success(match)
-            }
-        }
-
-        guard !admitted.isEmpty else {
-            return .failure(.noPermittedVoice)
-        }
-
-        let normalizedLocale = preferredLanguage.replacingOccurrences(of: "_", with: "-").lowercased()
-        let languagePrefix = normalizedLocale.split(separator: "-").first.map(String.init) ?? "en"
-
-        if let exactMatch = admitted.first(where: {
-            $0.language.replacingOccurrences(of: "_", with: "-").lowercased() == normalizedLocale
-        }) {
-            return .success(exactMatch)
-        }
-
-        if let prefixMatch = admitted.first(where: {
-            $0.language.replacingOccurrences(of: "_", with: "-").lowercased().hasPrefix(languagePrefix)
-        }) {
-            return .success(prefixMatch)
-        }
-
-        if let englishMatch = admitted.first(where: {
-            $0.language.lowercased().hasPrefix("en")
-        }) {
-            return .success(englishMatch)
-        }
-
-        return .success(admitted[0])
+        ).map(\.voice)
     }
 }

@@ -569,6 +569,8 @@ final class SpeechSynthesisTests: XCTestCase {
 
         XCTAssertFalse(service.isSpeaking)
         XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
     // MARK: - Output Lease Arbitration & Mid-Utterance Route Recovery
 
     private func makeArbitrator(
@@ -869,6 +871,8 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertFalse(outputActiveAfterPreempt)
 
         await arbitrator.releaseCaptureLease(captureLease)
+    }
+
     // MARK: - AVSpeechOutputService OnDeviceVoiceFilter Enforcement
 
     func testAVSpeechOutputServiceAvailableVoicesFiltersThirdPartyAndSortsAdmitted() {
@@ -1073,5 +1077,244 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls.count, 1)
         XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
         XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+    }
+
+    // MARK: - Unified VoiceResolutionPolicy, Quality Ranking, Language Auto-Switch & Self-Healing
+
+    private struct StubLanguageDetector: SpokenTextLanguageDetecting {
+        let result: DetectedLanguageResult?
+
+        func detectLanguage(for text: String) -> DetectedLanguageResult? {
+            result
+        }
+    }
+
+    func testVoiceResolutionPolicyRanksAdmittedVoicesByQualityDescending() {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let enhanced = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.enhanced.en-US.Zoe",
+            name: "Zoe",
+            language: "en-US",
+            quality: 2
+        )
+        let premium = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let thirdParty = SynthesisVoiceCandidate(
+            identifier: "com.example.tts.ultra",
+            name: "Ultra Cloud",
+            language: "en-US",
+            quality: 3
+        )
+
+        let policy = VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil))
+        let ranked = policy.admittedVoices(from: [standard, thirdParty, enhanced, premium])
+        XCTAssertEqual(ranked, [premium, enhanced, standard])
+
+        let outcomeResult = policy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: [standard, thirdParty, enhanced, premium],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        switch outcomeResult {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, premium)
+            XCTAssertEqual(outcome.reason, .languageRouted)
+            XCTAssertFalse(outcome.shouldClearPersistedPreference)
+        case .failure(let failure):
+            XCTFail("Expected success, got \(failure)")
+        }
+    }
+
+    func testCoordinatorSelfHealsRemovedAppleVoicePreferenceAndUpdatesHUDVoiceName() async throws {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let premium = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [standard, premium])
+        let policy = VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil))
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: policy,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            autoDetectLanguageProvider: { false }
+        )
+
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.RemovedVoice"
+
+        _ = try await coordinator.speak("Hello fallback world")
+
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, premium.identifier)
+        let activeVoice = await coordinator.currentVoiceName
+        XCTAssertEqual(activeVoice, "Ava")
+        XCTAssertNil(
+            VoicePreferences.speechSynthesisVoiceIdentifier,
+            "Stale removed com.apple. preference must self-heal to nil"
+        )
+    }
+
+    func testLanguageAutoSwitchOverridesPinnedVoiceWhenEnabledAndPreservesWhenDisabled() async throws {
+        let englishPinned = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let japaneseStandard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+            name: "Kyoko",
+            language: "ja-JP",
+            quality: 1
+        )
+        let japaneseEnhanced = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.enhanced.ja-JP.Otoya",
+            name: "Otoya",
+            language: "ja-JP",
+            quality: 2
+        )
+
+        let backend = FakeSpeechSynthesizerBackend(
+            voices: [englishPinned, japaneseStandard, japaneseEnhanced]
+        )
+        let policy = VoiceResolutionPolicy(
+            languageDetector: StubLanguageDetector(
+                result: DetectedLanguageResult(languageCode: "ja", confidence: 0.96)
+            )
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: policy,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        VoicePreferences.speechSynthesisVoiceIdentifier = englishPinned.identifier
+
+        // Enabled (default): high-confidence foreign text overrides pinned English voice with
+        // the highest-quality installed Apple voice for Japanese.
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = true
+        _ = try await coordinator.speak("こんにちは世界、テスト読み上げです。")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, japaneseEnhanced.identifier)
+        XCTAssertEqual(
+            VoicePreferences.speechSynthesisVoiceIdentifier,
+            englishPinned.identifier,
+            "Temporary language auto-switch must not overwrite the user's pinned voice"
+        )
+
+        // Disabled: preserves the pinned English voice.
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+        _ = try await coordinator.speak("こんにちは世界、テスト読み上げです。")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, englishPinned.identifier)
+    }
+
+    func testThirdPartyAndMalformedIdentifiersFailClosedWithoutMutatingVoicePreferences() async {
+        let appleBuiltIn = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let spoofedExtension = SynthesisVoiceCandidate(
+            identifier: "com.apple.spoofed.audiounit.voice",
+            name: "Spoofed",
+            language: "en-US",
+            quality: 3,
+            isThirdPartyAudioUnitExtension: true
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [appleBuiltIn, spoofedExtension])
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let disallowedIdentifiers = [
+            "com.example.neuraltts.voice.alice",
+            "com.apple.",
+            "com.apple.bad/voice",
+            "com.apple.bad voice",
+            spoofedExtension.identifier
+        ]
+
+        // #155 makes the VoicePreferences setter and getter refuse third-party and malformed
+        // identifiers, so a bad identifier can no longer be persisted. The fail-closed contract is
+        // asserted on an explicit request instead, and a valid persisted voice must survive it.
+        VoicePreferences.speechSynthesisVoiceIdentifier = appleBuiltIn.identifier
+        for badIdentifier in disallowedIdentifiers {
+            do {
+                _ = try await coordinator.speak("Should fail closed", voiceIdentifier: badIdentifier)
+                XCTFail("Expected .voiceNotPermitted for \(badIdentifier)")
+            } catch let error as SpeechSynthesisFailure {
+                XCTAssertEqual(error, .voiceNotPermitted, "Unexpected failure for \(badIdentifier)")
+            } catch {
+                XCTFail("Unexpected error for \(badIdentifier): \(error)")
+            }
+            XCTAssertEqual(
+                VoicePreferences.speechSynthesisVoiceIdentifier,
+                appleBuiltIn.identifier,
+                "Policy violation must never clear the persisted voice (\(badIdentifier))"
+            )
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    func testAVSpeechOutputServiceFiltersAndRanksVoicesThroughVoiceResolutionPolicy() {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let enhanced = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.enhanced.en-US.Zoe",
+            name: "Zoe",
+            language: "en-US",
+            quality: 2
+        )
+        let premium = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let thirdParty = SynthesisVoiceCandidate(
+            identifier: "com.example.voice.Alice",
+            name: "Alice",
+            language: "en-US",
+            quality: 3
+        )
+
+        let service = AVSpeechOutputService(
+            availableVoicesProvider: { [standard, thirdParty, enhanced, premium] }
+        )
+        let voices = service.availableVoices()
+        XCTAssertEqual(voices.map(\.identifier), [premium.identifier, enhanced.identifier, standard.identifier])
+        XCTAssertEqual(voices.map(\.qualityTier), [.premium, .enhanced, .standard])
     }
 }

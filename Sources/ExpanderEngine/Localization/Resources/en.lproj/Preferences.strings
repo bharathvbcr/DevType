@@ -371,6 +371,10 @@
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.quality.enhanced" = "Enhanced";
+"prefs.voice.speech.quality.premium" = "Premium";
+"prefs.voice.speech.autoDetectLanguage" = "Auto-switch voice by language";
+"prefs.voice.speech.autoDetectLanguage.hint" = "Temporarily switch to an installed Apple voice matching the snippet's language when detected with high confidence.";
 "prefs.voice.speech.rate" = "Speaking Rate";
 "prefs.voice.speech.pitch" = "Pitch";
 "prefs.voice.speech.volume" = "Volume";

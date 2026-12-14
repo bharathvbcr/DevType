@@ -23,6 +23,7 @@ public enum VoicePreferences {
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
     public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
+    public static let ttsAutoDetectLanguageKey = "devtype.voice.tts.autoDetectLanguage"
     public static let ttsRateKey = "devtype.voice.tts.rate"
     public static let ttsPitchKey = "devtype.voice.tts.pitch"
     public static let ttsVolumeKey = "devtype.voice.tts.volume"
@@ -30,6 +31,7 @@ public enum VoicePreferences {
     /// one pitch and one volume, so what Preferences shows is what `SpeechSynthesisCoordinator`
     /// speaks with. The ranges and defaults below match `speechSynthesis*` exactly.
     public static let speechVoiceIdentifierKey = ttsVoiceIdentifierKey
+    public static let speechAutoDetectLanguageKey = ttsAutoDetectLanguageKey
     public static let speechRateKey = ttsRateKey
     public static let speechPitchKey = ttsPitchKey
     public static let speechVolumeKey = ttsVolumeKey
@@ -539,6 +541,20 @@ public enum VoicePreferences {
         }
     }
 
+    /// Allows high-confidence on-device language detection to temporarily switch away from a
+    /// pinned single-language voice when speaking foreign-language snippets. Defaults to `true`.
+    public static var isAutoDetectSpeechLanguageEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: ttsAutoDetectLanguageKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: ttsAutoDetectLanguageKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: ttsAutoDetectLanguageKey)
+        }
+    }
+
     public static var speechSynthesisVoiceIdentifier: String? {
         get {
             validatedStoredSpeechVoiceIdentifier(forKey: ttsVoiceIdentifierKey)
@@ -697,6 +713,7 @@ public enum VoicePreferences {
     /// Restores speech output voice and cadence preferences to their defaults.
     public static func resetSpeechOutputDefaults() {
         UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: speechAutoDetectLanguageKey)
         UserDefaults.standard.removeObject(forKey: speechRateKey)
         UserDefaults.standard.removeObject(forKey: speechPitchKey)
         UserDefaults.standard.removeObject(forKey: speechVolumeKey)
@@ -725,6 +742,7 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
         UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: ttsAutoDetectLanguageKey)
         UserDefaults.standard.removeObject(forKey: ttsRateKey)
         UserDefaults.standard.removeObject(forKey: ttsPitchKey)
         UserDefaults.standard.removeObject(forKey: ttsVolumeKey)
