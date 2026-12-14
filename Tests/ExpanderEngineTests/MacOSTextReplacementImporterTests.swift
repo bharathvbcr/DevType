@@ -276,6 +276,38 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
         XCTAssertEqual(fallbackPlan.sourcePath, MacOSTextReplacementImporter.liveSourceIdentifier)
     }
 
+    func testLiveImportValidatesNestedSnippetReferencesAgainstTheExistingLibrary() throws {
+        let domain: [String: Any] = [
+            "NSUserDictionaryReplacementItems": [
+                ["replace": ";hi", "with": "Hello {{snippet:;sig}}", "on": 1]
+            ]
+        ]
+
+        // The referenced trigger exists only in the user's library, not in the batch.
+        let library = [
+            SnippetGroup(name: "Mine", snippets: [
+                SnippetModel(title: "Sig", triggerKeyword: ";sig", replacementText: "Alex")
+            ])
+        ]
+        let resolved = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            domainProvider: { domain },
+            existingGroups: library
+        )
+        XCTAssertFalse(
+            resolved.diagnostics.contains { $0.reason == .brokenSnippetReference },
+            "A reference that resolves in the existing library is not broken."
+        )
+
+        let unresolved = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            domainProvider: { domain },
+            existingGroups: []
+        )
+        let broken = unresolved.diagnostics.filter { $0.reason == .brokenSnippetReference }
+        XCTAssertEqual(broken.count, 1, "The live path must run the same nested-reference pass as file imports.")
+        XCTAssertEqual(broken.first?.trigger, ";hi")
+        XCTAssertEqual(broken.first?.sourceToken, "{{snippet:;sig}}")
+    }
+
     func testPreparedPlanCommitsCleanlyInAllThreeImportModes() throws {
         let dir = try makeTempDir("commit-modes")
         defer { removeTempDir(dir) }

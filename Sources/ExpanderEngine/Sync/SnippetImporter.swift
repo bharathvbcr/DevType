@@ -788,6 +788,7 @@ public enum SnippetImporter {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
         },
         globalPreferencesURL: URL? = nil,
+        existingGroups: [SnippetGroup] = [],
         imageStore: ImageAttachmentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportPlan {
@@ -797,8 +798,13 @@ public enum SnippetImporter {
             globalPreferencesURL: globalPreferencesURL,
             budget: budget
         )
-        let importResult = addingKeyMacroDiagnostics(
-            to: makeMacOSTextReplacementImportResult(from: rawResult)
+        // Same post-parse pass as the file path, so a live import flags
+        // {{snippet:…}} references that resolve in neither the batch nor the library.
+        let importResult = validateNestedSnippetReferences(
+            in: addingKeyMacroDiagnostics(
+                to: makeMacOSTextReplacementImportResult(from: rawResult)
+            ),
+            existingGroups: existingGroups
         )
         let plan = ImportPlan(
             result: importResult,

@@ -9,8 +9,11 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
 
         XCTAssertTrue(source.contains("panel.allowsMultipleSelection = true"))
-        XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: urls"))
-        XCTAssertTrue(source.contains("SnippetImporter.prepareLiveMacOSTextReplacementImport("))
+        // Both entry points (file/folder panel and live macOS Text Replacements) parse against
+        // the library snapshot so nested {{snippet:…}} references are validated the same way.
+        XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: urls, existingGroups: existingGroups)"))
+        XCTAssertTrue(source.contains("SnippetImporter.prepareLiveMacOSTextReplacementImport(existingGroups: existingGroups)"))
+        XCTAssertTrue(source.contains("let plan = try preparePlan(existingGroups)"))
         XCTAssertTrue(source.contains("store.previewImportAllModes(plan)"))
         XCTAssertTrue(source.contains("store.commitImport(remediatedPlan, mode: mode)"))
         XCTAssertFalse(

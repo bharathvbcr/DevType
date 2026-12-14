@@ -201,8 +201,8 @@ enum SnippetImportFlow {
             return
         }
 
-        perform(store: store, window: window, completion: completion) { _ in
-            try SnippetImporter.prepareLiveMacOSTextReplacementImport()
+        perform(store: store, window: window, completion: completion) { existingGroups in
+            try SnippetImporter.prepareLiveMacOSTextReplacementImport(existingGroups: existingGroups)
         }
     }
 
