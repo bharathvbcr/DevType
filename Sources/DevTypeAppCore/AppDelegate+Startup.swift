@@ -322,8 +322,16 @@ extension AppDelegate {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed after live status refresh"
             )
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshPermissionState()
+            }
+        }
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+            recovery.applyCoordinatorStatus(status)
         }
         refreshStatusItemUI()
+        NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {
@@ -339,6 +347,9 @@ extension AppDelegate {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
             )
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshPermissionState()
+            }
         }
         let onboardingDone = ProcessIdentity.isOnboardingCompleted()
         let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()
@@ -349,8 +360,20 @@ extension AppDelegate {
         )
 
         DevTypeLog.permission.info(
-            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
+            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) versionChanged=\(self.launchedAfterVersionChange, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
         )
+
+        if launchedAfterVersionChange && snapshot.blocksDefaultEventTap {
+            if !isPermissionRecoveryVisible {
+                DevTypeLog.permission.notice(
+                    "[Permission] UI → version changed on launch and Listen/AX missing; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                )
+                DispatchQueue.main.async { [weak self] in
+                    self?.openPermissionRecovery(nil)
+                }
+            }
+            return
+        }
 
         if !onboardingDone && !onboardingDeferred {
             // Avoid double-scheduling from launch + CDHash callback on the same run loop.

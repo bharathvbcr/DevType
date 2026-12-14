@@ -359,6 +359,114 @@ final class VoiceRecoveryServiceBoundsTests: XCTestCase {
         XCTAssertEqual(failed.candidateDirectoriesSkippedByLimit, 0)
     }
 
+    func testRecentHistorySessionsIncludesDeliveredAndUndeliveredInNewestFirstOrderAndBoundsLimit() throws {
+        let base = try makeTemporaryDirectory(named: "recent-history")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let now = Date(timeIntervalSince1970: 5_000)
+
+        _ = try writeSession(
+            in: base,
+            directoryName: "s-newest-delivered",
+            createdAt: now,
+            transcript: "newest delivered",
+            delivered: true
+        )
+        _ = try writeSession(
+            in: base,
+            directoryName: "s-middle-undelivered",
+            createdAt: now.addingTimeInterval(-10),
+            transcript: "middle undelivered",
+            delivered: false
+        )
+        _ = try writeSession(
+            in: base,
+            directoryName: "s-oldest-delivered",
+            createdAt: now.addingTimeInterval(-20),
+            transcript: "oldest delivered",
+            delivered: true
+        )
+        // Session with whitespace-only transcripts must be excluded.
+        let emptyFixture = try writeSession(
+            in: base,
+            directoryName: "s-blank",
+            createdAt: now.addingTimeInterval(5),
+            transcript: "   ",
+            delivered: true
+        )
+        let blankRaw = RawTranscript(
+            text: "   \n  ",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+        let blankFinal = FinalTranscript(
+            text: " \t ",
+            rawTranscript: blankRaw,
+            validationOutcome: .notApplicable,
+            timestamp: now.addingTimeInterval(5)
+        )
+        try JSONEncoder().encode(blankRaw)
+            .write(to: emptyFixture.directoryURL.appendingPathComponent("raw-transcript.json"))
+        try JSONEncoder().encode(blankFinal)
+            .write(to: emptyFixture.directoryURL.appendingPathComponent("final-transcript.json"))
+
+        let service = VoiceRecoveryService()
+        XCTAssertTrue(service.recentHistorySessions(limit: 0, baseDirectory: base).isEmpty)
+
+        let bounded = service.recentHistorySessions(limit: 2, baseDirectory: base)
+        XCTAssertEqual(bounded.count, 2)
+        XCTAssertEqual(
+            bounded.map(Self.recoveredText),
+            ["Final: newest delivered", "Final: middle undelivered"]
+        )
+        XCTAssertEqual(bounded.map(\.isDelivered), [true, false])
+
+        let all = service.recentHistorySessions(limit: 15, baseDirectory: base)
+        XCTAssertEqual(
+            all.map(Self.recoveredText),
+            ["Final: newest delivered", "Final: middle undelivered", "Final: oldest delivered"]
+        )
+    }
+
+    func testDiscardDeliveredSessionsDeletesOnlyDeliveredDirectories() throws {
+        let base = try makeTemporaryDirectory(named: "discard-delivered")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let now = Date(timeIntervalSince1970: 6_000)
+
+        let deliveredOne = try writeSession(
+            in: base,
+            directoryName: "delivered-1",
+            createdAt: now,
+            transcript: "delivered one",
+            delivered: true
+        )
+        let undelivered = try writeSession(
+            in: base,
+            directoryName: "undelivered-1",
+            createdAt: now.addingTimeInterval(-5),
+            transcript: "undelivered one",
+            delivered: false
+        )
+        let deliveredTwo = try writeSession(
+            in: base,
+            directoryName: "delivered-2",
+            createdAt: now.addingTimeInterval(-10),
+            transcript: "delivered two",
+            delivered: true
+        )
+
+        let service = VoiceRecoveryService()
+        let removed = service.discardDeliveredSessions(baseDirectory: base)
+        XCTAssertEqual(removed, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deliveredOne.directoryURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deliveredTwo.directoryURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: undelivered.directoryURL.path))
+
+        let remaining = service.recentHistorySessions(limit: 15, baseDirectory: base)
+        XCTAssertEqual(remaining.map(Self.recoveredText), ["Final: undelivered one"])
+        XCTAssertEqual(remaining.map(\.isDelivered), [false])
+    }
+
     private struct SessionFixture {
         let directoryURL: URL
         let manifestData: Data

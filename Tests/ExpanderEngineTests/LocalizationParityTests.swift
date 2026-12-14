@@ -242,6 +242,31 @@ final class LocalizationParityTests: XCTestCase {
         }
     }
 
+    func testSpeechPauseResumeKeysResolveNonEmptyInAllLanguages() {
+        let expectedKeys = [
+            "voice.hud.pauseSpeaking",
+            "voice.hud.resumeSpeaking",
+            "menu.pauseSpeaking",
+            "menu.resumeSpeaking",
+            "home.hotkeys.pauseResumeSpeech",
+            "prefs.hotkeys.pauseResumeSpeech",
+            "prefs.hotkeys.pauseResumeSpeech.hint",
+            "palette.speech.togglePause",
+            "palette.speech.togglePause.detail"
+        ]
+
+        for (language, table) in concrete {
+            for key in expectedKeys {
+                guard let value = table[key] else {
+                    XCTFail("\(language.rawValue) missing speech pause/resume key: \(key)")
+                    continue
+                }
+                XCTAssertFalse(value.isEmpty, "\(language.rawValue) has empty value for \(key)")
+                XCTAssertNotEqual(value, key, "\(language.rawValue) key \(key) must not resolve to the key name itself")
+            }
+        }
+    }
+
     func testActivityRecoveryAndCopyFailureKeysResolveInAllLanguages() {
         let expectedKeys = [
             "activity.clear.failed.title",
@@ -249,6 +274,19 @@ final class LocalizationParityTests: XCTestCase {
             "diagnostics.copy.failed.title",
             "diagnostics.copy.failed.message",
             "diagnostics.copy.filtered",
+            "diagnostics.export",
+            "diagnostics.export.filtered",
+            "diagnostics.reportIssue",
+            "diagnostics.export.panel.title",
+            "diagnostics.export.panel.prompt",
+            "diagnostics.export.panel.message",
+            "diagnostics.logs.exported",
+            "diagnostics.logs.exportFailed",
+            "activity.help",
+            "activity.reportIssue",
+            "support.bugReport.diagnosticsNote",
+            "activity.action.helpGuide",
+            "activity.action.reportIssue",
             "prefs.voice.tracing.delete",
             "prefs.voice.tracing.status.off",
             "prefs.voice.tracing.status.on",

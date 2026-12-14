@@ -361,4 +361,15 @@ final class OnboardingIdentityTests: XCTestCase {
             )
         )
     }
+
+    func testIsInstalledAtPreferredPathOnlyAcceptsCanonicalApplicationsBundle() {
+        XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType.app"))
+        XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType.app/"))
+
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Volumes/DevType/DevType.app"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Users/tester/Downloads/DevType.app"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Users/tester/DevType/.build/DevType.app"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/tmp/build/DevType"))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: ""))
+    }
 }

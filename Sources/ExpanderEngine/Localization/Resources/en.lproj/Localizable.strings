@@ -17,6 +17,8 @@
 "updates.checking.title" = "Checking for Updates";
 "updates.available.title" = "DevType %@ is Available";
 "updates.available.message" = "You are running %@. Opening the release page lets you download and install the update.";
+"updates.available.installMessage" = "You are running %@. DevType can download, verify, back up your current version, and install this update automatically.";
+"updates.available.republishedMessage" = "You are running %@, and an updated build was published for this release. DevType can verify and install it with an automatic backup.";
 "updates.releaseNotes.title" = "Release Notes";
 "updates.releaseNotes.empty" = "No release notes were provided for this release.";
 "updates.upToDate.title" = "You're Up to Date";
@@ -26,9 +28,21 @@
 "updates.failed.message" = "%@ DevType could not confirm whether a newer version exists.";
 "updates.unknownVersion.title" = "Version Unknown";
 "updates.unknownVersion.message" = "DevType could not determine which version it is running, so it cannot compare against the latest release. This is expected for `swift run` builds; packaged builds carry a stamped version.";
+"updates.button.installUpdate" = "Install Update";
 "updates.button.viewRelease" = "View Release";
 "updates.button.skipVersion" = "Skip This Version";
 "updates.button.later" = "Later";
+"updates.unnotarized.title" = "DevType %@ Is Not Notarized";
+"updates.unnotarized.message" = "This release passed SHA-256 and code signature verification, but it is not notarized by Apple and macOS Gatekeeper may block it on launch. Install it anyway or open the release page in your browser.";
+"updates.unnotarized.installAnyway" = "Install Anyway";
+"updates.install.failedTitle" = "Update Installation Failed";
+"updates.rollback.confirmTitle" = "Roll Back to DevType %@?";
+"updates.rollback.confirmMessage" = "DevType will restore the saved backup of version %@ and relaunch.";
+"updates.rollback.confirmButton" = "Roll Back";
+"updates.rollback.failedTitle" = "Rollback Failed";
+"updates.installedNotes.title" = "What's New in DevType %@";
+"updates.installedNotes.message" = "Curated release notes bundled with your installed DevType %@ build.";
+"updates.installedNotes.unavailable" = "No bundled release notes were found for this build.";
 
 /* §6.1: window titles (were hardcoded at AppDelegate.swift:715/740/776). */
 "window.snippets" = "DevType — Snippets";
@@ -148,3 +162,4 @@
 "ai.palette.saveSelection" = "Save selection as snippet";
 "palette.snippet.duplicated.toast" = "Duplicated “%@”";
 "palette.snippet.deleted.toast" = "Deleted “%@”";
+"menu.dictationHistory" = "Dictation History…";

@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -204,6 +205,53 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "5")
     }
 
+    /// Tier 1 always-on relative check (no `DEVTYPE_BENCH`): verifies async mutation enqueue on
+    /// the calling thread uses strictly less thread CPU time than synchronous save+hash+write.
+    func testAlgorithmicAsyncMutationDispatchBeatsSyncMutation() throws {
+        let snippets = (0..<500).map { idx in
+            SnippetModel(
+                title: "Snippet \(idx)",
+                triggerKeyword: ":s\(idx)",
+                replacementText: "Replacement payload for snippet \(idx)"
+            )
+        }
+        let (store, _) = try makeStore(snippets: snippets)
+
+        let rounds = 5
+        var bestSyncMs = Double.infinity
+        var bestAsyncMs = Double.infinity
+        for round in 0..<rounds {
+            let syncMs = BenchmarkGate.threadCPUMilliseconds {
+                _ = store.mutateGroups { groups in
+                    groups[0].snippets[round].enabled.toggle()
+                    return true
+                }
+            }
+            bestSyncMs = min(bestSyncMs, syncMs)
+
+            let done = expectation(description: "async algorithmic round \(round)")
+            let asyncMs = BenchmarkGate.threadCPUMilliseconds {
+                store.mutateGroupsAsync(
+                    { groups in
+                        groups[0].snippets[round].enabled.toggle()
+                        return true
+                    },
+                    completion: { _ in
+                        done.fulfill()
+                    }
+                )
+            }
+            bestAsyncMs = min(bestAsyncMs, asyncMs)
+            wait(for: [done], timeout: 10)
+        }
+
+        XCTAssertLessThan(
+            bestAsyncMs,
+            bestSyncMs,
+            "async dispatch thread CPU (\(bestAsyncMs) ms) must beat synchronous save (\(bestSyncMs) ms)"
+        )
+    }
+
     /// Benchmark verifying sub-millisecond main-thread dispatch time on a 2,000-snippet library.
     /// Set `DEVTYPE_BENCH=1` to run.
     func testAsyncMutationMainThreadDispatchUnder1msOn2000SnippetLibrary() throws {
@@ -241,6 +289,12 @@ final class SnippetStoreAsyncMutationTests: XCTestCase {
         let asyncDispatchPerOpMs = ((CFAbsoluteTimeGetCurrent() - asyncDispatchStart) / Double(iterations)) * 1_000.0
 
         wait(for: [done], timeout: 30)
+        BenchmarkGate.recordMetric(
+            id: "snippet_store.async_dispatch_2000",
+            suite: "SnippetStoreAsyncMutationTests",
+            measuredMs: asyncDispatchPerOpMs,
+            ceilingMs: 1.0
+        )
         XCTAssertLessThan(
             asyncDispatchPerOpMs,
             1.0,

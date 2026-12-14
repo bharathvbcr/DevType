@@ -311,6 +311,11 @@ public final class PermissionCoordinator {
         outcomeLock.withLock { _lastInjectRefuseProvenance }
     }
 
+    /// Most recently emitted status from the active coordinator lifecycle, if any.
+    public var latestStatus: Status? {
+        callbackState.lastEmittedStatus
+    }
+
     private var lastEmittedStatus: Status? {
         callbackState.lastEmittedStatus
     }
@@ -404,7 +409,8 @@ public final class PermissionCoordinator {
     }
 
     /// Re-evaluate tap + emit (e.g. after Request / Open / relaunch UI).
-    public func refresh(presentTapFailureAlert: Bool = false) {
+    @discardableResult
+    public func refresh(presentTapFailureAlert: Bool = false) -> Status {
         // One probe, shared. This used to be `observer.refreshNow()` followed by our own
         // `probe.snapshot()`: two full TCC round trips a line apart, both describing the same
         // instant, and on the activation path a third arrived from the observer's own
@@ -426,7 +432,7 @@ public final class PermissionCoordinator {
                 "[Permission] refresh check unchanged \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
             )
         }
-        emitStatus(snapshot: snapshot)
+        return emitStatus(snapshot: snapshot)
     }
 
     /// Immediate probe + tap start after Request or when returning from System Settings.
@@ -623,7 +629,8 @@ public final class PermissionCoordinator {
         }
     }
 
-    private func emitStatus(snapshot: PermissionSnapshot) {
+    @discardableResult
+    private func emitStatus(snapshot: PermissionSnapshot) -> Status {
         storeCachedSnapshot(snapshot)
         relaunchState.observe(snapshot)
         let recommendsRelaunch = relaunchState.recommendsRelaunch(for: snapshot)
@@ -639,6 +646,7 @@ public final class PermissionCoordinator {
                 "[Permission] status tapRunning=\(status.tapRunning, privacy: .public) relaunch=\(recommendsRelaunch, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
             )
         }
+        return status
     }
 
     /// Call after Request Accessibility when preflight is still false (user may need relaunch).

@@ -25,6 +25,7 @@ public enum LocalEndpointSecurity {
     public static let maximumReadinessResponseBytes = 64 * 1024
     public static let maximumModelCatalogResponseBytes = 2 * 1024 * 1024
     public static let maximumCorrectionResponseBytes = 1 * 1024 * 1024
+    public static let maximumAITransformResponseBytes = 2 * 1024 * 1024
     public static let maximumTranscriptionResponseBytes = 4 * 1024 * 1024
 
     /// Accepts only an absolute HTTP(S) URL whose authority is exactly one of the three supported
@@ -146,6 +147,110 @@ public enum LocalEndpointSecurity {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// Streams body chunks incrementally from a validated loopback endpoint while enforcing
+    /// redirect refusal, cooperative `Task` cancellation, and a hard byte budget.
+    public static func stream(
+        for request: URLRequest,
+        maximumResponseBytes: Int
+    ) async throws -> (AsyncThrowingStream<Data, Error>, URLResponse) {
+        #if DEBUG
+        if let sessionOverride {
+            return try await stream(
+                for: request,
+                maximumResponseBytes: maximumResponseBytes,
+                using: sessionOverride
+            )
+        }
+        #endif
+        return try await stream(
+            for: request,
+            maximumResponseBytes: maximumResponseBytes,
+            using: session
+        )
+    }
+
+    /// Session injection for deterministic `URLProtocol` streaming tests.
+    static func stream(
+        for request: URLRequest,
+        maximumResponseBytes: Int,
+        using session: URLSession
+    ) async throws -> (AsyncThrowingStream<Data, Error>, URLResponse) {
+        guard let requestURL = request.url else { throw Violation.missingURL }
+        try validated(requestURL)
+        guard maximumResponseBytes > 0 else { throw Violation.invalidResponseLimit }
+
+        let transport = openTransport(for: session)
+        let task = transport.session.dataTask(with: request)
+        let reader = LocalEndpointChunkReader(limit: maximumResponseBytes)
+        transport.delegate.attach(reader, to: task)
+
+        let cleanup = LocalEndpointStreamCleanup(task: task, reader: reader, transport: transport)
+
+        let response: URLResponse
+        do {
+            response = try await withTaskCancellationHandler {
+                task.resume()
+                do {
+                    return try await reader.response()
+                } catch {
+                    cleanup.cancelAndFinish()
+                    if Task.isCancelled {
+                        throw CancellationError()
+                    }
+                    throw error
+                }
+            } onCancel: {
+                cleanup.cancel()
+            }
+        } catch {
+            cleanup.cancelAndFinish()
+            throw error
+        }
+
+        let chunks = AsyncThrowingStream<Data, Error> { continuation in
+            let producer = Task {
+                var totalBytes = 0
+                defer { cleanup.finish() }
+                do {
+                    while let chunk = try await reader.nextChunk() {
+                        if Task.isCancelled {
+                            cleanup.cancel()
+                            continuation.finish(throwing: CancellationError())
+                            return
+                        }
+                        let room = maximumResponseBytes - totalBytes
+                        guard chunk.count <= room else {
+                            cleanup.cancel()
+                            continuation.finish(throwing: Violation.responseTooLarge)
+                            return
+                        }
+                        totalBytes += chunk.count
+                        continuation.yield(chunk)
+                    }
+                    if Task.isCancelled {
+                        cleanup.cancel()
+                        continuation.finish(throwing: CancellationError())
+                        return
+                    }
+                    continuation.finish()
+                } catch {
+                    cleanup.cancel()
+                    if Task.isCancelled {
+                        continuation.finish(throwing: CancellationError())
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                producer.cancel()
+                cleanup.cancelAndFinish()
+            }
+        }
+
+        return (chunks, response)
     }
 
     /// A session's delegate is fixed at init. Delegate-less injected sessions cannot grow a
@@ -377,7 +482,7 @@ private final class LocalEndpointChunkReader: @unchecked Sendable {
     }
 }
 
-private struct LocalEndpointTransport {
+private struct LocalEndpointTransport: @unchecked Sendable {
     let session: URLSession
     let delegate: LocalEndpointURLSessionDelegate
     let ownsSession: Bool
@@ -386,6 +491,49 @@ private struct LocalEndpointTransport {
         if ownsSession {
             session.finishTasksAndInvalidate()
         }
+    }
+}
+
+/// Ensures task cancellation, delegate detachment, and owned-session invalidation run at most once
+/// across response-wait cancellation, stream termination, and normal EOF.
+private final class LocalEndpointStreamCleanup: @unchecked Sendable {
+    private let lock = NSLock()
+    private let task: URLSessionDataTask
+    private let reader: LocalEndpointChunkReader
+    private let transport: LocalEndpointTransport
+    private var finished = false
+
+    init(
+        task: URLSessionDataTask,
+        reader: LocalEndpointChunkReader,
+        transport: LocalEndpointTransport
+    ) {
+        self.task = task
+        self.reader = reader
+        self.transport = transport
+    }
+
+    func cancel() {
+        reader.fail(CancellationError())
+        task.cancel()
+    }
+
+    func cancelAndFinish() {
+        cancel()
+        finish()
+    }
+
+    func finish() {
+        let shouldClean: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return false }
+            finished = true
+            return true
+        }()
+        guard shouldClean else { return }
+        transport.delegate.detach(task)
+        transport.close()
     }
 }
 

@@ -1,0 +1,421 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class UpdateInstallerTests: XCTestCase {
+
+    private var tempRoot: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-installer-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let tempRoot {
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+        UpdatePreferences.reset()
+        try super.tearDownWithError()
+    }
+
+    // MARK: - Helpers
+
+    private func makeFakeAppBundle(
+        at url: URL,
+        bundleID: String = UpdateInstaller.expectedBundleIdentifier,
+        version: String = "1.0.0",
+        build: String = "10"
+    ) throws {
+        let fm = FileManager.default
+        let macOSDir = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": bundleID,
+            "CFBundleExecutable": UpdateInstaller.expectedExecutableName,
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": build
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: url.appendingPathComponent("Contents/Info.plist"))
+
+        let exeURL = macOSDir.appendingPathComponent(UpdateInstaller.expectedExecutableName)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: exeURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+    }
+
+    private func mockProcessRunner(
+        codesignSucceeds: @escaping @Sendable (String) -> Bool = { _ in true },
+        spctlExitCode: Int32 = 0,
+        designatedRequirement: @escaping @Sendable (String) -> String? = { _ in nil }
+    ) -> UpdateInstaller.ProcessRunner {
+        { executablePath, arguments in
+            if executablePath == "/usr/bin/ditto", arguments.count == 2 {
+                let src = URL(fileURLWithPath: arguments[0])
+                let dst = URL(fileURLWithPath: arguments[1])
+                try FileManager.default.copyItem(at: src, to: dst)
+                return UpdateProcessResult(exitCode: 0)
+            }
+            if executablePath == "/usr/bin/codesign" {
+                let targetPath = arguments.last ?? ""
+                if arguments.contains("--verify") {
+                    return UpdateProcessResult(exitCode: codesignSucceeds(targetPath) ? 0 : 1)
+                }
+                if arguments.contains("-r-") {
+                    guard let requirement = designatedRequirement(targetPath) else {
+                        return UpdateProcessResult(exitCode: 1)
+                    }
+                    return UpdateProcessResult(exitCode: 0, stdout: Data("designated => \(requirement)\n".utf8))
+                }
+                if arguments.contains("-dvvv") {
+                    let output = "Identifier=\(UpdateInstaller.expectedBundleIdentifier)\n"
+                    return UpdateProcessResult(exitCode: 0, stderr: Data(output.utf8))
+                }
+            }
+            if executablePath == "/usr/sbin/spctl" {
+                return UpdateProcessResult(exitCode: spctlExitCode)
+            }
+            return UpdateProcessResult(exitCode: 0)
+        }
+    }
+
+    // MARK: - SHA-256 & URL guards
+
+    func testSHA256HexMatchesKnownVector() throws {
+        let fileURL = tempRoot.appendingPathComponent("sample.bin")
+        try Data("abc".utf8).write(to: fileURL)
+        let digest = try UpdateInstaller.sha256Hex(ofFileAt: fileURL)
+        XCTAssertEqual(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
+    func testRedirectAllowlistEnforcesGitHubHTTPSOnly() throws {
+        let allowed = [
+            "https://github.com/bharathvbcr/DevType/releases/download/v1.6.1/DevType-1.6.1.dmg",
+            "https://objects.githubusercontent.com/github-production-release-asset/123",
+            "https://release-assets.githubusercontent.com/file.dmg"
+        ]
+        for raw in allowed {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertTrue(UpdateInstaller.isAllowedDownloadRedirectURL(url), raw)
+        }
+
+        let rejected = [
+            "http://github.com/bharathvbcr/DevType/releases/download/v1.6.1/DevType-1.6.1.dmg",
+            "https://evil.example.com/DevType.dmg",
+            "https://github.com.evil.example/DevType.dmg",
+            "file:///Applications/DevType.app"
+        ]
+        for raw in rejected {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertFalse(UpdateInstaller.isAllowedDownloadRedirectURL(url), raw)
+        }
+    }
+
+    func testParsesHdiutilPlistMountPoint() throws {
+        let plist: [String: Any] = [
+            "system-entities": [
+                ["content-hint": "GUID_partition_scheme"],
+                ["mount-point": "/Volumes/DevType 1.6.1"]
+            ]
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let mount = UpdateInstaller.parseHdiutilMountPoint(from: data)
+        XCTAssertEqual(mount?.path, "/Volumes/DevType 1.6.1")
+    }
+
+    // MARK: - Atomic swap, auto-rollback, and manual rollback
+
+    func testAtomicSwapPreservesPreviousBackupAndManualRollbackRestoresIt() async throws {
+        let targetApp = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0", build: "100")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1", build: "101")
+
+        let installer = UpdateInstaller(processRunner: mockProcessRunner())
+        let expectedVersion = try XCTUnwrap(AppVersion("1.6.1"))
+        let digest = String(repeating: "d", count: 64)
+
+        try await installer.installStagedBundle(
+            from: sourceApp,
+            to: targetApp,
+            expectedVersion: expectedVersion,
+            verifiedSHA256: digest
+        )
+
+        // Installed app is now 1.6.1.
+        XCTAssertEqual(
+            UpdateInstaller.infoDictionary(at: targetApp)?["CFBundleShortVersionString"] as? String,
+            "1.6.1"
+        )
+        // Verified `.previous` backup holds 1.6.0.
+        let backup = await installer.verifiedPreviousBackup(for: targetApp)
+        XCTAssertEqual(backup?.version, "1.6.0")
+        XCTAssertEqual(UpdatePreferences.installedAssetSHA256, digest)
+        XCTAssertEqual(UpdatePreferences.pendingCleanLaunchVersion, "1.6.1")
+
+        // Manual rollback restores 1.6.0 cleanly.
+        let restored = try await installer.rollbackToPrevious(targetAppURL: targetApp)
+        XCTAssertEqual(restored.version, "1.6.0")
+        XCTAssertEqual(
+            UpdateInstaller.infoDictionary(at: targetApp)?["CFBundleShortVersionString"] as? String,
+            "1.6.0"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: UpdateInstaller.previousBackupURL(for: targetApp).path))
+    }
+
+    func testPostInstallValidationFailureAutomaticallyRestoresPreviousBundle() async throws {
+        let targetApp = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0", build: "100")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1", build: "101")
+
+        // Fail codesign verification only once the bundle is moved to `targetApp` (post-swap).
+        let targetPath = targetApp.path
+        let installer = UpdateInstaller(
+            processRunner: mockProcessRunner(codesignSucceeds: { path in
+                path != targetPath
+            })
+        )
+        let expectedVersion = try XCTUnwrap(AppVersion("1.6.1"))
+
+        do {
+            try await installer.installStagedBundle(
+                from: sourceApp,
+                to: targetApp,
+                expectedVersion: expectedVersion
+            )
+            XCTFail("Expected postInstallValidationFailed error")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .postInstallValidationFailed(rolledBack: true))
+        }
+
+        // Original 1.6.0 bundle must be back in place.
+        XCTAssertEqual(
+            UpdateInstaller.infoDictionary(at: targetApp)?["CFBundleShortVersionString"] as? String,
+            "1.6.0"
+        )
+    }
+
+    func testRejectsMismatchedBundleIdentifierBeforeModifyingTarget() async throws {
+        let targetApp = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let badSourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0")
+        try makeFakeAppBundle(at: badSourceApp, bundleID: "com.evil.other", version: "1.6.1")
+
+        let installer = UpdateInstaller(processRunner: mockProcessRunner())
+        do {
+            try await installer.installStagedBundle(
+                from: badSourceApp,
+                to: targetApp,
+                expectedVersion: AppVersion("1.6.1")
+            )
+            XCTFail("Expected invalidBundleIdentity error")
+        } catch let error as UpdateInstallError {
+            XCTAssertEqual(error, .invalidBundleIdentity(found: "com.evil.other"))
+        }
+
+        XCTAssertEqual(
+            UpdateInstaller.infoDictionary(at: targetApp)?["CFBundleShortVersionString"] as? String,
+            "1.6.0"
+        )
+    }
+
+    /// The rollback copy must not sit next to the installed bundle: a `DevType.app.previous`
+    /// in /Applications is a second, older DevType that Spotlight, Launchpad and the user's
+    /// own Finder window all offer to launch, and it stays there forever because nothing
+    /// removes it once the update is confirmed.
+    func testRollbackBackupLivesInApplicationSupportRatherThanBesideTheInstalledApp() {
+        let installed = URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true)
+        let backup = UpdateInstaller.previousBackupURL(for: installed)
+        XCTAssertFalse(backup.path.hasPrefix("/Applications/"), backup.path)
+        XCTAssertEqual(backup.deletingLastPathComponent().standardizedFileURL, SupportDirectory.updateRollback.standardizedFileURL)
+        XCTAssertEqual(backup.lastPathComponent, "DevType.app")
+    }
+
+    func testInstallLeavesOnlyTheNewBundleInTheInstallFolder() async throws {
+        let installFolder = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        let targetApp = installFolder.appendingPathComponent("DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0", build: "100")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1", build: "101")
+        defer { try? FileManager.default.removeItem(at: UpdateInstaller.previousBackupURL(for: targetApp)) }
+
+        let installer = UpdateInstaller(processRunner: mockProcessRunner())
+        try await installer.installStagedBundle(
+            from: sourceApp,
+            to: targetApp,
+            expectedVersion: try XCTUnwrap(AppVersion("1.6.1"))
+        )
+
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: installFolder.path), ["DevType.app"])
+        let backup = await installer.verifiedPreviousBackup(for: targetApp)
+        XCTAssertEqual(backup?.version, "1.6.0")
+    }
+
+    // MARK: - Signing identity
+
+    private static let developerIDRequirement =
+        "identifier \"com.devtype.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = TEAM123456"
+
+    private static let otherTeamRequirement =
+        "identifier \"com.devtype.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = OTHER99999"
+
+    func testDeveloperIDDesignatedRequirementValidation() {
+        XCTAssertTrue(UpdateInstaller.isDeveloperIDDesignatedRequirement(Self.developerIDRequirement))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement("cdhash H\"0123456789abcdef\""))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement(
+            "identifier \"com.other.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"
+        ))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement("identifier \"com.devtype.app\" and anchor trusted"))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement(""))
+    }
+
+    /// Installs 1.6.1 over 1.6.0 while "running" from `runningApp` with the given requirements.
+    private func installWithRequirements(
+        running: String?,
+        candidate: String?
+    ) async throws -> (target: URL, error: UpdateInstallError?) {
+        let runningApp = tempRoot.appendingPathComponent("Running/DevType.app", isDirectory: true)
+        let targetApp = tempRoot.appendingPathComponent("Applications/DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: runningApp, version: "1.6.0")
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1")
+        defer { try? FileManager.default.removeItem(at: UpdateInstaller.previousBackupURL(for: targetApp)) }
+
+        let runningPath = runningApp.path
+        let installer = UpdateInstaller(
+            processRunner: mockProcessRunner(designatedRequirement: { path in
+                path == runningPath ? running : candidate
+            }),
+            runningAppURL: runningApp
+        )
+        do {
+            try await installer.installStagedBundle(
+                from: sourceApp,
+                to: targetApp,
+                expectedVersion: try XCTUnwrap(AppVersion("1.6.1"))
+            )
+            return (targetApp, nil)
+        } catch let error as UpdateInstallError {
+            return (targetApp, error)
+        }
+    }
+
+    private func installedVersion(_ app: URL) -> String? {
+        UpdateInstaller.infoDictionary(at: app)?["CFBundleShortVersionString"] as? String
+    }
+
+    func testDeveloperIDSignedAppRefusesAnUpdateSignedByAnotherTeam() async throws {
+        let result = try await installWithRequirements(running: Self.developerIDRequirement, candidate: Self.otherTeamRequirement)
+        XCTAssertEqual(result.error, .signingIdentityMismatch)
+        XCTAssertEqual(installedVersion(result.target), "1.6.0", "the installed bundle must not be touched")
+    }
+
+    func testDeveloperIDSignedAppRefusesAnUpdateWhoseRequirementCannotBeRead() async throws {
+        let result = try await installWithRequirements(running: Self.developerIDRequirement, candidate: nil)
+        XCTAssertEqual(result.error, .signingIdentityMismatch)
+        XCTAssertEqual(installedVersion(result.target), "1.6.0")
+    }
+
+    func testDeveloperIDSignedAppAcceptsAnUpdateFromTheSameTeam() async throws {
+        let result = try await installWithRequirements(running: Self.developerIDRequirement, candidate: Self.developerIDRequirement)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(installedVersion(result.target), "1.6.1")
+    }
+
+    func testAdHocSignedAppSkipsTheSigningIdentityMatch() async throws {
+        // An ad-hoc build's requirement pins its own CDHash, which no other build can match;
+        // there the mandatory unnotarized confirmation is the guard, not this check.
+        let result = try await installWithRequirements(running: "cdhash H\"0123456789abcdef\"", candidate: Self.otherTeamRequirement)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(installedVersion(result.target), "1.6.1")
+    }
+
+    // MARK: - Relaunch helper
+
+    /// Runs the relaunch helper synchronously with a fake opener that records what it opened.
+    private func runRelaunchHelper(
+        pid: Int32,
+        app: URL,
+        previous: URL?,
+        openerExitCode: Int32 = 0
+    ) throws -> [String] {
+        let log = tempRoot.appendingPathComponent("opened-\(UUID().uuidString).log")
+        let opener = tempRoot.appendingPathComponent("fake-open-\(UUID().uuidString)")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '\(log.path)'\nexit \(openerExitCode)\n".utf8).write(to: opener)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: opener.path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = UpdateInstaller.relaunchHelperArguments(
+            appURL: app,
+            previousBackupURL: previous,
+            currentPID: pid,
+            pollInterval: "0.02",
+            maxPolls: 5,
+            opener: opener.path
+        )
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let opened = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        return opened.split(separator: "\n").map(String.init)
+    }
+
+    private func exitedPID() throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        return process.processIdentifier
+    }
+
+    func testRelaunchHelperGivesUpWhenTheOldProcessOutlivesTheWait() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app)
+        // This test process stays alive for the whole wait, like a vetoed terminate.
+        let opened = try runRelaunchHelper(pid: getpid(), app: app, previous: nil)
+        XCTAssertEqual(opened, [], "a second instance must not be started while the old one runs")
+    }
+
+    func testRelaunchHelperOpensTheAppWithoutForcingANewInstanceOnceTheProcessExits() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app)
+        let opened = try runRelaunchHelper(pid: try exitedPID(), app: app, previous: nil)
+        // The fake opener logs every argument, so this also proves no `-n` (force a new instance).
+        XCTAssertEqual(opened, [app.path])
+    }
+
+    func testRelaunchHelperRestoresTheBackupWhenOpeningTheNewBundleFails() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let previous = tempRoot.appendingPathComponent("Rollback/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        let opened = try runRelaunchHelper(pid: try exitedPID(), app: app, previous: previous, openerExitCode: 1)
+
+        XCTAssertEqual(opened, [app.path, app.path], "open once, restore, open again")
+        XCTAssertEqual(
+            UpdateInstaller.infoDictionary(at: app)?["CFBundleShortVersionString"] as? String,
+            "1.6.0"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+    }
+
+    // MARK: - Offline ReleaseNotesProvider
+
+    func testReleaseNotesProviderLoadsAndBoundsMarkdownFile() throws {
+        let notesURL = tempRoot.appendingPathComponent("ReleaseNotes.md")
+        try Data("# DevType v1.6.1\n\n- Native updater\n".utf8).write(to: notesURL)
+
+        let loaded = ReleaseNotesProvider.loadReleaseNotes(from: notesURL)
+        XCTAssertEqual(loaded, "# DevType v1.6.1\n\n- Native updater")
+
+        let bounded = ReleaseNotesProvider.loadReleaseNotes(from: notesURL, maxCharacters: 10)
+        XCTAssertEqual(bounded, "# DevType \n\n…")
+    }
+}

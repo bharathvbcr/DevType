@@ -208,6 +208,9 @@ public enum ConfigurationRequirement: String, Codable, Sendable, Equatable {
     case missingEndpoint
     case missingModelDownload
     case invalidEndpointFormat
+    /// The provider is switched off by a user preference (for example the AI master switch or
+    /// "Proofread before insert"), not missing anything it could download or be given.
+    case disabledInSettings
 }
 
 public enum ProviderReadiness: Sendable, Equatable {
@@ -473,27 +476,35 @@ public struct SpeechRequest: Sendable {
     public let generation: SessionGeneration
     public let audio: AudioArtifact
     public let locale: Locale
+    public let dictationLanguage: DictationLanguage
     public let vocabulary: VocabularySnapshot
     public let tone: ToneCategory
     public let verbatim: Bool
     public let deadline: Date
     public let privacyRoute: PrivacyRoute
+    /// The model the session manifest recorded for a model-selecting provider (embedded Whisper).
+    /// `nil` lets the provider use its current selection (re-transcription, batch jobs).
+    public let speechModelID: String?
 
     public init(
         sessionID: VoiceSessionID,
         generation: SessionGeneration,
         audio: AudioArtifact,
         locale: Locale = Locale.current,
+        dictationLanguage: DictationLanguage = .system,
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
         tone: ToneCategory = .neutral,
         verbatim: Bool = false,
         deadline: Date,
-        privacyRoute: PrivacyRoute
+        privacyRoute: PrivacyRoute,
+        speechModelID: String? = nil
     ) {
         self.sessionID = sessionID
         self.generation = generation
         self.audio = audio
         self.locale = locale
+        self.dictationLanguage = dictationLanguage
+        self.speechModelID = speechModelID
         self.vocabulary = vocabulary
         self.tone = tone
         self.verbatim = verbatim
@@ -770,6 +781,7 @@ public struct CorrectionRequest: Sendable {
     public let generation: SessionGeneration
     public let rawTranscript: String
     public let locale: Locale
+    public let dictationLanguage: DictationLanguage
     public let policy: CorrectionPolicy
     public let protectedSpans: [ProtectedSpan]
     public let vocabulary: VocabularySnapshot
@@ -781,6 +793,7 @@ public struct CorrectionRequest: Sendable {
         generation: SessionGeneration,
         rawTranscript: String,
         locale: Locale = Locale.current,
+        dictationLanguage: DictationLanguage = .system,
         policy: CorrectionPolicy = CorrectionPolicy(),
         protectedSpans: [ProtectedSpan] = [],
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
@@ -791,6 +804,7 @@ public struct CorrectionRequest: Sendable {
         self.generation = generation
         self.rawTranscript = rawTranscript
         self.locale = locale
+        self.dictationLanguage = dictationLanguage
         self.policy = policy
         self.protectedSpans = protectedSpans
         self.vocabulary = vocabulary
@@ -811,6 +825,16 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
     /// (length cap, omitted reason, filter, or Ollama `done: false`).
     /// Missing on older payloads, which were stored before this was observed.
     public let modelStopIsComplete: Bool
+    /// Total chunks processed to produce this candidate (1 for unchunked requests).
+    public let totalChunks: Int
+    /// Number of chunks that fell back to raw text due to model failure or deadline expiry.
+    public let fallbackChunks: Int
+
+    /// Alias for chunks that degraded to raw fallback text.
+    public var degradedChunks: Int { fallbackChunks }
+
+    /// Whether any chunk fell back to raw text instead of being corrected by the model.
+    public var isDegraded: Bool { fallbackChunks > 0 }
 
     public init(
         text: String,
@@ -820,7 +844,9 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         latencyMs: Double = 0,
         promptVersion: String = "1.0",
         refusalDetected: Bool = false,
-        modelStopIsComplete: Bool = true
+        modelStopIsComplete: Bool = true,
+        totalChunks: Int = 1,
+        fallbackChunks: Int = 0
     ) {
         self.text = text
         self.providerID = providerID
@@ -830,6 +856,8 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         self.promptVersion = promptVersion
         self.refusalDetected = refusalDetected
         self.modelStopIsComplete = modelStopIsComplete
+        self.totalChunks = totalChunks
+        self.fallbackChunks = fallbackChunks
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -841,6 +869,8 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         case promptVersion
         case refusalDetected
         case modelStopIsComplete
+        case totalChunks
+        case fallbackChunks
     }
 
     public init(from decoder: Decoder) throws {
@@ -853,6 +883,8 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         promptVersion = try container.decode(String.self, forKey: .promptVersion)
         refusalDetected = try container.decode(Bool.self, forKey: .refusalDetected)
         modelStopIsComplete = try container.decodeIfPresent(Bool.self, forKey: .modelStopIsComplete) ?? true
+        totalChunks = try container.decodeIfPresent(Int.self, forKey: .totalChunks) ?? 1
+        fallbackChunks = try container.decodeIfPresent(Int.self, forKey: .fallbackChunks) ?? 0
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -865,6 +897,8 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         try container.encode(promptVersion, forKey: .promptVersion)
         try container.encode(refusalDetected, forKey: .refusalDetected)
         try container.encode(modelStopIsComplete, forKey: .modelStopIsComplete)
+        try container.encode(totalChunks, forKey: .totalChunks)
+        try container.encode(fallbackChunks, forKey: .fallbackChunks)
     }
 }
 

@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Compare release benchmark JSON timings against a committed baseline.
+
+Fails non-zero if any baseline metric is missing from the current run, exceeds its
+absolute ceiling, or regresses beyond its allowed factor (respecting a configurable
+noise floor for sub-millisecond measurements).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class MetricEvaluation:
+    metric_id: str
+    suite: str
+    baseline_ms: float | None
+    measured_ms: float | None
+    ceiling_ms: float | None
+    allowed_ms: float | None
+    ratio: float | None
+    status: str
+    reason: str
+
+
+def _load_json(path: pathlib.Path, label: str) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"failed to read {label} file {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in {label} file {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError(f"{label} file {path} must be a JSON object")
+    metrics = data.get("metrics")
+    if not isinstance(metrics, dict):
+        raise TypeError(f"{label} file {path} missing 'metrics' object")
+    return data
+
+
+def _as_float(value: object, field: str, metric_id: str) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise TypeError(f"metric '{metric_id}' field '{field}' must be numeric")
+    return float(value)
+
+
+def evaluate_report(
+    baseline_doc: dict,
+    current_doc: dict,
+    *,
+    factor_override: float | None = None,
+    noise_floor_override: float | None = None,
+    strict_new: bool = False,
+) -> list[MetricEvaluation]:
+    default_factor = (
+        factor_override
+        if factor_override is not None
+        else float(baseline_doc.get("default_max_regression_factor", 2.0))
+    )
+    default_noise_floor = (
+        noise_floor_override
+        if noise_floor_override is not None
+        else float(baseline_doc.get("default_noise_floor_ms", 1.0))
+    )
+    if default_factor <= 0:
+        raise ValueError("max regression factor must be positive")
+    if default_noise_floor < 0:
+        raise ValueError("noise floor must be non-negative")
+
+    baseline_metrics: dict = baseline_doc["metrics"]
+    current_metrics: dict = current_doc["metrics"]
+
+    evaluations: list[MetricEvaluation] = []
+
+    for metric_id in sorted(baseline_metrics):
+        base_entry = baseline_metrics[metric_id]
+        if not isinstance(base_entry, dict):
+            raise TypeError(f"baseline metric '{metric_id}' must be a JSON object")
+        suite = str(base_entry.get("suite", "unknown"))
+        baseline_ms = _as_float(base_entry.get("baseline_ms"), "baseline_ms", metric_id)
+        ceiling_raw = base_entry.get("ceiling_ms")
+        ceiling_ms = (
+            _as_float(ceiling_raw, "ceiling_ms", metric_id)
+            if ceiling_raw is not None
+            else None
+        )
+        factor = (
+            factor_override
+            if factor_override is not None
+            else _as_float(
+                base_entry.get("max_regression_factor", default_factor),
+                "max_regression_factor",
+                metric_id,
+            )
+        )
+        noise_floor = (
+            noise_floor_override
+            if noise_floor_override is not None
+            else _as_float(
+                base_entry.get("noise_floor_ms", default_noise_floor),
+                "noise_floor_ms",
+                metric_id,
+            )
+        )
+
+        if metric_id not in current_metrics:
+            evaluations.append(
+                MetricEvaluation(
+                    metric_id=metric_id,
+                    suite=suite,
+                    baseline_ms=baseline_ms,
+                    measured_ms=None,
+                    ceiling_ms=ceiling_ms,
+                    allowed_ms=max(baseline_ms * factor, baseline_ms + noise_floor),
+                    ratio=None,
+                    status="FAIL",
+                    reason="missing from current report",
+                )
+            )
+            continue
+
+        cur_entry = current_metrics[metric_id]
+        if not isinstance(cur_entry, dict):
+            raise TypeError(f"current metric '{metric_id}' must be a JSON object")
+        measured_ms = _as_float(cur_entry.get("measured_ms"), "measured_ms", metric_id)
+        cur_ceiling_raw = cur_entry.get("ceiling_ms")
+        if cur_ceiling_raw is not None:
+            cur_ceiling = _as_float(cur_ceiling_raw, "ceiling_ms", metric_id)
+            ceiling_ms = cur_ceiling if ceiling_ms is None else min(ceiling_ms, cur_ceiling)
+
+        allowed_ms = max(baseline_ms * factor, baseline_ms + noise_floor)
+        if ceiling_ms is not None:
+            allowed_ms = min(allowed_ms, ceiling_ms)
+        ratio = measured_ms / baseline_ms if baseline_ms > 0 else None
+
+        if ceiling_ms is not None and measured_ms > ceiling_ms:
+            status = "FAIL"
+            reason = f"exceeds ceiling ({measured_ms:.2f} ms > {ceiling_ms:.2f} ms)"
+        elif measured_ms > allowed_ms:
+            ratio_text = f"{ratio:.2f}x" if ratio is not None else "n/a"
+            status = "FAIL"
+            reason = (
+                f"regressed {ratio_text} vs baseline "
+                f"({measured_ms:.2f} ms > allowed {allowed_ms:.2f} ms)"
+            )
+        else:
+            status = "PASS"
+            reason = "within baseline"
+
+        evaluations.append(
+            MetricEvaluation(
+                metric_id=metric_id,
+                suite=suite,
+                baseline_ms=baseline_ms,
+                measured_ms=measured_ms,
+                ceiling_ms=ceiling_ms,
+                allowed_ms=allowed_ms,
+                ratio=ratio,
+                status=status,
+                reason=reason,
+            )
+        )
+
+    for metric_id in sorted(set(current_metrics) - set(baseline_metrics)):
+        cur_entry = current_metrics[metric_id]
+        if not isinstance(cur_entry, dict):
+            raise TypeError(f"current metric '{metric_id}' must be a JSON object")
+        suite = str(cur_entry.get("suite", "unknown"))
+        measured_ms = _as_float(cur_entry.get("measured_ms"), "measured_ms", metric_id)
+        ceiling_raw = cur_entry.get("ceiling_ms")
+        ceiling_ms = (
+            _as_float(ceiling_raw, "ceiling_ms", metric_id)
+            if ceiling_raw is not None
+            else None
+        )
+        if ceiling_ms is not None and measured_ms > ceiling_ms:
+            status = "FAIL"
+            reason = f"new metric exceeds ceiling ({measured_ms:.2f} ms > {ceiling_ms:.2f} ms)"
+        elif strict_new:
+            status = "FAIL"
+            reason = "unbaselined metric (--strict-new)"
+        else:
+            status = "NEW"
+            reason = "not yet in baseline"
+
+        evaluations.append(
+            MetricEvaluation(
+                metric_id=metric_id,
+                suite=suite,
+                baseline_ms=None,
+                measured_ms=measured_ms,
+                ceiling_ms=ceiling_ms,
+                allowed_ms=ceiling_ms,
+                ratio=None,
+                status=status,
+                reason=reason,
+            )
+        )
+
+    return evaluations
+
+
+def format_markdown_table(evaluations: list[MetricEvaluation]) -> str:
+    failures = [item for item in evaluations if item.status == "FAIL"]
+    lines = [
+        "## Release Benchmark Baseline Comparison",
+        "",
+        f"- Metrics evaluated: **{len(evaluations)}**",
+        f"- Failures: **{len(failures)}**",
+        "",
+        "| Metric | Suite | Baseline (ms) | Current (ms) | Allowed (ms) | Ratio | Status |",
+        "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for item in evaluations:
+        base_str = f"{item.baseline_ms:.2f}" if item.baseline_ms is not None else "—"
+        cur_str = f"{item.measured_ms:.2f}" if item.measured_ms is not None else "missing"
+        allow_str = f"{item.allowed_ms:.2f}" if item.allowed_ms is not None else "—"
+        ratio_str = f"{item.ratio:.2f}x" if item.ratio is not None else "—"
+        status_str = f"**{item.status}** ({item.reason})" if item.status == "FAIL" else item.status
+        lines.append(
+            f"| `{item.metric_id}` | `{item.suite}` | {base_str} | {cur_str} | {allow_str} | {ratio_str} | {status_str} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_text_table(evaluations: list[MetricEvaluation]) -> str:
+    lines = [
+        f"{'Metric':<44} {'Base':>8} {'Curr':>8} {'Allow':>8} {'Ratio':>7}  Status",
+        "-" * 92,
+    ]
+    for item in evaluations:
+        base_str = f"{item.baseline_ms:8.2f}" if item.baseline_ms is not None else f"{'-':>8}"
+        cur_str = f"{item.measured_ms:8.2f}" if item.measured_ms is not None else f"{'MISSING':>8}"
+        allow_str = f"{item.allowed_ms:8.2f}" if item.allowed_ms is not None else f"{'-':>8}"
+        ratio_str = f"{item.ratio:6.2f}x" if item.ratio is not None else f"{'-':>7}"
+        detail = f"{item.status} ({item.reason})" if item.status != "PASS" else item.status
+        lines.append(f"{item.metric_id:<44} {base_str} {cur_str} {allow_str} {ratio_str}  {detail}")
+    return "\n".join(lines)
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Compare release benchmark JSON report against committed baseline."
+    )
+    parser.add_argument(
+        "--baseline",
+        required=True,
+        type=pathlib.Path,
+        help="Path to committed baseline JSON (e.g. docs/benchmarks/release-baseline.json).",
+    )
+    parser.add_argument(
+        "--current",
+        required=True,
+        type=pathlib.Path,
+        help="Path to current benchmark report JSON from Scripts/run-benchmarks.sh.",
+    )
+    parser.add_argument(
+        "--max-regression-factor",
+        type=float,
+        default=None,
+        help="Override default max regression multiplier from baseline file.",
+    )
+    parser.add_argument(
+        "--noise-floor-ms",
+        type=float,
+        default=None,
+        help="Override default sub-millisecond noise floor (ms) from baseline file.",
+    )
+    parser.add_argument(
+        "--strict-new",
+        action="store_true",
+        help="Fail if current report contains metrics not present in the baseline.",
+    )
+    parser.add_argument(
+        "--markdown-summary",
+        type=pathlib.Path,
+        default=None,
+        help="Optional path (e.g. $GITHUB_STEP_SUMMARY) to append a Markdown summary table.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        baseline_doc = _load_json(args.baseline, "baseline")
+        current_doc = _load_json(args.current, "current")
+        evaluations = evaluate_report(
+            baseline_doc,
+            current_doc,
+            factor_override=args.max_regression_factor,
+            noise_floor_override=args.noise_floor_ms,
+            strict_new=args.strict_new,
+        )
+    except (TypeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print(format_text_table(evaluations))
+
+    if args.markdown_summary is not None:
+        markdown = format_markdown_table(evaluations)
+        args.markdown_summary.parent.mkdir(parents=True, exist_ok=True)
+        with args.markdown_summary.open("a", encoding="utf-8") as handle:
+            handle.write(markdown)
+
+    failures = [item for item in evaluations if item.status == "FAIL"]
+    if failures:
+        print(
+            f"\nerror: {len(failures)} benchmark metric(s) failed baseline verification",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"\n==> Baseline check passed ({len(evaluations)} metrics verified)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -22,13 +22,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetManagerRenderedLanguage: AppLanguage?
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
+    var transcriptionStudioWindowController: TranscriptionStudioWindowController?
+    var crashReporterWindowController: CrashReporterWindowController?
+    /// Pending crash incident deferred while Setup or Permission Recovery is open.
+    var deferredCrashIncident: CrashIncidentRecord?
     var statusToggleMenuItem: NSMenuItem?
+    /// Shown only while speech playback is active. See `refreshStatusItemUI`.
+    var pauseResumeSpeakingMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
     /// True while DevType is actively speaking playback audio. Main-thread only.
     var isSpeaking = false
+    /// True while active speech playback is paused. Main-thread only.
+    var isSpeechPaused = false
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
+    /// Invoked when the user pauses or resumes active speech from the menu bar or global hotkey.
+    var togglePauseSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
     /// Shown only while `VaultHealthMonitor.shared.condition` is non-nil. See `refreshStatusItemUI`.
@@ -37,10 +47,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shown only while `AIUndoStore.hasUndo` is true.
     var undoAIMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
+    var completeSetupMenuItem: NSMenuItem?
+    var setupWizardMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
     var smartDictationMenuItem: NSMenuItem?
+    var transcriptionStudioMenuItem: NSMenuItem?
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
@@ -53,6 +66,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var menuHeaderAccessibilityHost: NSView?
     var menuHeaderVersion = "1.0.0"
     var recentSubmenu: NSMenu?
+    var recentDictationsSubmenu: NSMenu?
+    var recentDictationsMenuController: RecentDictationsMenuController?
     /// IDs only: each menu rebuild and click resolves through the live library so edits,
     /// disables, deletions, and secret conversions cannot insert a stale snapshot.
     var recentSnippetIDs: [UUID] = []
@@ -63,7 +78,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
-    var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
+    var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
+    /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
+    var speechObserverToken: UUID?
+    /// Privacy-aware admission gate enforced before Speak Selection playback.
+    var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
+    /// Selection reader closure used by Speak Selection triggers (injectable for tests).
+    var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Error toast presenter used by Speak Selection triggers (injectable for tests).
+    var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol)
+    }
+    /// Live frontmost PID lookup used when waiting for focus return after palette dismissal.
+    var frontmostPIDProvider: () -> pid_t? = {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
@@ -74,9 +105,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the wizard thrown back in their face a beat later, on top of whatever they had moved on to.
     /// The latch is per-launch: the next launch still offers Setup, as it should.
     var onboardingDismissedThisLaunch = false
+    /// True when `CFBundleShortVersionString` changed since the previous launch (e.g. after an
+    /// ad-hoc upgrade whose new CDHash invalidated Accessibility or Input Monitoring grants).
+    var launchedAfterVersionChange = false
     /// Set when the user completes onboarding via Finish & Open Home so the close observer
     /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
     var openHomeAfterOnboardingClose = false
+    /// Set when DevType is quitting so Setup's close confirmation sheet never blocks termination.
+    var isTerminating = false
+    /// Defaults store queried for onboarding completion state (injectable in tests).
+    var onboardingDefaults: UserDefaults = .standard
     /// True while the Setup window is on screen. Recovery and the Tap Failed alert both defer to
     /// it rather than stacking a second permission surface over the first-run flow.
     var isOnboardingVisible: Bool {
@@ -91,12 +129,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Token for the Setup window's close observer, so re-creating the window cannot register a
     /// second one against the same notification.
     var onboardingCloseObserver: NSObjectProtocol?
+    /// Token for the Permission Recovery window's close observer so deferred Crash Reporter
+    /// presentation can resume once Recovery closes.
+    var permissionRecoveryCloseObserver: NSObjectProtocol?
     let hotkeyManager = HotkeyManager()
     let loc = LocalizationManager.shared
     /// Strong owner of the weakly registered `ThemeEngine` subscription.
     private var themeBinding: AnyObject?
-    /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
+    /// Cancels active voice dictation and speech playback on system sleep, display sleep,
+    /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
+    private var updateScheduler: UpdateScheduler?
+    private var updateStatusObserver: NSObjectProtocol?
+    /// Registration tokens for `ResourceGovernor.shared`, unregistered on termination.
+    private var resourceGovernorTokens: [UUID] = []
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
     /// Continuous vault health observer token (master key ACL, quarantined archives, legacy items).
@@ -150,6 +197,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bindSnippetStore()
         bindSecretClipboard()
+        bindSpeechController()
         bindSecretAccessCoordinator()
         wireExpansionUsage()
         wireRepetitionSuggestions()
@@ -164,11 +212,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // §9.1: start mirroring the unified log into process memory immediately, so the
         // diagnostic report can answer for incidents older than what logd retains.
         DevLogMirror.shared.start()
+        startResourceGovernance()
 
-        // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
+        // Confirm clean launch after an in-app update swap (keeps the rollback backup available).
+        UpdateInstaller.confirmCleanLaunch()
+
+        let currentShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        launchedAfterVersionChange = UpdatePreferences.recordLaunchedVersion(currentShortVersion)
+        if launchedAfterVersionChange {
+            DevTypeLog.app.notice(
+                "[App] detected version change on launch version=\(currentShortVersion ?? "nil", privacy: .public)"
+            )
+        }
+
+        // §7.5: runs once a day by default unless the user turned off automatic checks in
+        // Preferences. Reports only a genuine update — never a failure — so a launch without
+        // connectivity stays silent. Async and off the launch path.
         UpdateFlow.checkAutomaticallyIfDue()
+        MainActor.assumeIsolated {
+            updateScheduler = UpdateScheduler {
+                UpdateFlow.checkAutomaticallyIfDue()
+            }
+        }
+        updateStatusObserver = NotificationCenter.default.addObserver(
+            forName: UpdatePreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCheckForUpdatesMenuItem()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .devTypeLanguageChanged,
@@ -189,6 +261,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                onboarding.view.window?.isVisible == true {
                 onboarding.refreshLocalization()
             }
+            if let crashReporter = self?.crashReporterWindowController,
+               crashReporter.window?.isVisible == true {
+                crashReporter.refreshLocalization()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -208,8 +284,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             ThemeEngine.shared.register(binding, applyImmediately: false)
         }
 
-        voiceLifecycleObserver = VoiceSystemLifecycleObserver {
+        voiceLifecycleObserver = VoiceSystemLifecycleObserver { [weak self] in
             VoiceDictationController.shared.cancelDictation()
+            DispatchQueue.main.async {
+                self?.speechSelectionGeneration &+= 1
+                self?.speechController.stop()
+                self?.stopSpeaking(nil)
+                PreferencesWindowController.shared.stopSpeechPreview()
+            }
         }
 
         PermissionCoordinator.shared.start(
@@ -232,6 +314,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         presentOnboardingOrRecoveryIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            self?.presentCrashReporterIfNeeded()
+        }
         warnIfCompetitorExpandersRunning()
         // Tap-failure alert is wired via coordinator `onTapStartFailed` (start + Finish refresh).
         refreshStatusItemUI()
@@ -242,10 +327,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if SnippetStore.shared.pendingSecretCleanupCount > 0 {
             requestOrphanSecretCleanupRetryRefreshingPreferences()
         }
-        if let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
             recovery.refreshFromAppActivation()
         }
-        if let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
+        if isOnboardingVisible,
+           let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
             onboarding.refreshFromAppActivation()
         }
         if PreferencesWindowController.shared.window?.isVisible == true {
@@ -264,13 +351,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
+        stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        MainActor.assumeIsolated {
+            updateScheduler?.invalidate()
+            updateScheduler = nil
+        }
+        if let updateStatusObserver {
+            NotificationCenter.default.removeObserver(updateStatusObserver)
+            self.updateStatusObserver = nil
+        }
         VoiceDictationController.shared.cancelForTermination()
+        VoiceSpeechController.shared.stopForTermination()
+        PreferencesWindowController.shared.stopSpeechPreview()
 
-        // A server DevType spawned must not outlive it.
+        // A server DevType spawned must not outlive it. A resident embedded Whisper context needs
+        // no unload here: process exit releases it, and an async unload would not run anyway.
         WhisperServerController.shared.stopIfManaged()
+        speechSelectionGeneration &+= 1
         speechController.stop()
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
         // its clear timer, which dies with the process. Still guarded by change-count ownership,
@@ -299,6 +404,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         UncleanExitSentinel.noteCleanTermination()
     }
 
+    private func startResourceGovernance() {
+        stopResourceGovernance()
+        WhisperServerController.shared.setDictationActiveProvider {
+            VoiceDictationController.shared.isDictationActive
+        }
+        let governor = ResourceGovernor.shared
+        resourceGovernorTokens = [
+            SnippetSearch.registerWithResourceGovernor(governor),
+            SnippetThumbnailCache.shared.registerWithResourceGovernor(governor),
+            DevLogMirror.shared.registerWithResourceGovernor(governor),
+            WhisperServerController.shared.registerWithResourceGovernor(governor)
+        ]
+        governor.start()
+    }
+
+    private func stopResourceGovernance() {
+        let governor = ResourceGovernor.shared
+        governor.stop()
+        for token in resourceGovernorTokens {
+            governor.unregister(token)
+        }
+        resourceGovernorTokens.removeAll()
+    }
+
 }
 
 /// AppDelegate's `ThemeEngine` subscription. A separate object because conforming
@@ -323,11 +452,18 @@ extension AppDelegate {
     var statusMenuForTesting: NSMenu? { statusMenu }
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
+    var completeSetupMenuItemForTesting: NSMenuItem? { completeSetupMenuItem }
+    var setupWizardMenuItemForTesting: NSMenuItem? { setupWizardMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
+    var recentDictationsSubmenuForTesting: NSMenu? { recentDictationsSubmenu }
+    var recentDictationsMenuControllerForTesting: RecentDictationsMenuController? {
+        recentDictationsMenuController
+    }
     func rebuildMenuForTesting() { rebuildMenu() }
     func updateDynamicMenuItemsForTesting() { updateDynamicMenuItems() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }

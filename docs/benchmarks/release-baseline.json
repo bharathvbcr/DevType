@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-10-14",
+  "environment": "Release build baseline derived from 2026-10-14 Apple Silicon measurements and documented release ceilings",
+  "default_max_regression_factor": 2.0,
+  "default_noise_floor_ms": 1.0,
+  "metrics": {
+    "audit.b11_lock_and_ring_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.14,
+      "ceiling_ms": 20.0
+    },
+    "audit.b1_save_to_snapshot_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 29.04,
+      "ceiling_ms": 3000.0
+    },
+    "audit.b5_usage_sort_hoisted": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.18,
+      "ceiling_ms": 50.0
+    },
+    "audit.b6_clip_window": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.01,
+      "ceiling_ms": 15.0
+    },
+    "audit.b8_conflict_scan_once": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.16,
+      "ceiling_ms": 50.0
+    },
+    "audit.p1_trigger_conflicts_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.50,
+      "ceiling_ms": 25.0
+    },
+    "audit.p1_trigger_conflicts_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.88,
+      "ceiling_ms": 25.0
+    },
+    "audit.p1_trigger_conflicts_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.30,
+      "ceiling_ms": 25.0
+    },
+    "audit.p2_prefix_index_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.20,
+      "ceiling_ms": 15.0
+    },
+    "audit.p2_prefix_index_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.34,
+      "ceiling_ms": 15.0
+    },
+    "audit.p2_prefix_index_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.12,
+      "ceiling_ms": 15.0
+    },
+    "audit.p3_matcher_20k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 1.69,
+      "ceiling_ms": 40.0
+    },
+    "audit.p4_cached_search_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.20,
+      "ceiling_ms": 60.0
+    },
+    "audit.p4_cached_search_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.20,
+      "ceiling_ms": 60.0
+    },
+    "audit.p6_localization_200k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 10.74,
+      "ceiling_ms": 1500.0
+    },
+    "follow_through.b4_folded_macro_rank_40": {
+      "suite": "FollowThroughBenchmarkTests",
+      "baseline_ms": 25.32,
+      "ceiling_ms": 80.0
+    },
+    "follow_through.b9_cached_formatter_80": {
+      "suite": "FollowThroughBenchmarkTests",
+      "baseline_ms": 0.01,
+      "ceiling_ms": 30.0
+    },
+    "palette.q1_narrowing_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 2000.0
+    },
+    "palette.q2_boost_revision_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 5.0,
+      "ceiling_ms": 500.0
+    },
+    "palette.q3_revision_filter_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 2000.0
+    },
+    "palette.q4_palette_rows_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 500.0
+    },
+    "palette.q5_tied_ranking_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 1000.0
+    },
+    "palette.q6_digest_hex_20k": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 5.0,
+      "ceiling_ms": 500.0
+    },
+    "selection_monitor.hop_ms": {
+      "suite": "SelectionMonitorBenchmarkTests",
+      "baseline_ms": 0.05,
+      "ceiling_ms": 5.0
+    },
+    "snippet_store.async_dispatch_2000": {
+      "suite": "SnippetStoreAsyncMutationTests",
+      "baseline_ms": 0.10,
+      "ceiling_ms": 1.0
+    },
+    "trigger_conflict.single_candidate_2000": {
+      "suite": "TriggerConflictTests",
+      "baseline_ms": 0.50,
+      "ceiling_ms": 25.0
+    },
+    "voice_streaming.reconciler_500x3": {
+      "suite": "VoiceStreamingBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 3000.0
+    }
+  }
+}

@@ -42,6 +42,8 @@ public final class ActivityHistoryStore {
         case openLab
         case copyDiagnostics
         case reviewRecoveredVoice
+        case openHelpGuide
+        case reportIssue
     }
 
     public enum MutationResult: Equatable, Sendable {

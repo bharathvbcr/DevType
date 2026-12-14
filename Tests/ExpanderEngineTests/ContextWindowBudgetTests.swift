@@ -185,4 +185,192 @@ final class ContextWindowBudgetTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Telemetry & Chunk Fallback Seam
+
+    private func makeCorrectionRequest(
+        transcript: String,
+        policy: CorrectionPolicy = CorrectionPolicy(),
+        deadline: Date = Date().addingTimeInterval(5)
+    ) -> CorrectionRequest {
+        CorrectionRequest(
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1),
+            rawTranscript: transcript,
+            locale: Locale(identifier: "en_US"),
+            policy: policy,
+            deadline: deadline,
+            privacyRoute: .onDeviceOnly
+        )
+    }
+
+    func testDelayedStubResponderMeasuresNonZeroLatencyAndPropagatesToValidator() async throws {
+        let corrector = Corrector(
+            chunkResponder: { _, chunk, _ in
+                try? await Task.sleep(nanoseconds: 15_000_000)
+                return chunk.prefix(1).uppercased() + chunk.dropFirst()
+            }
+        )
+        let rawText = "deploy the release build at three."
+        let request = makeCorrectionRequest(transcript: rawText)
+        let candidate = try await corrector.correct(request)
+
+        XCTAssertEqual(candidate.providerID, corrector.descriptor.id)
+        XCTAssertGreaterThan(candidate.latencyMs, 0, "Real elapsed latency must be measured")
+        XCTAssertEqual(candidate.totalChunks, 1)
+        XCTAssertEqual(candidate.fallbackChunks, 0)
+        XCTAssertEqual(candidate.degradedChunks, 0)
+        XCTAssertFalse(candidate.isDegraded)
+
+        let raw = RawTranscript(
+            text: rawText,
+            localeIdentifier: "en_US",
+            providerID: "test",
+            modelVersion: "1"
+        )
+        let outcome = CorrectionValidator.validate(
+            candidate: candidate,
+            raw: raw,
+            policy: request.policy,
+            protectedSpans: []
+        )
+        guard case .accepted(let metrics) = outcome else {
+            return XCTFail("Expected accepted outcome, got \(outcome)")
+        }
+        XCTAssertEqual(metrics["latencyMs"], candidate.latencyMs)
+        XCTAssertEqual(metrics["totalChunks"], 1)
+        XCTAssertEqual(metrics["fallbackChunks"], 0)
+        XCTAssertEqual(metrics["degradedChunks"], 0)
+    }
+
+    func testFailingChunkRecordsExactFallbackCountAndPropagatesToValidator() async throws {
+        let counter = ChunkCallCounter()
+        let corrector = Corrector(
+            chunkResponder: { _, chunk, _ in
+                let index = counter.next()
+                if index == 1 {
+                    return nil
+                }
+                return chunk
+            },
+            chunkBudgetOverride: 10
+        )
+
+        let transcript = "First sentence here. Second sentence here. Third sentence here."
+        let expectedChunks = Corrector.chunk(transcript, budgetTokens: 10)
+        XCTAssertGreaterThanOrEqual(expectedChunks.count, 3)
+
+        let request = makeCorrectionRequest(transcript: transcript)
+        let candidate = try await corrector.correct(request)
+
+        XCTAssertEqual(candidate.totalChunks, expectedChunks.count)
+        XCTAssertEqual(candidate.fallbackChunks, 1)
+        XCTAssertEqual(candidate.degradedChunks, 1)
+        XCTAssertTrue(candidate.isDegraded)
+
+        let raw = RawTranscript(
+            text: transcript,
+            localeIdentifier: "en_US",
+            providerID: "test",
+            modelVersion: "1"
+        )
+        let outcome = CorrectionValidator.validate(
+            candidate: candidate,
+            raw: raw,
+            policy: request.policy,
+            protectedSpans: []
+        )
+        guard case .accepted(let metrics) = outcome else {
+            return XCTFail("Expected accepted outcome, got \(outcome)")
+        }
+        XCTAssertEqual(metrics["totalChunks"], Double(expectedChunks.count))
+        XCTAssertEqual(metrics["fallbackChunks"], 1)
+        XCTAssertEqual(metrics["degradedChunks"], 1)
+    }
+
+    func testExpiredDeadlineRecordsFallbackCountsForSkippedChunks() async throws {
+        let counter = ChunkCallCounter()
+        let corrector = Corrector(
+            chunkResponder: { _, chunk, _ in
+                _ = counter.next()
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                return chunk
+            },
+            chunkBudgetOverride: 10
+        )
+
+        let transcript = "First sentence here. Second sentence here. Third sentence here."
+        let expectedChunks = Corrector.chunk(transcript, budgetTokens: 10)
+        XCTAssertGreaterThanOrEqual(expectedChunks.count, 3)
+
+        // First chunk starts while > 0.2s remain, sleeps 150ms, leaving <= 0.2s for remaining chunks.
+        let request = makeCorrectionRequest(
+            transcript: transcript,
+            deadline: Date().addingTimeInterval(0.30)
+        )
+        let candidate = try await corrector.correct(request)
+
+        XCTAssertEqual(counter.count, 1, "Only the first chunk should have reached the responder")
+        XCTAssertEqual(candidate.totalChunks, expectedChunks.count)
+        XCTAssertEqual(candidate.fallbackChunks, expectedChunks.count - 1)
+        XCTAssertGreaterThan(candidate.latencyMs, 0)
+        XCTAssertEqual(candidate.text, expectedChunks.joined(separator: " "))
+    }
+
+    func testCorrectionCandidateCodableBackwardCompatibility() throws {
+        let legacyJSON = """
+        {
+            "text": "Hello world.",
+            "providerID": "apple.foundation-models",
+            "modelVersion": "system-language-model",
+            "edits": [],
+            "latencyMs": 42.5,
+            "promptVersion": "2.0",
+            "refusalDetected": false
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(
+            CorrectionCandidate.self,
+            from: Data(legacyJSON.utf8)
+        )
+        XCTAssertEqual(decodedLegacy.totalChunks, 1)
+        XCTAssertEqual(decodedLegacy.fallbackChunks, 0)
+        XCTAssertFalse(decodedLegacy.isDegraded)
+
+        let degraded = CorrectionCandidate(
+            text: "Hello world.",
+            providerID: "apple.foundation-models",
+            modelVersion: "system-language-model",
+            latencyMs: 85.2,
+            totalChunks: 4,
+            fallbackChunks: 2
+        )
+        let roundTripped = try JSONDecoder().decode(
+            CorrectionCandidate.self,
+            from: try JSONEncoder().encode(degraded)
+        )
+        XCTAssertEqual(roundTripped, degraded)
+        XCTAssertEqual(roundTripped.totalChunks, 4)
+        XCTAssertEqual(roundTripped.fallbackChunks, 2)
+        XCTAssertTrue(roundTripped.isDegraded)
+    }
+
+    private final class ChunkCallCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+
+        func next() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            let current = calls
+            calls += 1
+            return current
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return calls
+        }
+    }
 }
