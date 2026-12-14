@@ -3,7 +3,7 @@ import ExpanderEngine
 
 /// Streaming preview for an AI transform result.
 ///
-/// Spinner until the first non-nil snapshot (~1.4s prefill), then streamed text.
+/// Spinner until the first non-nil snapshot (measured via `AIDiagnosticsStore.TransformRun.timeToFirstTokenMilliseconds`), then streamed text.
 /// Buttons: Replace / Copy / Retry / Diff / Cancel. Diff is one word-level control
 /// for every kind.
 ///

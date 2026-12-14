@@ -89,6 +89,69 @@ public final class AIDiagnosticsStore {
         }
     }
 
+    /// Content-free timing and retry-amplification record for one AI transform run.
+    ///
+    /// Captures wall-clock latency, time to first publishable streamed snapshot (TTFT),
+    /// generation call amplification (1+N line repair, policy retries, chunking), and prewarm
+    /// state so slow transforms can be diagnosed from `DiagnosticReport` without retaining text.
+    ///
+    /// **Privacy:** stores only whitelisted `kind` and `outcome` labels plus numeric shape
+    /// fields. Selected input and generated output are never retained.
+    public struct TransformRun: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted `AITransformKind.rawValue` (or `"unknown"`).
+        public let kind: String
+        /// Whitelisted outcome label (`"success"`, `"discarded"`, or an error label).
+        public let outcome: String
+        /// Total wall-clock duration of the transform in milliseconds.
+        public let elapsedMilliseconds: Int
+        /// Wall-clock milliseconds until the first publishable streamed snapshot, or `nil`
+        /// for non-streaming calls, local transforms, or failures before the first snapshot.
+        public let timeToFirstTokenMilliseconds: Int?
+        /// Number of `generateRaw` model invocations executed for this transform.
+        public let generationCalls: Int
+        /// Number of policy-violation re-roll attempts (`extraAttempt > 0` in `generateOnce`).
+        public let policyRetries: Int
+        /// Number of chunks executed (`0` for local/early-exit, `1` for single-shot, `N` for chunked).
+        public let chunkCount: Int
+        /// Whether the 1+N serial line-repair fallback fired after single-shot lost line breaks.
+        public let usedLineRepair: Bool
+        /// Whether a prewarmed session existed when this transform began.
+        public let wasPrewarmed: Bool
+        /// Character count of the input selection. Never the content.
+        public let inputCharacters: Int
+        /// Character count of the returned output (`0` on failure or discard). Never the content.
+        public let outputCharacters: Int
+
+        public init(
+            at: Date = Date(),
+            kind: String,
+            outcome: String,
+            elapsedMilliseconds: Int,
+            timeToFirstTokenMilliseconds: Int? = nil,
+            generationCalls: Int = 0,
+            policyRetries: Int = 0,
+            chunkCount: Int = 0,
+            usedLineRepair: Bool = false,
+            wasPrewarmed: Bool = false,
+            inputCharacters: Int = 0,
+            outputCharacters: Int = 0
+        ) {
+            self.at = at
+            self.kind = kind
+            self.outcome = outcome
+            self.elapsedMilliseconds = elapsedMilliseconds
+            self.timeToFirstTokenMilliseconds = timeToFirstTokenMilliseconds
+            self.generationCalls = generationCalls
+            self.policyRetries = policyRetries
+            self.chunkCount = chunkCount
+            self.usedLineRepair = usedLineRepair
+            self.wasPrewarmed = wasPrewarmed
+            self.inputCharacters = inputCharacters
+            self.outputCharacters = outputCharacters
+        }
+    }
+
     private let lock = UnfairLock()
     private var failures: [Failure] = []
     private var failureObservedCount = 0
@@ -97,6 +160,8 @@ public final class AIDiagnosticsStore {
     private var lastSuccessKind: String?
     private var selectionReads: [SelectionRead] = []
     private var selectionReadObservedCount = 0
+    private var transformRuns: [TransformRun] = []
+    private var transformRunObservedCount = 0
     private let activitySink: ((ActivitySignal) -> Void)?
 
     private static let allowedKinds: Set<String> = Set(AITransformKind.allCases.map(\.rawValue))
@@ -122,6 +187,16 @@ public final class AIDiagnosticsStore {
         "unsupportedGuide",
         "unsupportedLanguageOrLocale",
     ]
+    private static let allowedOutcomes: Set<String> = allowedErrors.union([
+        "busy",
+        "discarded",
+        "emptyInput",
+        "failure",
+        "inputTooLarge",
+        "missingInstructions",
+        "success",
+        "unavailable"
+    ])
     private static let detailHashCharacterLimit = 4_096
 
     public init() {
@@ -221,6 +296,30 @@ public final class AIDiagnosticsStore {
         lock.unlock()
     }
 
+    public func recordTransformRun(_ run: TransformRun) {
+        let sanitized = TransformRun(
+            at: run.at,
+            kind: Self.allowedKinds.contains(run.kind) ? run.kind : "unknown",
+            outcome: Self.allowedOutcomes.contains(run.outcome) ? run.outcome : "unknown",
+            elapsedMilliseconds: max(0, run.elapsedMilliseconds),
+            timeToFirstTokenMilliseconds: run.timeToFirstTokenMilliseconds.map { max(0, $0) },
+            generationCalls: max(0, run.generationCalls),
+            policyRetries: max(0, run.policyRetries),
+            chunkCount: max(0, run.chunkCount),
+            usedLineRepair: run.usedLineRepair,
+            wasPrewarmed: run.wasPrewarmed,
+            inputCharacters: max(0, run.inputCharacters),
+            outputCharacters: max(0, run.outputCharacters)
+        )
+        lock.lock()
+        transformRunObservedCount = Saturating.adding(transformRunObservedCount, 1)
+        transformRuns.append(sanitized)
+        if transformRuns.count > Self.capacity {
+            transformRuns.removeFirst(transformRuns.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
     public func reset() {
         lock.lock()
         failures.removeAll()
@@ -230,6 +329,8 @@ public final class AIDiagnosticsStore {
         lastSuccessKind = nil
         selectionReads.removeAll()
         selectionReadObservedCount = 0
+        transformRuns.removeAll()
+        transformRunObservedCount = 0
         lock.unlock()
     }
 
@@ -245,6 +346,13 @@ public final class AIDiagnosticsStore {
     public func recentSelectionReads() -> [SelectionRead] {
         lock.lock()
         let snapshot = selectionReads
+        lock.unlock()
+        return snapshot
+    }
+
+    public func recentTransformRuns() -> [TransformRun] {
+        lock.lock()
+        let snapshot = transformRuns
         lock.unlock()
         return snapshot
     }
@@ -274,6 +382,8 @@ public final class AIDiagnosticsStore {
         let successKind = lastSuccessKind
         let reads = selectionReads
         let observedReads = selectionReadObservedCount
+        let runs = transformRuns
+        let observedRuns = transformRunObservedCount
         lock.unlock()
 
         var lines = [
@@ -300,6 +410,11 @@ public final class AIDiagnosticsStore {
 
         guard let last = snapshot.last else {
             lines.append("Last failure: (none)")
+            lines.append(contentsOf: Self.transformRunLines(
+                runs,
+                observedCount: observedRuns,
+                iso: iso
+            ))
             lines.append(contentsOf: Self.selectionReadLines(
                 reads,
                 observedCount: observedReads,
@@ -325,11 +440,66 @@ public final class AIDiagnosticsStore {
                 .joined(separator: " ")
             lines.append("Failure breakdown: \(summary)")
         }
+        lines.append(contentsOf: Self.transformRunLines(
+            runs,
+            observedCount: observedRuns,
+            iso: iso
+        ))
         lines.append(contentsOf: Self.selectionReadLines(
             reads,
             observedCount: observedReads,
             iso: iso
         ))
+        return lines
+    }
+
+    /// `-- On-device AI --` summary of recent transform timing and retry amplification.
+    static func transformRunLines(
+        _ runs: [TransformRun],
+        observedCount: Int? = nil,
+        iso: ISO8601DateFormatter
+    ) -> [String] {
+        guard let last = runs.last else {
+            return ["Transform timing: (none this session)"]
+        }
+        let observed = max(runs.count, max(0, observedCount ?? runs.count))
+        var lines = [
+            "Transform timing: \(observed) runs"
+                + (observed > runs.count
+                    ? " (retained \(runs.count)/\(capacity); dropped \(observed - runs.count))"
+                    : "")
+        ]
+        let ttftSegment = last.timeToFirstTokenMilliseconds.map { " ttftMs=\($0)" } ?? ""
+        lines.append(
+            "Last transform run: \(iso.string(from: last.at)) kind=\(last.kind) "
+                + "outcome=\(last.outcome) elapsedMs=\(last.elapsedMilliseconds)"
+                + ttftSegment
+                + " calls=\(last.generationCalls) retries=\(last.policyRetries) "
+                + "chunks=\(last.chunkCount) lineRepair=\(last.usedLineRepair) "
+                + "prewarmed=\(last.wasPrewarmed) inChars=\(last.inputCharacters) "
+                + "outChars=\(last.outputCharacters)"
+        )
+        let sortedElapsed = runs.map(\.elapsedMilliseconds).sorted()
+        let medianElapsed = sortedElapsed[sortedElapsed.count / 2]
+        let maxElapsed = sortedElapsed.last ?? 0
+        let ttfts = runs.compactMap(\.timeToFirstTokenMilliseconds).sorted()
+        let ttftSummary: String
+        if ttfts.isEmpty {
+            ttftSummary = "ttftMs=n/a"
+        } else {
+            let medianTTFT = ttfts[ttfts.count / 2]
+            let maxTTFT = ttfts.last ?? 0
+            ttftSummary = "ttftMs=p50:\(medianTTFT)/max:\(maxTTFT)"
+        }
+        let totalCalls = runs.reduce(0) { $0 + $1.generationCalls }
+        let totalRetries = runs.reduce(0) { $0 + $1.policyRetries }
+        let lineRepairRuns = runs.filter(\.usedLineRepair).count
+        let prewarmedRuns = runs.filter(\.wasPrewarmed).count
+        lines.append(
+            "Transform timing summary: elapsedMs=p50:\(medianElapsed)/max:\(maxElapsed) "
+                + "\(ttftSummary) calls=\(totalCalls) policyRetries=\(totalRetries) "
+                + "lineRepairs=\(lineRepairRuns) prewarmed=\(prewarmedRuns)/\(runs.count)"
+        )
         return lines
     }
 

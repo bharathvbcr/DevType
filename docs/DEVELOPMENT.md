@@ -394,7 +394,12 @@ The 2299.3 ms sample is one warm sanitized row after a two-minute failed call. I
 ```sh
 # Release configuration (the one the ceilings are derived from)
 DEVTYPE_BENCH=1 swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AuditBenchmark|BenchmarkGateSelfTests|FollowThroughBenchmark|VoiceStreamingBenchmark'
+
+# Live on-device AI transform latency (macOS 26+ with Apple Intelligence available; skips on unavailable/deferred model)
+DEVTYPE_BENCH=1 swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AITransformBenchmarkTests'
 ```
+
+`Tests/ExpanderEngineTests/AITransformBenchmarkTests.swift` uses `BenchmarkGate.requireBenchMode()` and `BenchmarkGate.verdict` to measure cold versus prewarmed single-shot streaming TTFT and total duration, plus multi-line proofread amplification via `AIDiagnosticsStore.shared.recentTransformRuns()`. It stays outside the deterministic CPU filter in `Scripts/ci-local.sh` because it requires a live Apple Intelligence model and skips cleanly when the model is unavailable or deferred by macOS.
 
 `-DDEBUG` is required because other test files use `#if DEBUG` hooks that a plain release test build drops.
 
