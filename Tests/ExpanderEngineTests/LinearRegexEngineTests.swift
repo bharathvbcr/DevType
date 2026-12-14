@@ -45,9 +45,15 @@ final class LinearRegexEngineTests: XCTestCase {
     }
 
     func testCharacterClassesWordBoundariesAndUnicode() throws {
-        let regex = try LinearRegex(pattern: #"\b(?P<currency>[$€£])(?P<amount>\d+(?:\.\d{2})?)"#)
-        let m1 = regex.matchSuffix(in: Array("price €19.99"))
-        XCTAssertEqual(m1?.matchedText, "€19.99")
+        // `\b` between a space and "€" is not a word boundary (neither side is a word character),
+        // as in PCRE, Python and Rust's regex crate, so the currency class is anchored by the
+        // preceding space instead.
+        let boundaryBeforeSymbol = try LinearRegex(pattern: #"\b(?P<currency>[$€£])(?P<amount>\d+(?:\.\d{2})?)"#)
+        XCTAssertNil(boundaryBeforeSymbol.matchSuffix(in: Array("price €19.99")))
+        let regex = try LinearRegex(pattern: #" (?P<currency>[$€£])(?P<amount>\d+(?:\.\d{2})?)"#)
+        let m1Full = regex.matchSuffix(in: Array("price €19.99"))
+        XCTAssertEqual(m1Full?.matchedText, " €19.99")
+        let m1 = m1Full
         XCTAssertEqual(m1?.captures["currency"], "€")
         XCTAssertEqual(m1?.captures["amount"], "19.99")
 
