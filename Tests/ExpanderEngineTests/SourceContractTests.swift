@@ -1135,11 +1135,16 @@ final class SourceContractTests: XCTestCase {
 
         // And the master key is never trusted without the read-back that proves this identity
         // can decrypt with it tomorrow.
-        guard let create = store.range(of: "diagnostics.note(\"master key created\""),
-              let readBack = store.range(of: "master key read-back failed") else {
-            return XCTFail("masterKey(createIfNeeded:) no longer has the shape this contract describes.")
+        // Both tiers (#249 added the iCloud one): each creation is followed by its own read-back.
+        for (created, readBackFailure) in [
+            ("diagnostics.note(\"master key created\"", "master key read-back failed"),
+            ("diagnostics.note(\"master key created (iCloud Keychain)\"", "iCloud master key read-back failed")
+        ] {
+            guard let create = store.range(of: created),
+                  store.range(of: readBackFailure, range: create.upperBound..<store.endIndex) != nil else {
+                return XCTFail("masterKey(createIfNeeded:) no longer reads back after: \(created)")
+            }
         }
-        XCTAssertTrue(create.lowerBound < readBack.lowerBound)
     }
 
     /// Secrets are filtered at the engine's own setter, not at its callers, so no future caller
@@ -1198,11 +1203,12 @@ final class SourceContractTests: XCTestCase {
             "The maintenance card must wire the repair action."
         )
         XCTAssertTrue(
-            prefs.contains("SecretStore.shared.accountsNeedingAuthorizationCount()"),
+            prefs.contains("secretStore: SecretStore = .shared")
+                && prefs.contains("secretStore.accountsNeedingAuthorizationCount()"),
             "Gate on the unfiltered count; the snippet-filtered set is what hid the master key."
         )
         XCTAssertTrue(
-            prefs.contains("SecretStore.shared.migrateLegacy(allowInteraction: true)"),
+            prefs.contains("store.migrateLegacy(allowInteraction: true)"),
             "The repair has to run the interactive pass; a silent one cannot fix a re-partitioned ACL."
         )
         XCTAssertTrue(
