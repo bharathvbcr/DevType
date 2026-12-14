@@ -155,7 +155,10 @@
 "prefs.advanced.reset.done" = "기본 라이브러리가 복원되었습니다.";
 "prefs.ai.enable.card" = "온디바이스 AI";
 "prefs.ai.enable" = "온디바이스 AI 변환 사용";
-"prefs.ai.privacy" = "켜면 입력형 AI 트리거에 쓸 수 있도록 최상위 앱의 선택 텍스트를 관찰할 수 있습니다. 텍스트는 이 Mac에만 머물며 클라우드 API로 전송되지 않습니다. 기본값은 꺼짐입니다.";
+"prefs.ai.privacy" = "이 Mac에서 로컬로 실행됩니다. 단축키, 팔레트, 홈 샌드박스 동작을 바로 사용할 수 있습니다.";
+"prefs.ai.typedTriggers" = "입력형 트리거용 백그라운드 선택 캐싱";
+"prefs.ai.typedTriggers.hint" = "선택 사항. 손쉬운 사용을 통해 텍스트 선택을 관찰해 입력형 AI 트리거가 선택한 텍스트를 변환할 수 있게 합니다.";
+"prefs.ai.localOnly.hint" = "마크다운 제거 같은 로컬 변환은 이 Mac에서 바로 사용할 수 있습니다. AI 단축키와 팔레트 동작을 끄려면 이 설정을 끄세요.";
 "prefs.ai.availability" = "모델 상태: %@";
 "prefs.ai.provider" = "AI 제공자";
 "prefs.ai.provider.automatic" = "자동 (Apple Intelligence → 로컬 LLM)";
