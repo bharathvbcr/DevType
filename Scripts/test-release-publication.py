@@ -313,7 +313,7 @@ class PublicationTests(unittest.TestCase):
         has to fail here, not report success.
         """
         stale_dmg = b"stale published DMG"
-        stale_checksum = f"{hashlib.sha256(stale_dmg).hexdigest()}  {DMG}\n".encode("utf-8")
+        stale_checksum = f"{hashlib.sha256(stale_dmg).hexdigest()}  {DMG}\n".encode()
         self.state.update(
             exists=True,
             draft=False,
