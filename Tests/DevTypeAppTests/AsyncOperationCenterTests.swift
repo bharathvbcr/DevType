@@ -585,7 +585,105 @@ final class AsyncOperationCenterTests: XCTestCase {
         panel.orderOut(nil)
     }
 
+    func testAsyncProgressBarViewExposesProgressIndicatorAccessibility() {
+        let bar = AsyncProgressBarView(frame: NSRect(x: 0, y: 0, width: 200, height: 5))
+        XCTAssertTrue(bar.isAccessibilityElement())
+        XCTAssertEqual(bar.accessibilityRole(), .progressIndicator)
+        XCTAssertEqual(bar.accessibilityMinValue() as? Double, 0.0)
+        XCTAssertEqual(bar.accessibilityMaxValue() as? Double, 1.0)
+        XCTAssertEqual(bar.accessibilityValue() as? Double ?? -1, 0.0, accuracy: 0.001)
+
+        bar.fraction = 0.65
+        XCTAssertEqual(bar.accessibilityValue() as? Double ?? -1, 0.65, accuracy: 0.001)
+
+        bar.fraction = 1.5
+        XCTAssertEqual(bar.accessibilityValue() as? Double ?? -1, 1.0, accuracy: 0.001)
+    }
+
+    func testActivityStatusHUDPanelEscapeCancelsTopmostOperationWithoutBecomingKey() throws {
+        let center = AsyncOperationCenter()
+        let panel = ActivityStatusHUDPanel(operationCenter: center)
+        defer { panel.orderOut(nil) }
+
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.hasActiveEscapeKeyMonitorForTesting)
+
+        let nonCancellableID = try XCTUnwrap(
+            center.begin(
+                kind: .updateCheck,
+                title: "Checking for Updates…",
+                showsInFloatingHUD: true,
+                onCancel: nil
+            )
+        )
+        XCTAssertFalse(
+            panel.hasActiveEscapeKeyMonitorForTesting,
+            "Escape monitor must stay uninstalled when no rendered operation is cancellable."
+        )
+
+        var didCancel = false
+        let cancellableID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running Proofread…",
+                showsInFloatingHUD: true,
+                onCancel: { didCancel = true }
+            )
+        )
+        XCTAssertTrue(panel.hasActiveEscapeKeyMonitorForTesting)
+        XCTAssertFalse(panel.canBecomeKey)
+
+        let escapeEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false,
+                keyCode: 53
+            )
+        )
+        XCTAssertTrue(panel.handleKeyDownEvent(escapeEvent))
+        XCTAssertTrue(didCancel)
+        XCTAssertFalse(center.isRunning(.aiTransform))
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(
+            panel.hasActiveEscapeKeyMonitorForTesting,
+            "Escape monitor must be removed immediately once no cancellable operations remain."
+        )
+        XCTAssertEqual(panel.renderedOperations.map(\.id), [nonCancellableID])
+        XCTAssertNotEqual(nonCancellableID, cancellableID)
+
+        center.finish(id: nonCancellableID)
+        XCTAssertTrue(panel.renderedOperations.isEmpty)
+        XCTAssertFalse(panel.hasActiveEscapeKeyMonitorForTesting)
+    }
+
     // MARK: - Localization parity for all new keys
+
+    func testActivityStatusHUDEscapeYieldsToAnyKeyDevTypeWindow() {
+        // No key window (DevType in the background): the HUD may take Escape.
+        XCTAssertTrue(ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: nil))
+        // A DevType window is key (editor, sheet, palette): Escape is that window's.
+        let editor = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        editor.isReleasedWhenClosed = false
+        XCTAssertFalse(
+            ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: editor),
+            "Escape in a key DevType window must not also cancel a background operation"
+        )
+        let hud = ActivityStatusHUDPanel(operationCenter: AsyncOperationCenter())
+        XCTAssertTrue(ActivityStatusHUDPanel.mayConsumeEscape(keyWindow: hud))
+        hud.close()
+    }
 
     func testAsyncActivityLocalizationKeysResolveInAllLanguages() {
         let keys = [

@@ -64,6 +64,51 @@ final class FillInLivePreviewUITests: XCTestCase {
         XCTAssertEqual(previewView.string, "Hi Grace (PM)")
     }
 
+    func testSplitPanelDeduplicatesRepeatedFieldsAndHighlightsAllOccurrences() throws {
+        _ = NSApplication.shared
+
+        let template = "Hi %filltext:name=Name:default=Ada%, welcome back %filltext:name=Name%! Role: %filltext:name=Role:default=Dev%."
+        let context = MacroRenderContext(clipboardText: "")
+        let probe = MacroRenderer.expand(content: template, context: context)
+        XCTAssertTrue(probe.needsFillIn)
+        XCTAssertEqual(probe.fillFields.count, 2)
+
+        var completionCount = 0
+        let panel = FillInPanel.present(
+            title: "Repeated Greeting",
+            fields: probe.fillFields,
+            preview: { values in
+                MacroRenderer.preview(content: template, fillValues: values, context: context)
+            },
+            completion: { _ in completionCount += 1 }
+        )
+        defer {
+            panel.close()
+            XCTAssertEqual(completionCount, 1)
+        }
+
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let previewView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first { !$0.isEditable })
+        let textFields = views.compactMap { $0 as? GlassTextField }
+
+        // Only one input control is rendered per repeated field name.
+        XCTAssertEqual(textFields.count, 2)
+        XCTAssertEqual(previewView.string, "Hi Ada, welcome back Ada! Role: Dev.")
+
+        let nameField = try XCTUnwrap(textFields.first { $0.tag == 0 })
+        nameField.stringValue = "Grace"
+        nameField.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: nameField))
+        XCTAssertEqual(previewView.string, "Hi Grace, welcome back Grace! Role: Dev.")
+        XCTAssertEqual(highlightedSubstrings(in: previewView), ["Grace", "Grace"])
+
+        let roleField = try XCTUnwrap(textFields.first { $0.tag == 1 })
+        roleField.stringValue = "PM"
+        roleField.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: roleField))
+        XCTAssertEqual(previewView.string, "Hi Grace, welcome back Grace! Role: PM.")
+        XCTAssertEqual(highlightedSubstrings(in: previewView), ["PM"])
+    }
+
     // MARK: - FillInBuilderController validation & token building
 
     func testBuilderBuildsAllFourTokenTypesAndValidatesPartContentLive() throws {
@@ -135,5 +180,18 @@ final class FillInLivePreviewUITests: XCTestCase {
 
     private func descendants(of view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    private func highlightedSubstrings(in textView: NSTextView) -> [String] {
+        guard let storage = textView.textStorage else { return [] }
+        let fullRange = NSRange(location: 0, length: storage.length)
+        let nsText = storage.string as NSString
+        var results: [String] = []
+        storage.enumerateAttribute(.backgroundColor, in: fullRange, options: []) { value, range, _ in
+            if value != nil {
+                results.append(nsText.substring(with: range))
+            }
+        }
+        return results
     }
 }

@@ -181,3 +181,78 @@ devtype_bundle_hardened_runtime_matches() {
       ;;
   esac
 }
+
+# --- Embedded whisper.framework (SwiftPM binary target, PR #186) -------------------------------
+
+devtype_whisper_framework_path() {
+  printf '%s\n' "$1/Contents/Frameworks/whisper.framework"
+}
+
+# 0 when the Mach-O links whisper.framework (so the packaged app dies in dyld without it).
+devtype_binary_links_whisper_framework() {
+  local binary="$1"
+  otool -L "${binary}" 2>/dev/null | grep -q 'whisper\.framework/'
+}
+
+# Content fingerprint of a framework tree (relative paths + file bytes, symlink targets). A changed
+# framework must force the re-sign path even when the DevType binary itself is unchanged.
+devtype_whisper_framework_hash() {
+  local framework="$1"
+  [[ -d "${framework}" && ! -L "${framework}" ]] || return 1
+  (
+    cd "${framework}" || exit 1
+    find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r entry; do
+      if [[ -L "${entry}" ]]; then
+        printf 'L %s -> %s\n' "${entry}" "$(readlink "${entry}")"
+      else
+        printf 'F %s %s\n' "${entry}" "$(shasum -a 256 "${entry}" | awk '{print $1}')"
+      fi
+    done
+  ) | shasum -a 256 | awk '{print $1}'
+}
+
+# Signs the nested framework before the bundle (no --deep), with the bundle's runtime policy.
+devtype_sign_whisper_framework() {
+  local sign_arg="$1"
+  local hardened="$2"
+  local framework="$3"
+  local extra=()
+  if [[ "${hardened}" == "1" ]]; then
+    extra+=(--options runtime --timestamp)
+  fi
+  codesign --force --sign "${sign_arg}" ${extra[@]+"${extra[@]}"} "${framework}" >/dev/null
+}
+
+# Packaged-bundle check: the framework must be a real directory (never a symlink out of the
+# bundle), pass a strict signature check, and match the bundle's Hardened Runtime state.
+# required=1 (the executable links it) turns absence into a failure.
+devtype_verify_whisper_framework() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local framework
+  framework="$(devtype_whisper_framework_path "${app}")"
+
+  if [[ ! -e "${framework}" && ! -L "${framework}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} links whisper.framework but Contents/Frameworks/whisper.framework is missing" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${framework}" || ! -d "${framework}" ]]; then
+    echo "error: ${framework} must be a regular directory inside the bundle" >&2
+    return 1
+  fi
+  if ! codesign --verify --strict "${framework}" >/dev/null 2>&1; then
+    echo "error: ${framework} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${framework}" "${hardened}"; then
+      echo "error: ${framework} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
+  return 0
+}

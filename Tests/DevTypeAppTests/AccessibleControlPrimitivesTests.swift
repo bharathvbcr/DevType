@@ -353,10 +353,10 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             descendants(of: controller.view).compactMap { $0 as? ShortcutRecorderView }
         }
 
-        XCTAssertEqual(recorders.count, 5, "Expected 5 ShortcutRecorderView instances across Preferences")
+        XCTAssertEqual(recorders.count, 6, "Expected 6 ShortcutRecorderView instances across Preferences")
         let labels = recorders.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }
-        XCTAssertEqual(labels.count, 5, "Every ShortcutRecorderView must expose a non-empty accessibilityLabel")
-        XCTAssertEqual(Set(labels).count, 5, "All 5 ShortcutRecorderView instances must expose distinct labels")
+        XCTAssertEqual(labels.count, 6, "Every ShortcutRecorderView must expose a non-empty accessibilityLabel")
+        XCTAssertEqual(Set(labels).count, 6, "All 6 ShortcutRecorderView instances must expose distinct labels")
     }
 
     @MainActor
