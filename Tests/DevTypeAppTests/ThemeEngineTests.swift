@@ -436,4 +436,22 @@ final class ThemeEngineTests: XCTestCase {
             )
         }
     }
+
+    func testLiquidGlassAndKVCTrampolineAreCentralizedInAdaptivePanelContainer() throws {
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() where url.lastPathComponent != "AdaptivePanelContainer.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains("NSGlassEffectView") || text.contains("DTSetValueForKeyCatching") {
+                violations.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Only AdaptivePanelContainer.swift may reference NSGlassEffectView or DTSetValueForKeyCatching; found in: \(violations.joined(separator: ", "))"
+        )
+
+        let coordinatorSource = try SourceTree.text("Sources/DevTypeAppCore/AdaptivePanelContainer.swift")
+        XCTAssertTrue(coordinatorSource.contains("NSGlassEffectView"))
+        XCTAssertTrue(coordinatorSource.contains("DTSetValueForKeyCatching"))
+    }
 }
