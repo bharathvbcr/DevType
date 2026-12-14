@@ -31,6 +31,9 @@ final class StarterTriggerChipButton: NSButton {
     }
 
     private var trackingAreaRef: NSTrackingArea?
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(snippet: SnippetModel, target: AnyObject?, action: Selector?) {
         self.snippet = snippet
@@ -40,7 +43,7 @@ final class StarterTriggerChipButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
-        focusRingType = .exterior
+        focusRingType = .none
         font = DevTypeTheme.mono(.caption, .medium)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -96,9 +99,36 @@ final class StarterTriggerChipButton: NSButton {
         isHovered = false
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 
     override func layout() {
@@ -107,7 +137,8 @@ final class StarterTriggerChipButton: NSButton {
     }
 
     private func updateAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
             layer?.cornerRadius = max(bounds.height / 2, 12)
             layer?.borderWidth = 1
             alphaValue = isEnabled ? 1.0 : 0.45
@@ -142,5 +173,6 @@ final class StarterTriggerChipButton: NSButton {
                 ]
             )
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }

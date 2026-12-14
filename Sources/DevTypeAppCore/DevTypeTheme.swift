@@ -1,10 +1,9 @@
 import AppKit
-import DevTypeSafety
 
 // MARK: - Crimson Glass Design System
 //
 // DevType's visual language: deep crimson accents floating on warm, near-black
-// glass. On macOS 26+ surfaces use NSGlassEffectView (Liquid Glass); older
+// glass. On macOS 26+ surfaces use Liquid Glass via PanelSurfaceCoordinator; older
 // systems fall back to NSVisualEffectView / solid tinted cards.
 
 /// §5.3: appearance test used by every dynamic colour below.
@@ -348,7 +347,7 @@ enum DevTypeTheme {
     ///
     /// Palette-configured symbol images can be re-rendered through the
     /// vibrancy/template path when placed in image views inside glass
-    /// (`NSVisualEffectView` / `NSGlassEffectView`) surfaces, which flips
+    /// (`NSVisualEffectView` / Liquid Glass) surfaces, which flips
     /// their colors — the "inverted icon" bug. Compositing the tint with
     /// `.sourceAtop` produces a final bitmap nothing downstream can reinterpret.
     static func tintedSymbol(
@@ -937,6 +936,10 @@ final class ThemedImageView: NSImageView, ThemeReactive {
 
 /// Layer-backed `NSButton` that re-resolves dynamic `NSColor` fills/borders on appearance changes.
 final class ThemedButton: NSButton, ThemeReactive {
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
@@ -947,6 +950,7 @@ final class ThemedButton: NSButton, ThemeReactive {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        focusRingType = .none
     }
 
     convenience init(
@@ -974,9 +978,36 @@ final class ThemedButton: NSButton, ThemeReactive {
         applyThemeColors()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyThemeColors()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: layer?.cornerRadius ?? 0, policy: focusRing)
     }
 
     func applyThemeColors() {
@@ -1044,18 +1075,7 @@ final class ThemedScrollView: NSScrollView, ThemeReactive {
 /// A rounded glass surface. Add content to `contentView`.
 final class GlassContainerView: NSView, ThemeReactive {
     let contentView = NSView()
-
-    private let cornerRadius: CGFloat
-    private let tint: NSColor
-    private let material: NSVisualEffectView.Material
-    private let blending: NSVisualEffectView.BlendingMode
-    private let showsBorder: Bool
-
-    private var glassView: NSView?
-    private var visualEffectView: NSVisualEffectView?
-    private var tintView: NSView?
-    private var isOpaqueFallback = false
-    private var lastSnapshot: ThemeSnapshot
+    private var surfaceCoordinator: PanelSurfaceCoordinator?
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.panel,
@@ -1064,18 +1084,27 @@ final class GlassContainerView: NSView, ThemeReactive {
         blending: NSVisualEffectView.BlendingMode = .behindWindow,
         showsBorder: Bool = true
     ) {
-        self.cornerRadius = cornerRadius
-        self.tint = tint
-        self.material = material
-        self.blending = blending
-        self.showsBorder = showsBorder
-        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = cornerRadius
-        layer?.masksToBounds = true
-
-        rebuildSurface(for: lastSnapshot)
+        surfaceCoordinator = PanelSurfaceCoordinator(
+            host: self,
+            contentView: contentView,
+            configuration: PanelSurfaceCoordinator.Configuration(
+                cornerRadius: .fixed(cornerRadius),
+                material: material,
+                blendingMode: blending,
+                prefersLiquidGlass: true,
+                glassTintProvider: { tint },
+                translucentOverlayProvider: { tint },
+                borderColorProvider: { snapshot, mode in
+                    guard showsBorder else { return nil }
+                    switch mode {
+                    case .opaqueFallback: return DevTypeTheme.accent.withAlphaComponent(snapshot.increaseContrast ? 0.65 : 0.45)
+                    case .liquidGlass: return snapshot.increaseContrast ? DevTypeTheme.accent.withAlphaComponent(0.55) : nil
+                    case .visualEffect: return DevTypeTheme.accent.withAlphaComponent(snapshot.increaseContrast ? 0.48 : 0.26)
+                    }
+                }
+            )
+        )
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
@@ -1084,126 +1113,15 @@ final class GlassContainerView: NSView, ThemeReactive {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance(for: lastSnapshot)
+        surfaceCoordinator?.hostDidChangeEffectiveAppearance()
     }
 
-    func applyTheme(_ snapshot: ThemeSnapshot) {
-        lastSnapshot = snapshot
-        if snapshot.reduceTransparency != isOpaqueFallback {
-            rebuildSurface(for: snapshot)
-        } else {
-            applyAppearance(for: snapshot)
-        }
+    override func layout() {
+        super.layout()
+        surfaceCoordinator?.hostDidLayout()
     }
 
-    private func rebuildSurface(for snapshot: ThemeSnapshot) {
-        contentView.removeFromSuperview()
-        glassView?.removeFromSuperview()
-        glassView = nil
-        visualEffectView?.removeFromSuperview()
-        visualEffectView = nil
-        tintView?.removeFromSuperview()
-        tintView = nil
-
-        // §5.2: Reduce Transparency fallback. Switches cleanly between frosted glass
-        // and an opaque card when system display preferences change.
-        if snapshot.reduceTransparency {
-            isOpaqueFallback = true
-            contentView.frame = bounds
-            contentView.autoresizingMask = [.width, .height]
-            addSubview(contentView)
-            applyAppearance(for: snapshot)
-            return
-        }
-
-        isOpaqueFallback = false
-        if #available(macOS 26.0, *), let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
-            let glass = glassClass.init(frame: bounds)
-            // Each write goes through the exception-catching trampoline: the keys are
-            // private API with no stability contract, and on a future macOS that
-            // renames one, plain KVC raises an undefined-key NSException — which from
-            // a Swift frame aborts the process. A rejected key falls back to the
-            // material path below instead.
-            //
-            // All three writes are attempted before anything touches the view
-            // hierarchy, so a failure can never leave a half-configured glass
-            // surface on screen.
-            let configured =
-                DTSetValueForKeyCatching(glass, cornerRadius, "cornerRadius")
-                && DTSetValueForKeyCatching(glass, tint, "tintColor")
-                && DTSetValueForKeyCatching(glass, contentView, "contentView")
-            if configured {
-                glass.autoresizingMask = [.width, .height]
-                addSubview(glass)
-                glassView = glass
-                contentView.frame = bounds
-                contentView.autoresizingMask = [.width, .height]
-                applyAppearance(for: snapshot)
-                return
-            }
-        }
-
-        let effect = NSVisualEffectView(frame: bounds)
-        effect.material = material
-        effect.blendingMode = blending
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.autoresizingMask = [.width, .height]
-        addSubview(effect)
-        visualEffectView = effect
-
-        let tintLayerView = NSView(frame: bounds)
-        tintLayerView.wantsLayer = true
-        tintLayerView.autoresizingMask = [.width, .height]
-        addSubview(tintLayerView)
-        tintView = tintLayerView
-
-        contentView.frame = bounds
-        contentView.autoresizingMask = [.width, .height]
-        addSubview(contentView)
-
-        applyAppearance(for: snapshot)
-    }
-
-    private func applyAppearance(for snapshot: ThemeSnapshot) {
-        dtPerformWithEffectiveAppearance {
-            let highContrast = snapshot.increaseContrast
-            if isOpaqueFallback {
-                layer?.backgroundColor = DevTypeTheme.cardBackgroundSolid.cgColor
-                if showsBorder {
-                    layer?.borderWidth = snapshot.borderWidth
-                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
-                        highContrast ? 0.65 : 0.45
-                    ).cgColor
-                } else {
-                    layer?.borderWidth = 0
-                    layer?.borderColor = nil
-                }
-            } else if let glass = glassView {
-                layer?.backgroundColor = nil
-                _ = DTSetValueForKeyCatching(glass, tint, "tintColor")
-                if showsBorder && highContrast {
-                    layer?.borderWidth = snapshot.borderWidth
-                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.55).cgColor
-                } else {
-                    layer?.borderWidth = 0
-                    layer?.borderColor = nil
-                }
-            } else {
-                layer?.backgroundColor = nil
-                tintView?.layer?.backgroundColor = tint.cgColor
-                if showsBorder {
-                    layer?.borderWidth = snapshot.borderWidth
-                    layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(
-                        highContrast ? 0.48 : 0.26
-                    ).cgColor
-                } else {
-                    layer?.borderWidth = 0
-                    layer?.borderColor = nil
-                }
-            }
-        }
-    }
+    func applyTheme(_ snapshot: ThemeSnapshot) { surfaceCoordinator?.applyTheme(snapshot) }
 }
 
 /// Rounded card used inside windows: frosted material + tint + hairline.
@@ -2297,7 +2215,7 @@ final class MarqueeLabel: NSView, ThemeReactive {
     private let track = NSView()
     private let primary = NSTextField(labelWithString: "")
     private let secondary = NSTextField(labelWithString: "")
-    private let textStyle: DevTypeTextStyle?
+    private let textStyle: DevTypeTextStyle
     private let fontWeight: NSFont.Weight
     private let fontFamily: DevTypeFontFamily
     private var lineHeight: CGFloat
@@ -2358,17 +2276,6 @@ final class MarqueeLabel: NSView, ThemeReactive {
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
-    init(font: NSFont, color: NSColor) {
-        self.textStyle = nil
-        self.fontWeight = .regular
-        self.fontFamily = .system
-        self.lastSnapshot = ThemeEngine.shared.snapshot
-        self.lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: font]).height)
-        super.init(frame: .zero)
-        configure(font: font, color: color)
-        ThemeEngine.shared.register(self, applyImmediately: false)
-    }
-
     private func configure(font: NSFont, color: NSColor) {
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -2397,14 +2304,12 @@ final class MarqueeLabel: NSView, ThemeReactive {
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
         lastSnapshot = snapshot
-        if let textStyle {
-            let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
-            primary.font = resolvedFont
-            secondary.font = resolvedFont
-            lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
-            cachedTextWidth = nil
-            invalidateIntrinsicContentSize()
-        }
+        let resolvedFont = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        primary.font = resolvedFont
+        secondary.font = resolvedFont
+        lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        cachedTextWidth = nil
+        invalidateIntrinsicContentSize()
         animatedDistance = -1
         needsLayout = true
     }
@@ -2726,27 +2631,219 @@ final class RoundedSelectionRowView: NSTableRowView, ThemeReactive {
 // MARK: - Styled text input
 
 /// Rounded, crimson-focus text field matching the glass theme.
-final class GlassTextField: NSTextField {
+final class GlassTextField: ThemedTextField {
+    private let focusRing = DevTypeFocusRing(requiresFullKeyboardAccess: false)
+    var focusRingCornerRadius: CGFloat = 5
     var onFocus: (() -> Void)?
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+
+    override init(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        minimumHeight: CGFloat? = nil
+    ) {
+        super.init(style: style, weight: weight, family: family, minimumHeight: minimumHeight)
         isBezeled = true
         bezelStyle = .roundedBezel
         textColor = DevTypeTheme.textPrimary
-        translatesAutoresizingMaskIntoConstraints = false
         focusRingType = .none
-        dtBindFont(style: .body)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
-        if result { onFocus?() }
+        if result {
+            onFocus?()
+            focusRing.didBecomeFirstResponder(in: self)
+        }
         needsDisplay = true
         return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        focusRing.didResignFirstResponder(in: self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: focusRingCornerRadius, policy: focusRing)
+    }
+}
+
+// MARK: - Adaptive Bar Container
+
+/// Theme-reactive bar container that wraps `CapsuleButton` rows or status controls with
+/// edge padding and an optional top hairline, deriving its height from its children instead
+/// of a fixed unscaled height constraint.
+final class ThemedBarContainer: NSView, ThemeReactive {
+    let contentView = NSView()
+    private let baseMinimumHeight: CGFloat
+    private var minHeightConstraint: NSLayoutConstraint?
+
+    init(
+        verticalPadding: CGFloat = 8,
+        horizontalPadding: CGFloat = 0,
+        topPadding: CGFloat? = nil,
+        bottomPadding: CGFloat? = nil,
+        minimumHeight: CGFloat = 0,
+        showsTopHairline: Bool = false,
+        hairlineInset: CGFloat = 10
+    ) {
+        self.baseMinimumHeight = minimumHeight
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+
+        let top = topPadding ?? verticalPadding
+        let bottom = bottomPadding ?? verticalPadding
+        let minHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: minimumHeight)
+        minHeightConstraint = minHeight
+
+        var constraints: [NSLayoutConstraint] = [
+            contentView.topAnchor.constraint(equalTo: topAnchor, constant: top),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -bottom),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalPadding),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalPadding),
+            minHeight
+        ]
+
+        if showsTopHairline {
+            let hairline = DevTypeTheme.makeHairline()
+            addSubview(hairline)
+            constraints.append(contentsOf: [
+                hairline.topAnchor.constraint(equalTo: topAnchor),
+                hairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: hairlineInset),
+                hairline.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -hairlineInset)
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if baseMinimumHeight > 0 {
+            minHeightConstraint?.constant = snapshot.scaled(baseMinimumHeight)
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+}
+
+// MARK: - Adaptive Sheet Scroll Container
+
+/// Flipped document host for `ThemedSheetScrollContainer` so top-to-bottom Auto Layout
+/// forms stay anchored at the top edge when scrolled.
+private final class FlippedSheetDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Sheet layout container with a vertically scrollable `bodyView` above a pinned `footerView`.
+///
+/// At 1.0× scale on standard displays the form fits without visible scrollbars; when
+/// `WindowContentSizeLock` clamps a scaled sheet to a compact `visibleFrame`, vertical
+/// scrolling engages automatically while footer actions stay visible and reachable.
+final class ThemedSheetScrollContainer: NSView, ThemeReactive {
+    let scrollView = NSScrollView()
+    let bodyView: NSView = FlippedSheetDocumentView()
+    let footerView = NSView()
+    private(set) var isClamped = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.verticalScrollElasticity = .allowed
+
+        bodyView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = bodyView
+
+        footerView.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(scrollView)
+        addSubview(footerView)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: footerView.topAnchor),
+
+            bodyView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            bodyView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            bodyView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+
+            footerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            footerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            footerView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Whether the scrollable body currently exceeds the visible scroll viewport.
+    var isVerticalScrollingNeeded: Bool {
+        bodyView.bounds.height > scrollView.contentView.bounds.height + 0.5
+    }
+
+    func setClamped(_ clamped: Bool) {
+        isClamped = clamped
+        updateScrollerVisibility()
+    }
+
+    override func layout() {
+        super.layout()
+        updateScrollerVisibility()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        needsLayout = true
+        updateScrollerVisibility()
+    }
+
+    private func updateScrollerVisibility() {
+        let needsScroll = isClamped || isVerticalScrollingNeeded
+        scrollView.hasVerticalScroller = needsScroll
+        scrollView.autohidesScrollers = !isClamped
     }
 }
 
@@ -3033,6 +3130,21 @@ final class EmptyStateView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                ctaButton.nextKeyView = nil
+            }
+        }
+    }
+
+    /// The call-to-action button when both the empty state and its CTA are visible and
+    /// keyboard-focusable, or `nil` when hidden.
+    var focusableCTAButton: NSView? {
+        guard !isHidden, !ctaButton.isHidden else { return nil }
+        return ctaButton
+    }
+
     /// `ctaTitle == nil` hides the call to action. That is the difference between "you have
     /// none yet", which should offer to make one, and "none matched your search", which should
     /// not answer a question the user did not ask.
@@ -3053,6 +3165,7 @@ final class EmptyStateView: NSView {
             ctaButton.isHidden = false
         } else {
             ctaButton.isHidden = true
+            ctaButton.nextKeyView = nil
         }
     }
 }

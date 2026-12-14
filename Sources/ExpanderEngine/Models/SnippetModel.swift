@@ -176,6 +176,12 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Optional display label (TextExpander import). Falls back to `title` when empty.
     public var label: String
     public var triggerKeyword: String
+    /// True when `triggerKeyword` uses structured parameterized placeholders (e.g. `:pr{num:digits}`).
+    /// Backward-compatible via `decodeIfPresent` (defaults to `false`). Always `false` for secrets.
+    /// Mutually exclusive with `isRegexTrigger`: setting either one on clears the other.
+    public var isParameterizedTrigger: Bool {
+        didSet { if isParameterizedTrigger, isRegexTrigger { isRegexTrigger = false } }
+    }
     public var replacementText: String
     public var isCaseSensitive: Bool
     /// Enhancement plan 1.4: the expansion takes the case the trigger was typed in (`sig` / `Sig` /
@@ -218,6 +224,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var excludeApps: [String]
     /// On-device AI transform kind id (empty = plain snippet). Backward-compatible via `decodeIfPresent`.
     public var aiTransform: String
+    /// When `true`, `triggerKeyword` is compiled as a linear-time NFA/PikeVM regular expression
+    /// rather than a static literal trigger. Backward-compatible via `decodeIfPresent` (defaults to `false`).
+    /// Secret snippets (`isSecret == true`) are never eligible for regex triggers.
+    /// Mutually exclusive with `isParameterizedTrigger`: setting either one on clears the other.
+    public var isRegexTrigger: Bool {
+        didSet { if isRegexTrigger, isParameterizedTrigger { isParameterizedTrigger = false } }
+    }
+
+    /// The trigger is a literal key: neither a regex nor a parameterized template. Only literal
+    /// triggers can duplicate, case-shadow or prefix-shadow one another, or be nested by name.
+    public var isLiteralTrigger: Bool { !isRegexTrigger && !isParameterizedTrigger }
 
     /// The replacement text lives in the keychain (`SecretStore`), not in this struct.
     ///
@@ -255,8 +272,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var maskedReplacement: String { String(repeating: "•", count: 12) }
 
     /// Legacy fallback when neither a per-snippet override nor a group `ExpansionPolicy` is present:
-    /// punctuation-started triggers fire immediately; bare-word triggers honor `requireWordBoundary`.
+    /// parameterized triggers always default to `.keepDelimiter`; punctuation-started static triggers
+    /// fire immediately; bare-word triggers honor `requireWordBoundary`.
     public var legacyDefaultDelimiterMode: ExpansionDelimiterMode {
+        if isParameterizedTrigger { return .keepDelimiter }
         let isPunctuationStarted = triggerKeyword.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
         if isPunctuationStarted { return .immediate }
         return requireWordBoundary ? .abandonDelimiter : .immediate
@@ -303,12 +322,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         includeApps: [String] = [],
         excludeApps: [String] = [],
         aiTransform: String = "",
-        isSecret: Bool = false
+        isRegexTrigger: Bool = false,
+        isSecret: Bool = false,
+        isParameterizedTrigger: Bool = false
     ) {
         self.id = id
         self.title = title
         self.label = label
         self.triggerKeyword = triggerKeyword
+        // A trigger is literal, parameterized or regex — never two at once. The Regex chip is the
+        // explicit choice, so it wins over a parameterized flag derived from brace syntax.
+        self.isParameterizedTrigger = isSecret || isRegexTrigger ? false : isParameterizedTrigger
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
@@ -326,6 +350,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.includeApps = includeApps
         self.excludeApps = excludeApps
         self.aiTransform = aiTransform
+        self.isRegexTrigger = isRegexTrigger
         self.isSecret = isSecret
         // A secret's value never lives in the struct, not even transiently: an initialiser that
         // accepted one would put it in every copy, every listener callback, and every `Recent`
@@ -338,6 +363,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             // existing on a secret is an invitation for some future path to read it and send a
             // password off to be rewritten. Unrepresentable beats guarded-everywhere.
             self.aiTransform = ""
+            // Secrets must never be eligible for regex triggers.
+            self.isRegexTrigger = false
+            self.isParameterizedTrigger = false
         }
     }
 
@@ -346,12 +374,14 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.title == rhs.title
             && lhs.label == rhs.label
             && lhs.triggerKeyword == rhs.triggerKeyword
+            && lhs.isParameterizedTrigger == rhs.isParameterizedTrigger
             && lhs.replacementText == rhs.replacementText
             && lhs.isCaseSensitive == rhs.isCaseSensitive
             && lhs.propagateCase == rhs.propagateCase
             && lhs.requireWordBoundary == rhs.requireWordBoundary
             && lhs.delimiterModeOverride == rhs.delimiterModeOverride
             && lhs.isPlainText == rhs.isPlainText
+            && lhs.contentFormat == rhs.contentFormat
             && lhs.enabled == rhs.enabled
             && lhs.imagePath == rhs.imagePath
             && lhs.createdAt == rhs.createdAt
@@ -361,6 +391,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.includeApps == rhs.includeApps
             && lhs.excludeApps == rhs.excludeApps
             && lhs.aiTransform == rhs.aiTransform
+            && lhs.isRegexTrigger == rhs.isRegexTrigger
             && lhs.isSecret == rhs.isSecret
     }
 
@@ -369,12 +400,14 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(title)
         hasher.combine(label)
         hasher.combine(triggerKeyword)
+        hasher.combine(isParameterizedTrigger)
         hasher.combine(replacementText)
         hasher.combine(isCaseSensitive)
         hasher.combine(propagateCase)
         hasher.combine(requireWordBoundary)
         hasher.combine(delimiterModeOverride)
         hasher.combine(isPlainText)
+        hasher.combine(contentFormat)
         hasher.combine(enabled)
         hasher.combine(imagePath)
         hasher.combine(createdAt)
@@ -384,6 +417,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(includeApps)
         hasher.combine(excludeApps)
         hasher.combine(aiTransform)
+        hasher.combine(isRegexTrigger)
         hasher.combine(isSecret)
     }
 
@@ -404,8 +438,12 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case tags, includeApps, excludeApps
         // On-device AI — absent in every pre-existing library file.
         case aiTransform
+        // Linear-time regex trigger — absent in every pre-existing library file.
+        case isRegexTrigger
         // Keychain-backed secrets — absent in every library written before them.
         case isSecret
+        // Parameterized triggers — absent in every library written before them.
+        case isParameterizedTrigger
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -440,7 +478,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(includeApps, forKey: .includeApps)
         try c.encode(excludeApps, forKey: .excludeApps)
         try c.encode(isSecret ? "" : aiTransform, forKey: .aiTransform)
+        try c.encode(isSecret ? false : isRegexTrigger, forKey: .isRegexTrigger)
         try c.encode(isSecret, forKey: .isSecret)
+        try c.encode(isSecret ? false : isParameterizedTrigger, forKey: .isParameterizedTrigger)
     }
 
     public init(from decoder: Decoder) throws {
@@ -469,7 +509,11 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         includeApps = try c.decodeIfPresent([String].self, forKey: .includeApps) ?? []
         excludeApps = try c.decodeIfPresent([String].self, forKey: .excludeApps) ?? []
         aiTransform = try c.decodeIfPresent(String.self, forKey: .aiTransform) ?? ""
+        isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
+        isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
+        // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
+        if isRegexTrigger { isParameterizedTrigger = false }
         // Belt and braces against a library written by a build that did not redact, or edited by
         // hand: a snippet that says it is secret never carries a value in memory either.
         if isSecret {
@@ -477,6 +521,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             imagePath = ""
             contentFormat = nil
             aiTransform = ""
+            isRegexTrigger = false
+            isParameterizedTrigger = false
         }
     }
 }
@@ -500,6 +546,8 @@ public struct SnippetMatch: Equatable {
     /// `nil` for physical-Hangul matches. Used by the injection pipeline to verify — before
     /// deleting anything — that the field really holds the trigger.
     public let fieldText: String?
+    /// Named and positional captures extracted when `snippet.isRegexTrigger` is `true`.
+    public let captures: [String: String]
 
     public init(
         snippet: SnippetModel,
@@ -507,7 +555,8 @@ public struct SnippetMatch: Equatable {
         terminator: String = "",
         source: Source = .composed,
         eraseCount: Int? = nil,
-        fieldText: String? = nil
+        fieldText: String? = nil,
+        captures: [String: String] = [:]
     ) {
         self.snippet = snippet
         self.triggerLength = triggerLength
@@ -515,6 +564,7 @@ public struct SnippetMatch: Equatable {
         self.source = source
         self.eraseCount = eraseCount ?? triggerLength
         self.fieldText = fieldText
+        self.captures = captures
     }
 
     /// The case this expansion takes, read from the trigger as typed (`fieldText`).

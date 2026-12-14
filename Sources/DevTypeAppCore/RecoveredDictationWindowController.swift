@@ -36,6 +36,7 @@ final class RecoveredDictationWindowController: NSWindowController {
 
     static func show(referenceID: String, activityEventID: UUID) {
         if let existing = controllers[referenceID] {
+            AppActivationPolicyCoordinator.shared.trackWindow(existing.window)
             WindowOrdering.makeKeyAndOrderFront(existing.window, context: "RecoveredDictation")
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -57,6 +58,7 @@ final class RecoveredDictationWindowController: NSWindowController {
             activityEventID: activityEventID
         )
         controllers[referenceID] = controller
+        AppActivationPolicyCoordinator.shared.trackWindow(controller.window)
         WindowOrdering.makeKeyAndOrderFront(controller.window, context: "RecoveredDictation")
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -181,7 +183,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         controller.view = root
 
         let window = NSWindow(contentViewController: controller)
-        window.styleMask = [.titled, .closable, .resizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 600, height: 460))
         window.minSize = NSSize(width: 460, height: 340)
         DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("activity.recovery.title"))

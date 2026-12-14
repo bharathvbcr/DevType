@@ -149,6 +149,12 @@ public enum MacroPreview {
 
             case .caseEnd:
                 if let open = caseStack.popLast() { applyCase(open) }
+
+            case .shell:
+                emit("[shell]")
+
+            case .script:
+                emit("[script]")
             }
             i += 1
         }
