@@ -533,7 +533,8 @@ public enum DiagnosticReport {
                 pendingAuthorizationCount: { SecretStore.shared.accountsNeedingAuthorizationCount() },
                 pendingCleanupCount: { SnippetStore.shared.pendingSecretCleanupCount },
                 keychainLocked: { SecretStore.shared.isKeychainLocked() },
-                storageDescription: { SecretStore.shared.storageDescription() }
+                storageDescription: { SecretStore.shared.storageDescription() },
+                vaultSyncSummary: { SecretStore.shared.vaultSyncDiagnosticLine() }
             ),
             prefixDebounceSummary: EventTapEngine.shared.prefixDebounceDiagnostics(),
             // The three that answer "I typed my trigger and nothing happened" — the one question
@@ -654,7 +655,8 @@ public enum DiagnosticReport {
         pendingAuthorizationCount: (() -> Int)? = nil,
         pendingCleanupCount: (() -> Int)? = nil,
         keychainLocked: (() -> Bool)? = nil,
-        storageDescription: (() -> String)? = nil
+        storageDescription: (() -> String)? = nil,
+        vaultSyncSummary: (() -> String)? = nil
     ) -> [String] {
         let all = snippets ?? SnippetStore.shared.loadSnippets()
         let resolved = availability ?? BiometricGate.shared.availability()
@@ -683,6 +685,11 @@ public enum DiagnosticReport {
             (storageDescription ?? { "in-memory" })(),
             label: "secretStorage",
             domain: "secret-storage-description"
+        )
+        let safeVaultSyncSummary = DiagnosticPrivacy.boundedIdentifier(
+            (vaultSyncSummary ?? { "tier: local-keychain, sync: unavailable (unprovisioned), key-fingerprint: empty" })(),
+            label: "vaultSync",
+            domain: "secret-vault-sync"
         )
         let pendingAuthorization = (pendingAuthorizationCount ?? { 0 })()
         let trailLines = accessDiagnostics.trail().suffix(16).map {
@@ -716,6 +723,8 @@ public enum DiagnosticReport {
             "Keychain: \((keychainLocked ?? { false })() ? "LOCKED" : "unlocked")",
             // §8.11: where the values actually live, and whether the master key is intact.
             "Storage: \(safeStorageDescription)",
+            // Active Keychain tier, iCloud Vault Sync state, and archive key-fingerprint guard.
+            "Vault sync: \(safeVaultSyncSummary)"
         ]
         + (pendingAuthorization > 0
             ? ["Repair: Preferences > Advanced > Repair Secret Storage (requires user authorization)"]

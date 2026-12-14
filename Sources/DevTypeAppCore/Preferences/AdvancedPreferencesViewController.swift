@@ -48,7 +48,15 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     /// Runs after a library reset, whose result the Snippets tab must reflect.
     var onLibraryReset: (() -> Void)?
 
+    private let secretStore: SecretStore
     private let tapThreadSwitch = NSSwitch()
+    private let vaultSyncSwitch = NSSwitch()
+    private let vaultSyncStatus = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     private let advancedReadout = DevTypeTheme.makeLabel(
         "",
         style: .micro, family: .monospaced,
@@ -63,6 +71,16 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     )
     private var secretCleanupButton: NSButton?
     private var repairSecretStorageButton: NSButton?
+    private var resetVaultButton: NSButton?
+
+    var vaultSyncStatusTextForTesting: String { vaultSyncStatus.stringValue }
+    var isVaultSyncToggleOnForTesting: Bool { vaultSyncSwitch.state == .on }
+    var isVaultSyncToggleEnabledForTesting: Bool { vaultSyncSwitch.isEnabled }
+
+    init(secretStore: SecretStore = .shared) {
+        self.secretStore = secretStore
+        super.init()
+    }
 
     override func build(into stack: NSStackView) {
         let engineCard = makeCard(title: loc.s("prefs.advanced.engine"), symbol: "bolt.fill")
@@ -87,6 +105,32 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             action: #selector(copyAdvancedDiagnostics)
         )
         stackInCard(engineCard, views: [threadRow, threadHint, advancedReadout, copyButton])
+
+        let vaultSyncCard = makeCard(title: loc.s("prefs.advanced.vaultSync.card"), symbol: "icloud.and.arrow.up")
+        vaultSyncSwitch.identifier = .init("prefs.advanced.vaultSync.toggle")
+        let vaultSyncRow = makeToggleRow(
+            title: loc.s("prefs.advanced.vaultSync.toggle"),
+            toggle: vaultSyncSwitch,
+            action: #selector(vaultSyncToggled)
+        )
+        let vaultSyncHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.advanced.vaultSync.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        vaultSyncHint.translatesAutoresizingMaskIntoConstraints = false
+        vaultSyncStatus.translatesAutoresizingMaskIntoConstraints = false
+        let resetVaultBtn = CapsuleButton(
+            title: loc.s("prefs.advanced.vaultSync.reset"),
+            symbol: "exclamationmark.triangle",
+            style: .destructive,
+            target: self,
+            action: #selector(resetVault)
+        )
+        resetVaultBtn.identifier = .init("prefs.advanced.vaultSync.reset")
+        resetVaultButton = resetVaultBtn
+        stackInCard(vaultSyncCard, views: [vaultSyncRow, vaultSyncHint, vaultSyncStatus, resetVaultBtn])
 
         let maintenanceCard = makeCard(title: loc.s("prefs.advanced.maintenance"), symbol: "arrow.counterclockwise")
         maintenanceStatus.translatesAutoresizingMaskIntoConstraints = false
@@ -133,8 +177,9 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         stackInCard(maintenanceCard, views: [maintenanceButtons, maintenanceStatus])
 
         stack.addArrangedSubview(engineCard)
+        stack.addArrangedSubview(vaultSyncCard)
         stack.addArrangedSubview(maintenanceCard)
-        pinWidth(of: [engineCard, maintenanceCard], to: stack)
+        pinWidth(of: [engineCard, vaultSyncCard, maintenanceCard], to: stack)
     }
 
     override func reload() {
@@ -151,6 +196,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             lines.append(contentsOf: overlong)
         }
         advancedReadout.stringValue = lines.joined(separator: "\n")
+        refreshVaultSyncState()
         let cleanup = SecretCleanupMaintenancePresentation.resolve(
             pendingCount: store.pendingSecretCleanupCount,
             localization: loc
@@ -159,6 +205,81 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         maintenanceStatus.textColor = cleanup.isWarning
             ? DevTypeTheme.accentBright
             : DevTypeTheme.statusGreen
+    }
+
+    func refreshVaultSyncState() {
+        let syncStatus = secretStore.vaultSyncStatus()
+        vaultSyncSwitch.state = syncStatus.isSyncEnabled ? .on : .off
+        switch syncStatus.readiness {
+        case .enabled, .availableNotEnabled:
+            vaultSyncSwitch.isEnabled = true
+        case .unavailableUnprovisioned, .unavailableRuntime:
+            vaultSyncSwitch.isEnabled = false
+        }
+
+        switch syncStatus.keyEpochStatus {
+        case .keyFingerprintMismatch:
+            vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.status.mismatch")
+            vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+        case .missingKeyWithSealedEntries:
+            vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.status.missingKey")
+            vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+        case .empty, .matched, .legacyUntagged, .unreadableArchive:
+            switch syncStatus.readiness {
+            case .enabled:
+                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.status.synced")
+                vaultSyncStatus.textColor = DevTypeTheme.statusGreen
+            case .availableNotEnabled:
+                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.status.local")
+                vaultSyncStatus.textColor = DevTypeTheme.textSecondary
+            case .unavailableUnprovisioned, .unavailableRuntime:
+                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.status.unprovisioned")
+                vaultSyncStatus.textColor = DevTypeTheme.textSecondary
+            }
+        }
+    }
+
+    @objc private func vaultSyncToggled() {
+        if vaultSyncSwitch.state == .on {
+            switch secretStore.enableVaultSync() {
+            case .migratedToICloud, .alreadySynced:
+                refreshVaultSyncState()
+            case .unavailable:
+                vaultSyncSwitch.state = .off
+                refreshVaultSyncState()
+            case .failed(let osStatus):
+                vaultSyncSwitch.state = .off
+                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.enableFailed", "\(osStatus)")
+                vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+            }
+        } else {
+            if secretStore.disableVaultSync() {
+                refreshVaultSyncState()
+            } else {
+                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.disableFailed")
+                vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+            }
+        }
+    }
+
+    @objc private func resetVault() {
+        DevTypeAlert.confirm(
+            title: loc.s("secrets.vaultSync.resetVault.confirm.title"),
+            message: loc.s("secrets.vaultSync.resetVault.confirm.message"),
+            confirmTitle: loc.s("prefs.advanced.vaultSync.reset"),
+            destructive: true,
+            window: view.window
+        ) { [weak self] in
+            guard let self else { return }
+            let didReset = self.secretStore.resetVault()
+            self.refreshVaultSyncState()
+            self.vaultSyncStatus.stringValue = self.loc.s(
+                didReset ? "prefs.advanced.vaultSync.resetDone" : "prefs.advanced.vaultSync.resetFailed"
+            )
+            self.vaultSyncStatus.textColor = didReset
+                ? DevTypeTheme.statusGreen
+                : DevTypeTheme.statusOrange
+        }
     }
 
     override var refreshesOnSelect: Bool { true }
@@ -191,7 +312,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     /// in the app. Explained first and never automatic: a keychain prompt the user did not ask for
     /// is exactly what `SecretMenuFlow` refuses to produce.
     @objc private func repairSecretStorage() {
-        let pending = SecretStore.shared.accountsNeedingAuthorizationCount()
+        let pending = secretStore.accountsNeedingAuthorizationCount()
         guard pending > 0 else {
             maintenanceStatus.stringValue = loc.s("prefs.advanced.secretRepair.none")
             maintenanceStatus.textColor = DevTypeTheme.statusGreen
@@ -206,7 +327,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             self.repairSecretStorageButton?.isEnabled = false
             self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.secretRepair.running")
             self.maintenanceStatus.textColor = DevTypeTheme.textSecondary
-            let summary = SecretStore.shared.migrateLegacy(allowInteraction: true)
+            let summary = self.secretStore.migrateLegacy(allowInteraction: true)
             self.repairSecretStorageButton?.isEnabled = true
             let outstanding = summary.needsUser + summary.failed
             if outstanding > 0 {

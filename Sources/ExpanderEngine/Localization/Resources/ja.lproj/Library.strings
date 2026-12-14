@@ -475,3 +475,25 @@
 "editor.listen" = "聴く";
 "editor.listen.stop" = "停止";
 "editor.listen.help" = "スニペットのテキストを音声でプレビュー";
+
+/* iCloud Keychain Vault Sync & Key Guard */
+"secrets.vaultSync.title" = "iCloud キーチェーン保管庫同期";
+"secrets.vaultSync.status.synced" = "マスターキーをすべての Mac で同期中";
+"secrets.vaultSync.status.paused" = "ローカルキーチェーンのみ — オンにすると iCloud キーチェーンでマスターキーを同期します";
+"secrets.vaultSync.status.unprovisioned" = "ローカルキーチェーンのみ — iCloud キーチェーンには署名済みリリースビルドが必要です";
+"secrets.vaultSync.status.mismatch" = "キーの不一致を検出 — 別のマスターキーで暗号化されたアーカイブです";
+"secrets.vaultSync.status.missingKey" = "マスターキーがありません — アーカイブは上書きから保護されています";
+"secrets.vaultSync.details" = "同期の詳細…";
+"secrets.vaultSync.details.title" = "iCloud キーチェーン保管庫同期";
+"secrets.vaultSync.details.message" = "キーチェーン層: %@\n保管庫同期: %@\nキーエポック保護: %@\n\nDevType は暗号化された保管庫を新しいマスターキーで上書きしません。この Mac で同期済み保管庫を復号できない場合は、元のマスターキーを復元するか保管庫のリセットを選択してください。";
+"secrets.vaultSync.enableFailed.title" = "保管庫同期を有効にできませんでした";
+"secrets.vaultSync.enableFailed.message" = "マスターキーを iCloud キーチェーンへ移行できませんでした（ステータス %@）。ローカルキーチェーンのマスターキーは変更されていません。";
+"secrets.vaultSync.disableFailed.message" = "マスターキーをローカルキーチェーンへ戻せませんでした。保管庫同期の状態は変更されていません。";
+"secrets.vaultSync.resetVault" = "保管庫をリセット…";
+"secrets.vaultSync.resetVault.confirm.title" = "暗号化されたシークレット保管庫をリセットしますか？";
+"secrets.vaultSync.resetVault.confirm.message" = "読み取れないシークレットアーカイブを隔離し、現在のマスターキーを消去して新しいシークレットを保存できるようにします。隔離されたコピーの暗号化データは元のキーなしでは復号できません。";
+"secrets.vaultSync.resetVault.done" = "保管庫をリセットしました。新しいシークレットを保存できます。";
+"secrets.vaultSync.resetVault.failed" = "シークレット保管庫をリセットできませんでした。キーチェーンへのアクセスを確認して再試行してください。";
+"secrets.keyGuard.active" = "キー保護有効";
+"secrets.keyGuard.mismatch" = "キー不一致";
+"secrets.keyGuard.axLabel" = "キーエポック保護の状態";

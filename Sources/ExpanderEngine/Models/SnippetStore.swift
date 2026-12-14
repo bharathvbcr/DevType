@@ -115,7 +115,7 @@ public final class SnippetStore {
         secretPurgeEnabled: true
     )
 
-    let secretStore: SecretStore
+    public let secretStore: SecretStore
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
 

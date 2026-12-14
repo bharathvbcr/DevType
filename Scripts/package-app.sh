@@ -178,7 +178,7 @@ set_staged_plist_entry "DTPlatformVersion" "${DT_PLATFORM_VER}"
 
 # §7.5: signing assets live in Resources/ for discoverability but must not be copied
 # into the shipped bundle.
-RESOURCE_EXCLUDES=("Info.plist" "DevType.entitlements")
+RESOURCE_EXCLUDES=("Info.plist" "DevType.entitlements" "DevType.release.entitlements")
 is_excluded_resource() {
   local name="$1" ex
   for ex in "${RESOURCE_EXCLUDES[@]}"; do
@@ -186,7 +186,8 @@ is_excluded_resource() {
   done
   return 1
 }
-ENTITLEMENTS="${ROOT}/Resources/DevType.entitlements"
+PROVISIONING_PROFILE="${DEVTYPE_PROVISIONING_PROFILE:-}"
+ENTITLEMENTS="$(devtype_select_entitlements "${SIGN_KIND}" "${ROOT}" "${PROVISIONING_PROFILE}")"
 
 # codesign prints several lines; piping it into a consumer that exits early (awk exit,
 # head) SIGPIPEs codesign, and under `set -o pipefail` that non-zero status propagates
@@ -490,6 +491,14 @@ else
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"
 
+  # Embed the provisioning profile only when signing a provisioned Developer ID build
+  # with Data Protection Keychain entitlements; remove any stale profile on local builds.
+  if [[ "${ENTITLEMENTS}" == "${ROOT}/Resources/DevType.release.entitlements" && -f "${PROVISIONING_PROFILE}" ]]; then
+    cp "${PROVISIONING_PROFILE}" "${CONTENTS}/embedded.provisionprofile"
+  else
+    rm -f "${CONTENTS}/embedded.provisionprofile"
+  fi
+
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
   # Only runs when SPM binary or identity support changed (or prior signature invalid).
   # §7.5: notarization requires the Hardened Runtime. It is OFF by default so local
@@ -585,7 +594,11 @@ if ! codesign --verify --strict "${APP_BUNDLE}" >/dev/null 2>&1; then
   exit 1
 fi
 if ! devtype_signed_entitlements_match "${ENTITLEMENTS}" "${APP_BUNDLE}"; then
-  echo "error: embedded entitlements do not match Resources/DevType.entitlements" >&2
+  echo "error: embedded entitlements do not match ${ENTITLEMENTS}" >&2
+  exit 1
+fi
+if [[ "${SIGN_KIND}" != "developer-id" ]] && devtype_entitlements_has_data_protection_keychain "${ENTITLEMENTS}"; then
+  echo "error: non-Developer-ID build (${SIGN_KIND}) must not embed Data Protection Keychain entitlements" >&2
   exit 1
 fi
 if ! devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then

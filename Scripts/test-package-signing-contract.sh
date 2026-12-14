@@ -462,4 +462,30 @@ if ! grep -Fq 'SKIP_NOTARIZE="${DEVTYPE_SKIP_NOTARIZE:-0}"' "${ROOT}/Scripts/rel
   exit 1
 fi
 
+# Dual-tier entitlement profile checks: self-signed, ad-hoc, and unprovisioned builds must
+# never claim Data Protection Keychain entitlements (AMFI SIGKILLs unprovisioned binaries).
+LOCAL_ENTITLEMENTS_FILE="${ROOT}/Resources/DevType.entitlements"
+RELEASE_ENTITLEMENTS_FILE="${ROOT}/Resources/DevType.release.entitlements"
+FAKE_PROFILE="${TEST_ROOT}/DevType.provisionprofile"
+printf 'stub-profile\n' > "${FAKE_PROFILE}"
+
+if devtype_entitlements_has_data_protection_keychain "${LOCAL_ENTITLEMENTS_FILE}"; then
+  echo "error: Resources/DevType.entitlements must omit Data Protection Keychain entitlements" >&2
+  exit 1
+fi
+if ! devtype_entitlements_has_data_protection_keychain "${RELEASE_ENTITLEMENTS_FILE}"; then
+  echo "error: Resources/DevType.release.entitlements must declare keychain-access-groups" >&2
+  exit 1
+fi
+if plutil -extract com.apple.security.app-sandbox xml1 -o /dev/null "${LOCAL_ENTITLEMENTS_FILE}" 2>/dev/null \
+  || plutil -extract com.apple.security.app-sandbox xml1 -o /dev/null "${RELEASE_ENTITLEMENTS_FILE}" 2>/dev/null; then
+  echo "error: DevType must remain unsandboxed in both entitlement profiles" >&2
+  exit 1
+fi
+[[ "$(devtype_select_entitlements local "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
+[[ "$(devtype_select_entitlements ad-hoc "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
+[[ "$(devtype_select_entitlements local "${ROOT}" "${FAKE_PROFILE}")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
+[[ "$(devtype_select_entitlements developer-id "${ROOT}" "")" == "${LOCAL_ENTITLEMENTS_FILE}" ]]
+[[ "$(devtype_select_entitlements developer-id "${ROOT}" "${FAKE_PROFILE}")" == "${RELEASE_ENTITLEMENTS_FILE}" ]]
+
 echo "package signing contract regression passed"
