@@ -13,6 +13,7 @@ public enum VoiceSessionSnapshotFactory {
         public static let appleSpeechAnalyzer = "apple.speech.analyzer"
         public static let appleSpeechLegacy = "apple.speech.legacy"
         public static let gemini = "gemini.speech"
+        public static let whisperInProcess = "whispercpp.inprocess"
         public static let whisperServer = "whispercpp.server"
 
         public static let deterministicCorrector = "deterministic.local"
@@ -36,16 +37,19 @@ public enum VoiceSessionSnapshotFactory {
         processIdentifier: Int32,
         generation: SessionGeneration,
         engine: TranscriptionEngine = VoicePreferences.effectiveEngine,
-        locale: Locale = Locale.current
+        locale: Locale? = nil,
+        dictationLanguage: DictationLanguage = VoicePreferences.dictationLanguage
     ) -> VoiceSessionSnapshot {
         let route = privacyRoute(for: engine)
         let tone = VoicePreferences.effectiveToneCategory(forBundleID: bundleIdentifier)
         let correctionPlan = correctionProviderPlan(for: engine, route: route)
         let customDictionary = VoicePreferences.customDictionary
+        let effectiveLocale = locale ?? dictationLanguage.resolvedLocale()
 
         return VoiceSessionSnapshot(
             generation: generation,
-            localeIdentifier: locale.identifier,
+            localeIdentifier: effectiveLocale.identifier,
+            dictationLanguage: dictationLanguage,
             speechProvider: speechProvider(for: engine, route: route),
             correctionProvider: correctionPlan.preferred,
             correctionFallbackProviderIDs: correctionPlan.fallbackIDs,
@@ -72,10 +76,10 @@ public enum VoiceSessionSnapshotFactory {
         switch engine {
         case .gemini:
             return .cloudPermitted
-        case .localLLM, .whisperLocal:
-            // Recognition and/or correction may reach a loopback endpoint.
+        case .localLLM:
+            // Correction may reach a loopback endpoint.
             return .localNetworkOnly
-        case .appleSpeech:
+        case .appleSpeech, .whisperLocal:
             return .onDeviceOnly
         }
     }
@@ -119,10 +123,10 @@ public enum VoiceSessionSnapshotFactory {
             )
         case .whisperLocal:
             return SpeechProviderDescriptor(
-                id: ProviderID.whisperServer,
+                id: ProviderID.whisperInProcess,
                 displayName: engine.displayName,
-                modelVersion: "whisper-local",
-                privacyRoute: .localNetworkOnly,
+                modelVersion: VoicePreferences.whisperModel,
+                privacyRoute: .onDeviceOnly,
                 supportsStreaming: false,
                 supportsContextualStrings: true
             )

@@ -1,54 +1,74 @@
 import AppKit
 import ExpanderEngine
 
-// MARK: - Local Whisper server and model
+// MARK: - Embedded Local Whisper Model Manager
 
 extension VoicePreferencesViewController {
 
-    func makeWhisperServerRow() -> NSView {
-        // Local Whisper server control. Placed with the other voice controls rather than
-        // buried in a sheet: it is something the user starts before dictating and stops
-        // afterwards, not a one-time setup step.
-        whisperServerButton.title = loc.s("prefs.voice.whisper.start")
-        whisperServerButton.bezelStyle = .rounded
-        whisperServerButton.controlSize = .small
-        whisperServerButton.target = self
-        whisperServerButton.action = #selector(toggleWhisperServer)
-        whisperServerButton.translatesAutoresizingMaskIntoConstraints = false
+    func makeWhisperModelManagerRow() -> NSView {
+        whisperModelPopup.translatesAutoresizingMaskIntoConstraints = false
+        whisperModelPopup.controlSize = .small
+        whisperModelPopup.target = self
+        whisperModelPopup.action = #selector(whisperModelPopupChanged(_:))
+        whisperModelPopup.setAccessibilityLabel(loc.s("prefs.voice.whisper.model"))
+        rebuildWhisperModelPopupItems()
 
-        whisperModelButton.title = loc.s("prefs.voice.whisper.getModel")
-        whisperModelButton.bezelStyle = .rounded
-        whisperModelButton.controlSize = .small
-        whisperModelButton.target = self
-        whisperModelButton.action = #selector(downloadWhisperModel)
-        whisperModelButton.translatesAutoresizingMaskIntoConstraints = false
+        whisperDownloadButton.title = loc.s("prefs.voice.whisper.download")
+        whisperDownloadButton.bezelStyle = .rounded
+        whisperDownloadButton.controlSize = .small
+        whisperDownloadButton.target = self
+        whisperDownloadButton.action = #selector(downloadOrCancelWhisperModel)
+        whisperDownloadButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let whisperRow = PreferenceRowView()
-        whisperRow.translatesAutoresizingMaskIntoConstraints = false
-        let whisperLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.voice.whisper.server"),
+        whisperDeleteButton.title = loc.s("prefs.voice.whisper.delete")
+        whisperDeleteButton.bezelStyle = .rounded
+        whisperDeleteButton.controlSize = .small
+        whisperDeleteButton.target = self
+        whisperDeleteButton.action = #selector(deleteSelectedWhisperModel)
+        whisperDeleteButton.translatesAutoresizingMaskIntoConstraints = false
+
+        whisperModelStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerRow = PreferenceRowView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        let titleLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.whisper.model"),
             style: .callout, weight: .medium,
             color: DevTypeTheme.textPrimary,
             wrapping: true
         )
-        whisperLabel.translatesAutoresizingMaskIntoConstraints = false
-        whisperRow.addSubview(whisperLabel)
-        whisperRow.addSubview(whisperModelButton)
-        whisperRow.addSubview(whisperServerButton)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(titleLabel)
+        headerRow.addSubview(whisperModelPopup)
+        headerRow.addSubview(whisperDownloadButton)
+        headerRow.addSubview(whisperDeleteButton)
+
         NSLayoutConstraint.activate([
-            whisperLabel.leadingAnchor.constraint(equalTo: whisperRow.leadingAnchor),
-            whisperLabel.centerYAnchor.constraint(equalTo: whisperRow.centerYAnchor),
-            whisperLabel.trailingAnchor.constraint(lessThanOrEqualTo: whisperModelButton.leadingAnchor, constant: -12),
-            whisperModelButton.trailingAnchor.constraint(equalTo: whisperServerButton.leadingAnchor, constant: -8),
-            whisperModelButton.centerYAnchor.constraint(equalTo: whisperRow.centerYAnchor),
-            whisperServerButton.trailingAnchor.constraint(equalTo: whisperRow.trailingAnchor),
-            whisperServerButton.topAnchor.constraint(equalTo: whisperRow.topAnchor, constant: 2),
-            whisperServerButton.bottomAnchor.constraint(equalTo: whisperRow.bottomAnchor, constant: -2)
+            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: whisperModelPopup.leadingAnchor,
+                constant: -12
+            ),
+            whisperModelPopup.trailingAnchor.constraint(
+                equalTo: whisperDownloadButton.leadingAnchor,
+                constant: -8
+            ),
+            whisperModelPopup.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            whisperDownloadButton.trailingAnchor.constraint(
+                equalTo: whisperDeleteButton.leadingAnchor,
+                constant: -8
+            ),
+            whisperDownloadButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            whisperDeleteButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            whisperDeleteButton.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 2),
+            whisperDeleteButton.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: -2)
         ])
-        let container = NSStackView(views: [whisperRow, whisperProgressRow])
+
+        let container = NSStackView(views: [headerRow, whisperModelStatusLabel, whisperProgressRow])
         container.orientation = .vertical
         container.alignment = .leading
-        container.spacing = 8
+        container.spacing = 6
         container.translatesAutoresizingMaskIntoConstraints = false
 
         let wrapper = PreferenceRowView()
@@ -59,162 +79,149 @@ extension VoicePreferencesViewController {
             container.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
             container.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
             container.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-            whisperRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            headerRow.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperModelStatusLabel.widthAnchor.constraint(equalTo: container.widthAnchor),
             whisperProgressRow.widthAnchor.constraint(equalTo: container.widthAnchor)
         ])
         return wrapper
     }
 
-    /// Reflects who owns the running server, if anyone. Three states, because they need
-    /// three different actions: ours (stop it), someone else's (leave it alone), none
-    /// (start one).
+    func rebuildWhisperModelPopupItems() {
+        let selectedModelID = VoicePreferences.whisperModel
+        whisperModelPopup.removeAllItems()
+        for descriptor in WhisperModelCatalog.models {
+            let suffix = whisperInstalledModelIDs.contains(descriptor.id) ? " ✓" : ""
+            let title = "\(descriptor.displayName) (\(descriptor.formattedSize))\(suffix)"
+            whisperModelPopup.addItem(withTitle: title)
+            whisperModelPopup.lastItem?.representedObject = descriptor.id
+        }
+        if let index = WhisperModelCatalog.models.firstIndex(where: { $0.id == selectedModelID }) {
+            whisperModelPopup.selectItem(at: index)
+        }
+    }
+
+    /// Inspects the currently selected GGML model's integrity and total Whisper cache disk usage
+    /// off the main actor, guarded by a generation token so rapid model switches never paint stale state.
     func refreshWhisperReadiness() {
-        let endpoint = VoicePreferences.whisperEndpoint
-        let request = whisperReadinessRefresh.begin(endpoint: endpoint)
+        let selectedModelID = VoicePreferences.whisperModel
+        let modelURL = WhisperModelCatalog.fileURL(for: selectedModelID)
+        let request = whisperReadinessRefresh.begin(endpoint: modelURL)
         whisperReadinessTask?.cancel()
-        whisperReadinessState = nil
         whisperModelStatus = nil
+        rebuildWhisperModelPopupItems()
         applyWhisperReadinessPresentation()
 
         whisperReadinessTask = Task { [weak self] in
-            async let state = WhisperServerSetup.detect(endpoint: endpoint)
-            async let modelStatus = WhisperServerSetup.inspectModel()
-            let (resolvedState, resolvedModelStatus) = await (state, modelStatus)
+            async let modelStatus = WhisperServerSetup.inspectModel(selectedModelID)
+            async let diskInventory = Task.detached(priority: .utility) {
+                (
+                    installed: WhisperModelCatalog.installedModelIDs(),
+                    totalBytes: WhisperModelCatalog.totalDiskUsageBytes()
+                )
+            }.value
+            let (resolvedModelStatus, inventory) = await (modelStatus, diskInventory)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self,
                       self.whisperReadinessRefresh.claim(
                           request,
-                          currentEndpoint: VoicePreferences.whisperEndpoint
+                          currentEndpoint: WhisperModelCatalog.fileURL(for: VoicePreferences.whisperModel)
                       ) else { return }
-                self.whisperReadinessState = resolvedState
                 self.whisperModelStatus = resolvedModelStatus
+                self.whisperInstalledModelIDs = inventory.installed
+                self.whisperTotalDiskUsageBytes = inventory.totalBytes
                 self.whisperReadinessTask = nil
+                self.rebuildWhisperModelPopupItems()
                 self.applyWhisperReadinessPresentation()
             }
         }
     }
 
-    var effectiveWhisperAction: WhisperActionKind? {
-        if operationCenter.isRunning(.whisperModelDownload) {
-            return .modelDownload
-        }
-        return whisperActionLifecycle.activeAction
-    }
-
     func applyWhisperReadinessPresentation() {
-        let presentation = WhisperReadinessPresentation.resolve(
-            setupState: whisperReadinessState,
-            isManagedByApp: WhisperServerController.shared.isManagedByApp,
-            hasLocalModel: whisperModelStatus?.isVerified == true
+        let selectedModelID = VoicePreferences.whisperModel
+        let modelFileURL = WhisperModelCatalog.fileURL(for: selectedModelID)
+        let hasFileOnDisk = FileManager.default.fileExists(atPath: modelFileURL.path)
+        let isDownloading = operationCenter.isRunning(.whisperModelDownload)
+        let presentation = WhisperModelManagerPresentation.resolve(
+            modelStatus: whisperModelStatus,
+            isDownloading: isDownloading,
+            hasFileOnDisk: hasFileOnDisk
         )
-        let controls = WhisperControlsPresentation.resolve(
-            readiness: presentation,
-            activeAction: effectiveWhisperAction
-        )
+
         let tint: NSColor
         switch presentation.tintRole {
         case .checking: tint = DevTypeTheme.statusGray
         case .ready: tint = DevTypeTheme.statusGreen
         case .attention: tint = DevTypeTheme.statusOrange
         }
-        let detail = presentation.detailState.map {
-            WhisperServerSetup.pendingCommands(
-                for: $0,
-                modelStatus: whisperModelStatus,
-                endpoint: VoicePreferences.whisperEndpoint
-            )
-        }
-        let statusText = loc.s(presentation.statusKey)
-        voiceEngineStatusLabels[.whisperLocal]?.stringValue = statusText
+
+        let engineStatusText = loc.s(presentation.engineStatusKey)
+        voiceEngineStatusLabels[.whisperLocal]?.stringValue = engineStatusText
         voiceEngineStatusLabels[.whisperLocal]?.textColor = tint
-        voiceEngineStatusLabels[.whisperLocal]?.toolTip = detail
-        voiceEngineStatusLabels[.whisperLocal]?.setAccessibilityLabel(statusText)
-        whisperServerButton.title = loc.s(controls.serverButtonTitleKey)
-        whisperServerButton.isEnabled = controls.isServerButtonEnabled
-        whisperModelButton.isHidden = controls.isModelButtonHidden
-        whisperModelButton.isEnabled = controls.isModelButtonEnabled
-        if let modelButtonTitleKey = controls.modelButtonTitleKey {
-            whisperModelButton.title = loc.s(modelButtonTitleKey)
-        } else if effectiveWhisperAction == .modelDownload {
-            if let fraction = operationCenter.operation(ofKind: .whisperModelDownload)?.progress.clampedFraction,
-               fraction > 0 {
-                whisperModelButton.title = "\(Int((fraction * 100).rounded()))%"
-            } else {
-                whisperModelButton.title = loc.s("prefs.voice.whisper.downloading")
-            }
+        voiceEngineStatusLabels[.whisperLocal]?.toolTip = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
+        voiceEngineStatusLabels[.whisperLocal]?.setAccessibilityLabel(engineStatusText)
+
+        whisperModelPopup.isEnabled = presentation.isModelPopupEnabled
+        whisperDownloadButton.isHidden = presentation.isDownloadButtonHidden
+        whisperDownloadButton.isEnabled = presentation.isDownloadButtonEnabled
+        if let titleKey = presentation.downloadButtonTitleKey {
+            whisperDownloadButton.title = loc.s(titleKey)
         }
+
+        whisperDeleteButton.isHidden = presentation.isDeleteButtonHidden
+        whisperDeleteButton.isEnabled = presentation.isDeleteButtonEnabled
+
+        let statusText = loc.s(presentation.modelStatusKey)
+        let formattedDiskUsage = WhisperModelCatalog.formattedByteCount(whisperTotalDiskUsageBytes)
+        whisperModelStatusLabel.stringValue = loc.s(
+            "prefs.voice.whisper.diskUsageSummary",
+            statusText,
+            formattedDiskUsage
+        )
     }
 
-    @objc private func downloadWhisperModel() {
-        guard effectiveWhisperAction == nil else { return }
+    @objc private func whisperModelPopupChanged(_ sender: NSPopUpButton) {
+        guard let modelID = sender.selectedItem?.representedObject as? String,
+              WhisperModelCatalog.descriptor(for: modelID) != nil else { return }
+        VoicePreferences.whisperModel = modelID
+        refreshWhisperReadiness()
+    }
+
+    @objc private func downloadOrCancelWhisperModel() {
+        if let activeOperation = operationCenter.operation(ofKind: .whisperModelDownload) {
+            operationCenter.cancel(id: activeOperation.id)
+            return
+        }
+        let selectedModelID = VoicePreferences.whisperModel
         _ = operationCenter.startWhisperModelDownload(
+            model: selectedModelID,
             controller: .shared,
             loc: loc
         )
     }
 
-    @objc private func toggleWhisperServer() {
-        let controller = WhisperServerController.shared
-        switch WhisperServerToggleDecision.resolve(
-            activeAction: effectiveWhisperAction,
-            isManagedByApp: controller.isManagedByApp
-        ) {
-        case .cancelPendingStart:
-            cancelPendingWhisperServerStart()
-            controller.stop()
-            refreshWhisperReadiness()
-            return
-        case .ignoreWhileDownloading:
-            return
-        case .stopManagedServer:
-            controller.stop()
-            refreshWhisperReadiness()
-            return
-        case .startServer:
-            break
-        }
-
-        guard let request = whisperActionLifecycle.begin(.serverStart) else { return }
-        applyWhisperReadinessPresentation()
-
-        whisperServerStartTask = Task { @MainActor [weak self] in
-            let result = await controller.start()
-            guard !Task.isCancelled,
-                  let self,
-                  self.whisperActionLifecycle.claimCompletion(request) else { return }
-            self.whisperServerStartTask = nil
-            defer { self.onLocalizationBlockingOperationDidEnd?() }
-            switch result {
-            case .success:
-                break
-            case .failure(let failure):
-                DevTypeAlert.warn(
-                    title: self.loc.s("prefs.voice.whisper.failed"),
-                    message: failure.userMessage,
-                    window: self.view.window
-                )
+    @objc private func deleteSelectedWhisperModel() {
+        guard !operationCenter.isRunning(.whisperModelDownload) else { return }
+        let selectedModelID = VoicePreferences.whisperModel
+        do {
+            _ = try WhisperServerController.shared.deleteModel(selectedModelID)
+            Task {
+                if await WhisperRuntimeActor.shared.loadedModelIdentifier == selectedModelID {
+                    await WhisperRuntimeActor.shared.unloadModel()
+                }
             }
-            self.refreshWhisperReadiness()
-        }
-    }
-
-    private func cancelPendingWhisperServerStart() {
-        whisperServerStartTask?.cancel()
-        whisperServerStartTask = nil
-        if whisperActionLifecycle.cancel(.serverStart) {
-            onLocalizationBlockingOperationDidEnd?()
+            refreshWhisperReadiness()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.voice.whisper.deleteFailed"),
+                message: error.localizedDescription,
+                window: view.window
+            )
         }
     }
 
     func invalidateWhisperActions() {
-        let hadActiveAction = whisperActionLifecycle.activeAction != nil
-        whisperServerStartTask?.cancel()
-        whisperServerStartTask = nil
-        whisperActionLifecycle.invalidate()
-        if hadActiveAction {
-            onLocalizationBlockingOperationDidEnd?()
-        }
+        whisperReadinessTask?.cancel()
+        whisperReadinessTask = nil
     }
-
 }
