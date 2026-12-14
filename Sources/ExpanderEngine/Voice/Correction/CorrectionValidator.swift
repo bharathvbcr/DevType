@@ -35,7 +35,13 @@ public enum CorrectionValidator {
         // 1. Non-empty check
         if candidateText.isEmpty {
             if rawText.isEmpty {
-                return .accepted(metrics: ["exactMatch": 1.0])
+                return .accepted(metrics: [
+                    "exactMatch": 1.0,
+                    "latencyMs": candidate.latencyMs,
+                    "totalChunks": Double(candidate.totalChunks),
+                    "fallbackChunks": Double(candidate.fallbackChunks),
+                    "degradedChunks": Double(candidate.degradedChunks)
+                ])
             }
             return .fallbackToRaw(reason: .correctionRefusal)
         }
@@ -49,7 +55,13 @@ public enum CorrectionValidator {
             if Self.contentWords(candidateText) != Self.contentWords(rawText) {
                 return .fallbackToRaw(reason: .correctionUnsupportedEdit)
             }
-            return .accepted(metrics: ["exactMatch": 1.0])
+            return .accepted(metrics: [
+                "exactMatch": 1.0,
+                "latencyMs": candidate.latencyMs,
+                "totalChunks": Double(candidate.totalChunks),
+                "fallbackChunks": Double(candidate.fallbackChunks),
+                "degradedChunks": Double(candidate.degradedChunks)
+            ])
         }
 
         // 3. Refusal / AI preamble / Markdown fence check
@@ -83,7 +95,13 @@ public enum CorrectionValidator {
         let candidateTokens = candidateText.split(whereSeparator: \.isWhitespace)
 
         if rawTokens.isEmpty {
-            return .accepted(metrics: ["tokenCount": Double(candidateTokens.count)])
+            return .accepted(metrics: [
+                "tokenCount": Double(candidateTokens.count),
+                "latencyMs": candidate.latencyMs,
+                "totalChunks": Double(candidate.totalChunks),
+                "fallbackChunks": Double(candidate.fallbackChunks),
+                "degradedChunks": Double(candidate.degradedChunks)
+            ])
         }
 
         let rawCount = Double(rawTokens.count)
@@ -105,7 +123,10 @@ public enum CorrectionValidator {
             "candidateTokens": candidateCount,
             "additionRatio": additionRatio,
             "deletionRatio": deletionRatio,
-            "latencyMs": candidate.latencyMs
+            "latencyMs": candidate.latencyMs,
+            "totalChunks": Double(candidate.totalChunks),
+            "fallbackChunks": Double(candidate.fallbackChunks),
+            "degradedChunks": Double(candidate.degradedChunks)
         ]
 
         return .accepted(metrics: metrics)

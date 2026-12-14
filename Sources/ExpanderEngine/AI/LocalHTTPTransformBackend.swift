@@ -1,0 +1,805 @@
+import Foundation
+
+/// Incremental line-buffered parser for Ollama NDJSON (`/api/chat`, `/api/generate`)
+/// and OpenAI-compatible Server-Sent Events (`/v1/chat/completions`).
+struct LocalLLMStreamParser: Sendable {
+    let api: LocalLLMEndpointRoute.API
+    private var buffer = Data()
+    private(set) var isDone = false
+
+    init(api: LocalLLMEndpointRoute.API) {
+        self.api = api
+    }
+
+    mutating func consume(_ chunk: Data) -> [String] {
+        guard !isDone, !chunk.isEmpty else { return [] }
+        buffer.append(chunk)
+        var deltas: [String] = []
+        while !isDone, let newlineIndex = buffer.firstIndex(of: 0x0A) {
+            let lineData = buffer[..<newlineIndex]
+            buffer.removeSubrange(...newlineIndex)
+            if let delta = parseLine(Data(lineData)) {
+                deltas.append(delta)
+            }
+        }
+        return deltas
+    }
+
+    mutating func finish() -> [String] {
+        guard !isDone, !buffer.isEmpty else {
+            buffer.removeAll(keepingCapacity: false)
+            return []
+        }
+        let remaining = buffer
+        buffer.removeAll(keepingCapacity: false)
+        if let delta = parseLine(remaining) {
+            return [delta]
+        }
+        return []
+    }
+
+    private mutating func parseLine(_ rawLine: Data) -> String? {
+        guard var line = String(data: rawLine, encoding: .utf8) else { return nil }
+        if line.hasSuffix("\r") {
+            line.removeLast()
+        }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+
+        switch api {
+        case .ollamaChat:
+            return parseOllamaChatLine(trimmed)
+        case .ollamaGenerate:
+            return parseOllamaGenerateLine(trimmed)
+        case .openAIChatCompletions:
+            return parseOpenAISSELine(trimmed)
+        }
+    }
+
+    private mutating func parseOllamaChatLine(_ line: String) -> String? {
+        struct Chunk: Decodable {
+            struct Message: Decodable { let content: String? }
+            let message: Message?
+            let done: Bool?
+        }
+        guard let data = line.data(using: .utf8),
+              let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            return nil
+        }
+        if chunk.done == true {
+            isDone = true
+        }
+        guard let content = chunk.message?.content, !content.isEmpty else { return nil }
+        return content
+    }
+
+    private mutating func parseOllamaGenerateLine(_ line: String) -> String? {
+        struct Chunk: Decodable {
+            let response: String?
+            let done: Bool?
+        }
+        guard let data = line.data(using: .utf8),
+              let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            return nil
+        }
+        if chunk.done == true {
+            isDone = true
+        }
+        guard let response = chunk.response, !response.isEmpty else { return nil }
+        return response
+    }
+
+    private mutating func parseOpenAISSELine(_ line: String) -> String? {
+        if line.hasPrefix(":") {
+            return nil
+        }
+        let payload: String
+        if line.hasPrefix("data:") {
+            payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        } else if line.hasPrefix("{") {
+            // Non-SSE JSON fallback if a server returns a single JSON object.
+            payload = line
+        } else {
+            return nil
+        }
+
+        if payload == "[DONE]" {
+            isDone = true
+            return nil
+        }
+
+        struct SSEChunk: Decodable {
+            struct Choice: Decodable {
+                struct Delta: Decodable { let content: String? }
+                struct Message: Decodable { let content: String? }
+                let delta: Delta?
+                let message: Message?
+                let finishReason: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case delta
+                    case message
+                    case finishReason = "finish_reason"
+                }
+            }
+            let choices: [Choice]
+        }
+
+        guard let data = payload.data(using: .utf8),
+              let parsed = try? JSONDecoder().decode(SSEChunk.self, from: data),
+              let choice = parsed.choices.first else {
+            return nil
+        }
+        let text = choice.delta?.content ?? choice.message?.content
+        guard let text, !text.isEmpty else { return nil }
+        return text
+    }
+}
+
+/// Streaming local HTTP LLM backend supporting Ollama (`/api/chat`, `/api/generate`)
+/// and OpenAI-compatible (`/v1/chat/completions`) servers on macOS 14+.
+///
+/// Every request is validated through `LocalEndpointSecurity` (exact loopback host,
+/// redirect refusal, bounded response byte budget, and cooperative task cancellation).
+public actor LocalHTTPTransformBackend: AITransformBackend {
+    public static let shared = LocalHTTPTransformBackend()
+
+    public nonisolated let backendID = "local.http"
+
+    private let endpointProvider: @Sendable () -> URL
+    private let modelProvider: @Sendable () -> String
+    private let sessionProvider: (@Sendable () -> URLSession?)?
+    private let maximumResponseBytes: Int
+    private let timeoutInterval: TimeInterval
+    private var inFlight = false
+    private var repeats = AIRepeatTracker()
+
+    public init(
+        endpointProvider: @escaping @Sendable () -> URL = { VoicePreferences.localLLMEndpoint },
+        modelProvider: @escaping @Sendable () -> String = { AIPreferences.effectiveLocalModel },
+        maximumResponseBytes: Int = LocalEndpointSecurity.maximumAITransformResponseBytes,
+        timeoutInterval: TimeInterval = 60.0
+    ) {
+        self.endpointProvider = endpointProvider
+        self.modelProvider = modelProvider
+        self.sessionProvider = nil
+        self.maximumResponseBytes = maximumResponseBytes
+        self.timeoutInterval = timeoutInterval
+    }
+
+    /// Internal initializer allowing tests to inject a `URLProtocol`-backed `URLSession`.
+    init(
+        endpointProvider: @escaping @Sendable () -> URL,
+        modelProvider: @escaping @Sendable () -> String,
+        sessionProvider: @escaping @Sendable () -> URLSession?,
+        maximumResponseBytes: Int = LocalEndpointSecurity.maximumAITransformResponseBytes,
+        timeoutInterval: TimeInterval = 60.0
+    ) {
+        self.endpointProvider = endpointProvider
+        self.modelProvider = modelProvider
+        self.sessionProvider = sessionProvider
+        self.maximumResponseBytes = maximumResponseBytes
+        self.timeoutInterval = timeoutInterval
+    }
+
+    public func availability() async -> AIModelAvailability {
+        let endpoint = endpointProvider()
+        let route: LocalLLMEndpointRoute
+        do {
+            route = try LocalLLMEndpointRoute.resolve(endpoint)
+        } catch {
+            return .unavailable(.localEndpointInvalid)
+        }
+
+        var request = URLRequest(url: route.readinessURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 2.0
+
+        do {
+            let (_, response) = try await fetchData(
+                for: request,
+                maximumResponseBytes: LocalEndpointSecurity.maximumReadinessResponseBytes
+            )
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                return .unavailable(.localServerUnreachable)
+            }
+            return .available
+        } catch let violation as LocalEndpointSecurity.Violation {
+            switch violation {
+            case .unsupportedScheme, .credentialsNotAllowed, .nonLoopbackHost, .invalidPort, .missingURL:
+                return .unavailable(.localEndpointInvalid)
+            case .invalidResponseURL, .invalidResponseLimit, .responseTooLarge:
+                return .unavailable(.localServerUnreachable)
+            }
+        } catch {
+            return .unavailable(.localServerUnreachable)
+        }
+    }
+
+    public nonisolated func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: previous,
+            onPartial: nil,
+            completionQueue: completionQueue,
+            completion: completion
+        )
+    }
+
+    public nonisolated func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil,
+        after previous: AITransformDiscardHandle? = nil,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue = .main,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        let handle = AITransformDiscardHandle(once: once)
+        let partialQueue = completionQueue
+        let task = Task {
+            await previous?.settled()
+            guard !Task.isCancelled else {
+                once.complete(.failure(.discarded))
+                return
+            }
+            await self.runTransform(
+                kind: kind,
+                input: input,
+                customInstructions: customInstructions,
+                streamPartials: onPartial != nil,
+                onPartial: { text in
+                    guard let onPartial else { return }
+                    partialQueue.async { onPartial(text) }
+                },
+                once: once
+            )
+        }
+        handle.attach(task)
+        return handle
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil
+    ) async -> Result<String, AITransformError> {
+        await withCheckedContinuation { continuation in
+            let once = AITransformOnceCompletion(queue: .global(qos: .userInitiated)) { result in
+                continuation.resume(returning: result)
+            }
+            Task {
+                await self.runTransform(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    streamPartials: false,
+                    onPartial: { _ in },
+                    once: once
+                )
+            }
+        }
+    }
+
+    // MARK: - Execution
+
+    private func runTransform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?,
+        streamPartials: Bool,
+        onPartial: @escaping @Sendable (String?) -> Void,
+        once: AITransformOnceCompletion
+    ) async {
+        guard !Task.isCancelled else {
+            once.complete(.failure(.discarded))
+            return
+        }
+
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            once.complete(.failure(.emptyInput))
+            return
+        }
+
+        if let local = AILocalTransform.run(kind: kind, input: input) {
+            if case .success(let text) = local {
+                AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
+                onPartial(text)
+            }
+            once.complete(local)
+            return
+        }
+
+        if kind == .custom, AIActionSelection.normalized(customInstructions ?? "") == nil {
+            once.complete(.failure(.missingInstructions))
+            return
+        }
+
+        guard !inFlight else {
+            once.complete(.failure(.busy))
+            return
+        }
+
+        inFlight = true
+        defer { inFlight = false }
+
+        let endpoint = endpointProvider()
+        let model = modelProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveModel = model.isEmpty ? VoicePreferences.localLLMModel : model
+
+        let route: LocalLLMEndpointRoute
+        do {
+            route = try LocalLLMEndpointRoute.resolve(endpoint)
+        } catch {
+            recordFailure(kind: kind, error: "localEndpointInvalid", detail: "invalid loopback endpoint or path")
+            once.complete(.failure(.localEndpointInvalid))
+            return
+        }
+
+        let instructions = Self.resolvedInstructions(
+            kind: kind,
+            customInstructions: customInstructions
+        )
+        let markdownPolicy = AIMarkdownStripper.policy(
+            for: kind,
+            customInstructions: customInstructions,
+            enabled: AIPreferences.removesMarkdown
+        )
+        let preservedConstructs: AIMarkdownConstruct = markdownPolicy == .preserve
+            ? []
+            : AIMarkdownStripper.constructs(in: trimmed)
+
+        let attempt = repeats.attempt(
+            for: kind.rawValue + "\u{1f}" + instructions + "\u{1f}" + trimmed
+        )
+        let temperature = Self.resolvedTemperature(kind: kind, attempt: attempt)
+        let userPrompt = "\(kind.framing)\(trimmed)"
+
+        do {
+            try Task.checkCancellation()
+            let request = try Self.buildRequest(
+                route: route,
+                model: effectiveModel,
+                systemInstructions: instructions,
+                userPrompt: userPrompt,
+                temperature: temperature,
+                stream: streamPartials,
+                timeout: timeoutInterval
+            )
+
+            let raw: String
+            if streamPartials {
+                raw = try await executeStreaming(
+                    request: request,
+                    route: route,
+                    input: trimmed,
+                    markdownPolicy: markdownPolicy,
+                    preservedConstructs: preservedConstructs,
+                    onPartial: onPartial
+                )
+            } else {
+                raw = try await executeNonStreaming(
+                    request: request,
+                    route: route
+                )
+            }
+
+            try Task.checkCancellation()
+
+            let cleaned = try Self.postProcess(
+                raw: raw,
+                input: trimmed,
+                kind: kind,
+                markdownPolicy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
+            AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
+            once.complete(.success(AITransformText.restoringAffixes(of: input, to: cleaned)))
+        } catch let aiError as AITransformError {
+            if aiError != .discarded {
+                recordFailure(kind: kind, error: Self.diagnosticLabel(for: aiError), detail: "")
+            }
+            once.complete(.failure(aiError))
+        } catch {
+            let mapped = Self.mapError(error)
+            if mapped != .discarded {
+                let redacted = AIPromptLeakGuard.redact(
+                    error.localizedDescription,
+                    sources: [trimmed, kind.framing, instructions]
+                )
+                recordFailure(kind: kind, error: Self.diagnosticLabel(for: mapped), detail: redacted)
+            }
+            once.complete(.failure(mapped))
+        }
+    }
+
+    private func executeStreaming(
+        request: URLRequest,
+        route: LocalLLMEndpointRoute,
+        input: String,
+        markdownPolicy: AIMarkdownPolicy,
+        preservedConstructs: AIMarkdownConstruct,
+        onPartial: @escaping @Sendable (String?) -> Void
+    ) async throws -> String {
+        let (chunks, response) = try await openStream(
+            for: request,
+            maximumResponseBytes: maximumResponseBytes
+        )
+        try Self.validateHTTPResponse(response)
+
+        var parser = LocalLLMStreamParser(api: route.api)
+        var accumulated = ""
+
+        for try await chunk in chunks {
+            try Task.checkCancellation()
+            let deltas = parser.consume(chunk)
+            guard !deltas.isEmpty else { continue }
+            for delta in deltas {
+                accumulated.append(delta)
+            }
+            let shown = AIMarkdownStripper.strip(
+                accumulated,
+                policy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
+            onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+            if parser.isDone {
+                break
+            }
+        }
+
+        let trailing = parser.finish()
+        if !trailing.isEmpty {
+            for delta in trailing {
+                accumulated.append(delta)
+            }
+            let shown = AIMarkdownStripper.strip(
+                accumulated,
+                policy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
+            onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+        }
+
+        return accumulated
+    }
+
+    private func executeNonStreaming(
+        request: URLRequest,
+        route: LocalLLMEndpointRoute
+    ) async throws -> String {
+        let (data, response) = try await fetchData(
+            for: request,
+            maximumResponseBytes: maximumResponseBytes
+        )
+        try Self.validateHTTPResponse(response)
+        return try Self.decodeNonStreamingResponse(data: data, api: route.api)
+    }
+
+    private func fetchData(
+        for request: URLRequest,
+        maximumResponseBytes: Int
+    ) async throws -> (Data, URLResponse) {
+        if let injected = sessionProvider?() {
+            return try await LocalEndpointSecurity.data(
+                for: request,
+                maximumResponseBytes: maximumResponseBytes,
+                using: injected
+            )
+        }
+        return try await LocalEndpointSecurity.data(
+            for: request,
+            maximumResponseBytes: maximumResponseBytes
+        )
+    }
+
+    private func openStream(
+        for request: URLRequest,
+        maximumResponseBytes: Int
+    ) async throws -> (AsyncThrowingStream<Data, Error>, URLResponse) {
+        if let injected = sessionProvider?() {
+            return try await LocalEndpointSecurity.stream(
+                for: request,
+                maximumResponseBytes: maximumResponseBytes,
+                using: injected
+            )
+        }
+        return try await LocalEndpointSecurity.stream(
+            for: request,
+            maximumResponseBytes: maximumResponseBytes
+        )
+    }
+
+    private func recordFailure(kind: AITransformKind, error: String, detail: String) {
+        DevTypeLog.store.error(
+            "[AI] local transform failed kind=\(kind.rawValue, privacy: .public) error=\(error, privacy: .public) detailChars=\(detail.count, privacy: .public)"
+        )
+        AIDiagnosticsStore.shared.recordFailure(
+            kind: kind.rawValue,
+            error: error,
+            detail: detail
+        )
+    }
+
+    // MARK: - Pure request building & post-processing
+
+    static func resolvedInstructions(
+        kind: AITransformKind,
+        customInstructions: String?
+    ) -> String {
+        var base = kind.instructions
+        if kind == .toTable {
+            base += "\n\nFormat the output as a GitHub-flavored Markdown pipe table (with a header row, a | --- | separator row, and one row per record). Return ONLY the Markdown table — no code fences, preamble, or commentary."
+        }
+        guard let extra = AIActionSelection.normalized(customInstructions ?? "") else {
+            return base
+        }
+        return base + "\n\nAdditional instructions:\n" + extra
+    }
+
+    static func resolvedTemperature(kind: AITransformKind, attempt: Int) -> Double {
+        if kind.isDeterministic && attempt == 0 {
+            return 0.0
+        }
+        if kind.isDeterministic && attempt > 0 {
+            return min(1.0, kind.temperature + 0.3)
+        }
+        return kind.temperature
+    }
+
+    static func buildRequest(
+        route: LocalLLMEndpointRoute,
+        model: String,
+        systemInstructions: String,
+        userPrompt: String,
+        temperature: Double,
+        stream: Bool,
+        timeout: TimeInterval
+    ) throws -> URLRequest {
+        let body: [String: Any]
+        switch route.api {
+        case .ollamaChat:
+            body = [
+                "model": model,
+                "messages": [
+                    ["role": "system", "content": systemInstructions],
+                    ["role": "user", "content": userPrompt]
+                ],
+                "stream": stream,
+                "options": [
+                    "temperature": temperature
+                ]
+            ]
+        case .ollamaGenerate:
+            body = [
+                "model": model,
+                "prompt": systemInstructions + "\n\n" + userPrompt,
+                "stream": stream,
+                "options": [
+                    "temperature": temperature
+                ]
+            ]
+        case .openAIChatCompletions:
+            body = [
+                "model": model,
+                "messages": [
+                    ["role": "system", "content": systemInstructions],
+                    ["role": "user", "content": userPrompt]
+                ],
+                "temperature": temperature,
+                "stream": stream
+            ]
+        }
+
+        var request = URLRequest(url: route.endpointURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if stream, route.api == .openAIChatCompletions {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        }
+        request.timeoutInterval = max(1.0, timeout)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    static func validateHTTPResponse(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw AITransformError.localServerUnreachable
+        }
+        if http.statusCode == 429 {
+            throw AITransformError.rateLimited
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw AITransformError.localServerUnreachable
+        }
+    }
+
+    static func decodeNonStreamingResponse(
+        data: Data,
+        api: LocalLLMEndpointRoute.API
+    ) throws -> String {
+        switch api {
+        case .ollamaChat:
+            struct Response: Decodable {
+                struct Message: Decodable { let content: String? }
+                let message: Message?
+            }
+            guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+                  let content = parsed.message?.content else {
+                throw AITransformError.decodingFailure
+            }
+            return content
+        case .ollamaGenerate:
+            struct Response: Decodable {
+                let response: String?
+            }
+            guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+                  let content = parsed.response else {
+                throw AITransformError.decodingFailure
+            }
+            return content
+        case .openAIChatCompletions:
+            struct Response: Decodable {
+                struct Choice: Decodable {
+                    struct Message: Decodable { let content: String? }
+                    let message: Message?
+                }
+                let choices: [Choice]
+            }
+            guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+                  let content = parsed.choices.first?.message?.content else {
+                throw AITransformError.decodingFailure
+            }
+            return content
+        }
+    }
+
+    static func postProcess(
+        raw: String,
+        input: String,
+        kind: AITransformKind,
+        markdownPolicy: AIMarkdownPolicy,
+        preservedConstructs: AIMarkdownConstruct
+    ) throws -> String {
+        let strippedEcho = AIPromptEcho.stripped(
+            raw,
+            input: input,
+            phrases: AIPromptLeakGuard.phrases(for: kind)
+        )
+        var unwrapped = AITransformText.sanitize(strippedEcho, input: input)
+
+        if kind == .toTable {
+            unwrapped = normalizeTableOutput(unwrapped)
+        }
+
+        let cleaned = AIMarkdownStripper.strip(
+            unwrapped,
+            policy: markdownPolicy,
+            preservedConstructs: preservedConstructs
+        )
+        guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AITransformError.decodingFailure
+        }
+        if AIRefusalProse.detected(output: cleaned, input: input) {
+            throw AITransformError.refusal
+        }
+        if AIPromptEcho.contaminated(
+            output: cleaned,
+            input: input,
+            phrases: AIPromptLeakGuard.phrases(for: kind)
+        ) {
+            throw AITransformError.promptEcho
+        }
+        if kind.scriptPolicy.violation(input: input, output: cleaned) != nil {
+            throw AITransformError.languageDrift
+        }
+        if kind.lengthPolicy.exceeded(input: input, output: cleaned) {
+            throw AITransformError.unexpectedRewrite
+        }
+        return cleaned
+    }
+
+    /// Normalizes `.toTable` output from local models. If the model returned a structured
+    /// `{ "columns": [...], "rows": [[...]] }` JSON object, renders it through `AITableFormat`.
+    /// If it returned a Markdown pipe table, validates and normalizes cells via `AITableFormat`.
+    static func normalizeTableOutput(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) {
+            struct JSONTable: Decodable {
+                let columns: [String]
+                let rows: [[String]]
+            }
+            if let decoded = try? JSONDecoder().decode(JSONTable.self, from: data),
+               let rendered = AITableFormat.markdown(columns: decoded.columns, rows: decoded.rows) {
+                return rendered
+            }
+        }
+
+        // Attempt to parse pipe-delimited Markdown table rows and normalize through AITableFormat.
+        let lines = trimmed
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard lines.count >= 3,
+              lines[0].contains("|"),
+              isMarkdownTableRuleLine(lines[1]) else {
+            return trimmed
+        }
+
+        let headers = parsePipeCells(lines[0])
+        let rows = lines.dropFirst(2)
+            .filter { $0.contains("|") && !isMarkdownTableRuleLine($0) }
+            .map(parsePipeCells)
+        return AITableFormat.markdown(columns: headers, rows: rows) ?? trimmed
+    }
+
+    private static func isMarkdownTableRuleLine(_ line: String) -> Bool {
+        let stripped = line.replacingOccurrences(of: "|", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        return stripped.isEmpty && line.contains("-")
+    }
+
+    private static func parsePipeCells(_ line: String) -> [String] {
+        var working = line.trimmingCharacters(in: .whitespaces)
+        if working.hasPrefix("|") { working.removeFirst() }
+        if working.hasSuffix("|") { working.removeLast() }
+        return working
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    static func mapError(_ error: Error) -> AITransformError {
+        if error is CancellationError {
+            return .discarded
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return .discarded
+        }
+        if let aiError = error as? AITransformError {
+            return aiError
+        }
+        if let violation = error as? LocalEndpointSecurity.Violation {
+            switch violation {
+            case .responseTooLarge:
+                return .localResponseTooLarge
+            case .unsupportedScheme, .credentialsNotAllowed, .nonLoopbackHost, .invalidPort, .missingURL:
+                return .localEndpointInvalid
+            case .invalidResponseURL, .invalidResponseLimit:
+                return .localServerUnreachable
+            }
+        }
+        if error is LocalLLMEndpointRoute.RouteError {
+            return .localEndpointInvalid
+        }
+        return .localServerUnreachable
+    }
+
+    private static func diagnosticLabel(for error: AITransformError) -> String {
+        switch error {
+        case .localServerUnreachable: return "localServerUnreachable"
+        case .localEndpointInvalid: return "localEndpointInvalid"
+        case .localResponseTooLarge: return "localResponseTooLarge"
+        case .decodingFailure: return "decodingFailure"
+        case .refusal: return "refusalProse"
+        case .promptEcho: return "promptEcho"
+        case .languageDrift: return "languageDrift"
+        case .unexpectedRewrite: return "unexpectedRewrite"
+        case .rateLimited: return "rateLimited"
+        default: return "unknown"
+        }
+    }
+}
