@@ -422,6 +422,46 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
         XCTAssertEqual(fixture.backing.accounts(), [fixture.secretID.uuidString])
     }
 
+    /// #237 latches a blank file so ordinary saves are refused. The recovery the empty-file and
+    /// read-blocked alerts offer ("Overwrite", `LibraryHealthPresenter.confirmOverwrite`) calls
+    /// `forceOverwriteLibrary(with:)`; it must bypass that latch, keep the blank bytes as a
+    /// pre-overwrite backup, and leave ordinary saves working afterwards.
+    func testOverwriteRecoveryBypassesTheBlankFileLatchAtColdInit() throws {
+        for (label, payload) in Self.blankPayloads {
+            let support = FileManager.default.temporaryDirectory
+                .appendingPathComponent("DevTypeBlankOverwrite-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: support) }
+            let file = support.appendingPathComponent("snippets.json")
+            try payload.write(to: file)
+
+            let store = SnippetStore(
+                location: .init(fileURL: file, expectsExistingLibrary: true),
+                localSupportDirectory: support,
+                watcherFactory: { _ in nil }
+            )
+            XCTAssertFalse(store.saveGroups([]).didSave, "precondition: the blank latch refuses saves: \(label)")
+
+            let defaults = [SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: store.defaultSnippets())]
+            let overwrite = store.forceOverwriteLibrary(with: defaults)
+            XCTAssertTrue(overwrite.didSave, "Overwrite must bypass the blank-file latch: \(label)")
+            let backup = try XCTUnwrap(overwrite.backupURL, "the blank file is kept before it is replaced: \(label)")
+            XCTAssertEqual(try Data(contentsOf: backup), payload, label)
+            XCTAssertNil(store.lastSaveFailure, label)
+            XCTAssertEqual(
+                try SnippetStore.decodeDocument(from: Data(contentsOf: file)).snippets.map(\.triggerKeyword),
+                store.defaultSnippets().map(\.triggerKeyword),
+                label
+            )
+
+            let next = SnippetModel(title: "After", triggerKeyword: ":after", replacementText: "ok")
+            XCTAssertTrue(
+                store.saveGroups([SnippetGroup(name: "General", snippets: [next])]).didSave,
+                "ordinary saves work again once Overwrite replaced the blank file: \(label)"
+            )
+        }
+    }
+
     /// A launch onto a blank file, with secrets already in the keychain from an earlier session.
     func testColdInitOnBlankFileDoesNotPurgePreexistingSecrets() throws {
         let secretID = UUID()
