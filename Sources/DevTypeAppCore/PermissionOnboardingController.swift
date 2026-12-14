@@ -328,23 +328,30 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         limitedModeActionButton.keyEquivalent = ""
         limitedModeActionButton.isHidden = true
 
+        // Label and action share a vertical stack that detaches the hidden button, so the banner
+        // sizes to the label alone whenever the action is not offered.
+        let limitedModeContentStack = NSStackView(views: [limitedModeLabel, limitedModeActionButton])
+        limitedModeContentStack.orientation = .vertical
+        limitedModeContentStack.alignment = .leading
+        limitedModeContentStack.spacing = 8
+        limitedModeContentStack.detachesHiddenViews = true
+        limitedModeContentStack.translatesAutoresizingMaskIntoConstraints = false
+
         limitedModeBanner.addSubview(limitedModeIcon)
-        limitedModeBanner.addSubview(limitedModeLabel)
-        limitedModeBanner.addSubview(limitedModeActionButton)
+        limitedModeBanner.addSubview(limitedModeContentStack)
         NSLayoutConstraint.activate([
             limitedModeIcon.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 10),
             limitedModeIcon.leadingAnchor.constraint(equalTo: limitedModeBanner.leadingAnchor, constant: 12),
             limitedModeIcon.widthAnchor.constraint(equalToConstant: 16),
             limitedModeIcon.heightAnchor.constraint(equalToConstant: 16),
 
-            limitedModeLabel.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 9),
-            limitedModeLabel.leadingAnchor.constraint(equalTo: limitedModeIcon.trailingAnchor, constant: 8),
-            limitedModeLabel.trailingAnchor.constraint(equalTo: limitedModeBanner.trailingAnchor, constant: -12),
+            limitedModeContentStack.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 9),
+            limitedModeContentStack.leadingAnchor.constraint(equalTo: limitedModeIcon.trailingAnchor, constant: 8),
+            limitedModeContentStack.trailingAnchor.constraint(equalTo: limitedModeBanner.trailingAnchor, constant: -12),
+            limitedModeContentStack.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -10),
 
-            limitedModeActionButton.topAnchor.constraint(equalTo: limitedModeLabel.bottomAnchor, constant: 8),
-            limitedModeActionButton.leadingAnchor.constraint(equalTo: limitedModeLabel.leadingAnchor),
-            limitedModeActionButton.trailingAnchor.constraint(lessThanOrEqualTo: limitedModeBanner.trailingAnchor, constant: -12),
-            limitedModeActionButton.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -10)
+            limitedModeLabel.widthAnchor.constraint(equalTo: limitedModeContentStack.widthAnchor),
+            limitedModeActionButton.trailingAnchor.constraint(lessThanOrEqualTo: limitedModeContentStack.trailingAnchor)
         ])
 
         // Calm inline anomaly banner — only shown when an actual install anomaly is detected
@@ -984,13 +991,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             // Single Test Expansion owner on Step 4: hide Test Expansion whenever Accessibility is
             // missing, and hide the footer button whenever the sandbox card already shows it.
             secondaryButton.isHidden = !snapshot.canUseAX || !sandboxTestExpansionButton.isHidden
+            // Limited Mode lives inside its banner (as on Step 3) so it never takes the footer
+            // utility slot away from Relaunch / Request Post Events.
             if isLimitedModeOfferAvailable(snapshot: snapshot) {
                 limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
                 limitedModeBanner.isHidden = false
-                utilityButton.title = loc.s("onboarding.openHomeLimitedMode")
-                utilityButton.isEnabled = true
-                utilityButton.isHidden = false
-            } else if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
+                limitedModeActionButton.isHidden = false
+                limitedModeActionButton.isEnabled = true
+            }
+            if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
                 utilityButton.title = loc.s("onboarding.requestPostEvents")
                 utilityButton.isEnabled = !requestInFlight
                 utilityButton.isHidden = false
@@ -1340,10 +1349,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 relaunchApp()
             }
         case .done:
-            if isLimitedModeOfferAvailable(snapshot: snapshot) {
-                deferOnboardingToHome(source: "limitedModeButton")
-                return
-            }
             let tap = isTapRunningProvider()
             if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
                 requestPostEvents()

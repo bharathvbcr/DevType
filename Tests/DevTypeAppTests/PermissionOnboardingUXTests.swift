@@ -608,7 +608,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertTrue(requestButton.isEnabled)
         XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertEqual(controller.limitedModeTextForTesting, loc.s("onboarding.ax.limitedModeNote"))
-        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.openHomeLimitedMode"))
+        // Limited Mode is offered inside its banner; the footer utility slot stays Relaunch.
+        XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeActionButtonForTesting.title, loc.s("onboarding.openHomeLimitedMode"))
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
         XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.ax.stillMissing")))
         XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
 
@@ -786,4 +789,51 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testDoneLimitedModeKeepsRelaunchVisibleBesideTheBannerAction() {
+        _ = NSApplication.shared
+        let missingAX = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var relaunchCount = 0
+        var deferredCount = 0
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { missingAX },
+            isTapRunningProvider: { false },
+            relaunchHandler: {
+                relaunchCount += 1
+                return true
+            },
+            onDeferred: { deferredCount += 1 },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let loc = LocalizationManager.shared
+        let banner = controller.limitedModeBannerForTesting
+        let limitedModeButton = controller.limitedModeActionButtonForTesting
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertFalse(limitedModeButton.isHidden)
+        XCTAssertEqual(limitedModeButton.title, loc.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(limitedModeButton.keyEquivalent.isEmpty)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
+
+        // The banner action sits fully inside the banner.
+        let buttonFrame = limitedModeButton.convert(limitedModeButton.bounds, to: banner)
+        XCTAssertTrue(
+            banner.bounds.insetBy(dx: -0.5, dy: -0.5).contains(buttonFrame),
+            "limited-mode action \(buttonFrame) must fit inside the banner \(banner.bounds)"
+        )
+
+        // The footer utility relaunches; it must not defer to Home.
+        controller.utilityButtonForTesting?.performClick(nil)
+        XCTAssertEqual(relaunchCount, 1)
+        XCTAssertEqual(deferredCount, 0)
+    }
+
 }
