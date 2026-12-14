@@ -22,12 +22,17 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private let operationCenter: AsyncOperationCenter
     private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let mutedAppsEditor: AppListEditorView
+    let deliveryRulesEditor: DeliveryRulesEditorView
 
     var mutedAppsField: NSTextField { mutedAppsEditor.bundleIDField }
 
-    init(operationCenter: AsyncOperationCenter = .shared) {
+    init(
+        operationCenter: AsyncOperationCenter = .shared,
+        policyStore: AppInjectionPolicyStore = .shared
+    ) {
         self.operationCenter = operationCenter
         let loc = LocalizationManager.shared
+        deliveryRulesEditor = DeliveryRulesEditorView(policyStore: policyStore)
         mutedAppsEditor = AppListEditorView(
             configuration: AppListEditorConfiguration(
                 columnIdentifier: "muted",
@@ -145,6 +150,20 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
 
+        // Per-app injection delivery rules (backend + custom paste shortcut)
+        let deliveryRulesCard = makeCard(
+            title: loc.s("prefs.general.deliveryRules"),
+            symbol: "slider.horizontal.3"
+        )
+        let deliveryRulesHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        deliveryRulesHint.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(deliveryRulesCard, views: [deliveryRulesHint, deliveryRulesEditor])
+
         // Updates (§7.5). Off by default — the toggle governs only whether DevType checks on
         // its own; the menu bar's "Check for Updates…" works regardless.
         let updatesCard = makeCard(title: loc.s("prefs.general.updates"), symbol: "arrow.down.circle")
@@ -181,7 +200,11 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(languageCard)
         stack.addArrangedSubview(updatesCard)
         stack.addArrangedSubview(mutedCard)
-        pinWidth(of: [startupCard, undoCard, languageCard, updatesCard, mutedCard], to: stack)
+        stack.addArrangedSubview(deliveryRulesCard)
+        pinWidth(
+            of: [startupCard, undoCard, languageCard, updatesCard, mutedCard, deliveryRulesCard],
+            to: stack
+        )
     }
 
     @objc private func expansionUndoChanged() {
@@ -201,6 +224,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         }
         mutedAppsEditor.setItems(AppMuteStore.shared.allMuted().sorted())
         mutedAppsEditor.refreshQuickAction()
+        deliveryRulesEditor.reload()
     }
 
     override var refreshesOnSelect: Bool { true }

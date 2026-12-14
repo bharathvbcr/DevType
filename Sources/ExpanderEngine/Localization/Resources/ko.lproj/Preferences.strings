@@ -410,3 +410,26 @@
 "prefs.scripts.timeout.option" = "%d초";
 "prefs.scripts.timeout.defaultOption" = "%d초 (기본값)";
 "prefs.scripts.note" = "기본적으로 꺼져 있습니다. 각 스니펫의 정확한 명령은 이 Mac에서 승인해야 하며, 한 글자라도 수정하면 승인이 취소됩니다.";
+
+/* Delivery Rules */
+"prefs.general.deliveryRules" = "전달 규칙";
+"prefs.general.deliveryRules.hint" = "전역 또는 앱별로 스니펫 삽입 방식을 재정의합니다. 터미널, 가상 머신, 원격 데스크톱 및 ⌘V가 재할당된 편집기에 유용합니다.";
+"prefs.general.deliveryRules.globalSection" = "전역 기본값";
+"prefs.general.deliveryRules.perAppSection" = "앱별 재정의";
+"prefs.general.deliveryRules.backend" = "방식";
+"prefs.general.deliveryRules.pasteShortcut" = "붙여넣기 단축키";
+"prefs.general.deliveryRules.globalBackend" = "전역 전달 방식";
+"prefs.general.deliveryRules.globalShortcut" = "전역 붙여넣기 단축키";
+"prefs.general.deliveryRules.appBackend" = "앱 전달 방식";
+"prefs.general.deliveryRules.appShortcut" = "앱 붙여넣기 단축키";
+"prefs.general.deliveryRules.backend.auto" = "자동";
+"prefs.general.deliveryRules.backend.unicode" = "유니코드 입력";
+"prefs.general.deliveryRules.backend.clipboard" = "클립보드 붙여넣기";
+"prefs.general.deliveryRules.unicodeHint" = "유니코드 입력은 클립보드를 건드리지 않고 일반 텍스트 키 입력으로 직접 전달하며, 서식 있는 스니펫의 서식은 제거됩니다.";
+"prefs.general.deliveryRules.resetShortcut" = "⌘V 사용";
+"prefs.general.deliveryRules.inheritShortcut" = "기본값 사용";
+"prefs.general.deliveryRules.defaultShortcutLabel" = "기본값";
+"prefs.general.deliveryRules.empty" = "앱별 전달 재정의가 없습니다.";
+"prefs.general.deliveryRules.useRecent" = "%@ 사용";
+"prefs.general.deliveryRules.saveRule" = "규칙 저장";
+"prefs.general.deliveryRules.error.emptyBundleID" = "전달 규칙을 저장하기 전에 번들 ID를 입력하세요.";

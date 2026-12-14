@@ -1,0 +1,621 @@
+import AppKit
+import ExpanderEngine
+
+extension PasteShortcut {
+    init?(shortcut: DevTypeShortcut) {
+        guard !shortcut.isModifierOnly, shortcut.hasModifier else { return nil }
+        self.init(keyCode: shortcut.keyCode, carbonModifiers: shortcut.carbonModifiers)
+    }
+
+    var devTypeShortcut: DevTypeShortcut {
+        DevTypeShortcut(keyCode: keyCode, carbonModifiers: carbonModifiers)
+    }
+}
+
+/// Native AppKit editor for global and per-app injection delivery policies
+/// (backend mode and optional custom paste chord).
+final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+
+    private let policyStore: AppInjectionPolicyStore
+    private let tracker: LastExternalAppTracker
+    private let loc = LocalizationManager.shared
+    private let announcement: (String) -> Void
+    private let feedbackSound: () -> Void
+    private let excludedSelfBundleID: () -> String?
+
+    let globalBackendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let globalShortcutRecorder: ShortcutRecorderView
+    private(set) var globalResetShortcutButton: CapsuleButton!
+
+    let rulesTableView = NSTableView()
+    let bundleIDField = NSTextField()
+    let appBackendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let appShortcutRecorder: ShortcutRecorderView
+    private(set) var appResetShortcutButton: CapsuleButton!
+    private(set) var quickActionButton: CapsuleButton!
+    private(set) var chooseAppButton: CapsuleButton!
+    private(set) var saveRuleButton: CapsuleButton!
+    private(set) var removeRuleButton: CapsuleButton!
+
+    private let tableContainer = PreferenceTableAreaView()
+    private let emptyLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption,
+        color: DevTypeTheme.textTertiary
+    )
+    private let feedbackBanner = NSView()
+    private let feedbackLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+
+    private var rules: [(bundleID: String, policy: AppInjectionPolicy)] = []
+    private var trackerToken: UUID?
+    private var keyWindowObserver: NSObjectProtocol?
+
+    var validationFeedback: String? {
+        feedbackBanner.isHidden ? nil : feedbackLabel.stringValue
+    }
+
+    init(
+        policyStore: AppInjectionPolicyStore = .shared,
+        tracker: LastExternalAppTracker = .shared,
+        excludedSelfBundleID: @escaping () -> String? = { Bundle.main.bundleIdentifier },
+        announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
+        feedbackSound: @escaping () -> Void = { NSSound.beep() }
+    ) {
+        self.policyStore = policyStore
+        self.tracker = tracker
+        self.excludedSelfBundleID = excludedSelfBundleID
+        self.announcement = announcement
+        self.feedbackSound = feedbackSound
+        self.globalShortcutRecorder = ShortcutRecorderView(
+            shortcut: nil,
+            accessibilityLabel: LocalizationManager.shared.s("prefs.general.deliveryRules.globalShortcut"),
+            allowsModifierOnly: false
+        )
+        self.appShortcutRecorder = ShortcutRecorderView(
+            shortcut: nil,
+            accessibilityLabel: LocalizationManager.shared.s("prefs.general.deliveryRules.appShortcut"),
+            allowsModifierOnly: false
+        )
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setupUI()
+        trackerToken = tracker.addObserver { [weak self] in
+            if Thread.isMainThread {
+                self?.refreshQuickAction()
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.refreshQuickAction()
+                }
+            }
+        }
+        reload()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let trackerToken {
+            tracker.removeObserver(trackerToken)
+        }
+        if let keyWindowObserver {
+            NotificationCenter.default.removeObserver(keyWindowObserver)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let keyWindowObserver {
+            NotificationCenter.default.removeObserver(keyWindowObserver)
+            self.keyWindowObserver = nil
+        }
+        if let window {
+            keyWindowObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.refreshQuickAction()
+            }
+            refreshQuickAction()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyDynamicLayerColors()
+    }
+
+    // MARK: - Reload
+
+    func reload() {
+        let global = policyStore.globalPolicy()
+        selectBackend(global.backend, in: globalBackendPopup)
+        globalShortcutRecorder.setShortcut(global.pasteShortcut?.devTypeShortcut)
+        globalResetShortcutButton.isEnabled = global.pasteShortcut != nil
+
+        rules = policyStore.allAppPolicies()
+        rulesTableView.reloadData()
+        emptyLabel.stringValue = rules.isEmpty ? loc.s("prefs.general.deliveryRules.empty") : ""
+        emptyLabel.isHidden = !rules.isEmpty
+        refreshQuickAction()
+        refreshRemoveButton()
+    }
+
+    func refreshQuickAction() {
+        if let externalApp = tracker.lastExternalApp {
+            quickActionButton.title = loc.s("prefs.general.deliveryRules.useRecent", externalApp.localizedName)
+            quickActionButton.isEnabled = true
+        } else {
+            quickActionButton.title = loc.s("applist.noRecentApp")
+            quickActionButton.isEnabled = false
+        }
+    }
+
+    func clearFeedback() {
+        feedbackLabel.stringValue = ""
+        feedbackLabel.setAccessibilityLabel("")
+        feedbackLabel.setAccessibilityHelp(nil)
+        feedbackBanner.isHidden = true
+    }
+
+    // MARK: - Setup
+
+    private func setupUI() {
+        let globalSectionLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.globalSection"),
+            style: .footnote,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        globalSectionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        configureBackendPopup(
+            globalBackendPopup,
+            accessibilityLabel: loc.s("prefs.general.deliveryRules.globalBackend"),
+            action: #selector(globalBackendChanged)
+        )
+
+        globalShortcutRecorder.onChange = { [weak self] recorded in
+            self?.applyGlobalShortcut(recorded)
+        }
+        globalResetShortcutButton = CapsuleButton(
+            title: loc.s("prefs.general.deliveryRules.resetShortcut"),
+            symbol: "arrow.counterclockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(resetGlobalShortcutTapped)
+        )
+
+        let globalBackendLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.backend"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let globalShortcutLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.pasteShortcut"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+
+        let globalControlsRow = NSStackView(views: [
+            globalBackendLabel,
+            globalBackendPopup,
+            globalShortcutLabel,
+            globalShortcutRecorder,
+            globalResetShortcutButton
+        ])
+        globalControlsRow.orientation = .horizontal
+        globalControlsRow.alignment = .centerY
+        globalControlsRow.spacing = 8
+        globalControlsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let unicodeHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.unicodeHint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        unicodeHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let perAppSectionLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.perAppSection"),
+            style: .footnote,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        perAppSectionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        rulesTableView.headerView = nil
+        rulesTableView.dtBindRowHeight(base: 24)
+        rulesTableView.backgroundColor = .clear
+        rulesTableView.gridStyleMask = []
+        rulesTableView.usesAlternatingRowBackgroundColors = false
+        rulesTableView.allowsMultipleSelection = false
+        rulesTableView.dataSource = self
+        rulesTableView.delegate = self
+        rulesTableView.addTableColumn(NSTableColumn(
+            identifier: NSUserInterfaceItemIdentifier("deliveryRule")
+        ))
+        rulesTableView.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.perAppSection"))
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.documentView = rulesTableView
+
+        tableContainer.translatesAutoresizingMaskIntoConstraints = false
+        tableContainer.wantsLayer = true
+        tableContainer.layer?.cornerRadius = DevTypeTheme.Radius.control
+        tableContainer.layer?.borderWidth = 1
+
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabel.alignment = .center
+        emptyLabel.maximumNumberOfLines = 2
+        emptyLabel.stringValue = loc.s("prefs.general.deliveryRules.empty")
+        tableContainer.addSubview(scroll)
+        tableContainer.addSubview(emptyLabel)
+
+        NSLayoutConstraint.activate([
+            tableContainer.heightAnchor.constraint(equalToConstant: 110),
+            scroll.topAnchor.constraint(equalTo: tableContainer.topAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: tableContainer.leadingAnchor, constant: 6),
+            scroll.trailingAnchor.constraint(equalTo: tableContainer.trailingAnchor, constant: -6),
+            scroll.bottomAnchor.constraint(equalTo: tableContainer.bottomAnchor, constant: -4),
+            emptyLabel.centerYAnchor.constraint(equalTo: tableContainer.centerYAnchor),
+            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: tableContainer.leadingAnchor, constant: 16),
+            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: tableContainer.trailingAnchor, constant: -16),
+            emptyLabel.centerXAnchor.constraint(equalTo: tableContainer.centerXAnchor)
+        ])
+
+        bundleIDField.translatesAutoresizingMaskIntoConstraints = false
+        bundleIDField.placeholderString = loc.s("prefs.general.mutedApps.bundleID")
+        bundleIDField.dtBindFont(style: .footnote)
+        bundleIDField.setAccessibilityLabel(loc.s("prefs.general.mutedApps.bundleID"))
+        bundleIDField.target = self
+        bundleIDField.action = #selector(saveRuleTapped)
+        bundleIDField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        bundleIDField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+
+        chooseAppButton = CapsuleButton(
+            title: loc.s("appscope.chooseApp"),
+            symbol: "macwindow.badge.plus",
+            style: .secondary,
+            target: self,
+            action: #selector(chooseAppTapped)
+        )
+        quickActionButton = CapsuleButton(
+            title: loc.s("applist.noRecentApp"),
+            symbol: "clock.arrow.circlepath",
+            style: .secondary,
+            target: self,
+            action: #selector(quickActionTapped)
+        )
+        quickActionButton.isEnabled = false
+
+        let appPickerRow = NSStackView(views: [bundleIDField, chooseAppButton, quickActionButton])
+        appPickerRow.orientation = .horizontal
+        appPickerRow.alignment = .centerY
+        appPickerRow.spacing = 8
+        appPickerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        configureBackendPopup(
+            appBackendPopup,
+            accessibilityLabel: loc.s("prefs.general.deliveryRules.appBackend"),
+            action: nil
+        )
+        selectBackend(.auto, in: appBackendPopup)
+
+        appShortcutRecorder.onChange = { [weak self] recorded in
+            self?.appResetShortcutButton.isEnabled = recorded != nil
+        }
+        appResetShortcutButton = CapsuleButton(
+            title: loc.s("prefs.general.deliveryRules.inheritShortcut"),
+            symbol: "arrow.counterclockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(clearAppShortcutTapped)
+        )
+        appResetShortcutButton.isEnabled = false
+
+        let appRuleControlsRow = NSStackView(views: [
+            appBackendPopup,
+            appShortcutRecorder,
+            appResetShortcutButton
+        ])
+        appRuleControlsRow.orientation = .horizontal
+        appRuleControlsRow.alignment = .centerY
+        appRuleControlsRow.spacing = 8
+        appRuleControlsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        saveRuleButton = CapsuleButton(
+            title: loc.s("prefs.general.deliveryRules.saveRule"),
+            symbol: "plus",
+            style: .primary,
+            target: self,
+            action: #selector(saveRuleTapped)
+        )
+        removeRuleButton = CapsuleButton(
+            title: loc.s("common.remove"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(removeSelectedRuleTapped)
+        )
+        removeRuleButton.isEnabled = false
+
+        let actionRow = NSStackView(views: [saveRuleButton, removeRuleButton])
+        actionRow.orientation = .horizontal
+        actionRow.alignment = .centerY
+        actionRow.spacing = 8
+        actionRow.translatesAutoresizingMaskIntoConstraints = false
+
+        feedbackBanner.translatesAutoresizingMaskIntoConstraints = false
+        feedbackBanner.wantsLayer = true
+        feedbackBanner.layer?.cornerRadius = DevTypeTheme.Radius.control
+        feedbackBanner.layer?.borderWidth = 1
+        feedbackBanner.isHidden = true
+
+        feedbackLabel.translatesAutoresizingMaskIntoConstraints = false
+        feedbackBanner.addSubview(feedbackLabel)
+        NSLayoutConstraint.activate([
+            feedbackLabel.topAnchor.constraint(equalTo: feedbackBanner.topAnchor, constant: 6),
+            feedbackLabel.bottomAnchor.constraint(equalTo: feedbackBanner.bottomAnchor, constant: -6),
+            feedbackLabel.leadingAnchor.constraint(equalTo: feedbackBanner.leadingAnchor, constant: 10),
+            feedbackLabel.trailingAnchor.constraint(equalTo: feedbackBanner.trailingAnchor, constant: -10)
+        ])
+
+        let rootStack = NSStackView(views: [
+            globalSectionLabel,
+            globalControlsRow,
+            unicodeHint,
+            perAppSectionLabel,
+            tableContainer,
+            appPickerRow,
+            appRuleControlsRow,
+            actionRow,
+            feedbackBanner
+        ])
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 8
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: topAnchor),
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            appPickerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            feedbackBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
+        ])
+
+        applyDynamicLayerColors()
+    }
+
+    private func configureBackendPopup(
+        _ popup: NSPopUpButton,
+        accessibilityLabel: String,
+        action: Selector?
+    ) {
+        popup.translatesAutoresizingMaskIntoConstraints = false
+        popup.removeAllItems()
+        for mode in InjectionBackendMode.allCases {
+            popup.addItem(withTitle: backendTitle(for: mode))
+            popup.lastItem?.representedObject = mode.rawValue
+        }
+        popup.target = action == nil ? nil : self
+        popup.action = action
+        popup.setAccessibilityLabel(accessibilityLabel)
+    }
+
+    private func selectBackend(_ mode: InjectionBackendMode, in popup: NSPopUpButton) {
+        for (index, item) in InjectionBackendMode.allCases.enumerated() where item == mode {
+            popup.selectItem(at: index)
+            return
+        }
+    }
+
+    private func selectedBackend(in popup: NSPopUpButton) -> InjectionBackendMode {
+        guard let raw = popup.selectedItem?.representedObject as? String,
+              let mode = InjectionBackendMode(rawValue: raw) else {
+            return .auto
+        }
+        return mode
+    }
+
+    private func backendTitle(for mode: InjectionBackendMode) -> String {
+        switch mode {
+        case .auto: return loc.s("prefs.general.deliveryRules.backend.auto")
+        case .unicode: return loc.s("prefs.general.deliveryRules.backend.unicode")
+        case .clipboard: return loc.s("prefs.general.deliveryRules.backend.clipboard")
+        }
+    }
+
+    private func applyDynamicLayerColors() {
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            tableContainer.layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.035).cgColor
+            tableContainer.layer?.borderColor = DevTypeTheme.hairline.cgColor
+            feedbackBanner.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.10).cgColor
+            feedbackBanner.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.35).cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
+    }
+
+    private func showFeedback(_ message: String) {
+        feedbackLabel.stringValue = message
+        feedbackLabel.textColor = DevTypeTheme.statusOrange
+        feedbackLabel.setAccessibilityLabel(message)
+        feedbackLabel.setAccessibilityHelp(message)
+        feedbackBanner.isHidden = false
+        feedbackSound()
+        announcement(message)
+    }
+
+    private func refreshRemoveButton() {
+        removeRuleButton.isEnabled = rulesTableView.selectedRow >= 0 && rulesTableView.selectedRow < rules.count
+    }
+
+    // MARK: - Actions
+
+    @objc private func globalBackendChanged() {
+        var policy = policyStore.globalPolicy()
+        policy.backend = selectedBackend(in: globalBackendPopup)
+        policyStore.setGlobalPolicy(policy)
+        reload()
+    }
+
+    private func applyGlobalShortcut(_ recorded: DevTypeShortcut?) {
+        var policy = policyStore.globalPolicy()
+        if let recorded {
+            guard let pasteShortcut = PasteShortcut(shortcut: recorded) else {
+                showFeedback(loc.s("shortcut.needsModifier"))
+                reload()
+                return
+            }
+            policy.pasteShortcut = pasteShortcut
+        } else {
+            policy.pasteShortcut = nil
+        }
+        clearFeedback()
+        policyStore.setGlobalPolicy(policy)
+        reload()
+    }
+
+    @objc private func resetGlobalShortcutTapped() {
+        var policy = policyStore.globalPolicy()
+        policy.pasteShortcut = nil
+        policyStore.setGlobalPolicy(policy)
+        clearFeedback()
+        reload()
+    }
+
+    @objc private func clearAppShortcutTapped() {
+        appShortcutRecorder.setShortcut(nil)
+        appResetShortcutButton.isEnabled = false
+    }
+
+    @objc private func quickActionTapped() {
+        guard let bundleID = tracker.lastExternalApp?.bundleIdentifier else { return }
+        bundleIDField.stringValue = bundleID
+        clearFeedback()
+    }
+
+    @objc private func chooseAppTapped() {
+        AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] bundleIDs in
+            guard let first = bundleIDs.first else { return }
+            self?.bundleIDField.stringValue = first
+            self?.clearFeedback()
+        }
+    }
+
+    @objc func saveRuleTapped() {
+        let rawBundleID = bundleIDField.stringValue
+        guard let canonical = AppInjectionPolicyStore.normalizeBundleID(rawBundleID) else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.emptyBundleID"))
+            return
+        }
+        if let selfID = excludedSelfBundleID()?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !selfID.isEmpty,
+           canonical.caseInsensitiveCompare(selfID) == .orderedSame {
+            showFeedback(loc.s("applist.error.selfExcluded"))
+            return
+        }
+
+        let pasteShortcut: PasteShortcut?
+        if let recorded = appShortcutRecorder.shortcut {
+            guard let converted = PasteShortcut(shortcut: recorded) else {
+                showFeedback(loc.s("shortcut.needsModifier"))
+                return
+            }
+            pasteShortcut = converted
+        } else {
+            pasteShortcut = nil
+        }
+
+        let policy = AppInjectionPolicy(
+            backend: selectedBackend(in: appBackendPopup),
+            pasteShortcut: pasteShortcut
+        )
+        policyStore.setPolicy(policy, for: canonical)
+        DevTypeLog.app.info(
+            "[Prefs] saved delivery rule for \(DevTypeLog.boundedPublicIdentifier(canonical, label: "bundleID"), privacy: .public)"
+        )
+        clearFeedback()
+        bundleIDField.stringValue = ""
+        selectBackend(.auto, in: appBackendPopup)
+        appShortcutRecorder.setShortcut(nil)
+        appResetShortcutButton.isEnabled = false
+        reload()
+    }
+
+    @objc func removeSelectedRuleTapped() {
+        let row = rulesTableView.selectedRow
+        guard row >= 0, row < rules.count else { return }
+        let bundleID = rules[row].bundleID
+        policyStore.removePolicy(for: bundleID)
+        clearFeedback()
+        reload()
+    }
+
+    // MARK: - NSTableViewDataSource / NSTableViewDelegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        rules.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < rules.count else { return nil }
+        let entry = rules[row]
+        let shortcutLabel = entry.policy.pasteShortcut?.devTypeShortcut.displayString
+            ?? loc.s("prefs.general.deliveryRules.defaultShortcutLabel")
+        let summary = "\(entry.bundleID) — \(backendTitle(for: entry.policy.backend)) · \(shortcutLabel)"
+
+        let identifier = NSUserInterfaceItemIdentifier("deliveryRuleRow")
+        let label: NSTextField
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTextField {
+            label = reused
+        } else {
+            label = NSTextField(labelWithString: "")
+            label.identifier = identifier
+            label.lineBreakMode = .byTruncatingTail
+        }
+        label.font = DevTypeTheme.mono(.caption2)
+        label.stringValue = summary
+        label.textColor = DevTypeTheme.textPrimary
+        label.setAccessibilityLabel(summary)
+        return label
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = RoundedSelectionRowView.dequeue(from: tableView, owner: self)
+        rowView.selectionRadius = 5
+        rowView.selectionInset = NSEdgeInsets(top: 1, left: 2, bottom: 1, right: 2)
+        return rowView
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        refreshRemoveButton()
+        let row = rulesTableView.selectedRow
+        guard row >= 0, row < rules.count else { return }
+        let entry = rules[row]
+        bundleIDField.stringValue = entry.bundleID
+        selectBackend(entry.policy.backend, in: appBackendPopup)
+        appShortcutRecorder.setShortcut(entry.policy.pasteShortcut?.devTypeShortcut)
+        appResetShortcutButton.isEnabled = entry.policy.pasteShortcut != nil
+        clearFeedback()
+    }
+}
