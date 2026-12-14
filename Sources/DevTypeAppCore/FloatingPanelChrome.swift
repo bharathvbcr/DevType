@@ -1,140 +1,9 @@
 import AppKit
-import Carbon.HIToolbox
-
-/// Shared modifier-mask and responder-aware key routing for floating AI panels.
-///
-/// Masking only `[.command, .option, .control, .shift]` ignores transient flags like
-/// `.capsLock`, `.numericPad`, and `.function` so shortcuts stay reliable with Caps Lock
-/// enabled or when using the numeric keypad Enter key.
-enum FloatingPanelKeyRouter {
-    static let significantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-
-    static func normalizedModifiers(_ flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
-        flags.intersection(significantModifiers)
-    }
-
-    static func isFocusedButtonOrPopup(_ responder: NSResponder?) -> Bool {
-        responder is NSButton
-    }
-
-    static func isControlFocused(_ control: NSControl?, in window: NSWindow?) -> Bool {
-        guard let control, let responder = window?.firstResponder else { return false }
-        return responder === control
-    }
-
-    static func hasMarkedText(_ responder: NSResponder?) -> Bool {
-        (responder as? NSTextInputClient)?.hasMarkedText() == true
-    }
-
-    enum PreviewKeyAction: Equatable {
-        case retry
-        case copyAll
-        case replaceAndCopy(NSEvent.ModifierFlags)
-        case cancel
-        case replace(NSEvent.ModifierFlags)
-        case activateFocusedControl
-        case passThrough
-    }
-
-    static func previewAction(
-        keyCode: UInt16,
-        charactersIgnoringModifiers: String?,
-        modifierFlags: NSEvent.ModifierFlags,
-        isRetryEnabled: Bool,
-        isCopyEnabled: Bool,
-        isReplaceAndCopyEnabled: Bool,
-        isReplaceEnabled: Bool,
-        hasTextSelection: Bool,
-        isActivableControlFocused: Bool
-    ) -> PreviewKeyAction {
-        let flags = normalizedModifiers(modifierFlags)
-        let key = charactersIgnoringModifiers?.lowercased()
-        let isReturn = keyCode == UInt16(kVK_Return) || keyCode == UInt16(kVK_ANSI_KeypadEnter)
-
-        if flags == .command, key == "r", isRetryEnabled {
-            return .retry
-        }
-
-        if flags == .command, key == "c" {
-            if hasTextSelection {
-                return .passThrough
-            }
-            return isCopyEnabled ? .copyAll : .passThrough
-        }
-
-        if flags == .option, isReturn, isReplaceAndCopyEnabled {
-            return .replaceAndCopy(flags)
-        }
-
-        if Int(keyCode) == kVK_Escape {
-            return .cancel
-        }
-
-        if isReturn, flags.isEmpty {
-            if isActivableControlFocused {
-                return .activateFocusedControl
-            }
-            return isReplaceEnabled ? .replace(flags) : .passThrough
-        }
-
-        return .passThrough
-    }
-
-    enum ActionPanelKeyAction: Equatable {
-        case quickPick(Int)
-        case moveSelection(Int)
-        case cancel
-        case confirmReturn
-        case activateSaveSelection
-        case passThrough
-    }
-
-    static func actionPanelAction(
-        keyCode: UInt16,
-        charactersIgnoringModifiers: String?,
-        modifierFlags: NSEvent.ModifierFlags,
-        filteredActionCount: Int,
-        isEditingInstructionField: Bool,
-        hasMarkedText: Bool,
-        isSaveSelectionButtonFocused: Bool
-    ) -> ActionPanelKeyAction {
-        let flags = normalizedModifiers(modifierFlags)
-        let chars = charactersIgnoringModifiers ?? ""
-
-        if let num = Int(chars), num >= 1, num <= 9,
-           flags == .command || (!isEditingInstructionField && !hasMarkedText && flags.isEmpty) {
-            let idx = num - 1
-            if idx < filteredActionCount {
-                return .quickPick(idx)
-            }
-        }
-
-        switch Int(keyCode) {
-        case kVK_UpArrow:
-            return hasMarkedText ? .passThrough : .moveSelection(-1)
-        case kVK_DownArrow:
-            return hasMarkedText ? .passThrough : .moveSelection(1)
-        case kVK_Escape:
-            return .cancel
-        case kVK_Return, kVK_ANSI_KeypadEnter:
-            if hasMarkedText {
-                return .passThrough
-            }
-            if flags.isEmpty {
-                return isSaveSelectionButtonFocused ? .activateSaveSelection : .confirmReturn
-            }
-            return .passThrough
-        default:
-            return .passThrough
-        }
-    }
-}
 
 /// A borderless panel that can still take key focus.
 ///
-/// Six panels each declared a private copy of this two-line subclass. The only axis they
-/// ever differed on is main-window status: the macro palette and the template picker
-/// refuse it so the window behind them keeps it, everything else takes it.
+/// Used by panels that do not opt into `FormKeyablePanel`'s policy-backed responder chain
+/// (such as `SnippetTemplatePanel`).
 final class KeyablePanel: NSPanel {
     /// Set immediately after construction, before the panel is ordered front — nothing
     /// consults `canBecomeMain` until then.
@@ -144,10 +13,12 @@ final class KeyablePanel: NSPanel {
     override var canBecomeMain: Bool { takesMainWindowStatus }
 }
 
-/// A borderless keyable panel for modal forms and palettes backed by `ModalSheetKeyboardPolicy`.
+/// A borderless keyable panel for modal forms and floating palettes backed by
+/// `ModalSheetKeyboardPolicy`.
 ///
-/// Return/Enter, Escape, inline-action fields, and IME marked-text gating are resolved
-/// centrally through `keyboardPolicy` so view order does not matter.
+/// Return/Enter, Escape, inline-action fields, modifier-scoped shortcuts, modal popovers,
+/// and IME marked-text gating are resolved centrally through `keyboardPolicy` so view order
+/// does not matter.
 class FormKeyablePanel: NSPanel {
     /// Set immediately after construction, before the panel is ordered front.
     var takesMainWindowStatus = true
@@ -158,12 +29,35 @@ class FormKeyablePanel: NSPanel {
     /// Wired by the controller so `⌘Return` (or plain Return in `.palette` mode) submits.
     var submitHandler: (() -> Void)?
 
-    /// Wired by the controller so Escape dismisses the panel when no inline edit or IME
-    /// composition is active.
+    /// Event-aware submit hook for floating panels that need the triggering key event
+    /// (for example, recording an accept chord before replacing text).
+    var submitWithEventHandler: ((NSEvent) -> Bool)?
+
+    /// Wired by the controller so Escape dismisses the panel when no inline edit, modal
+    /// popover, or IME composition is active.
     var cancelHandler: (() -> Void)?
 
     /// Wired by controllers with inline editors so Escape cancels inline editing first.
     var inlineCancelHandler: (() -> Bool)?
+
+    /// Optional hook invoked right before plain Return clicks a focused `NSButton`.
+    var willActivateControlHandler: ((NSControl, NSEvent) -> Void)?
+
+    /// Wired by floating panels to handle policy-recognized shortcuts (`⌘1`–`⌘9`, `⌘R`, `⌘C`,
+    /// `⌥↩`, `⌘K`, `⌘E`, `⌘D`, `⌘⌫`, and non-editing bare digits).
+    var shortcutHandler: ((ModalSheetShortcut, NSEvent) -> Bool)?
+
+    /// Wired by floating palettes to move selection via ↑/↓ when routed through the panel.
+    var moveSelectionHandler: ((Int) -> Bool)?
+
+    /// Optional explicit check for whether any text field currently has an active field editor.
+    var isEditingTextFieldHandler: (() -> Bool)?
+
+    /// Modal popover hooks for panels that trap keys while an anchored popover is open.
+    var isModalPopoverOpenHandler: (() -> Bool)?
+    var dismissModalPopoverHandler: (() -> Void)?
+    var moveModalPopoverSelectionHandler: ((Int) -> Void)?
+    var commitModalPopoverSelectionHandler: (() -> Void)?
 
     private var inlineActionControls: [WeakModalActionControl] = []
 
@@ -181,6 +75,7 @@ class FormKeyablePanel: NSPanel {
     private func makeHandlers() -> ModalSheetKeyboardHandlers {
         ModalSheetKeyboardHandlers(
             submit: submitHandler,
+            submitWithEvent: submitWithEventHandler,
             cancel: cancelHandler,
             cancelInlineEdit: inlineCancelHandler,
             inlineReturnAction: { [weak self] control in
@@ -193,7 +88,15 @@ class FormKeyablePanel: NSPanel {
                     control.sendAction(action, to: control.target)
                 }
                 return true
-            }
+            },
+            willActivateControl: willActivateControlHandler,
+            shortcut: shortcutHandler,
+            moveSelection: moveSelectionHandler,
+            isEditingTextField: isEditingTextFieldHandler,
+            isModalPopoverOpen: isModalPopoverOpenHandler,
+            dismissModalPopover: dismissModalPopoverHandler,
+            moveModalPopoverSelection: moveModalPopoverSelectionHandler,
+            commitModalPopoverSelection: commitModalPopoverSelectionHandler
         )
     }
 
@@ -208,6 +111,15 @@ class FormKeyablePanel: NSPanel {
         }
     }
 
+    override func keyDown(with event: NSEvent) {
+        switch keyboardPolicy.resolveKeyEquivalent(event, in: self, handlers: makeHandlers()) {
+        case .handled:
+            return
+        case .deferToTextInput, .passthrough:
+            super.keyDown(with: event)
+        }
+    }
+
     override func cancelOperation(_ sender: Any?) {
         if keyboardPolicy.resolveCancelOperation(in: self, handlers: makeHandlers()) {
             return
@@ -217,12 +129,13 @@ class FormKeyablePanel: NSPanel {
 }
 
 /// Declaratively builds and maintains an explicit closed key-view loop for
-/// borderless `FormKeyablePanel` forms.
+/// modal sheets and floating panels (`NSWindow`, including `FormKeyablePanel`
+/// and `ModalSheetWindow`).
 ///
 /// Accepts ordered sections of candidate views in reading order, filters out
 /// hidden or disabled controls, clears stale `nextKeyView` links on excluded
 /// views, disables `autorecalculatesKeyViewLoop` and sets `initialFirstResponder`
-/// on `FormKeyablePanel`, and links the active controls into a closed cycle.
+/// on the target window, and links the active controls into a closed cycle.
 final class KeyViewLoopCoordinator {
     private struct WeakView {
         weak var view: NSView?
@@ -251,20 +164,20 @@ final class KeyViewLoopCoordinator {
     @discardableResult
     func update(
         sections: [[NSView]],
-        in panel: FormKeyablePanel? = nil,
+        in window: NSWindow? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         registeredSections = sections.map { section in
             section.map { WeakView(view: $0) }
         }
-        return apply(to: panel, preferredInitialFirstResponder: preferredInitialFirstResponder)
+        return apply(to: window, preferredInitialFirstResponder: preferredInitialFirstResponder)
     }
 
     /// Re-evaluates eligibility for the currently registered sections and re-links
     /// `nextKeyView` in reading order.
     @discardableResult
     func apply(
-        to panel: FormKeyablePanel? = nil,
+        to window: NSWindow? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         let allCandidates = registeredSections.flatMap { section in
@@ -295,13 +208,13 @@ final class KeyViewLoopCoordinator {
             active[index].nextKeyView = active[(index + 1) % active.count]
         }
 
-        if let panel {
-            panel.autorecalculatesKeyViewLoop = false
+        if let window {
+            window.autorecalculatesKeyViewLoop = false
             if let preferred = preferredInitialFirstResponder,
                active.contains(where: { $0 === preferred }) {
-                panel.initialFirstResponder = preferred
+                window.initialFirstResponder = preferred
             } else {
-                panel.initialFirstResponder = active.first
+                window.initialFirstResponder = active.first
             }
         }
 
@@ -430,7 +343,10 @@ enum FloatingPanelChrome {
 private var dtWindowSizeLockKey: UInt8 = 0
 
 @MainActor
-private final class WindowContentSizeLock: ThemeReactive {
+final class WindowContentSizeLock: ThemeReactive {
+    /// Internal test hook to simulate compact displays without depending on host screen size.
+    static var visibleFrameOverride: NSRect?
+
     private weak var window: NSWindow?
     private let baseSize: NSSize
     private let widthConstraint: NSLayoutConstraint
@@ -450,19 +366,38 @@ private final class WindowContentSizeLock: ThemeReactive {
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
         guard let window else { return }
-        var target = NSSize(
+        let scaled = NSSize(
             width: snapshot.scaled(baseSize.width),
             height: snapshot.scaled(baseSize.height)
         )
-        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
-            target.width = min(target.width, max(baseSize.width, visible.width - 32))
-            target.height = min(target.height, max(baseSize.height, visible.height - 32))
+        var target = scaled
+        let scrollContainer = window.contentView.flatMap(Self.findSheetScrollContainer(in:))
+        if let visible = Self.visibleFrameOverride ?? (window.screen ?? NSScreen.main)?.visibleFrame {
+            let maxWidth = max(baseSize.width, visible.width - 32)
+            let maxHeight = scrollContainer != nil
+                ? max(240, visible.height - 32)
+                : max(baseSize.height, visible.height - 32)
+            target.width = min(target.width, maxWidth)
+            target.height = min(target.height, maxHeight)
         }
         widthConstraint.constant = target.width
         heightConstraint.constant = target.height
         window.contentMinSize = target
         window.contentMaxSize = target
         window.setContentSize(target)
+        scrollContainer?.setClamped(target.height < scaled.height - 0.5)
+    }
+
+    private static func findSheetScrollContainer(in view: NSView) -> ThemedSheetScrollContainer? {
+        if let container = view as? ThemedSheetScrollContainer {
+            return container
+        }
+        for subview in view.subviews {
+            if let found = findSheetScrollContainer(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }
 

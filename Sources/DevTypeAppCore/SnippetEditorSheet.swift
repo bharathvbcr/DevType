@@ -48,8 +48,9 @@ enum SnippetEditorSheet {
     static let panelWidth: CGFloat = 520
     static let panelHeight: CGFloat = 690
 
-    private static var activePanel: NSPanel?
-    private static var activeController: SnippetEditorController?
+    private static let presenter = ModalSheetPresenter(context: "SnippetEditor")
+
+    static var isOpen: Bool { presenter.isOpen }
 
     static func present(
         from hostWindow: NSWindow?,
@@ -67,13 +68,14 @@ enum SnippetEditorSheet {
             (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
             return
         }
-        if activePanel != nil { return }
+        if presenter.isOpen { return }
         let panel = EditorKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
 
         let snippetGroups = SnippetDocument(groups: groups).groups
@@ -85,18 +87,15 @@ enum SnippetEditorSheet {
             loc: loc,
             persist: completion,
             onDismiss: {
-                // §2: a macro palette or fill-in builder left open would outlive its host sheet.
-                MacroPalettePanel.dismiss()
-                FillInBuilderSheet.dismiss()
-                activeController?.stopAuditionSpeechIfNeeded()
-                if let host = hostWindow, panel.isSheet {
-                    host.endSheet(panel)
-                }
-                panel.close()
-                activePanel = nil
-                activeController = nil
+                presenter.dismiss()
             }
         )
+        controller.onRequestCancel = { [weak controller] in
+            presenter.requestCancel(
+                loc: loc,
+                canDiscard: { controller?.prepareForDiscard() ?? true }
+            )
+        }
         panel.contentView = controller.view
         // This panel is a fixed-size, non-resizable sheet, and nothing inside it may change that.
         // A window under Auto Layout holds its size only at priority 500, below every label's
@@ -112,24 +111,51 @@ enum SnippetEditorSheet {
         panel.saveHandler = { [weak controller] in
             controller?.saveFromKeyboard()
         }
-
-        activePanel = panel
-        activeController = controller
-
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "SnippetEditor")
-            NSApp.activate(ignoringOtherApps: true)
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelTapped()
         }
-        controller.focusInitialField()
+
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                // §2: a macro palette or fill-in builder left open would outlive its host sheet.
+                MacroPalettePanel.dismiss()
+                FillInBuilderSheet.dismiss()
+                controller?.stopAuditionSpeechIfNeeded()
+            },
+            initialFocus: {
+                controller.focusInitialField()
+            }
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 }
 
 // MARK: - Controller
 
-final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate {
+final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
+    private struct DraftSnapshot: Equatable {
+        let title: String
+        let trigger: String
+        let groupID: UUID?
+        let body: String
+        let enabled: Bool
+        let isCaseSensitive: Bool
+        let propagateCase: Bool
+        let isPlainText: Bool
+        let aiTransform: String
+        let delimiterModeOverride: ExpansionDelimiterMode?
+        let tags: [String]
+        let appScope: SnippetAppScope
+        let attachedImagePath: String
+        let pickedImageURL: URL?
+    }
+
     let existing: SnippetModel?
     /// Prefill for a new snippet (e.g. Add from Template). Never treated as an edit.
     private let draft: SnippetModel?
@@ -137,9 +163,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let loc: LocalizationManager
     let persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
     let onDismiss: () -> Void
+    var onRequestCancel: (() -> Void)?
     let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
     let resourceTransaction = SnippetEditTransaction()
+    private var initialSnapshot: DraftSnapshot?
 
     /// Values shown in the form: edit target, or template draft, or blank.
     var seed: SnippetModel? { existing ?? draft }
@@ -246,6 +274,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// In-flight suggestion. Cancelled on every keystroke and when the sheet closes, so a
     /// result for a body the user has since rewritten can never land.
     var suggestionTask: Task<Void, Never>?
+    /// Pending debounced preview refresh scheduled while typing in `replacementView`.
+    /// Cancelled whenever a newer edit arrives, an immediate refresh runs, or the sheet closes.
+    var previewRefreshWorkItem: DispatchWorkItem?
+    static let previewDebounceInterval: TimeInterval = 0.06
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
     var suggestionChips: [ToggleChip] = []
@@ -316,6 +348,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
+        previewRefreshWorkItem?.cancel()
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()
@@ -837,6 +870,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         updateMarkdownBarVisibility()
         rebuildKeyViewLoop()
         view = glass
+        initialSnapshot = currentSnapshot()
     }
 
     /// Rebuilds the explicit closed key-view loop in reading order across all currently
@@ -845,6 +879,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         guard enabledChip != nil else { return [] }
         let headerSection: [NSView] = [helpButton].compactMap { $0 }
+        var guideSection: [NSView] = []
+        if let guideView {
+            guideSection.append(guideView.hideButton)
+            guideSection.append(contentsOf: guideView.starterButtons)
+        }
         let formTopSection: [NSView] = [titleField, triggerField, groupPopup, aiTransformPopup]
         var composerSection: [NSView] = []
         composerSection.append(contentsOf: markdownFormatButtons)
@@ -870,6 +909,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         return keyViewLoopCoordinator.update(
             sections: [
                 headerSection,
+                guideSection,
                 formTopSection,
                 composerSection,
                 delimiterSection,
@@ -892,6 +932,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     // MARK: Live preview
 
     func textDidChange(_ notification: Notification) {
+        // The controller also delegates the read-only Markdown preview; only edits to the
+        // replacement body drive placeholder tracking, dirty state and preview refresh.
+        guard (notification.object as? NSTextView) === replacementView else { return }
         // §2: keep the pending placeholder ranges aligned with the edit that just
         // happened, so typing over one placeholder does not desynchronise the
         // rest of the just-inserted token.
@@ -909,7 +952,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
                 }
             }
         }
-        refreshPreview()
+        syncEditorMetadata()
+        schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
     }
@@ -988,13 +1032,52 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         }
     }
 
+    private func currentSnapshot() -> DraftSnapshot {
+        DraftSnapshot(
+            title: titleField.stringValue,
+            trigger: triggerField.stringValue,
+            groupID: selectedGroupID,
+            body: replacementView.string,
+            enabled: enabledChip.isOn,
+            isCaseSensitive: caseChip.isOn,
+            propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
+            isPlainText: plainChip.isOn,
+            aiTransform: selectedAITransform,
+            delimiterModeOverride: selectedDelimiterModeOverride,
+            tags: SnippetTagAssembly.finalTags(
+                kept: keptExistingTags,
+                accepted: acceptance?.tagsToApply ?? []
+            ),
+            appScope: appScope,
+            attachedImagePath: attachedImagePath,
+            pickedImageURL: pickedImageURL
+        )
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded, let initialSnapshot else { return false }
+        return currentSnapshot() != initialSnapshot
+    }
+
     @objc func cancelTapped() {
         guard !isSaving else { return }
+        if let onRequestCancel {
+            onRequestCancel()
+            return
+        }
+        if prepareForDiscard() {
+            onDismiss()
+        }
+    }
+
+    func prepareForDiscard() -> Bool {
+        guard !isSaving else { return false }
         switch resourceTransaction.cancel() {
         case .clean:
-            onDismiss()
+            return true
         case .rollbackFailed:
             dispatch(.rollbackFailed(loc.s("editor.transaction.rollbackFailed")))
+            return false
         }
     }
 

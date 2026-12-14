@@ -295,15 +295,13 @@ extension SnippetManagerViewController {
     /// Delete removes, Return edits, ⌘D duplicates, Space toggles enabled.
     /// Returns true when the event was consumed.
     func handleSnippetKeyDown(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let code = Int(event.keyCode)
         let hasSelection = tableView.selectedRow >= 0 && tableView.selectedRow < snippets.count
 
-        if modifiers == .command, code == kVK_ANSI_A {
+        if KeyboardNavigation.isSelectAllShortcut(event) {
             selectAllSnippets()
             return true
         }
-        if modifiers == .command, code == kVK_ANSI_D {
+        if KeyboardNavigation.isDuplicateShortcut(event) {
             guard hasSelection else { return true }
             if tableView.selectedRowIndexes.count > 1 {
                 bulkDuplicateSelected()
@@ -312,9 +310,7 @@ extension SnippetManagerViewController {
             }
             return true
         }
-        guard modifiers.isEmpty else { return false }
-        switch code {
-        case kVK_Delete, kVK_ForwardDelete:
+        if KeyboardNavigation.isDeleteKey(event) {
             guard hasSelection else { return true }
             if tableView.selectedRowIndexes.count > 1 {
                 bulkDeleteSelected()
@@ -322,11 +318,13 @@ extension SnippetManagerViewController {
                 deleteSnippet()
             }
             return true
-        case kVK_Return, kVK_ANSI_KeypadEnter:
+        }
+        if KeyboardNavigation.isConfirmKey(event) {
             guard hasSelection else { return true }
             editSelectedSnippet()
             return true
-        case kVK_Space:
+        }
+        if KeyboardNavigation.isSpaceKey(event) {
             guard hasSelection else { return true }
             if tableView.selectedRowIndexes.count > 1 {
                 let anyDisabled = tableView.selectedRowIndexes.contains { $0 < snippets.count && !snippets[$0].enabled }
@@ -335,30 +333,29 @@ extension SnippetManagerViewController {
                 toggleSelectedSnippetEnabled()
             }
             return true
-        default:
-            return false
         }
+        return false
     }
 
     /// Return edits the group, Delete removes it, Space toggles it.
     func handleGroupKeyDown(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return false }
+        guard KeyboardNavigation.hasNoChordModifiers(event) else { return false }
         let row = groupOutline.selectedRow
         // Row 0 is the synthetic "All Snippets" entry — it has no group actions.
         guard row > 0, row - 1 < groups.count else { return false }
-        switch Int(event.keyCode) {
-        case kVK_Delete, kVK_ForwardDelete:
+        if KeyboardNavigation.isDeleteKey(event) {
             deleteSelectedGroup()
             return true
-        case kVK_Return, kVK_ANSI_KeypadEnter:
+        }
+        if KeyboardNavigation.isConfirmKey(event) {
             editSelectedGroup()
             return true
-        case kVK_Space:
+        }
+        if KeyboardNavigation.isSpaceKey(event) {
             toggleSelectedGroup()
             return true
-        default:
-            return false
         }
+        return false
     }
 
     /// Keyboard equivalent of clicking the row's enable switch.

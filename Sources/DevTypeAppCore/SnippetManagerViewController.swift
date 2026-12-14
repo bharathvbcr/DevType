@@ -70,7 +70,8 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     var scrollView = NSScrollView()
     var filterField = NSSearchField()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
-    let announcementCoordinator = VoiceOverAnnouncementCoordinator()
+    let listErgonomics = ManagerListErgonomics()
+    var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
     var keyLoopSecretsButton: NSView?
@@ -354,9 +355,13 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         groupScroll.documentView = groupOutline
         sidebarContent.addSubview(groupScroll)
 
-        let newGroupBar = NSView()
-        newGroupBar.translatesAutoresizingMaskIntoConstraints = false
-        let barHairline = DevTypeTheme.makeHairline()
+        let newGroupBar = ThemedBarContainer(
+            topPadding: 9,
+            bottomPadding: 7,
+            minimumHeight: 42,
+            showsTopHairline: true,
+            hairlineInset: 10
+        )
         let newGroupButton = CapsuleButton(
             title: loc.s("manager.group.add"),
             symbol: "folder.badge.plus",
@@ -365,8 +370,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             action: #selector(addGroup)
         )
         keyLoopNewGroupButton = newGroupButton
-        newGroupBar.addSubview(barHairline)
-        newGroupBar.addSubview(newGroupButton)
+        newGroupBar.contentView.addSubview(newGroupButton)
         sidebarContent.addSubview(newGroupBar)
 
         NSLayoutConstraint.activate([
@@ -386,14 +390,10 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             newGroupBar.leadingAnchor.constraint(equalTo: sidebarContent.leadingAnchor),
             newGroupBar.trailingAnchor.constraint(equalTo: sidebarContent.trailingAnchor),
             newGroupBar.bottomAnchor.constraint(equalTo: sidebarContent.bottomAnchor),
-            newGroupBar.heightAnchor.constraint(equalToConstant: 42),
 
-            barHairline.topAnchor.constraint(equalTo: newGroupBar.topAnchor),
-            barHairline.leadingAnchor.constraint(equalTo: newGroupBar.leadingAnchor, constant: 10),
-            barHairline.trailingAnchor.constraint(equalTo: newGroupBar.trailingAnchor, constant: -10),
-
-            newGroupButton.centerXAnchor.constraint(equalTo: newGroupBar.centerXAnchor),
-            newGroupButton.centerYAnchor.constraint(equalTo: newGroupBar.centerYAnchor, constant: 2)
+            newGroupButton.centerXAnchor.constraint(equalTo: newGroupBar.contentView.centerXAnchor),
+            newGroupButton.topAnchor.constraint(equalTo: newGroupBar.contentView.topAnchor),
+            newGroupButton.bottomAnchor.constraint(equalTo: newGroupBar.contentView.bottomAnchor)
         ])
 
         // MARK: Snippet list — glass card
@@ -480,13 +480,13 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             filterOverflow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 8),
             filterOverflow.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 10),
             filterOverflow.trailingAnchor.constraint(equalTo: listContent.trailingAnchor, constant: -10),
-            filterOverflow.heightAnchor.constraint(equalToConstant: 42),
+            filterOverflow.heightAnchor.constraint(equalTo: filterChipsStack.heightAnchor, constant: 14),
 
             // Preserve the stack's intrinsic width: that width is the scrollable document.
             // A trailing pin would instead compress every required-width capsule.
             filterChipsStack.leadingAnchor.constraint(equalTo: filterOverflow.contentView.leadingAnchor),
             filterChipsStack.topAnchor.constraint(equalTo: filterOverflow.contentView.topAnchor),
-            filterChipsStack.heightAnchor.constraint(equalToConstant: 28),
+            filterChipsStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
 
             healthBanner.topAnchor.constraint(equalTo: filterOverflow.bottomAnchor, constant: 4),
             healthBanner.leadingAnchor.constraint(equalTo: listContent.leadingAnchor, constant: 8),
@@ -601,16 +601,31 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         bulkRightStack.alignment = .centerY
         bulkRightStack.translatesAutoresizingMaskIntoConstraints = false
 
-        bulkContent.addSubview(bulkLeftStack)
-        bulkContent.addSubview(bulkRightStack)
+        let bulkBarContainer = ThemedBarContainer(
+            verticalPadding: 9,
+            horizontalPadding: 12,
+            minimumHeight: 44
+        )
+        bulkBarContainer.contentView.addSubview(bulkLeftStack)
+        bulkBarContainer.contentView.addSubview(bulkRightStack)
+        bulkContent.addSubview(bulkBarContainer)
 
         NSLayoutConstraint.activate([
-            bulkLeftStack.leadingAnchor.constraint(equalTo: bulkContent.leadingAnchor, constant: 12),
-            bulkLeftStack.centerYAnchor.constraint(equalTo: bulkContent.centerYAnchor),
+            bulkBarContainer.topAnchor.constraint(equalTo: bulkContent.topAnchor),
+            bulkBarContainer.bottomAnchor.constraint(equalTo: bulkContent.bottomAnchor),
+            bulkBarContainer.leadingAnchor.constraint(equalTo: bulkContent.leadingAnchor),
+            bulkBarContainer.trailingAnchor.constraint(equalTo: bulkContent.trailingAnchor),
+
+            bulkLeftStack.leadingAnchor.constraint(equalTo: bulkBarContainer.contentView.leadingAnchor),
+            bulkLeftStack.centerYAnchor.constraint(equalTo: bulkBarContainer.contentView.centerYAnchor),
+            bulkLeftStack.topAnchor.constraint(greaterThanOrEqualTo: bulkBarContainer.contentView.topAnchor),
+            bulkLeftStack.bottomAnchor.constraint(lessThanOrEqualTo: bulkBarContainer.contentView.bottomAnchor),
             bulkLeftStack.trailingAnchor.constraint(lessThanOrEqualTo: bulkRightStack.leadingAnchor, constant: -8),
 
-            bulkRightStack.trailingAnchor.constraint(equalTo: bulkContent.trailingAnchor, constant: -12),
-            bulkRightStack.centerYAnchor.constraint(equalTo: bulkContent.centerYAnchor)
+            bulkRightStack.trailingAnchor.constraint(equalTo: bulkBarContainer.contentView.trailingAnchor),
+            bulkRightStack.centerYAnchor.constraint(equalTo: bulkBarContainer.contentView.centerYAnchor),
+            bulkRightStack.topAnchor.constraint(greaterThanOrEqualTo: bulkBarContainer.contentView.topAnchor),
+            bulkRightStack.bottomAnchor.constraint(lessThanOrEqualTo: bulkBarContainer.contentView.bottomAnchor)
         ])
 
         mainView.addSubview(primaryStack)
@@ -669,8 +684,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
             bulkBar.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 16),
             bulkBar.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16),
-            bulkBar.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -12),
-            bulkBar.heightAnchor.constraint(equalToConstant: 44)
+            bulkBar.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -12)
         ])
 
         let handoff = SearchFieldTableHandoffDelegate(
@@ -751,7 +765,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
     deinit {
         filterDebounce?.cancel()
-        announcementCoordinator.reset()
+        listErgonomics.resetAnnouncements()
         if let token = listenerToken {
             listenerStore?.removeListener(token: token)
         }

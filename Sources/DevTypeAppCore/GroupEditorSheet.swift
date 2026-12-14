@@ -15,7 +15,7 @@ struct GroupDraft: Equatable {
     /// snippet's own scope — see `SnippetStore.expandableSnippets`.
     var scope: SnippetAppScope = .unscoped
     /// Group-level default expansion policy inherited by snippets without an explicit override.
-    var expansionPolicy: ExpansionPolicy? = nil
+    var expansionPolicy: ExpansionPolicy?
 }
 
 /// Glass sheet for creating / editing a snippet group: name, SF-symbol icon,
@@ -54,8 +54,14 @@ enum GroupEditorSheet {
             loc: loc,
             validate: validate,
             onFinish: { result in
-                presenter.dismiss {
-                    completion(result)
+                if let result {
+                    presenter.dismiss {
+                        completion(result)
+                    }
+                } else {
+                    presenter.requestCancel(loc: loc) {
+                        completion(nil)
+                    }
                 }
             }
         )
@@ -70,6 +76,7 @@ enum GroupEditorSheet {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelFromKeyboard()
         }
+        controller.rebuildKeyViewLoop(in: panel)
 
         presenter.present(window: panel, controller: controller, from: hostWindow) {
             controller.focusNameField()
@@ -88,10 +95,13 @@ enum GroupEditorSheet {
 /// §4: this is a one-of-many picker whose entire state was carried by a border
 /// and a tint — image-only, unlabelled, and invisible to VoiceOver. It is now a
 /// `.radioButton` with a spoken symbol name and a selected / not-selected value.
-private final class IconChoiceButton: NSButton {
+final class IconChoiceButton: NSButton {
     let symbolName: String
     private var isChoiceSelected = false
     private var selectedTint: NSColor = DevTypeTheme.accent
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(symbolName: String, target: AnyObject?, action: Selector?) {
         self.symbolName = symbolName
@@ -100,6 +110,7 @@ private final class IconChoiceButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 8
         applyAppearance()
@@ -123,9 +134,36 @@ private final class IconChoiceButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 8, policy: focusRing)
     }
 
     func setSelected(_ selected: Bool, tint: NSColor) {
@@ -143,6 +181,7 @@ private final class IconChoiceButton: NSButton {
     }
 
     private func applyAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             if isChoiceSelected {
                 layer?.backgroundColor = selectedTint.withAlphaComponent(0.22).cgColor
@@ -154,6 +193,7 @@ private final class IconChoiceButton: NSButton {
                 layer?.borderColor = nil
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
 }
@@ -165,9 +205,12 @@ private final class IconChoiceButton: NSButton {
 /// §4 / §5.2: a swatch whose only content is a fill colour is the textbook case
 /// of "state conveyed by colour alone". Each one now carries a spoken colour
 /// name and a selected / not-selected value.
-private final class ColorSwatchButton: NSButton {
+final class ColorSwatchButton: NSButton {
     let colorHex: String
     private var isSwatchSelected = false
+    private let focusRing = DevTypeFocusRing()
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     /// Localization keys for the palette in `DevTypeTheme.groupColorPalette`
     /// order. Keyed by hex so a palette reorder cannot silently mislabel them.
@@ -196,6 +239,7 @@ private final class ColorSwatchButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
+        focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         layer?.cornerRadius = 10
         applyAppearance()
@@ -215,9 +259,36 @@ private final class ColorSwatchButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyAppearance()
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 
     func setSelected(_ selected: Bool) {
@@ -227,6 +298,7 @@ private final class ColorSwatchButton: NSButton {
     }
 
     private func applyAppearance() {
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             let swatchColor = DevTypeTheme.colorFromHex(colorHex)
             layer?.backgroundColor = (swatchColor ?? NSColor.clear).cgColor
@@ -242,12 +314,13 @@ private final class ColorSwatchButton: NSButton {
                 layer?.borderColor = DevTypeTheme.textTertiary.cgColor
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }
 
 // MARK: - Controller
 
-private final class GroupEditorController: NSViewController {
+final class GroupEditorController: NSViewController, ModalSheetDirtyStateChecking {
     private static let iconChoices: [String] = [
         "folder.fill", "tag.fill", "star.fill", "bolt.fill", "envelope.fill",
         "terminal.fill", "curlybraces", "doc.text.fill", "link", "person.fill",
@@ -265,7 +338,7 @@ private final class GroupEditorController: NSViewController {
 
     private var selectedSymbol: String
     private var selectedColorHex: String
-    let symbolField = NSTextField()
+    let symbolField = ThemedTextField(style: .caption2, minimumHeight: 20)
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
     private weak var scopeButton: NSButton?
@@ -280,9 +353,13 @@ private final class GroupEditorController: NSViewController {
     )
     private var iconButtons: [IconChoiceButton] = []
     private var swatchButtons: [ColorSwatchButton] = []
+    private var cancelButton: CapsuleButton?
+    private var saveButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     /// The policy the controls were seeded with. A group with no stored policy is shown
     /// `.default`, but that must not be written back unless the user changes the controls.
     private var shownExpansionPolicy: ExpansionPolicy = .default
+    private var initialDraft: GroupDraft?
 
     init(
         existing: SnippetGroup?,
@@ -313,6 +390,10 @@ private final class GroupEditorController: NSViewController {
         )
         glass.frame = NSRect(origin: .zero, size: GroupEditorSheet.panelSize)
         let root = glass.contentView
+        let sheetScroll = ThemedSheetScrollContainer()
+        root.addSubview(sheetScroll)
+        let body = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
 
         // Header
         let isNew = existing == nil
@@ -328,27 +409,21 @@ private final class GroupEditorController: NSViewController {
             color: DevTypeTheme.textPrimary
         )
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(badge)
-        root.addSubview(headerLabel)
+        body.addSubview(badge)
+        body.addSubview(headerLabel)
 
         // Name
         let nameCaption = caption(loc.s("groupeditor.name"))
-        nameField.placeholderAttributedString = NSAttributedString(
-            string: SnippetDocument.defaultGroupName,
-            attributes: [
-                .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(.body)
-            ]
-        )
+        nameField.setThemedPlaceholder(SnippetDocument.defaultGroupName, style: .body)
         nameField.stringValue = existing?.name ?? ""
         // §4: the caption is a separate label, so VoiceOver cannot infer it.
         nameField.setAccessibilityLabel(loc.s("ax.groupeditor.name"))
-        root.addSubview(nameCaption)
-        root.addSubview(nameField)
+        body.addSubview(nameCaption)
+        body.addSubview(nameField)
 
         // Icon grid (two rows of seven)
         let iconCaption = caption(loc.s("groupeditor.icon"))
-        root.addSubview(iconCaption)
+        body.addSubview(iconCaption)
         iconButtons = Self.iconChoices.map { symbol in
             IconChoiceButton(symbolName: symbol, target: self, action: #selector(iconTapped(_:)))
         }
@@ -366,23 +441,21 @@ private final class GroupEditorController: NSViewController {
         // §4: name the radio group so its 14 members have a spoken container.
         iconGrid.setAccessibilityRole(NSAccessibility.Role.radioGroup)
         iconGrid.setAccessibilityLabel(loc.s("ax.groupeditor.icon"))
-        root.addSubview(iconGrid)
+        body.addSubview(iconGrid)
 
         // Any SF Symbol, not just the fourteen above. `SnippetGroup.symbol` has always been a
         // free-form string — the grid was the only thing narrowing it — so this needs no model
         // change and an unrecognised name is refused rather than stored as a blank icon.
-        symbolField.translatesAutoresizingMaskIntoConstraints = false
         symbolField.placeholderString = loc.s("groupeditor.symbol.placeholder")
-        symbolField.dtBindFont(style: .caption2)
         symbolField.target = self
         symbolField.action = #selector(customSymbolEntered)
         symbolField.setAccessibilityLabel(loc.s("groupeditor.symbol.placeholder"))
         symbolField.toolTip = loc.s("groupeditor.symbol.help")
-        root.addSubview(symbolField)
+        body.addSubview(symbolField)
 
         // Color swatches ("none" + palette)
         let colorCaption = caption(loc.s("groupeditor.color"))
-        root.addSubview(colorCaption)
+        body.addSubview(colorCaption)
         swatchButtons = ([""] + DevTypeTheme.groupColorPalette).map { hex in
             ColorSwatchButton(colorHex: hex, target: self, action: #selector(colorTapped(_:)))
         }
@@ -405,7 +478,7 @@ private final class GroupEditorController: NSViewController {
         swatchRow.translatesAutoresizingMaskIntoConstraints = false
         swatchRow.setAccessibilityRole(NSAccessibility.Role.radioGroup)
         swatchRow.setAccessibilityLabel(loc.s("ax.groupeditor.color"))
-        root.addSubview(swatchRow)
+        body.addSubview(swatchRow)
 
         // Enabled toggle
         enabledSwitch.state = (existing?.enabled ?? true) ? .on : .off
@@ -446,14 +519,14 @@ private final class GroupEditorController: NSViewController {
         toggleRow.alignment = .centerY
         toggleRow.spacing = 7
         toggleRow.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(toggleRow)
+        body.addSubview(toggleRow)
 
         // Expansion policy section
         let policyHairline = DevTypeTheme.makeHairline()
-        root.addSubview(policyHairline)
+        body.addSubview(policyHairline)
 
         let modeCaption = caption(loc.s("groupeditor.expansionMode"))
-        root.addSubview(modeCaption)
+        body.addSubview(modeCaption)
 
         expansionModeControl.segmentCount = 3
         expansionModeControl.trackingMode = .selectOne
@@ -466,10 +539,10 @@ private final class GroupEditorController: NSViewController {
         expansionModeControl.action = #selector(expansionPolicyChanged)
         expansionModeControl.translatesAutoresizingMaskIntoConstraints = false
         expansionModeControl.setAccessibilityLabel(loc.s("ax.groupeditor.expansionMode"))
-        root.addSubview(expansionModeControl)
+        body.addSubview(expansionModeControl)
 
         let delimiterCaption = caption(loc.s("groupeditor.delimiterSet"))
-        root.addSubview(delimiterCaption)
+        body.addSubview(delimiterCaption)
 
         delimiterSetControl.segmentCount = 3
         delimiterSetControl.trackingMode = .selectOne
@@ -482,16 +555,13 @@ private final class GroupEditorController: NSViewController {
         delimiterSetControl.action = #selector(expansionPolicyChanged)
         delimiterSetControl.translatesAutoresizingMaskIntoConstraints = false
         delimiterSetControl.setAccessibilityLabel(loc.s("ax.groupeditor.delimiterSet"))
-        root.addSubview(delimiterSetControl)
+        body.addSubview(delimiterSetControl)
 
-        customDelimitersField.translatesAutoresizingMaskIntoConstraints = false
-        customDelimitersField.dtBindFont(style: .footnote, weight: .medium, family: .monospaced)
-        customDelimitersField.placeholderAttributedString = NSAttributedString(
-            string: loc.s("groupeditor.delimiterSet.custom.placeholder"),
-            attributes: [
-                .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(.caption)
-            ]
+        customDelimitersField.setTextStyle(.footnote, weight: .medium, family: .monospaced)
+        customDelimitersField.setThemedPlaceholder(
+            loc.s("groupeditor.delimiterSet.custom.placeholder"),
+            style: .caption,
+            weight: .regular
         )
         customDelimitersField.setAccessibilityLabel(loc.s("ax.groupeditor.customDelimiters"))
 
@@ -505,7 +575,7 @@ private final class GroupEditorController: NSViewController {
         delimiterDetailsStack.alignment = .leading
         delimiterDetailsStack.spacing = 5
         delimiterDetailsStack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(delimiterDetailsStack)
+        body.addSubview(delimiterDetailsStack)
 
         let initialPolicy = existing?.effectiveExpansionPolicy ?? .default
         shownExpansionPolicy = initialPolicy
@@ -534,11 +604,11 @@ private final class GroupEditorController: NSViewController {
         // name field's width. Without this a long conflict message widened the panel.
         errorLabel.preferredMaxLayoutWidth = GroupEditorSheet.panelSize.width - 40
         errorLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
-        root.addSubview(errorLabel)
+        body.addSubview(errorLabel)
 
         // Buttons
         let hairline = DevTypeTheme.makeHairline()
-        root.addSubview(hairline)
+        footer.addSubview(hairline)
 
         let cancelButton = CapsuleButton(
             title: loc.s("common.cancel"),
@@ -555,20 +625,27 @@ private final class GroupEditorController: NSViewController {
             action: #selector(saveTapped)
         )
         saveButton.keyEquivalent = "\r"
-        root.addSubview(cancelButton)
-        root.addSubview(saveButton)
+        self.cancelButton = cancelButton
+        self.saveButton = saveButton
+        footer.addSubview(cancelButton)
+        footer.addSubview(saveButton)
 
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            sheetScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            badge.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            badge.topAnchor.constraint(equalTo: body.topAnchor, constant: 18),
             headerLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             headerLabel.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
 
             nameCaption.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
-            nameCaption.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            nameCaption.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
             nameField.topAnchor.constraint(equalTo: nameCaption.bottomAnchor, constant: 4),
-            nameField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            nameField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            nameField.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            nameField.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
             iconCaption.topAnchor.constraint(equalTo: nameField.bottomAnchor, constant: 12),
             iconCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
@@ -578,7 +655,6 @@ private final class GroupEditorController: NSViewController {
             symbolField.topAnchor.constraint(equalTo: iconGrid.bottomAnchor, constant: 8),
             symbolField.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
             symbolField.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
-            symbolField.heightAnchor.constraint(equalToConstant: 20),
 
             colorCaption.topAnchor.constraint(equalTo: symbolField.bottomAnchor, constant: 12),
             colorCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
@@ -590,8 +666,8 @@ private final class GroupEditorController: NSViewController {
             toggleRow.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
 
             policyHairline.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 12),
-            policyHairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            policyHairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            policyHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            policyHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
             modeCaption.topAnchor.constraint(equalTo: policyHairline.bottomAnchor, constant: 10),
             modeCaption.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
@@ -613,19 +689,47 @@ private final class GroupEditorController: NSViewController {
             errorLabel.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 8),
             errorLabel.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
             errorLabel.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+            errorLabel.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -12),
 
-            hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            hairline.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -12),
+            hairline.topAnchor.constraint(equalTo: footer.topAnchor),
+            hairline.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            hairline.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
 
+            cancelButton.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 12),
             cancelButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -10),
-            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            saveButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
+            cancelButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16),
+            saveButton.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 12),
+            saveButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
+            saveButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16)
         ])
 
         refreshPickers()
         view = glass
+        rebuildKeyViewLoop()
+        initialDraft = currentDraft
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        guard let cancelButton, let saveButton else { return [] }
+        let iconSection: [NSView] = iconButtons + [symbolField]
+        let colorSection: [NSView] = swatchButtons + [colorWell]
+        let toggleSection: [NSView] = [enabledSwitch, scopeButton].compactMap { $0 }
+        let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField]
+        let footerSection: [NSView] = [cancelButton, saveButton]
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [nameField],
+                iconSection,
+                colorSection,
+                toggleSection,
+                policySection,
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: nameField
+        )
     }
 
     private func caption(_ text: String) -> NSTextField { DevTypeTheme.makeFieldCaption(text) }
@@ -735,6 +839,31 @@ private final class GroupEditorController: NSViewController {
                 delimiterHelpLabel.stringValue = loc.s("groupeditor.delimiterSet.help.allNonWord")
             }
         }
+        rebuildKeyViewLoop()
+    }
+
+    var currentDraft: GroupDraft {
+        let policy = Self.expansionPolicyToSave(
+            selected: ExpansionPolicy(
+                delimiterMode: selectedDelimiterMode(),
+                delimiterSet: selectedDelimiterSet()
+            ),
+            shown: shownExpansionPolicy,
+            existing: existing?.expansionPolicy
+        )
+        return GroupDraft(
+            name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            symbol: selectedSymbol,
+            colorHex: selectedColorHex,
+            enabled: enabledSwitch.state == .on,
+            scope: groupScope,
+            expansionPolicy: policy
+        )
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded, let initialDraft else { return false }
+        return currentDraft != initialDraft
     }
 
     func cancelFromKeyboard() { cancelTapped() }
