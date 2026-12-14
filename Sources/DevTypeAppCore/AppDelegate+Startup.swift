@@ -162,6 +162,9 @@ extension AppDelegate {
             )
         }
         refreshStatusItemUI()
+        if PreferencesWindowController.shared.visibleWindow != nil {
+            PreferencesWindowController.shared.refreshPermissionState()
+        }
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {

@@ -106,6 +106,61 @@ final class UIPerformanceReuseTests: XCTestCase {
         XCTAssertEqual(prefs.paneReloadCounts[.advanced], before + 1, "diagnostics tabs must stay live on select")
     }
 
+    func testOpeningPreferencesOnHomeFirstTimeReloadsOnceAndContainsChild() throws {
+        let controller = freshPreferences()
+        controller.show(tab: .home, hotkeyManager: nil)
+        defer { controller.window?.close() }
+        let prefs = try viewController(of: controller)
+
+        XCTAssertEqual(prefs.reloadAllCount, 1)
+        XCTAssertEqual(prefs.paneReloadCounts[.home], 1, "first Home presentation must not reload twice")
+        XCTAssertTrue(
+            prefs.children.contains { $0 is HomeViewController },
+            "HomeViewController must be added as a child view controller once built"
+        )
+        XCTAssertNil(prefs.paneReloadCounts[.voice], "unopened tabs must remain lazy")
+        XCTAssertNil(prefs.paneReloadCounts[.advanced], "unopened tabs must remain lazy")
+    }
+
+    func testReselectingBuiltHomeTabRefreshesHomeOnce() throws {
+        let controller = freshPreferences()
+        controller.show(tab: .home, hotkeyManager: nil)
+        defer { controller.window?.close() }
+        let prefs = try viewController(of: controller)
+
+        prefs.select(.general)
+        let before = prefs.paneReloadCounts[.home] ?? 0
+        prefs.select(.home)
+        XCTAssertEqual(prefs.paneReloadCounts[.home], before + 1, "returning to Home must refresh live state")
+    }
+
+    func testHostedHomeRefreshesOnPermissionSecretsAndLibraryResetWithoutBuildingUnbuiltTabs() throws {
+        let controller = freshPreferences()
+        controller.show(tab: .home, hotkeyManager: nil)
+        defer { controller.window?.close() }
+        let prefs = try viewController(of: controller)
+        let afterOpen = prefs.paneReloadCounts[.home] ?? 0
+
+        prefs.refreshPermissionState()
+        XCTAssertEqual(prefs.paneReloadCounts[.home], afterOpen + 1)
+        XCTAssertNil(prefs.paneReloadCounts[.voice], "refreshPermissionState must not build unbuilt tabs")
+        XCTAssertNil(prefs.paneReloadCounts[.snippets], "refreshPermissionState must not build unbuilt tabs")
+        XCTAssertNil(prefs.paneReloadCounts[.advanced], "refreshPermissionState must not build unbuilt tabs")
+
+        prefs.refreshSecretsCard()
+        XCTAssertEqual(prefs.paneReloadCounts[.home], afterOpen + 2)
+        XCTAssertNil(prefs.paneReloadCounts[.snippets], "refreshSecretsCard must not build unbuilt tabs")
+
+        prefs.select(.advanced)
+        let advanced = try XCTUnwrap(
+            prefs.children.compactMap { $0 as? AdvancedPreferencesViewController }.first
+        )
+        let beforeReset = prefs.paneReloadCounts[.home] ?? 0
+        advanced.onLibraryReset?()
+        XCTAssertEqual(prefs.paneReloadCounts[.home], beforeReset + 1)
+        XCTAssertNil(prefs.paneReloadCounts[.voice], "onLibraryReset must not build unbuilt tabs")
+    }
+
     // MARK: - Conflict scan cache
 
     private func makeStore(_ triggers: [String]) throws -> (SnippetStore, URL) {

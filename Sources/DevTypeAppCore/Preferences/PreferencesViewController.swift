@@ -63,10 +63,14 @@ final class PreferencesViewController: NSViewController {
         )
         super.init(nibName: nil, bundle: nil)
         refreshHotkeyManager(hotkeyManager)
-        // Resetting the library replaces what the Snippets and Statistics tabs show.
+        // Resetting the library replaces what the Snippets, Statistics, and Home tabs show.
         advanced.onLibraryReset = { [weak self] in
-            self?.snippets.reload()
-            self?.stats.reload()
+            guard let self else { return }
+            self.snippets.reload()
+            self.stats.reload()
+            if self.panes[.home] != nil {
+                self.reload(.home)
+            }
         }
     }
 
@@ -323,6 +327,11 @@ final class PreferencesViewController: NSViewController {
         }
     }
 
+    private func refreshesOnSelect(for tab: PreferencesTab) -> Bool {
+        if tab == .home { return true }
+        return paneController(for: tab)?.refreshesOnSelect == true
+    }
+
     private func applyTabSelection(_ tab: PreferencesTab, animated: Bool) {
         let previousTab = selectedTab
         if previousTab == .voice, tab != .voice {
@@ -355,7 +364,7 @@ final class PreferencesViewController: NSViewController {
         } else {
             panes[tab]?.alphaValue = 1
         }
-        if wasBuilt, paneController(for: tab)?.refreshesOnSelect == true {
+        if wasBuilt, previousTab != tab || !reloadedSinceLastPass.contains(tab), refreshesOnSelect(for: tab) {
             reload(tab)
         }
         paneController(for: tab)?.didSelect()
@@ -488,10 +497,16 @@ final class PreferencesViewController: NSViewController {
     /// Re-read the secrets preference into its switch, whether or not its pane is built.
     func refreshSecretsCard() {
         snippets.refreshSecretsCard()
+        if panes[.home] != nil {
+            reload(.home)
+        }
     }
 
     func refreshPermissionState() {
         guard isViewLoaded else { return }
+        if panes[.home] != nil {
+            reload(.home)
+        }
         voice.reload()
         refreshEngineStatus()
     }
@@ -507,6 +522,7 @@ final class PreferencesViewController: NSViewController {
         guard let controller = paneController(for: tab) else {
             let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
             homeViewController = homeVC
+            addChild(homeVC)
             let homeView = homeVC.view
             // The Home controller owns an NSScrollView, but its view is embedded in this
             // constraint-managed host just like every other Preferences pane.

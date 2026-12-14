@@ -538,4 +538,102 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
+
+    func testHomeRefreshPreservesScratchpadFocusAndUncommittedText() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-focus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let engine = try makeListeningEngine()
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {}
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 720, height: 640))
+        window.layoutIfNeeded()
+        defer { window.close() }
+
+        let scratchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertTrue(scratchField.isEnabled)
+        XCTAssertTrue(window.makeFirstResponder(scratchField))
+        let editor = try XCTUnwrap(scratchField.currentEditor())
+        editor.string = ";uncommitted"
+
+        controller.refresh()
+
+        XCTAssertTrue(
+            window.firstResponder === scratchField.currentEditor(),
+            "passive refresh must preserve scratchField first responder focus"
+        )
+        XCTAssertEqual(
+            scratchField.currentEditor()?.string,
+            ";uncommitted",
+            "passive refresh must preserve uncommitted scratchField text"
+        )
+    }
+
+    func testHomeRefreshUpdatesVaultSubtitleOnBiometricToggle() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-biometric-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeBiometric.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var requireBiometry = false
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            biometricAvailabilityProvider: { .biometry("Touch ID") },
+            requireBiometryProvider: { _ in requireBiometry }
+        )
+        let loc = LocalizationManager.shared
+
+        let initialLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(initialLabels.contains(loc.s("home.checklist.vault.status.biometryDisabled", "Touch ID")))
+
+        requireBiometry = true
+        controller.refresh()
+
+        let updatedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(updatedLabels.contains(loc.s("home.checklist.vault.status.biometryEnabled", "Touch ID")))
+    }
+
+    func testLivePermissionCallbacksRefreshVisiblePreferences() throws {
+        let startupSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
+        let coordinatorRange = try XCTUnwrap(startupSource.range(of: "func handleCoordinatorStatus("))
+        let coordinatorBody = String(startupSource[coordinatorRange.lowerBound...].prefix(1_400))
+        XCTAssertTrue(coordinatorBody.contains("PreferencesWindowController.shared.visibleWindow != nil"))
+        XCTAssertTrue(coordinatorBody.contains("PreferencesWindowController.shared.refreshPermissionState()"))
+
+        let windowsSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Windows.swift")
+        let recoveryRange = try XCTUnwrap(windowsSource.range(of: "let viewController = PermissionRecoveryController {"))
+        let recoveryBody = String(windowsSource[recoveryRange.lowerBound...].prefix(350))
+        XCTAssertTrue(recoveryBody.contains("PreferencesWindowController.shared.visibleWindow != nil"))
+        XCTAssertTrue(recoveryBody.contains("PreferencesWindowController.shared.refreshPermissionState()"))
+    }
 }

@@ -91,6 +91,9 @@ extension AppDelegate {
         if permissionWindowController == nil || permissionWindowController?.window == nil {
             let viewController = PermissionRecoveryController { [weak self] in
                 self?.refreshStatusItemUI()
+                if PreferencesWindowController.shared.visibleWindow != nil {
+                    PreferencesWindowController.shared.refreshPermissionState()
+                }
             }
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

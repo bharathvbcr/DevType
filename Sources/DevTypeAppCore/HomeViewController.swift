@@ -1114,27 +1114,33 @@ final class HomeViewController: NSViewController {
         }
 
         starterChipsStack.isHidden = starters.isEmpty
-        scratchField.isEnabled = liveListeningActive
+        if scratchField.isEnabled != liveListeningActive {
+            scratchField.isEnabled = liveListeningActive
+        }
         scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
         scratchRecoveryBtn.isHidden = liveListeningActive
 
+        let placeholder: String
         if !liveListeningActive {
             scratchHintLabel.stringValue = loc.s("home.try.hint.inactive")
             scratchHintLabel.textColor = DevTypeTheme.statusOrange
-            scratchField.placeholderString = loc.s("home.try.placeholder.inactive")
+            placeholder = loc.s("home.try.placeholder.inactive")
         } else if starters.isEmpty {
             scratchHintLabel.stringValue = loc.s("home.try.hint")
             scratchHintLabel.textColor = DevTypeTheme.textSecondary
-            scratchField.placeholderString = loc.s("home.try.placeholder")
+            placeholder = loc.s("home.try.placeholder")
         } else {
             scratchHintLabel.stringValue = loc.s("home.try.hint.dynamic")
             scratchHintLabel.textColor = DevTypeTheme.textSecondary
             if let selected = selectedStarterTrigger {
-                scratchField.placeholderString = loc.s("home.try.placeholder.single", selected)
+                placeholder = loc.s("home.try.placeholder.single", selected)
             } else {
                 let triggerList = starters.map(\.triggerKeyword).joined(separator: ", ")
-                scratchField.placeholderString = loc.s("home.try.placeholder.triggers", triggerList)
+                placeholder = loc.s("home.try.placeholder.triggers", triggerList)
             }
+        }
+        if scratchField.placeholderString != placeholder {
+            scratchField.placeholderString = placeholder
         }
     }
 
