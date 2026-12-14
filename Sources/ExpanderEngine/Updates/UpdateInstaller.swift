@@ -70,6 +70,7 @@ public enum UpdateInstallError: Error, Equatable, Sendable {
     case missingAppBundle
     case invalidBundleIdentity(found: String?)
     case invalidCodeSignature
+    case signingIdentityMismatch
     case targetNotInstalledBundle
     case destinationNotWritable
     case stagingFailed
@@ -106,6 +107,8 @@ public enum UpdateInstallError: Error, Equatable, Sendable {
             return "The downloaded application bundle identity did not match DevType."
         case .invalidCodeSignature:
             return "The downloaded application failed code signature verification."
+        case .signingIdentityMismatch:
+            return "The downloaded application is not signed by the same developer as the installed DevType."
         case .targetNotInstalledBundle:
             return "In-app updates require running a packaged DevType.app bundle."
         case .destinationNotWritable:
@@ -192,11 +195,16 @@ public actor UpdateInstaller {
     private let session: URLSession
     private let redirectDelegate: GitHubAssetRedirectDelegate?
     private let runProcess: ProcessRunner
+    private let runningAppURL: URL?
 
+    /// - Parameter runningAppURL: the bundle whose signing identity a new build must match
+    ///   (see `verifySigningIdentityMatchesRunningApp`); `nil` outside a packaged app.
     public init(
         session: URLSession? = nil,
-        processRunner: ProcessRunner? = nil
+        processRunner: ProcessRunner? = nil,
+        runningAppURL: URL? = UpdateInstaller.currentInstalledAppURL()
     ) {
+        self.runningAppURL = runningAppURL
         if let session {
             self.session = session
             self.redirectDelegate = nil
@@ -342,6 +350,7 @@ public actor UpdateInstaller {
             }
 
             try await validateAppBundle(at: appURL, expectedVersion: release.version)
+            try await verifySigningIdentityMatchesRunningApp(appURL)
             let trustStatus = await assessGatekeeperTrust(at: appURL)
 
             return StagedUpdate(
@@ -413,6 +422,7 @@ public actor UpdateInstaller {
 
         do {
             try await validateAppBundle(at: stagingURL, expectedVersion: expectedVersion)
+            try await verifySigningIdentityMatchesRunningApp(stagingURL)
         } catch {
             try? fm.removeItem(at: stagingURL)
             throw error
@@ -718,6 +728,53 @@ public actor UpdateInstaller {
         guard Self.codesignIdentifier(from: combined) == Self.expectedBundleIdentifier else {
             throw UpdateInstallError.invalidCodeSignature
         }
+    }
+
+    /// When the running DevType is signed with a Developer ID, requires `candidateURL` to carry
+    /// the identical designated requirement (same identifier, same Developer ID team).
+    ///
+    /// Opportunistic by design: an ad-hoc or development build has a CDHash-pinned requirement
+    /// that no other build can match, so the check is skipped there and the mandatory
+    /// unnotarized-release confirmation in `UpdateFlow` remains the guard. Once the running app
+    /// is Developer ID signed, an update signed by anyone else (or whose requirement cannot be
+    /// read) is refused before it touches the installed bundle; `codesign --verify` alone only
+    /// proves the bundle is intact, not who signed it.
+    public func verifySigningIdentityMatchesRunningApp(_ candidateURL: URL) async throws {
+        guard let runningAppURL,
+              let runningRequirement = await designatedRequirement(at: runningAppURL),
+              Self.isDeveloperIDDesignatedRequirement(runningRequirement) else {
+            return
+        }
+        guard let candidateRequirement = await designatedRequirement(at: candidateURL),
+              candidateRequirement == runningRequirement else {
+            DevTypeLog.updates.error("update bundle designated requirement does not match the running app")
+            throw UpdateInstallError.signingIdentityMismatch
+        }
+    }
+
+    /// Reads a bundle's designated requirement via `codesign -d -r-`.
+    func designatedRequirement(at appURL: URL) async -> String? {
+        guard let result = try? await runProcess("/usr/bin/codesign", ["-d", "-r-", appURL.path]),
+              result.exitCode == 0 else {
+            return nil
+        }
+        return ProcessIdentity.parseDesignatedRequirement(
+            fromCodesignRequirementOutput: result.stdoutString + "\n" + result.stderrString
+        )
+    }
+
+    /// True only for a certificate-pinned Developer ID Application requirement for
+    /// `com.devtype.app` — never an ad-hoc / CDHash-pinned one. (Ported from #183.)
+    public static func isDeveloperIDDesignatedRequirement(_ requirement: String) -> Bool {
+        let trimmed = requirement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.lowercased().contains("cdhash") else { return false }
+        let hasExpectedIdentifier = trimmed.contains("identifier \"\(expectedBundleIdentifier)\"")
+        let hasAppleAnchor = trimmed.contains("anchor apple generic")
+        // Apple Developer ID Certification Authority (1.2.840.113635.100.6.2.6) and the
+        // Developer ID Application leaf marker (1.2.840.113635.100.6.1.13).
+        let hasDeveloperIDOIDs = trimmed.contains("1.2.840.113635.100.6.2.6")
+            && trimmed.contains("1.2.840.113635.100.6.1.13")
+        return hasExpectedIdentifier && hasAppleAnchor && hasDeveloperIDOIDs
     }
 
     /// Assesses Gatekeeper notarization trust via `spctl --assess --type execute`.

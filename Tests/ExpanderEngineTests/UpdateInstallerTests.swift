@@ -49,7 +49,8 @@ final class UpdateInstallerTests: XCTestCase {
 
     private func mockProcessRunner(
         codesignSucceeds: @escaping @Sendable (String) -> Bool = { _ in true },
-        spctlExitCode: Int32 = 0
+        spctlExitCode: Int32 = 0,
+        designatedRequirement: @escaping @Sendable (String) -> String? = { _ in nil }
     ) -> UpdateInstaller.ProcessRunner {
         { executablePath, arguments in
             if executablePath == "/usr/bin/ditto", arguments.count == 2 {
@@ -62,6 +63,12 @@ final class UpdateInstallerTests: XCTestCase {
                 let targetPath = arguments.last ?? ""
                 if arguments.contains("--verify") {
                     return UpdateProcessResult(exitCode: codesignSucceeds(targetPath) ? 0 : 1)
+                }
+                if arguments.contains("-r-") {
+                    guard let requirement = designatedRequirement(targetPath) else {
+                        return UpdateProcessResult(exitCode: 1)
+                    }
+                    return UpdateProcessResult(exitCode: 0, stdout: Data("designated => \(requirement)\n".utf8))
                 }
                 if arguments.contains("-dvvv") {
                     let output = "Identifier=\(UpdateInstaller.expectedBundleIdentifier)\n"
@@ -246,6 +253,86 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: installFolder.path), ["DevType.app"])
         let backup = await installer.verifiedPreviousBackup(for: targetApp)
         XCTAssertEqual(backup?.version, "1.6.0")
+    }
+
+    // MARK: - Signing identity
+
+    private static let developerIDRequirement =
+        "identifier \"com.devtype.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = TEAM123456"
+
+    private static let otherTeamRequirement =
+        "identifier \"com.devtype.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = OTHER99999"
+
+    func testDeveloperIDDesignatedRequirementValidation() {
+        XCTAssertTrue(UpdateInstaller.isDeveloperIDDesignatedRequirement(Self.developerIDRequirement))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement("cdhash H\"0123456789abcdef\""))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement(
+            "identifier \"com.other.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"
+        ))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement("identifier \"com.devtype.app\" and anchor trusted"))
+        XCTAssertFalse(UpdateInstaller.isDeveloperIDDesignatedRequirement(""))
+    }
+
+    /// Installs 1.6.1 over 1.6.0 while "running" from `runningApp` with the given requirements.
+    private func installWithRequirements(
+        running: String?,
+        candidate: String?
+    ) async throws -> (target: URL, error: UpdateInstallError?) {
+        let runningApp = tempRoot.appendingPathComponent("Running/DevType.app", isDirectory: true)
+        let targetApp = tempRoot.appendingPathComponent("Applications/DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: runningApp, version: "1.6.0")
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1")
+        defer { try? FileManager.default.removeItem(at: UpdateInstaller.previousBackupURL(for: targetApp)) }
+
+        let runningPath = runningApp.path
+        let installer = UpdateInstaller(
+            processRunner: mockProcessRunner(designatedRequirement: { path in
+                path == runningPath ? running : candidate
+            }),
+            runningAppURL: runningApp
+        )
+        do {
+            try await installer.installStagedBundle(
+                from: sourceApp,
+                to: targetApp,
+                expectedVersion: try XCTUnwrap(AppVersion("1.6.1"))
+            )
+            return (targetApp, nil)
+        } catch let error as UpdateInstallError {
+            return (targetApp, error)
+        }
+    }
+
+    private func installedVersion(_ app: URL) -> String? {
+        UpdateInstaller.infoDictionary(at: app)?["CFBundleShortVersionString"] as? String
+    }
+
+    func testDeveloperIDSignedAppRefusesAnUpdateSignedByAnotherTeam() async throws {
+        let result = try await installWithRequirements(running: Self.developerIDRequirement, candidate: Self.otherTeamRequirement)
+        XCTAssertEqual(result.error, .signingIdentityMismatch)
+        XCTAssertEqual(installedVersion(result.target), "1.6.0", "the installed bundle must not be touched")
+    }
+
+    func testDeveloperIDSignedAppRefusesAnUpdateWhoseRequirementCannotBeRead() async throws {
+        let result = try await installWithRequirements(running: Self.developerIDRequirement, candidate: nil)
+        XCTAssertEqual(result.error, .signingIdentityMismatch)
+        XCTAssertEqual(installedVersion(result.target), "1.6.0")
+    }
+
+    func testDeveloperIDSignedAppAcceptsAnUpdateFromTheSameTeam() async throws {
+        let result = try await installWithRequirements(running: Self.developerIDRequirement, candidate: Self.developerIDRequirement)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(installedVersion(result.target), "1.6.1")
+    }
+
+    func testAdHocSignedAppSkipsTheSigningIdentityMatch() async throws {
+        // An ad-hoc build's requirement pins its own CDHash, which no other build can match;
+        // there the mandatory unnotarized confirmation is the guard, not this check.
+        let result = try await installWithRequirements(running: "cdhash H\"0123456789abcdef\"", candidate: Self.otherTeamRequirement)
+        XCTAssertNil(result.error)
+        XCTAssertEqual(installedVersion(result.target), "1.6.1")
     }
 
     // MARK: - Relaunch helper
