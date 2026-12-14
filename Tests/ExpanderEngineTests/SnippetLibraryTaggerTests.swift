@@ -163,6 +163,76 @@ final class SnippetLibraryTaggerTests: XCTestCase {
         XCTAssertEqual(box.dones, [0, 1, 2])
     }
 
+    // MARK: - Timeout & Telemetry
+
+    func testHungEngineIncrementsTimedOutAndRecordsElapsedMs() async {
+        let groups = [SnippetGroup(name: "G", snippets: [snippet(":slow"), snippet(":fast")])]
+        let callIndex = Counter()
+        let (updated, summary) = await SnippetLibraryTagger.tagLibrary(
+            groups,
+            engine: { _ in
+                if callIndex.next() == 0 {
+                    try await Task.sleep(nanoseconds: 60_000_000_000)
+                    return SnippetTagSuggester.RawTagging(tags: ["never"], group: nil)
+                }
+                return SnippetTagSuggester.RawTagging(tags: ["invoice"], group: nil)
+            },
+            timeout: 0.05
+        )
+
+        XCTAssertEqual(summary.timedOut, 1)
+        XCTAssertEqual(summary.noSuggestion, 1)
+        XCTAssertEqual(summary.tagged, 1)
+        XCTAssertTrue(summary.isComplete)
+        XCTAssertGreaterThan(summary.elapsedMs, 0)
+        XCTAssertEqual(updated[0].snippets[0].tags, [])
+        XCTAssertEqual(updated[0].snippets[1].tags, ["invoice"])
+    }
+
+    func testSummaryCodableBackwardCompatibility() throws {
+        let legacyJSON = """
+        {
+            "tagged": 3,
+            "noSuggestion": 1,
+            "skipped": 2,
+            "notAttempted": 0
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(
+            SnippetLibraryTagger.Summary.self,
+            from: Data(legacyJSON.utf8)
+        )
+        XCTAssertEqual(decodedLegacy.tagged, 3)
+        XCTAssertEqual(decodedLegacy.timedOut, 0)
+        XCTAssertEqual(decodedLegacy.elapsedMs, 0)
+
+        let full = SnippetLibraryTagger.Summary(
+            tagged: 4,
+            noSuggestion: 2,
+            skipped: 1,
+            notAttempted: 0,
+            timedOut: 1,
+            elapsedMs: 145.5
+        )
+        let roundTripped = try JSONDecoder().decode(
+            SnippetLibraryTagger.Summary.self,
+            from: try JSONEncoder().encode(full)
+        )
+        XCTAssertEqual(roundTripped, full)
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func next() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            let current = value
+            value += 1
+            return current
+        }
+    }
+
     private final class Box: @unchecked Sendable {
         private let lock = NSLock()
         private var _dones: [Int] = []

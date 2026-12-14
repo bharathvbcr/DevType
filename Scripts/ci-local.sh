@@ -40,7 +40,7 @@ echo "==> 2. Running SwiftPM Unit Tests"
 # Debug timings are not the gate. Step 2b is the release ceiling, and only when
 # DEVTYPE_BENCH=1 was set for this script. Strip it here so a debug run cannot
 # fail the suite on a wall-clock number the ceilings were not derived from.
-env -u DEVTYPE_BENCH "${ROOT}/Scripts/test.sh" -v
+env -u DEVTYPE_BENCH -u DEVTYPE_AI_EVAL "${ROOT}/Scripts/test.sh" -v
 
 echo "==> 2b. Benchmark regression gate (release)"
 # Ceilings in Tests/ExpanderEngineTests/AuditBenchmarkTests.swift are ~10x the release numbers, so
@@ -53,6 +53,16 @@ if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
 else
   echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the performance gate did NOT run."
   echo "  The release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."
+fi
+
+echo "==> 2c. Apple Intelligence evaluation suite (opt-in)"
+# Live Apple Intelligence evaluations require Apple Silicon macOS 26+ with on-device model
+# assets enabled. Hosted CI skips them; local runs opt in with DEVTYPE_AI_EVAL=1.
+if [[ "${DEVTYPE_AI_EVAL:-}" == "1" ]]; then
+  "${ROOT}/Scripts/ai-eval.sh"
+else
+  echo "  SKIPPED: DEVTYPE_AI_EVAL=1 is not set, so live Apple Intelligence evaluations did NOT run."
+  echo "  The opt-in AI evaluation gate is DEVTYPE_AI_EVAL=1 ./Scripts/ci-local.sh (or DEVTYPE_AI_EVAL=1 ./Scripts/ai-eval.sh)."
 fi
 
 echo "==> 3. Swift Build (debug)"
