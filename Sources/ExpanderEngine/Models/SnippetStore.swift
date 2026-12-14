@@ -439,6 +439,7 @@ public final class SnippetStore {
         public var skippedDiagnosticCount: Int { diagnostics.filter { $0.severity == .skipped }.count }
         public var downgradedDiagnosticCount: Int { diagnostics.filter { $0.severity == .downgraded }.count }
         public var translatedDiagnosticCount: Int { diagnostics.filter { $0.severity == .translated }.count }
+        public var needsReviewDiagnosticCount: Int { diagnostics.filter { $0.severity == .needsReview }.count }
 
         init(
             plan: SnippetImporter.ImportPlan,

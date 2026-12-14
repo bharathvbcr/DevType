@@ -654,3 +654,37 @@
 "secrets.keyGuard.active" = "キー保護有効";
 "secrets.keyGuard.mismatch" = "キー不一致";
 "secrets.keyGuard.axLabel" = "キーエポック保護の状態";
+
+/* Shell & Script Macros */
+"script.toast.blocked.title" = "スクリプトマクロをブロックしました";
+"script.toast.disabled.title" = "スクリプトマクロは無効です";
+"script.toast.unapproved.title" = "スクリプトの承認が必要です";
+"script.toast.failed.title" = "スクリプトマクロに失敗しました";
+"script.error.disabled" = "このスニペットを実行するには、環境設定でシェルおよびスクリプトマクロを有効にしてください。";
+"script.error.secretBlocked" = "シークレットスニペット内ではシェルおよびスクリプトマクロを実行できません。";
+"script.error.secureInput" = "セキュア入力が有効な間、シェルおよびスクリプトマクロは一時停止されます。";
+"script.error.unapproved" = "展開する前にエディタでこのスニペットのスクリプトを承認してください。";
+"script.error.empty" = "スクリプトコマンドが空です。";
+"script.error.spawnFailed" = "スクリプトプロセスを起動できませんでした。";
+"script.error.timedOut" = "スクリプトがタイムアウトを超過したため停止しました。";
+"script.error.nonZeroExit" = "スクリプトがエラーで終了したため、テキストは挿入されませんでした。";
+"script.error.outputTooLarge" = "スクリプト出力が許容サイズの上限を超えました。";
+"script.error.invalidUTF8" = "スクリプト出力が有効な UTF-8 テキストではありませんでした。";
+"script.auth.reason" = "「%@」内の実行可能スクリプトを承認";
+"script.approval.biometricReason" = "DevType の展開用にこのシェルまたはスクリプトコマンドを承認";
+"script.approval.failed" = "承認を保存できませんでした。Touch ID またはパスワードを確認してやり直してください。";
+"import.diagnostic.reason.executableRequiresApproval" = "要確認: 実行前に承認が必要";
+"import.preview.filter.needsReview" = "要確認";
+"import.preview.badge.unapprovedScript" = "未承認スクリプト";
+"alert.import.note.executableReview.other" = "%d 件の実行可能スニペットが未承認として読み込まれました。実行前に確認と承認が必要です。";
+"editor.script.badge.unapproved" = "未承認スクリプト";
+"editor.script.badge.approved" = "承認済みスクリプト";
+"editor.script.trust.unapproved.title" = "スクリプトの承認が必要です";
+"editor.script.trust.unapproved.detail" = "下のコマンドを確認し、展開前にこの Mac で承認してください。1文字でも編集すると承認は解除されます。";
+"editor.script.trust.approved.title" = "この Mac で承認済み";
+"editor.script.trust.approved.detail" = "このコマンドハッシュはローカルで信頼されています。文字を編集すると再承認が必要です。";
+"editor.script.trust.disabledGlobally" = "環境設定 → スニペットでシェルおよびスクリプトマクロが無効になっています。";
+"editor.script.approve" = "コマンドを承認";
+"editor.script.revoke" = "取り消す";
+"editor.script.testRun" = "テスト実行";
+"editor.script.testing" = "実行中…";

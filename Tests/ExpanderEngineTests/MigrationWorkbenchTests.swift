@@ -261,14 +261,18 @@ final class MigrationWorkbenchTests: XCTestCase {
 
         let result = try EspansoImporter.importFrom(dir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path), "Shell/script vars must never execute")
-        XCTAssertEqual(result.groups.flatMap(\.snippets).map(\.triggerKeyword), [":safe"])
+        let triggers = Set(result.groups.flatMap(\.snippets).map(\.triggerKeyword))
+        XCTAssertEqual(triggers, [":safe", ":deploy", ":py"])
+        let byTrigger = Dictionary(uniqueKeysWithValues: result.groups.flatMap(\.snippets).map { ($0.triggerKeyword, $0) })
+        XCTAssertTrue(ScriptMacroExtractor.containsExecutableMacros(byTrigger[":deploy"]?.replacementText ?? ""))
+        XCTAssertTrue(ScriptMacroExtractor.containsExecutableMacros(byTrigger[":py"]?.replacementText ?? ""))
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ":deploy" && $0.title == "Deploy Script" && $0.groupName == "\(dir.lastPathComponent)/devops"
-                && $0.severity == .skipped && $0.reason == .shellVariable
+                && $0.severity == .needsReview && $0.reason == .executableRequiresApproval
         })
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ":py" && $0.title == "Python Script" && $0.groupName == "\(dir.lastPathComponent)/devops"
-                && $0.severity == .skipped && $0.reason == .scriptVariable
+                && $0.severity == .needsReview && $0.reason == .executableRequiresApproval
         })
     }
 
@@ -346,8 +350,10 @@ final class MigrationWorkbenchTests: XCTestCase {
         })
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == ";as" && $0.groupName == "Mixed TE Group"
-                && $0.severity == .downgraded && $0.reason == .scriptImportedLiterally
+                && $0.severity == .needsReview && $0.reason == .executableRequiresApproval
         })
+        let appleScript = try XCTUnwrap(byTrigger[";as"])
+        XCTAssertTrue(ScriptMacroExtractor.containsExecutableMacros(appleScript.replacementText))
         XCTAssertTrue(result.diagnostics.contains {
             $0.trigger == "alh" && $0.groupName == "Mixed TE Group"
                 && $0.severity == .translated && $0.reason == .caseAdaptationPreserved
@@ -386,9 +392,12 @@ final class MigrationWorkbenchTests: XCTestCase {
         let plan = try SnippetImporter.prepareImport(from: dir, imageStore: imageStore)
         let preview = store.previewImport(plan)
 
-        XCTAssertEqual(preview.items.count, 1)
-        XCTAssertEqual(preview.skippedDiagnosticCount, 3)
-        XCTAssertTrue(preview.diagnostics.contains { $0.trigger == ":sh" && $0.reason == .shellVariable })
+        XCTAssertEqual(preview.items.count, 2)
+        XCTAssertEqual(preview.skippedDiagnosticCount, 2)
+        XCTAssertEqual(preview.needsReviewDiagnosticCount, 1)
+        XCTAssertTrue(preview.diagnostics.contains {
+            $0.trigger == ":sh" && $0.severity == .needsReview && $0.reason == .executableRequiresApproval
+        })
         XCTAssertTrue(preview.diagnostics.contains { $0.reason == .regexTrigger })
         XCTAssertTrue(preview.diagnostics.contains { $0.reason == .unsafeImportPath })
 

@@ -97,6 +97,7 @@ public enum SnippetImporter {
         case secretSnippetSkipped(Int)
         case externalImageCleared(Int)
         case dynamicPlaceholderNotAdapted(Int)
+        case executableSnippetsRequireApproval(Int)
     }
 
     /// Severity classification for per-item import diagnostics surfaced in the preview workbench.
@@ -107,6 +108,8 @@ public enum SnippetImporter {
         case downgraded
         /// Item was imported with automatic translation into native DevType behavior.
         case translated
+        /// Item was imported as an executable snippet that requires explicit user approval before running.
+        case needsReview
     }
 
     /// Structured, content-free reason for a per-item import diagnostic.
@@ -137,6 +140,8 @@ public enum SnippetImporter {
         case matchReferenceTranslated
         case caseAdaptationPreserved
         case regexTriggerTranslated
+        // Needs Review
+        case executableRequiresApproval
 
         public var localizationKey: String {
             switch self {
@@ -163,6 +168,7 @@ public enum SnippetImporter {
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
             case .caseAdaptationPreserved: return "import.diagnostic.reason.caseAdaptationPreserved"
             case .regexTriggerTranslated: return "import.diagnostic.reason.regexTriggerTranslated"
+            case .executableRequiresApproval: return "import.diagnostic.reason.executableRequiresApproval"
             }
         }
 
@@ -752,9 +758,9 @@ public enum SnippetImporter {
             if result.richTextCount > 0 {
                 notes.append(.richTextDowngraded(result.richTextCount))
             }
-            // §3.8
+            // Executable scripts are imported unapproved and require explicit review.
             if result.scriptCount > 0 {
-                notes.append(.scriptImportedLiterally(result.scriptCount))
+                notes.append(.executableSnippetsRequireApproval(result.scriptCount))
             }
             if result.skippedEmptyAbbrev > 0 {
                 notes.append(.missingAbbreviationSkipped(result.skippedEmptyAbbrev))
@@ -802,6 +808,9 @@ public enum SnippetImporter {
             }
             if result.uppercaseStyleNotAdaptedCount > 0 {
                 notes.append(.uppercaseStyleNotAdapted(result.uppercaseStyleNotAdaptedCount))
+            }
+            if result.executableCount > 0 {
+                notes.append(.executableSnippetsRequireApproval(result.executableCount))
             }
             let nonImageSkipped = result.skippedVars + result.skippedForm + result.skippedHtml
                 + result.skippedMarkdown + result.skippedRegex + result.skippedEmptyTrigger
@@ -1004,6 +1013,7 @@ public enum SnippetImporter {
                 case .skipped: severityLabel = loc.s("import.preview.filter.skipped")
                 case .downgraded: severityLabel = loc.s("import.preview.filter.downgraded")
                 case .translated: severityLabel = loc.s("import.preview.filter.translated")
+                case .needsReview: severityLabel = loc.s("import.preview.filter.needsReview")
                 }
                 let triggerPart = item.trigger.isEmpty
                     ? loc.s("import.diagnostic.noTrigger")

@@ -275,6 +275,7 @@ public enum MacroRenderer {
 
         var previewEnvironment = context.environment
         previewEnvironment.peekCounters = true
+        previewEnvironment.scriptResolver = nil
 
         let teResult = MacroParser.renderDocument(
             tokens: tokens,

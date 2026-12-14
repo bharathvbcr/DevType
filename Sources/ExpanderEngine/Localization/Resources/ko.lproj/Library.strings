@@ -654,3 +654,37 @@
 "secrets.keyGuard.active" = "키 보호 활성";
 "secrets.keyGuard.mismatch" = "키 불일치";
 "secrets.keyGuard.axLabel" = "키 에포크 보호 상태";
+
+/* Shell & Script Macros */
+"script.toast.blocked.title" = "스크립트 매크로 차단됨";
+"script.toast.disabled.title" = "스크립트 매크로 비활성화됨";
+"script.toast.unapproved.title" = "스크립트 승인 필요";
+"script.toast.failed.title" = "스크립트 매크로 실패";
+"script.error.disabled" = "이 스니펫을 실행하려면 환경설정에서 셸 및 스크립트 매크로를 활성화하세요.";
+"script.error.secretBlocked" = "비밀 스니펫 내에서는 셸 및 스크립트 매크로를 실행할 수 없습니다.";
+"script.error.secureInput" = "보안 입력이 활성화된 동안 셸 및 스크립트 매크로가 일시 중지됩니다.";
+"script.error.unapproved" = "확장하기 전에 편집기에서 이 스니펫의 스크립트를 승인하세요.";
+"script.error.empty" = "스크립트 명령이 비어 있습니다.";
+"script.error.spawnFailed" = "스크립트 프로세스를 시작할 수 없습니다.";
+"script.error.timedOut" = "스크립트가 실행 시간 제한을 초과하여 중지되었습니다.";
+"script.error.nonZeroExit" = "스크립트가 오류로 종료되어 텍스트가 삽입되지 않았습니다.";
+"script.error.outputTooLarge" = "스크립트 출력이 허용된 최대 크기를 초과했습니다.";
+"script.error.invalidUTF8" = "스크립트 출력이 올바른 UTF-8 텍스트가 아닙니다.";
+"script.auth.reason" = "\"%@\"의 실행 가능한 스크립트 승인";
+"script.approval.biometricReason" = "DevType 확장을 위해 이 셸 또는 스크립트 명령 승인";
+"script.approval.failed" = "승인을 저장할 수 없습니다. Touch ID 또는 암호를 확인한 후 다시 시도하세요.";
+"import.diagnostic.reason.executableRequiresApproval" = "검토 필요: 실행 전 승인 필요";
+"import.preview.filter.needsReview" = "검토 필요";
+"import.preview.badge.unapprovedScript" = "미승인 스크립트";
+"alert.import.note.executableReview.other" = "실행 가능한 스니펫 %d개가 미승인 상태로 가져와졌습니다. 실행하기 전에 검토 및 승인이 필요합니다.";
+"editor.script.badge.unapproved" = "미승인 스크립트";
+"editor.script.badge.approved" = "승인된 스크립트";
+"editor.script.trust.unapproved.title" = "스크립트 승인 필요";
+"editor.script.trust.unapproved.detail" = "아래 명령을 검토하고 확장하기 전에 이 Mac에서 승인하세요. 한 글자라도 수정하면 승인이 초기화됩니다.";
+"editor.script.trust.approved.title" = "이 Mac에서 승인됨";
+"editor.script.trust.approved.detail" = "이 명령 해시는 로컬에서 신뢰됩니다. 문자를 수정하면 다시 승인해야 합니다.";
+"editor.script.trust.disabledGlobally" = "환경설정 → 스니펫에서 셸 및 스크립트 매크로가 꺼져 있습니다.";
+"editor.script.approve" = "명령 승인";
+"editor.script.revoke" = "승인 취소";
+"editor.script.testRun" = "테스트 실행";
+"editor.script.testing" = "실행 중…";

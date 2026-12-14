@@ -405,3 +405,12 @@
 "prefs.advanced.vaultSync.status.missingKey" = "Warning: encrypted archive has sealed secrets, but the master key is missing. Restore the key or reset the vault.";
 "prefs.advanced.vaultSync.enableFailed" = "Could not enable iCloud Keychain sync (status %@). Local master key was preserved.";
 "prefs.advanced.vaultSync.disableFailed" = "Could not switch back to the local Keychain tier.";
+
+/* Shell & Script Macros */
+"prefs.scripts.card" = "Shell & Script Macros";
+"prefs.scripts.enable" = "Allow approved shell and script macros";
+"prefs.scripts.requireBiometry" = "Require Touch ID or password to approve commands";
+"prefs.scripts.timeout" = "Execution timeout";
+"prefs.scripts.timeout.option" = "%d seconds";
+"prefs.scripts.timeout.defaultOption" = "%d seconds (default)";
+"prefs.scripts.note" = "Off by default. Each snippet's exact command must be approved on this Mac; editing any character revokes approval.";

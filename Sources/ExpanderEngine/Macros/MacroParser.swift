@@ -44,6 +44,8 @@ public enum MacroToken: Equatable {
     case counter(name: String, step: Int)
     case caseStart(TextCaseTransform)
     case caseEnd
+    case shell(command: String)
+    case script(command: String)
 }
 
 /// A fill-in field presented to the user before expansion.
@@ -87,6 +89,8 @@ public enum MacroParser {
         "filltext", "fillarea", "fillpopup", "fillpart", "snippet", "key", "date",
         // §3.5
         "random", "counter", "case", "uuid",
+        // Opt-in approved shell & script macros
+        "shell", "script",
     ]
 
     /// Keywords using the bare `%keyword%` shape (no body).
@@ -281,6 +285,10 @@ public enum MacroParser {
         case "case":
             guard let transform = TextCaseTransform.named(body) else { return nil }
             return .caseStart(transform)
+        case "shell":
+            return .shell(command: body)
+        case "script":
+            return .script(command: body)
         case "filltext", "fillarea", "fillpopup", "fillpart":
             var name = ""
             var defaultValue = ""
@@ -450,6 +458,8 @@ public enum MacroParser {
             return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform): return "%case:\(transform.rawValue)%"
         case .caseEnd: return "%caseend%"
+        case .shell(let command): return "%shell:\(command)%"
+        case .script(let command): return "%script:\(command)%"
         }
     }
 
@@ -565,7 +575,7 @@ public enum MacroParser {
         case .text(let s):
             return !s.isEmpty
         case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
-             .cursor, .date, .uuid, .random, .counter:
+             .cursor, .date, .uuid, .random, .counter, .shell, .script:
             return true
         case .key, .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
             return false
@@ -714,6 +724,28 @@ public enum MacroParser {
             case .caseEnd:
                 guard let open = caseStack.popLast() else { break }
                 out.addCase(open.transform, from: open.start)
+            case .shell(let command):
+                guard let resolver = environment.scriptResolver else {
+                    out.append("%shell:\(command)%", literal: true)
+                    break
+                }
+                switch resolver(.shell, command) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure:
+                    out.failure = .scriptExecutionFailed
+                }
+            case .script(let command):
+                guard let resolver = environment.scriptResolver else {
+                    out.append("%script:\(command)%", literal: true)
+                    break
+                }
+                switch resolver(.script, command) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure:
+                    out.failure = .scriptExecutionFailed
+                }
             case .fillPartStart, .fillPartEnd:
                 break
             }

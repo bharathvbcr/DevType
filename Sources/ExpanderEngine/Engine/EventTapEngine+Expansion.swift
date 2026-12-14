@@ -119,6 +119,24 @@ extension EventTapEngine {
         let lookup = matchSnapshot.nestedResolver.lookup
         let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "", captures: captures)
 
+        let nestedBudget = MacroParser.NestedSnippetBudget()
+        let nestedResolved = MacroRenderer.resolveMustacheNested(
+            MacroParser.resolveNested(snippet.replacementText, lookup: lookup, budget: nestedBudget),
+            lookup: lookup,
+            budget: nestedBudget
+        )
+        let scriptCommands = ScriptMacroExtractor.extract(from: nestedResolved)
+        if !scriptCommands.isEmpty {
+            guard validateScriptExecutionAllowed(
+                snippet: snippet,
+                commands: scriptCommands,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            ) else {
+                return
+            }
+        }
+
         let firstPass = MacroRenderer.expand(
             content: snippet.replacementText,
             fillValues: [:],
@@ -178,6 +196,27 @@ extension EventTapEngine {
                         self.processingQueue.async {
                             // Double-arm quiescence on panel close (panel Return must not abort).
                             let postPanel = self.inputClock.arm()
+                            if !scriptCommands.isEmpty {
+                                self.executeScriptMacrosAndInject(
+                                    snippet: snippet,
+                                    commands: scriptCommands,
+                                    fillValues: values,
+                                    lookup: lookup,
+                                    clipboardSnapshot: clipboardSnapshot,
+                                    renderContext: renderContext,
+                                    caseShape: caseShape,
+                                    triggerUTF16Length: triggerUTF16Length,
+                                    lastEventUTF16Count: lastEventUTF16Count,
+                                    swallowed: swallowed,
+                                    terminator: terminator,
+                                    eraseCountOverride: eraseCountOverride,
+                                    erasePlan: erasePlan,
+                                    quiescence: postPanel,
+                                    armedFocusPID: armedFocusPID,
+                                    textSuffix: textSuffix
+                                )
+                                return
+                            }
                             let resolved = MacroRenderer.expand(
                                 content: snippet.replacementText,
                                 fillValues: values,
@@ -204,6 +243,28 @@ extension EventTapEngine {
                     }
                 }
             }
+            return
+        }
+
+        if !scriptCommands.isEmpty {
+            executeScriptMacrosAndInject(
+                snippet: snippet,
+                commands: scriptCommands,
+                fillValues: [:],
+                lookup: lookup,
+                clipboardSnapshot: clipboardSnapshot,
+                renderContext: renderContext,
+                caseShape: caseShape,
+                triggerUTF16Length: triggerUTF16Length,
+                lastEventUTF16Count: lastEventUTF16Count,
+                swallowed: swallowed,
+                terminator: terminator,
+                eraseCountOverride: eraseCountOverride,
+                erasePlan: erasePlan,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID,
+                textSuffix: textSuffix
+            )
             return
         }
 
@@ -728,6 +789,321 @@ extension EventTapEngine {
             }
         }
         poll(remaining: max(0, maxPolls))
+    }
+
+    /// Validates policy and per-snippet SHA-256 trust before any subprocess is spawned.
+    private func validateScriptExecutionAllowed(
+        snippet: SnippetModel,
+        commands: [ScriptCommandDescriptor],
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey
+    ) -> Bool {
+        if snippet.isSecret {
+            refuseAfterSwallow(
+                reason: "Shell/script macros are blocked in secret snippets",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secretBlocked")
+            return false
+        }
+        guard ScriptMacroPreferences.isEnabled() else {
+            refuseAfterSwallow(
+                reason: "Shell/script macros are disabled in Preferences",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.disabled.title", messageKey: "script.error.disabled")
+            return false
+        }
+        guard let hash = ScriptMacroExtractor.contentHash(for: commands),
+              ScriptTrustLedger.shared.isApproved(snippetID: snippet.id, contentHash: hash) else {
+            refuseAfterSwallow(
+                reason: "Shell/script macro requires approval",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.unapproved.title", messageKey: "script.error.unapproved")
+            return false
+        }
+        return true
+    }
+
+    /// Runs approved shell/script commands asynchronously off the tap and main threads without
+    /// holding `_isExpanding`, then re-validates Secure Input, AX focus, and quiescence before
+    /// injecting the final literal-provenance result.
+    private func executeScriptMacrosAndInject(
+        snippet: SnippetModel,
+        commands: [ScriptCommandDescriptor],
+        fillValues: [Int: String],
+        lookup: @escaping (String) -> String?,
+        clipboardSnapshot: String?,
+        renderContext: MacroRenderContext,
+        caseShape: TriggerCaseShape,
+        triggerUTF16Length: Int,
+        lastEventUTF16Count: Int,
+        swallowed: SwallowedKey,
+        terminator: String,
+        eraseCountOverride: Int?,
+        erasePlan: ErasePlan,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?,
+        textSuffix: String
+    ) {
+        // Release `_isExpanding` before spawning so typing or event tap delivery is never blocked.
+        endExpansion()
+
+        let timeout = ScriptMacroPreferences.timeout()
+        ScriptMacroRunner.resolveAllAsync(commands: commands, timeout: timeout) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let failure):
+                self.recordMatchDrop(
+                    reason: MatchDropReason.renderFailed.rawValue,
+                    trigger: erasePlan.expectedText,
+                    bundleID: self.cachedFrontmostBundleID
+                )
+                DispatchQueue.main.async {
+                    PermissionCoordinator.shared.recordInjectOutcome(.refused(failure.localizationKey))
+                }
+                self.notifyScriptMacroHint(
+                    titleKey: "script.toast.failed.title",
+                    messageKey: failure.localizationKey
+                )
+
+            case .success(let outputs):
+                self.processingQueue.async {
+                    self.completeScriptMacroInject(
+                        snippet: snippet,
+                        outputs: outputs,
+                        fillValues: fillValues,
+                        lookup: lookup,
+                        clipboardSnapshot: clipboardSnapshot,
+                        renderContext: renderContext,
+                        caseShape: caseShape,
+                        triggerUTF16Length: triggerUTF16Length,
+                        lastEventUTF16Count: lastEventUTF16Count,
+                        swallowed: swallowed,
+                        terminator: terminator,
+                        eraseCountOverride: eraseCountOverride,
+                        erasePlan: erasePlan,
+                        quiescence: quiescence,
+                        armedFocusPID: armedFocusPID,
+                        textSuffix: textSuffix
+                    )
+                }
+            }
+        }
+    }
+
+    private func completeScriptMacroInject(
+        snippet: SnippetModel,
+        outputs: [ScriptCommandDescriptor: String],
+        fillValues: [Int: String],
+        lookup: @escaping (String) -> String?,
+        clipboardSnapshot: String?,
+        renderContext: MacroRenderContext,
+        caseShape: TriggerCaseShape,
+        triggerUTF16Length: Int,
+        lastEventUTF16Count: Int,
+        swallowed: SwallowedKey,
+        terminator: String,
+        eraseCountOverride: Int?,
+        erasePlan: ErasePlan,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?,
+        textSuffix: String
+    ) {
+        if case .abort = inputClock.decide(quiescence) {
+            recordMatchDrop(
+                reason: MatchDropReason.userInputAfterArm.rawValue,
+                trigger: erasePlan.expectedText,
+                bundleID: cachedFrontmostBundleID
+            )
+            DispatchQueue.main.async {
+                PermissionCoordinator.shared.recordInjectOutcome(.refused("User input during script execution"))
+            }
+            return
+        }
+
+        let mainProbe = Self.runOnMainSync { () -> (
+            decision: AXContextChecker.ExpandGateDecision,
+            secureInput: Bool,
+            currentPID: pid_t?,
+            shellLike: Bool
+        ) in
+            let snapshot = PermissionCoordinator.shared.cachedSnapshot
+            let focus = AXContextChecker.shared.queryFocusedElement()
+            let decision = AXContextChecker.shared.evaluateExpandGate(
+                canUseAX: snapshot.canUseAX,
+                canPostEvents: snapshot.canPostEvents,
+                focus: focus
+            )
+            let secureInput = AXContextChecker.isSecureEventInputEnabledLive()
+            let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let shellLike = AXContextChecker.shared.isFrontmostShellLikeContext(focus: .resolved(focus.element))
+            return (decision, secureInput, currentPID, shellLike)
+        }
+
+        if mainProbe.secureInput {
+            recordMatchDrop(
+                reason: MatchDropReason.secureInputLive.rawValue,
+                trigger: erasePlan.expectedText,
+                bundleID: cachedFrontmostBundleID
+            )
+            DispatchQueue.main.async {
+                PermissionCoordinator.shared.recordInjectOutcome(.refused(AXContextChecker.secureInputActiveReason))
+            }
+            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secureInput")
+            return
+        }
+
+        if mainProbe.decision.shouldBlock {
+            recordMatchDrop(
+                reason: MatchDropReason.gateRefused.rawValue,
+                trigger: erasePlan.expectedText,
+                bundleID: cachedFrontmostBundleID
+            )
+            DispatchQueue.main.async {
+                PermissionCoordinator.shared.recordInjectOutcome(.refused(mainProbe.decision.reason))
+            }
+            return
+        }
+
+        if let armedFocusPID, mainProbe.currentPID != armedFocusPID {
+            recordMatchDrop(
+                reason: MatchDropReason.focusMoved.rawValue,
+                trigger: erasePlan.expectedText,
+                bundleID: cachedFrontmostBundleID
+            )
+            DispatchQueue.main.async {
+                PermissionCoordinator.shared.recordInjectOutcome(.refused("Focus moved during script execution"))
+            }
+            return
+        }
+
+        var outputByKey: [String: String] = [:]
+        for (descriptor, value) in outputs {
+            outputByKey["\(descriptor.kind.rawValue)\u{0}\(descriptor.command)"] = value
+        }
+
+        var scriptEnv = renderContext.environment
+        scriptEnv.scriptResolver = { kind, command in
+            let key = "\(kind.rawValue)\u{0}\(command)"
+            guard let output = outputByKey[key] else {
+                return .failure(.unapproved)
+            }
+            return .success(output)
+        }
+        let scriptContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            now: renderContext.now,
+            environment: scriptEnv
+        )
+
+        let resolved = MacroRenderer.expand(
+            content: snippet.replacementText,
+            fillValues: fillValues,
+            lookup: lookup,
+            clipboardText: clipboardSnapshot,
+            now: renderContext.now,
+            environment: scriptEnv,
+            context: scriptContext,
+            caseShape: caseShape
+        )
+
+        if let failure = resolved.failure {
+            recordMatchDrop(
+                reason: MatchDropReason.renderFailed.rawValue,
+                trigger: erasePlan.expectedText,
+                bundleID: cachedFrontmostBundleID
+            )
+            DispatchQueue.main.async {
+                PermissionCoordinator.shared.recordInjectOutcome(.refused(failure.message))
+            }
+            notifyScriptMacroHint(titleKey: "script.toast.failed.title", messageKey: "script.error.nonZeroExit")
+            return
+        }
+
+        let snapshot = PermissionCoordinator.shared.cachedSnapshot
+        let needsCursor = InjectionPlanner.needsCursorHID(
+            cursorOffset: resolved.cursorOffset,
+            totalUTF16Length: resolved.text.utf16.count
+        )
+        let plan = InjectionPlanner().plan(
+            snapshot: snapshot,
+            isTerminal: mainProbe.shellLike,
+            needsCursorHID: needsCursor,
+            isMultiLine: resolved.text.contains(where: \.isNewline)
+        )
+        if case .refuse(let reason) = plan {
+            recordMatchDrop(
+                reason: MatchDropReason.plannerRefused.rawValue,
+                trigger: erasePlan.expectedText,
+                bundleID: cachedFrontmostBundleID
+            )
+            DispatchQueue.main.async {
+                PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
+            }
+            return
+        }
+
+        let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
+            mode: snippet.resolvedDelimiterMode,
+            terminator: terminator,
+            swallowed: swallowed,
+            cursorOffset: resolved.cursorOffset,
+            totalUTF16Length: resolved.text.utf16.count
+        )
+        let injectedText: String
+        let replayKeptDelimiter: Bool
+        switch keptDelimiterAction {
+        case .none:
+            injectedText = resolved.text + textSuffix
+            replayKeptDelimiter = false
+        case .appendText(let kept):
+            injectedText = resolved.text + kept + textSuffix
+            replayKeptDelimiter = false
+        case .replaySwallowedKey:
+            injectedText = resolved.text + textSuffix
+            replayKeptDelimiter = true
+        }
+
+        let suspension = suspendMatching(reason: "scriptMacroInject")
+        pipeline.inject(
+            snippet: snippet,
+            triggerLength: triggerUTF16Length,
+            swallowed: swallowed,
+            clipboardOverride: clipboardSnapshot,
+            lastEventCharacterCount: lastEventUTF16Count,
+            plan: plan,
+            terminator: terminator,
+            eraseCountOverride: eraseCountOverride,
+            erasePlan: erasePlan,
+            preResolvedText: injectedText,
+            preResolvedCursorOffset: resolved.cursorOffset,
+            preResolvedLiteralRanges: resolved.literalRanges,
+            trailingKeys: resolved.trailingKeys,
+            snippetLookup: lookup,
+            targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,
+            replayKeptDelimiter: replayKeptDelimiter
+        ) { [weak self] outcome in
+            suspension.release()
+            if outcome.isConfirmedSuccess {
+                DispatchQueue.main.async {
+                    self?.onExpansionSucceeded?(snippet)
+                }
+            }
+        }
+    }
+
+    private func notifyScriptMacroHint(titleKey: String, messageKey: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.presentScriptMacroHint?(titleKey, messageKey)
+        }
     }
 
     /// Hop to main for AppKit/AX without nested `main.sync` when already on main.

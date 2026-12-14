@@ -474,6 +474,8 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.externalImageCleared", count: count, count)
         case .dynamicPlaceholderNotAdapted(let count):
             return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
+        case .executableSnippetsRequireApproval(let count):
+            return loc.p("alert.import.note.executableReview", count: count, count)
         }
     }
 

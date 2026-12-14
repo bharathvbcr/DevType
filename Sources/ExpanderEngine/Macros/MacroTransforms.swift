@@ -337,6 +337,10 @@ public struct MacroEnvironment {
     public var peekCounters: Bool
     /// Named and positional captures extracted from a regex trigger match (`{{name}}`, `{{1}}`).
     public var regexCaptures: [String: String]
+    /// Optional pre-resolved or explicit executor for `%shell:...%`, `%script:...%`,
+    /// `{{shell:...}}`, and `{{script:...}}`. Nil by default so previews, tests, and default
+    /// rendering paths never spawn subprocesses.
+    public var scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)?
 
     public init(
         locale: Locale = .current,
@@ -345,7 +349,8 @@ public struct MacroEnvironment {
         volatileValues: MacroVolatileStore = MacroVolatileStore(),
         memoSalt: String = UUID().uuidString,
         peekCounters: Bool = false,
-        regexCaptures: [String: String] = [:]
+        regexCaptures: [String: String] = [:],
+        scriptResolver: ((ScriptMacroKind, String) -> Result<String, ScriptExecutionFailure>)? = nil
     ) {
         self.locale = locale
         self.timeZone = timeZone
@@ -354,6 +359,7 @@ public struct MacroEnvironment {
         self.memoSalt = memoSalt
         self.peekCounters = peekCounters
         self.regexCaptures = regexCaptures
+        self.scriptResolver = scriptResolver
     }
 
     public static var `default`: MacroEnvironment { MacroEnvironment() }
