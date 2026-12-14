@@ -244,8 +244,7 @@ enum SecretVaultFlow {
                         payload: payload,
                         conflictPolicy: policy,
                         snippetStore: store,
-                        secretStore: secretStore,
-                        quarantineOrphanedArchiveIfNeeded: true
+                        secretStore: secretStore
                     )
                 }
                 DispatchQueue.main.async {
@@ -255,6 +254,13 @@ enum SecretVaultFlow {
                         ToastPanel.show(
                             loc.s("secrets.vault.restore.success", "\(result.totalRestored)"),
                             symbol: "checkmark.shield.fill"
+                        )
+                    case .failure(SecretVaultBackup.VaultError.vaultRecoveryRequired):
+                        offerResetBeforeRestore(
+                            window: window,
+                            secretStore: secretStore,
+                            loc: loc,
+                            onRestored: onRestored
                         )
                     case .failure(let error):
                         DevTypeAlert.warn(
@@ -302,6 +308,26 @@ enum SecretVaultFlow {
             case 2: performRestore(.keepBoth)
             default: break
             }
+        }
+    }
+
+    /// The live vault's key is lost or mismatched, so the restore refused. Explain, and hand over
+    /// to the separately confirmed reset; the restore is never what resets the vault.
+    private static func offerResetBeforeRestore(
+        window: NSWindow?,
+        secretStore: SecretStore,
+        loc: LocalizationManager,
+        onRestored: @escaping () -> Void
+    ) {
+        DevTypeAlert.present(
+            title: loc.s("secrets.vault.restore.title"),
+            message: loc.s("secrets.vault.restore.needsReset"),
+            style: .warning,
+            buttons: [loc.s("secrets.vault.reset"), loc.s("common.cancel")],
+            window: window
+        ) { index in
+            guard index == 0 else { return }
+            beginReset(from: window, secretStore: secretStore, loc: loc, onReset: onRestored)
         }
     }
 
@@ -465,7 +491,9 @@ enum SecretVaultFlow {
             return loc.s("secrets.vault.error.unsupportedVersion")
         case .vaultTooLarge:
             return loc.s("secrets.vault.error.tooLarge")
-        case .vaultResetFailed, .secretStoreWriteFailed, .libraryCommitFailed,
+        case .vaultRecoveryRequired:
+            return loc.s("secrets.vault.restore.needsReset")
+        case .secretStoreWriteFailed, .libraryCommitFailed,
              .keyDerivationFailed, .encryptionFailed:
             return loc.s("secrets.vault.error.generic")
         }

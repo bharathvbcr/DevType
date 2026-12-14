@@ -427,6 +427,40 @@ final class SecretVaultExportTests: XCTestCase {
         XCTAssertTrue(snapshot.hasIssues)
     }
 
+    /// A restore never resets the vault by itself. With a lost or mismatched master key it
+    /// refuses with `.vaultRecoveryRequired` and leaves the archive, the key slot and the library
+    /// exactly as they were; the reset is a separate, confirmed action.
+    func testRestoreRefusesALostVaultKeyInsteadOfResettingTheVault() throws {
+        let tier = InMemorySecretBackingStore()
+        let (seed, _, archiveURL) = makeConsolidatedStore(subpath: "restore-no-reset", tier: tier)
+        XCTAssertEqual(seed.set("sealed-before-loss", account: UUID().uuidString), errSecSuccess)
+        XCTAssertEqual(tier.delete(account: ConsolidatedSecretBackingStore.masterKeyAccount), errSecSuccess)
+        let broken = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL, tier: tier, diagnostics: SecretAccessDiagnostics()
+        )
+        XCTAssertTrue(broken.vaultHealth().isKeyLossOrMismatch)
+        let store = try makeSnippetStore(subpath: "restore-no-reset", secrets: [], backing: broken)
+        let archiveBefore = try Data(contentsOf: archiveURL)
+        let libraryBefore = try Data(contentsOf: store.activeLocationURL)
+
+        let payload = SecretVaultBackup.VaultPayload(entries: [
+            SecretVaultBackup.VaultEntry(secret: SecretModel(title: "From Backup"), value: "backup-value")
+        ])
+        XCTAssertThrowsError(
+            try SecretVaultBackup.restore(payload: payload, conflictPolicy: .skipExisting, snippetStore: store)
+        ) { error in
+            XCTAssertEqual(error as? SecretVaultBackup.VaultError, .vaultRecoveryRequired)
+        }
+
+        XCTAssertEqual(try Data(contentsOf: archiveURL), archiveBefore, "The archive must not be quarantined")
+        XCTAssertFalse(
+            tier.contains(account: ConsolidatedSecretBackingStore.masterKeyAccount),
+            "No replacement master key may be minted"
+        )
+        XCTAssertTrue(broken.quarantinedArchives().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: store.activeLocationURL), libraryBefore)
+    }
+
     func testResetVaultQuarantinesOrphanedArchiveAndMintsFreshVaultKey() throws {
         let tier = InMemorySecretBackingStore()
         let (initialStore, _, archiveURL) = makeConsolidatedStore(subpath: "reset-vault", tier: tier)

@@ -81,6 +81,7 @@
 "secrets.vault.export.success" = "%@ 件のシークレットを暗号化ボールトに書き出しました";
 "secrets.vault.export.missingValues" = "%@ 件の保存済みシークレット値を読み取れませんでした。書き出す前にボールトを修復またはロック解除してください。";
 "secrets.vault.restore.title" = "暗号化ボールトを復元";
+"secrets.vault.restore.needsReset" = "この Mac のボールトキーが見つからないか、アーカイブと一致しないため、まだバックアップを復元できません。先にボールトをリセットし（確認を求められます）、その後もう一度バックアップを復元してください。";
 "secrets.vault.restore.openPrompt" = "ボールトを選択";
 "secrets.vault.restore.openMessage" = "復元する .devtypevault バックアップファイルを選択してください。";
 "secrets.vault.restore.summary.title" = "暗号化ボールトを復元";

@@ -81,6 +81,7 @@
 "secrets.vault.export.success" = "Exported %@ secrets to encrypted vault";
 "secrets.vault.export.missingValues" = "Could not read %@ stored secret values. Repair or unlock the vault before exporting.";
 "secrets.vault.restore.title" = "Restore Encrypted Vault";
+"secrets.vault.restore.needsReset" = "This Mac's vault key is missing or does not match its archive, so the backup cannot be restored into it yet. Reset the vault first (you will be asked to confirm), then restore the backup again.";
 "secrets.vault.restore.openPrompt" = "Choose Vault";
 "secrets.vault.restore.openMessage" = "Select a .devtypevault backup file to restore.";
 "secrets.vault.restore.summary.title" = "Restore Encrypted Vault";

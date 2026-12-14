@@ -123,7 +123,9 @@ public enum SecretVaultBackup {
         case encryptionFailed
         case authenticationFailed
         case invalidPayload
-        case vaultResetFailed
+        /// The live vault's master key is missing or does not match its archive. A restore will
+        /// not reset the vault on its own: the user confirms a reset separately first.
+        case vaultRecoveryRequired
         case secretStoreWriteFailed
         case libraryCommitFailed
     }
@@ -392,16 +394,16 @@ public enum SecretVaultBackup {
         payload: VaultPayload,
         conflictPolicy: ConflictPolicy,
         snippetStore: SnippetStore,
-        secretStore: SecretStore? = nil,
-        quarantineOrphanedArchiveIfNeeded: Bool = true
+        secretStore: SecretStore? = nil
     ) throws -> RestoreResult {
         try validateEntries(payload.entries)
         let resolvedSecretStore = secretStore ?? snippetStore.secretStore
 
-        if quarantineOrphanedArchiveIfNeeded, resolvedSecretStore.vaultHealth().isKeyLossOrMismatch {
-            guard resolvedSecretStore.resetVault() else {
-                throw VaultError.vaultResetFailed
-            }
+        // Never reset implicitly. A reset quarantines the archive and replaces the master key —
+        // and with a synchronized key, every other Mac's sealed secrets with it. The user
+        // confirms that separately (`SecretVaultFlow.beginReset`); restore only refuses.
+        if resolvedSecretStore.vaultHealth().isKeyLossOrMismatch {
+            throw VaultError.vaultRecoveryRequired
         }
 
         let existingSecrets = snippetStore.loadSecrets()
