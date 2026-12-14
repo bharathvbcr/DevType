@@ -117,6 +117,15 @@ public final class OnboardingChecklistStore {
         setFlagIfNeeded(Self.aiTransformDoneDefaultsKey)
     }
 
+    public static func shouldMarkSecretVaultConfigured(
+        hasSecrets: Bool,
+        availability: BiometricGate.Availability,
+        requireBiometry: Bool
+    ) -> Bool {
+        guard hasSecrets else { return false }
+        return !availability.canGate || requireBiometry
+    }
+
     public func markSecretVaultConfigured() {
         setFlagIfNeeded(Self.secretVaultConfiguredDefaultsKey)
     }

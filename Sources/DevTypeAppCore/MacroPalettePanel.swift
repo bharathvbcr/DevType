@@ -239,7 +239,7 @@ private final class MacroPaletteController: NSViewController,
     private var rows: [MacroPaletteRow] = []
     private var selection = 0
 
-    private let searchField = NSTextField()
+    private let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
     private let tableView = NSTableView()
     private let scrollView = NSScrollView()
     private let countLabel = DevTypeTheme.makeLabel(
@@ -284,16 +284,8 @@ private final class MacroPaletteController: NSViewController,
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholderAttributedString = NSAttributedString(
-            string: loc.s("macro.palette.search"),
-            attributes: [
-                .foregroundColor: DevTypeTheme.textTertiary,
-                .font: DevTypeTheme.font(.headline, .light)
-            ]
-        )
+        searchField.setThemedPlaceholder(loc.s("macro.palette.search"))
         searchField.delegate = self
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.dtBindFont(style: .headline, weight: .light)
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
@@ -375,7 +367,6 @@ private final class MacroPaletteController: NSViewController,
             searchField.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
