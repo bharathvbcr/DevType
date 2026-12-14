@@ -72,6 +72,24 @@ final class MatchDropAbortTests: TapEventTestCase {
         XCTAssertEqual(engine.matchDropCounters.lastReason, "renderFailed")
     }
 
+    /// A snippet that rendered but put a `%key:` before its text is refused on purpose; it is
+    /// counted as its own reason so telemetry never reads it as a render failure.
+    func testAnInlineKeyRefusalIsCountedApartFromRenderFailures() {
+        let armed = InputQuiescenceGuard(armedAt: .greatestFiniteMagnitude)
+        let inline = MacroExpansionResult(
+            text: "JaneDoe", cursorOffset: nil, trailingKeys: ["tab"], fillFields: [],
+            needsFillIn: false, hasInlineKey: true
+        )
+        finish(quiescence: armed, resolved: inline)
+
+        XCTAssertEqual(engine.matchDropCounters.inlineKeyRefused, 1)
+        XCTAssertEqual(engine.matchDropCounters.renderFailed, 0)
+        XCTAssertEqual(engine.matchDropCounters.lastReason, "inlineKeyRefused")
+        let report = engine.matchDropDiagnostics().joined(separator: "\n")
+        XCTAssertTrue(report.contains("inline-key-refused=1"), report)
+        XCTAssertTrue(report.contains("render-failed=0"), report)
+    }
+
     /// The report line never carries the trigger itself, only its shape.
     func testTheDropCarriesNoTriggerTextAndNamesTheApp() {
         let armed = InputQuiescenceGuard(armedAt: 0)

@@ -47,9 +47,50 @@ enum ToastPanel {
     static let minimumVisibleBeforeReplacement: TimeInterval = 0.9
 
     private static var panel: NSPanel?
+    private static var sizingBinding: ToastSizingBinding?
     private static var dismissWorkItem: DispatchWorkItem?
     private static var monitors: [Any] = []
     private static var observers: [NSObjectProtocol] = []
+
+    @MainActor
+    private final class ToastSizingBinding: ThemeReactive {
+        private weak var panel: NSPanel?
+        private weak var glass: GlassContainerView?
+        private weak var subtitleLabel: NSTextField?
+        private let widthConstraint: NSLayoutConstraint
+        private let minHeightConstraint: NSLayoutConstraint
+
+        init(
+            panel: NSPanel,
+            glass: GlassContainerView,
+            subtitleLabel: NSTextField?,
+            widthConstraint: NSLayoutConstraint,
+            minHeightConstraint: NSLayoutConstraint
+        ) {
+            self.panel = panel
+            self.glass = glass
+            self.subtitleLabel = subtitleLabel
+            self.widthConstraint = widthConstraint
+            self.minHeightConstraint = minHeightConstraint
+        }
+
+        func applyTheme(_ snapshot: ThemeSnapshot) {
+            guard let panel, let glass else { return }
+            let width = snapshot.scaled(ToastPanel.baseWidth)
+            let minHeight = snapshot.scaled(ToastPanel.baseHeight)
+            widthConstraint.constant = width
+            minHeightConstraint.constant = minHeight
+            subtitleLabel?.preferredMaxLayoutWidth = max(120, width - 16 - 20 - 12 - 16)
+            glass.layoutSubtreeIfNeeded()
+            let fittingHeight = ceil(glass.fittingSize.height)
+            let targetSize = NSSize(width: width, height: max(minHeight, fittingHeight))
+            panel.setContentSize(targetSize)
+            ToastPanel.position(panel)
+        }
+    }
+
+    private static let baseWidth: CGFloat = 380
+    private static let baseHeight: CGFloat = 64
 
     private struct Pending {
         let message: String
@@ -132,8 +173,13 @@ enum ToastPanel {
         let detail = pending.detail
         let symbol = pending.symbol
 
+        let snapshot = ThemeEngine.currentSnapshot
+        let initialSize = NSSize(
+            width: snapshot.scaled(baseWidth),
+            height: snapshot.scaled(baseHeight)
+        )
         let panel = NonActivatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 64),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -145,8 +191,19 @@ enum ToastPanel {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        panel.contentView = makeContent(message: message, detail: detail, symbol: symbol)
-        position(panel)
+        let built = makeContent(message: message, detail: detail, symbol: symbol, snapshot: snapshot)
+        panel.contentView = built.glass
+        MainActor.assumeIsolated {
+            let binding = ToastSizingBinding(
+                panel: panel,
+                glass: built.glass,
+                subtitleLabel: built.subtitleLabel,
+                widthConstraint: built.widthConstraint,
+                minHeightConstraint: built.minHeightConstraint
+            )
+            self.sizingBinding = binding
+            ThemeEngine.shared.register(binding)
+        }
         WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(panel), context: "Toast")
         // The only animation in the app that ignored Reduce Motion; every other animated
         // surface checks it.
@@ -210,6 +267,7 @@ enum ToastPanel {
 
         guard let panel else { return }
         self.panel = nil
+        self.sizingBinding = nil
         if DevTypeAccessibility.reduceMotion {
             panel.close()
             return
@@ -224,14 +282,26 @@ enum ToastPanel {
 
     // MARK: - Content
 
-    private static func makeContent(message: String, detail: String?, symbol: String) -> NSView {
+    private static func makeContent(
+        message: String,
+        detail: String?,
+        symbol: String,
+        snapshot: ThemeSnapshot
+    ) -> (
+        glass: GlassContainerView,
+        subtitleLabel: NSTextField?,
+        widthConstraint: NSLayoutConstraint,
+        minHeightConstraint: NSLayoutConstraint
+    ) {
+        let width = snapshot.scaled(baseWidth)
+        let minHeight = snapshot.scaled(baseHeight)
         let glass = GlassContainerView(
             cornerRadius: DevTypeTheme.Radius.card,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
             material: .popover,
             showsBorder: true
         )
-        glass.frame = NSRect(x: 0, y: 0, width: 380, height: 64)
+        glass.frame = NSRect(x: 0, y: 0, width: width, height: minHeight)
         let root = glass.contentView
 
         let icon = NSImageView()
@@ -251,6 +321,7 @@ enum ToastPanel {
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stack = NSStackView(views: [title])
+        var subtitleLabel: NSTextField?
         if let detail, !detail.isEmpty {
             let subtitle = DevTypeTheme.makeLabel(
                 detail,
@@ -262,8 +333,9 @@ enum ToastPanel {
             subtitle.maximumNumberOfLines = 2
             subtitle.cell?.wraps = true
             subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            subtitle.preferredMaxLayoutWidth = 380 - 16 - 20 - 12 - 16
+            subtitle.preferredMaxLayoutWidth = max(120, width - 16 - 20 - 12 - 16)
             stack.addArrangedSubview(subtitle)
+            subtitleLabel = subtitle
         }
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -272,16 +344,23 @@ enum ToastPanel {
 
         root.addSubview(icon)
         root.addSubview(stack)
+        let widthConstraint = glass.widthAnchor.constraint(equalToConstant: width)
+        let minHeightConstraint = glass.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight)
         NSLayoutConstraint.activate([
+            widthConstraint,
+            minHeightConstraint,
+
             icon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             icon.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 20),
 
             stack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12),
+            stack.centerYAnchor.constraint(equalTo: root.centerYAnchor)
         ])
-        return glass
+        return (glass, subtitleLabel, widthConstraint, minHeightConstraint)
     }
 
     /// Character-counted, so a title ending in an emoji cannot be cut through its cluster.

@@ -110,6 +110,59 @@ devtype_effective_hardened_runtime() {
   esac
 }
 
+devtype_select_entitlements() {
+  local sign_kind="$1"
+  local root_dir="$2"
+  local provisioning_profile="${3:-}"
+
+  # Data Protection Keychain entitlements (keychain-access-groups) require a provisioning
+  # profile and Developer ID signing; AMFI SIGKILLs self-signed or ad-hoc binaries that
+  # claim them. Fall back to the local entitlement profile whenever either is absent.
+  if [[ "${sign_kind}" == "developer-id" && -n "${provisioning_profile}" && -f "${provisioning_profile}" ]]; then
+    printf '%s\n' "${root_dir}/Resources/DevType.release.entitlements"
+  else
+    printf '%s\n' "${root_dir}/Resources/DevType.entitlements"
+  fi
+}
+
+devtype_entitlements_has_data_protection_keychain() {
+  local plist="$1"
+  # At least one keychain-access-groups element. plutil ships with macOS; no python3 needed.
+  plutil -extract keychain-access-groups.0 raw -o /dev/null "${plist}" >/dev/null 2>&1
+}
+
+# Resources/DevType.release.entitlements is a template: `$(AppIdentifierPrefix)` is an Xcode
+# build setting that codesign never expands, so signing the file as-is would claim a literal
+# "$(AppIdentifierPrefix)com.devtype.app.vault" group the profile does not grant. Render it
+# against the *decoded* provisioning profile (`security cms -D -i <profile>`): substitute the
+# profile's TeamIdentifier, and copy the application / team identifier entitlements the profile
+# itself grants, when it grants them. Fails (non-zero) rather than emitting an unexpanded template.
+devtype_render_release_entitlements() {
+  local template="$1"
+  local profile_plist="$2"
+  local out="$3"
+  local team key value
+  team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "${profile_plist}" 2>/dev/null)" || team=""
+  if [[ ! "${team}" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "error: provisioning profile has no valid TeamIdentifier" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016 # the literal Xcode setting "$(AppIdentifierPrefix)" is the match
+  sed -e 's/\$(AppIdentifierPrefix)/'"${team}"'./g' "${template}" > "${out}"
+  # shellcheck disable=SC2016 # a literal "$(" means an unexpanded build setting
+  if grep -Fq '$(' "${out}"; then
+    echo "error: ${template} still has an unexpanded build setting after rendering" >&2
+    return 1
+  fi
+  for key in com.apple.application-identifier com.apple.developer.team-identifier; do
+    if value="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:${key}" "${profile_plist}" 2>/dev/null)"; then
+      /usr/libexec/PlistBuddy -c "Delete :${key}" "${out}" >/dev/null 2>&1 || true
+      /usr/libexec/PlistBuddy -c "Add :${key} string ${value}" "${out}" >/dev/null
+    fi
+  done
+  plutil -lint "${out}" >/dev/null
+}
+
 devtype_bundle_hardened_runtime_matches() {
   local signed_target="$1"
   local required="$2"
