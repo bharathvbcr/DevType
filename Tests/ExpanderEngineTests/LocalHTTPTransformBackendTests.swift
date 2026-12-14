@@ -83,13 +83,11 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
         XCTAssertTrue(chatParser.isDone)
 
         var sseParser = LocalLLMStreamParser(api: .openAIChatCompletions)
-        let sse = Data(
-            ": keep-alive\n\n"
-                + "data: {\"choices\":[{\"delta\":{\"content\":\"Alpha \"}}]}\n\n"
-                + "data: {\"choices\":[{\"delta\":{\"content\":\"Beta\"}}]}\n\n"
-                + "data: [DONE]\n\n"
-                .utf8
-        )
+        let sseText: String = ": keep-alive\n\n"
+            + "data: {\"choices\":[{\"delta\":{\"content\":\"Alpha \"}}]}\n\n"
+            + "data: {\"choices\":[{\"delta\":{\"content\":\"Beta\"}}]}\n\n"
+            + "data: [DONE]\n\n"
+        let sse = Data(sseText.utf8)
         XCTAssertEqual(sseParser.consume(sse), ["Alpha ", "Beta"])
         XCTAssertTrue(sseParser.isDone)
     }
@@ -682,6 +680,24 @@ private final class StubTransformBackend: AITransformBackend, @unchecked Sendabl
     }
 
     func prewarm(kind: AITransformKind, customInstructions: String?) async {}
+
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?
+    ) async -> Result<String, AITransformError> {
+        await withCheckedContinuation { continuation in
+            _ = transformStreaming(
+                kind: kind,
+                input: input,
+                customInstructions: customInstructions,
+                after: nil,
+                onPartial: nil,
+                completionQueue: .global(qos: .userInitiated),
+                completion: { continuation.resume(returning: $0) }
+            )
+        }
+    }
 
     func transform(
         kind: AITransformKind,
