@@ -246,6 +246,11 @@ public final class EventTapEngine {
     /// title key and a message key (see the `ai.typed.*` keys above).
     public var presentAITransformHint: ((_ titleKey: String, _ messageKey: String) -> Void)?
 
+    /// Non-blocking failure / block hint for shell & script macros. Invoked on the main queue
+    /// with a title localization key and a message localization key so the app can display a
+    /// toast without stealing focus or inserting partial output.
+    public var presentScriptMacroHint: ((_ titleKey: String, _ messageKey: String) -> Void)?
+
     /// Synchronous hook invoked on the tap thread when a bare, non-autorepeat Escape keyDown
     /// arrives. Returning `true` consumes and swallows Escape after resetting the buffer and
     /// clearing the last expansion record; returning `false` lets Escape pass through normally.
@@ -370,6 +375,11 @@ public final class EventTapEngine {
     /// The non-IPC Secure Input read the tap trusts over its polled flag. Injectable so a test can
     /// stage "the flag says secure, the system says otherwise" without owning the real state.
     var liveSecureInputProbe: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
+
+    /// External system reads made on the deferred expansion path (permissions, AX focus, expand
+    /// gate, clipboard, frontmost PID, retry policy, clock, telemetry). Injectable for headless
+    /// end-to-end benchmarks and tests.
+    var expansionEnvironment: ExpansionEnvironment = .live
 
     let matchDropLock = UnfairLock()
     var _matchDrops = MatchDropCounters()

@@ -3,9 +3,9 @@ import Carbon
 import Carbon.HIToolbox
 import ExpanderEngine
 
-/// Optional hotkey macro (insertText / openURL only — no shell/AppleScript).
+/// Optional hotkey macro (insertText / openURL / aiTransform — no shell/AppleScript).
 struct HotkeyMacroAction: Equatable {
-    enum Kind: String { case insertText, openURL }
+    enum Kind: String { case insertText, openURL, aiTransform }
     var id: UInt32
     var keyCode: UInt32
     var modifiers: UInt32
@@ -26,9 +26,11 @@ final class HotkeyManager {
     var onAIPalette: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
+    var onPauseResumeSpeech: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
+    var onRunAITransform: ((String) -> Void)?
     /// §4.2: `RegisterEventHotKey` failure used to be logged and dropped, so a
     /// shortcut claimed by another app silently did nothing forever. Preferences
     /// (and the app delegate) hook this to tell the user.
@@ -38,17 +40,24 @@ final class HotkeyManager {
     var macros: [HotkeyMacroAction] = HotkeyManager.loadMacros()
 
     /// §4.2: user-configurable, persisted in `devtype.hotkey.inlineSearch`.
-    /// Defaults to ⌘/ for compatibility with the old hardcoded binding.
-    var inlineSearchShortcut: DevTypeShortcut = HotkeyPreferences.inlineSearchShortcut
+    /// Defaults to ⌘/ for compatibility with the old hardcoded binding. `nil` means explicitly unbound.
+    var inlineSearchShortcut: DevTypeShortcut? = HotkeyPreferences.inlineSearchShortcut
 
-    /// Persisted in `devtype.hotkey.aiPalette`. Defaults to ⌘⌥A.
-    var aiPaletteShortcut: DevTypeShortcut = HotkeyPreferences.aiPaletteShortcut
+    /// Persisted in `devtype.hotkey.aiPalette`. Defaults to ⌘⌥A. `nil` means explicitly unbound.
+    var aiPaletteShortcut: DevTypeShortcut? = HotkeyPreferences.aiPaletteShortcut
 
-    /// Persisted in `devtype.voice.hotkey`. Defaults to ⌘⌥V.
-    var voiceShortcut: DevTypeShortcut = HotkeyPreferences.voiceShortcut
+    /// Persisted in `devtype.voice.hotkey`. Defaults to ⌘⌥V. `nil` means explicitly unbound.
+    var voiceShortcut: DevTypeShortcut? = HotkeyPreferences.voiceShortcut
 
-    /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S.
-    var speakSelectionShortcut: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
+    /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S. `nil` means explicitly unbound.
+    var speakSelectionShortcut: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut
+
+    func isBuiltInRegistered(_ kind: BuiltInHotkey) -> Bool {
+        builtInHotkeyIDs[kind] != nil
+    }
+
+    /// Persisted in `devtype.hotkey.pauseResumeSpeech`. Unbound (`nil`) by default.
+    var pauseResumeSpeechShortcut: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
 
     func registerAll() {
         installHandlerIfNeeded()
@@ -69,22 +78,28 @@ final class HotkeyManager {
         }
     }
 
-    /// Rebinds one built-in shortcut, persists it, and re-registers.
+    /// Rebinds or unbinds one built-in shortcut, persists it, and re-registers.
     /// Returns `noErr` on success so Preferences can surface the failure inline
     /// as well as through `onRegistrationFailed`.
     @discardableResult
-    func apply(_ shortcut: DevTypeShortcut, to kind: BuiltInHotkey) -> OSStatus {
+    func apply(_ shortcut: DevTypeShortcut?, to kind: BuiltInHotkey) -> OSStatus {
         HotkeyPreferences.setShortcut(shortcut, for: kind)
         switch kind {
         case .inlineSearch: inlineSearchShortcut = shortcut
         case .aiPalette: aiPaletteShortcut = shortcut
         case .voiceDictation: voiceShortcut = shortcut
         case .speakSelection: speakSelectionShortcut = shortcut
+        case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         return builtInRegistrationStatus[kind] ?? noErr
+    }
+
+    /// Unbinds a built-in shortcut, persists the unbound state, and re-registers.
+    func clear(_ kind: BuiltInHotkey) {
+        _ = apply(nil, to: kind)
     }
 
     /// §4.3: replaces the macro list, persists it, and re-registers.
@@ -175,19 +190,24 @@ final class HotkeyManager {
         return (claim.id, claim.status)
     }
 
-    private func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut {
+    private func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut? {
         switch kind {
         case .inlineSearch: return inlineSearchShortcut
         case .aiPalette: return aiPaletteShortcut
         case .voiceDictation: return voiceShortcut
         case .speakSelection: return speakSelectionShortcut
+        case .pauseResumeSpeech: return pauseResumeSpeechShortcut
         }
     }
 
     private func register(_ kind: BuiltInHotkey) {
         // §4.2: inline search was `kVK_ANSI_Slash` + `cmdKey`, hardcoded. Now read from
-        // `HotkeyPreferences` so the Preferences recorder can rebind it.
-        let binding = shortcut(for: kind)
+        // `HotkeyPreferences` so the Preferences recorder can rebind or unbind it.
+        guard let binding = shortcut(for: kind) else {
+            builtInRegistrationStatus[kind] = noErr
+            DevTypeLog.app.info("[Hotkey] \(kind.logName, privacy: .public) unbound — skipping registration")
+            return
+        }
         if kind == .voiceDictation && binding.isModifierOnly {
             // Single-modifier voice triggers are handled by `EventTapEngine`, not Carbon.
             builtInRegistrationStatus[kind] = noErr
@@ -294,15 +314,18 @@ final class HotkeyManager {
                 case .aiPalette: self?.onAIPalette?()
                 case .voiceDictation: self?.onVoiceDictation?()
                 case .speakSelection: self?.onSpeakSelection?()
+                case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
                 }
             }
             return
         }
         if let macro = macroByID[id] {
             DispatchQueue.main.async { [weak self] in
+                guard !HotkeyPreferences.shortcutsDisabled else { return }
                 switch macro.kind {
                 case .insertText: self?.onInsertText?(macro.argument)
                 case .openURL: self?.onOpenURL?(macro.argument)
+                case .aiTransform: self?.onRunAITransform?(macro.argument)
                 }
             }
         }

@@ -126,6 +126,51 @@ final class StoreRelocationTests: XCTestCase {
         XCTAssertEqual(try triggers(at: sharedFile), ["remote"])
     }
 
+    /// Since #237 a blank file is not an empty library: it latches a save block and the cache stays
+    /// nil. Linking to a blank file must not slip an empty `[]` into the cache behind that latch
+    /// (#266's commit only checked `hardFailure() == nil`, which a blank file passes).
+    func testLinkToABlankLibraryLeavesTheCacheUnsetAndSavesBlocked() throws {
+        let store = try makeStore(named: "origin", seeded: [snippet("local")])
+        let shared = try dir("shared-blank")
+        let sharedFile = shared.appendingPathComponent(SnippetStore.syncedFileName)
+        try Data(" \n".utf8).write(to: sharedFile)
+
+        let result = store.linkToSnippets(at: sharedFile)
+
+        XCTAssertTrue(result.success, "link failed: \(result.message ?? "no message")")
+        store.lock.lock()
+        let cached = store._cachedGroups
+        store.lock.unlock()
+        XCTAssertNil(cached, "a blank linked library must not become an empty cached library")
+        XCTAssertEqual(store.lastLoadIssue, .emptyFile(path: sharedFile.path))
+        XCTAssertFalse(store.saveGroups([]).didSave, "the blank-file latch must hold after linking")
+        XCTAssertEqual(try Data(contentsOf: sharedFile), Data(" \n".utf8))
+    }
+
+    /// A link that went ahead without a local backup reports it in the success alert, which shows
+    /// `result.message` verbatim — so the note must come from the localization tables.
+    func testLinkWithoutALocalBackupReportsALocalizedNote() throws {
+        let store = try makeStore(named: "origin", seeded: [snippet("local")])
+        let backups = root.appendingPathComponent("origin", isDirectory: true)
+            .appendingPathComponent("Backups", isDirectory: true)
+        try? FileManager.default.removeItem(at: backups)
+        try Data("not a directory".utf8).write(to: backups)
+        let shared = try dir("shared")
+        let sharedFile = shared.appendingPathComponent(SnippetStore.syncedFileName)
+        try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Shared", snippets: [snippet("remote")])]
+        ).write(to: sharedFile)
+
+        let result = store.linkToSnippets(at: sharedFile)
+
+        XCTAssertTrue(result.success, "link failed: \(result.message ?? "no message")")
+        XCTAssertNil(result.backupURL)
+        let localizedPrefix = LocalizationManager.shared.s("prefs.snippets.library.done.noLocalBackup", "")
+        XCTAssertNotEqual(localizedPrefix, "prefs.snippets.library.done.noLocalBackup", "key missing from the tables")
+        let note = try XCTUnwrap(result.message)
+        XCTAssertTrue(note.hasPrefix(localizedPrefix), note)
+    }
+
     /// Linking discards the local library from view, so it must be recoverable.
     func testLinkToSnippetsBacksUpTheLocalLibraryFirst() throws {
         let store = try makeStore(named: "origin", seeded: [snippet("local")])
@@ -177,5 +222,384 @@ final class StoreRelocationTests: XCTestCase {
         XCTAssertNotNil(result.message)
         XCTAssertEqual(store.loadGroups().flatMap(\.snippets).map(\.triggerKeyword), before,
                        "a failed relocation must not disturb the library it was moving")
+    }
+
+    // MARK: - Preflight health guards
+
+    func testSaveSnippetsAsAbortsWhenLibraryHasHardFailure() throws {
+        let home = try dir("corrupt-origin")
+        let corruptFile = home.appendingPathComponent(SnippetStore.syncedFileName)
+        try Data("{not valid json".utf8).write(to: corruptFile)
+
+        let store = SnippetStore(
+            location: .init(fileURL: corruptFile, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        let target = try dir("corrupt-target")
+
+        let result = store.saveSnippetsAs(toDirectory: target)
+
+        XCTAssertFalse(result.success)
+        XCTAssertEqual(result.failureKind, .healthBlocked)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent("Images", isDirectory: true).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+    }
+
+    func testSaveSnippetsAsAbortsWhenLibraryHasNewerSchema() throws {
+        let home = try dir("schema-origin")
+        let newerFile = home.appendingPathComponent(SnippetStore.syncedFileName)
+        try Data("{\"schemaVersion\":99,\"groups\":[]}".utf8).write(to: newerFile)
+
+        let store = SnippetStore(
+            location: .init(fileURL: newerFile, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        let target = try dir("schema-target")
+
+        let result = store.saveSnippetsAs(toDirectory: target)
+
+        XCTAssertFalse(result.success)
+        XCTAssertEqual(result.failureKind, .newerSchema)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+    }
+
+    func testSaveSnippetsAsAndStopSyncingAbortWhenConflictsAreUnresolved() throws {
+        let store = try makeStore(named: "conflict-origin", seeded: [snippet("aaa")])
+        let target = try dir("conflict-target")
+
+        store.lock.lock()
+        store._pendingConflicts = [
+            SnippetStore.ConflictVersion(
+                url: root.appendingPathComponent("conflict-copy.json"),
+                modificationDate: Date(),
+                deviceName: "Other Mac"
+            )
+        ]
+        store.lock.unlock()
+
+        let moveResult = store.saveSnippetsAs(toDirectory: target)
+        XCTAssertFalse(moveResult.success)
+        XCTAssertEqual(moveResult.failureKind, .unresolvedConflicts)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+
+        let stopResult = store.stopSyncing()
+        XCTAssertFalse(stopResult.success)
+        XCTAssertEqual(stopResult.failureKind, .unresolvedConflicts)
+    }
+
+    // MARK: - Async iCloud materialization & staged image relocation
+
+    func testSaveSnippetsAsAsyncMaterializesEvictedLibraryAndImagesBeforeCommit() throws {
+        let home = try dir("evicted-origin")
+        let sourceFile = home.appendingPathComponent(SnippetStore.syncedFileName)
+        let sourcePlaceholder = ImageAttachmentStore.ubiquitousPlaceholderURL(for: sourceFile)
+        try Data("placeholder".utf8).write(to: sourcePlaceholder)
+
+        let sourceImages = home.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        let sourceImage = sourceImages.appendingPathComponent("pic.png")
+        let imagePlaceholder = ImageAttachmentStore.ubiquitousPlaceholderURL(for: sourceImage)
+        try Data("img-placeholder".utf8).write(to: imagePlaceholder)
+
+        let store = SnippetStore(
+            location: .init(fileURL: sourceFile, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+        let target = try dir("materialized-target")
+
+        let libraryPayload = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Cloud", snippets: [snippet("cloud")])]
+        )
+        let imagePayload = Data("fake-png-bytes".utf8)
+
+        let done = expectation(description: "async relocation finished")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: target,
+            materializationTimeout: 5.0,
+            materializationPollInterval: 0.01,
+            imageStore: imageStore,
+            startUbiquitousDownload: { url in
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.02) {
+                    if url == sourceFile {
+                        try? libraryPayload.write(to: sourceFile)
+                        try? FileManager.default.removeItem(at: sourcePlaceholder)
+                    } else if url == sourceImage {
+                        try? imagePayload.write(to: sourceImage)
+                        try? FileManager.default.removeItem(at: imagePlaceholder)
+                    }
+                }
+            },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+
+        let relocation = try XCTUnwrap(result)
+        XCTAssertTrue(relocation.success, "relocation failed: \(relocation.message ?? "no message")")
+        XCTAssertEqual(relocation.imageMigration?.copiedCount, 1)
+        let targetFile = target.appendingPathComponent(SnippetStore.syncedFileName)
+        XCTAssertEqual(try triggers(at: targetFile), ["cloud"])
+        let targetImage = target.appendingPathComponent("Images", isDirectory: true)
+            .appendingPathComponent("pic.png")
+        XCTAssertEqual(try Data(contentsOf: targetImage), imagePayload)
+        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), targetFile.path)
+    }
+
+    func testSaveSnippetsAsAsyncTimesOutWhenEvictedFilesNeverMaterialize() throws {
+        let home = try dir("timeout-origin")
+        let sourceFile = home.appendingPathComponent(SnippetStore.syncedFileName)
+        try Data("placeholder".utf8).write(to: ImageAttachmentStore.ubiquitousPlaceholderURL(for: sourceFile))
+
+        let sourceImages = home.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        let sourceImage = sourceImages.appendingPathComponent("stuck.png")
+        try Data("img-placeholder".utf8).write(to: ImageAttachmentStore.ubiquitousPlaceholderURL(for: sourceImage))
+
+        let store = SnippetStore(
+            location: .init(fileURL: sourceFile, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+        let target = try dir("timeout-target")
+
+        let done = expectation(description: "async relocation timed out")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: target,
+            materializationTimeout: 0.08,
+            materializationPollInterval: 0.01,
+            imageStore: imageStore,
+            startUbiquitousDownload: { _ in },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+
+        let relocation = try XCTUnwrap(result)
+        XCTAssertFalse(relocation.success)
+        if case .materializationTimedOut(let pending)? = relocation.failureKind {
+            XCTAssertTrue(pending.contains(SnippetStore.syncedFileName))
+            XCTAssertTrue(pending.contains("stuck.png"))
+        } else {
+            XCTFail("Expected .materializationTimedOut, got \(String(describing: relocation.failureKind))")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+    }
+
+    func testSaveSnippetsAsAsyncCancelsCleanlyDuringMaterialization() throws {
+        let store = try makeStore(named: "cancel-origin", seeded: [snippet("aaa")])
+        let sourceDir = store.fileURL.deletingLastPathComponent()
+        let sourceImages = sourceDir.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        let evictedImage = sourceImages.appendingPathComponent("slow.png")
+        try Data("placeholder".utf8).write(to: ImageAttachmentStore.ubiquitousPlaceholderURL(for: evictedImage))
+
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+        let target = try dir("cancel-target")
+        let token = SnippetStore.RelocationCancellationToken()
+
+        let done = expectation(description: "async relocation cancelled")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: target,
+            cancellation: token,
+            materializationTimeout: 5.0,
+            materializationPollInterval: 0.01,
+            imageStore: imageStore,
+            startUbiquitousDownload: { _ in
+                token.cancel()
+            },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+
+        let relocation = try XCTUnwrap(result)
+        XCTAssertFalse(relocation.success)
+        XCTAssertEqual(relocation.failureKind, .cancelled)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+    }
+
+    func testSaveSnippetsAsAsyncRollsBackStagedImagesWhenImageCopyFails() throws {
+        let store = try makeStore(named: "imgfail-origin", seeded: [snippet("aaa")])
+        let sourceDir = store.fileURL.deletingLastPathComponent()
+        let sourceImages = sourceDir.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        try Data("first".utf8).write(to: sourceImages.appendingPathComponent("a.png"))
+        try Data("second".utf8).write(to: sourceImages.appendingPathComponent("b.png"))
+
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+        let target = try dir("imgfail-target")
+        let targetImages = target.appendingPathComponent("Images", isDirectory: true)
+
+        enum CopyFailure: Error { case diskFull }
+
+        let done = expectation(description: "image staging failure handled")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: target,
+            imageStore: imageStore,
+            imageStager: { src, dst in
+                if src.lastPathComponent == "b.png" {
+                    throw CopyFailure.diskFull
+                }
+                try FileManager.default.copyItem(at: src, to: dst)
+            },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+
+        let relocation = try XCTUnwrap(result)
+        XCTAssertFalse(relocation.success)
+        if case .imageMigrationFailed(let migration)? = relocation.failureKind {
+            XCTAssertEqual(migration.failedCount, 1)
+            XCTAssertEqual(migration.failedFiles, ["b.png"])
+        } else {
+            XCTFail("Expected .imageMigrationFailed, got \(String(describing: relocation.failureKind))")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: targetImages.appendingPathComponent("a.png").path
+        ), "partially staged image must be rolled back on failure")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+    }
+
+    func testSaveSnippetsAsAsyncAbortsAndRollsBackOnConcurrentModification() throws {
+        let store = try makeStore(named: "concurrent-origin", seeded: [snippet("v1")])
+        let sourceDir = store.fileURL.deletingLastPathComponent()
+        let sourceImages = sourceDir.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        try Data("img".utf8).write(to: sourceImages.appendingPathComponent("a.png"))
+
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+        let target = try dir("concurrent-target")
+        let targetImages = target.appendingPathComponent("Images", isDirectory: true)
+
+        let done = expectation(description: "concurrent modification caught")
+        var result: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(
+            toDirectory: target,
+            imageStore: imageStore,
+            afterMaterializationHook: {
+                _ = store.saveGroups([SnippetGroup(name: "Test", snippets: [self.snippet("v2")])])
+            },
+            completion: { res in
+                result = res
+                done.fulfill()
+            }
+        )
+        wait(for: [done], timeout: 5.0)
+
+        let relocation = try XCTUnwrap(result)
+        XCTAssertFalse(relocation.success)
+        XCTAssertEqual(relocation.failureKind, .concurrentModification)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: targetImages.appendingPathComponent("a.png").path
+        ), "staged image must be rolled back when commit-time digest check fails")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+        ))
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+    }
+
+    func testLinkToSnippetsAsyncFailsClosedOnCorruptedTargetAndSucceedsWhenEvictedTargetMaterializes() throws {
+        let store = try makeStore(named: "link-origin", seeded: [snippet("local")])
+        let sharedDir = try dir("link-shared")
+        let corruptTarget = sharedDir.appendingPathComponent("corrupt.json")
+        try Data("not-json".utf8).write(to: corruptTarget)
+
+        let imageStore = ImageAttachmentStore(
+            adoptedDirectory: store.fileURL.deletingLastPathComponent().appendingPathComponent("Images", isDirectory: true)
+        )
+
+        let corruptDone = expectation(description: "corrupt link rejected")
+        var corruptResult: SnippetStore.RelocationResult?
+        store.linkToSnippetsAsync(
+            at: corruptTarget,
+            imageStore: imageStore,
+            completion: { res in
+                corruptResult = res
+                corruptDone.fulfill()
+            }
+        )
+        wait(for: [corruptDone], timeout: 5.0)
+
+        let failedLink = try XCTUnwrap(corruptResult)
+        XCTAssertFalse(failedLink.success)
+        XCTAssertEqual(failedLink.failureKind, .targetUnreadable)
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+        XCTAssertEqual(store.loadGroups().flatMap(\.snippets).map(\.triggerKeyword), ["local"])
+
+        // Now link to an evicted iCloud library that materializes asynchronously.
+        let evictedTarget = sharedDir.appendingPathComponent(SnippetStore.syncedFileName)
+        let placeholder = ImageAttachmentStore.ubiquitousPlaceholderURL(for: evictedTarget)
+        try Data("placeholder".utf8).write(to: placeholder)
+        let remotePayload = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Remote", snippets: [snippet("remote")])]
+        )
+
+        let okDone = expectation(description: "evicted link succeeded")
+        var okResult: SnippetStore.RelocationResult?
+        store.linkToSnippetsAsync(
+            at: evictedTarget,
+            materializationTimeout: 5.0,
+            materializationPollInterval: 0.01,
+            imageStore: imageStore,
+            startUbiquitousDownload: { url in
+                guard url == evictedTarget else { return }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.02) {
+                    try? remotePayload.write(to: evictedTarget)
+                    try? FileManager.default.removeItem(at: placeholder)
+                }
+            },
+            completion: { res in
+                okResult = res
+                okDone.fulfill()
+            }
+        )
+        wait(for: [okDone], timeout: 5.0)
+
+        let linked = try XCTUnwrap(okResult)
+        XCTAssertTrue(linked.success, "link failed: \(linked.message ?? "no message")")
+        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), evictedTarget.path)
+        XCTAssertEqual(store.loadGroups().flatMap(\.snippets).map(\.triggerKeyword), ["remote"])
     }
 }

@@ -172,6 +172,18 @@ DEVTYPE_BENCH=1 ./Scripts/test.sh --filter AuditBenchmark
 
 Continuous integration (`.github/workflows/ci.yml`) runs `swift build` + `swift test` on macOS 14 and macOS 26 from one job definition, because `AITextTransformer` compiles against Apple Foundation Models only where `canImport(FoundationModels)` holds — the older runner guards the stub path, the newer one compiles and tests the real AI plumbing. The SwiftPM cache id comes from `Scripts/ci-cache-key.sh` (runner label plus Xcode version), so each image restores only a cache that label produced. Hygiene, the module-cache purge, and packaged-bundle checks are the same scripts `./ci:local` runs. Packaging jobs (`package` in `ci.yml` and the distribution job in `release.yml`) run **only on `macos-26` runners**, because the packaged artifact must be built by a toolchain that has the Foundation Models SDK — v0.1.7 shipped a DMG built on `macos-14`, and every guarded feature compiled to its fallback. The release job must therefore track the newest SDK the code targets, not the oldest one it supports. `Scripts/verify-release-capabilities.sh` (gated by `DEVTYPE_REQUIRE_FOUNDATION_MODELS=1`) asserts that `FoundationModels.framework` is linked *and weak* before a DMG is assembled or published: weak linkage is what lets a macOS 26 SDK build still launch on the macOS 14 deployment target.
 
+**Self-hosted live AI evaluation gate (`.github/workflows/ai-eval.yml`).** Because GitHub-hosted `macos-26` runners lack on-device Apple Intelligence assets, live model quality is gated by a dedicated workflow targeting `[self-hosted, macOS, ARM64, macos-26]`. It builds and runs `AIEvalHarness` against the versioned 23-kind corpus (`Sources/AIEvalCore/Resources/corpus.v1.json`) and committed baseline (`Eval/baseline.json`) across multiple trials with automatic retry ceilings for transient `AITransformError.deferredBySystem` responses, grading all 23 model-backed kinds with deterministic rubrics and the 7 subjective writing kinds with a deterministic greedy judge. The workflow runs on trusted AI pull requests (external fork PRs are never executed automatically on the self-hosted Mac), nightly at `08:00 UTC` to detect macOS/model drift, and from tagged releases in `.github/workflows/release.yml` — but its pull-request, nightly and release triggers are dormant until the repository variable `AI_EVAL_RUNNER` is `true`, because a job targeting a runner that is not registered queues forever (and, as a release dependency, would hold every tagged release). Once a runner is registered, set the variable and add `ai-eval` back to the release job's `needs` to make it a required release gate; `workflow_dispatch` works at any time. Neither `AIEvalCore`, `AIEvalHarness`, nor the corpus is linked or bundled into `DevType.app`.
+
+**Three AI evaluation surfaces, three questions.** They cover different features and are kept side by side rather than merged:
+
+| Surface | What it measures | How to run | Where it runs |
+| --- | --- | --- | --- |
+| `AIEvalHarness` + `AIEvalCore` (`Sources/AIEvalCore/Resources/corpus.v1.json`, `Eval/baseline.json`) | Output quality of all 23 model-backed `AITransformKind`s: deterministic rubrics plus a judge for the 7 subjective kinds, scored against a committed baseline | `swift run AIEvalHarness --baseline Eval/baseline.json` | `.github/workflows/ai-eval.yml` on a self-hosted Apple Silicon runner (gated by `AI_EVAL_RUNNER`), or locally |
+| `AIEvaluationSuiteTests` + `Scripts/ai-eval.sh` (`Tests/ExpanderEngineTests/Fixtures/AIEvals/*.json`) | Palette routing, voice correction and snippet tagging accuracy, written to one JSON report | `DEVTYPE_AI_EVAL=1 ./Scripts/ai-eval.sh` or `DEVTYPE_AI_EVAL=1 ./Scripts/ci-local.sh` | Local, opt-in; skipped without `DEVTYPE_AI_EVAL` |
+| `AITransformBenchmarkTests` | Latency only: cold vs prewarmed time-to-first-token and total duration, multi-line proofread amplification | `DEVTYPE_BENCH=1 swift test -c release … --filter AITransformBenchmarkTests` (see the benchmark section below) | Local, opt-in; needs a live model, so it is not in `ci-local.sh`'s step-2b benchmark filter |
+
+A later consolidation could move the `AIEvals` corpora into `AIEvalCore`; until then, a change to transform quality belongs in the harness corpus, a change to routing/correction/tagging in the `AIEvals` fixtures, and a latency change in the benchmark.
+
 **Re-releasing a published tag.** `Scripts/publish-release.sh` refuses to touch a release that is already public, so a rerun or a second publisher bounces off it. A hot patch that has to keep its version is the one deliberate exception: `DEVTYPE_ALLOW_REPUBLISH=1` replaces the notes and the DMG in place, still behind the in-flight-workflow guard, and still ending on the same download-and-compare verification — the hatch relaxes *who may write*, never *whether the result is proven*. It prints what it is doing to a public release, because everyone who already downloaded that version ends up with different bytes under the same version string and `CFBundleVersion` is the only tell. Prefer a new patch version; reach for this only when the version itself must not move.
 
 ### Headless Test Isolation Rule
@@ -397,7 +409,7 @@ DevType splits performance verification into two tiers powered by the shared `Be
 2. **Tier 2 — Baseline-tracked release benchmarks (`DEVTYPE_BENCH=1`).** All seven suites emit structured `DEVTYPE_BENCH_RESULT <json>` metrics in release mode via `BenchmarkGate.recordMetric`. `Scripts/run-benchmarks.sh` runs all seven suites plus `BenchmarkGateSelfTests`, fails closed on any skipped test or missing suite, and writes a JSON report. `Scripts/check-benchmark-baseline.py` compares that report against the committed baseline (`docs/benchmarks/release-baseline.json`), failing if any metric regresses beyond its allowed multiplier (default 2.0x with a 1.0 ms sub-millisecond noise floor) or exceeds its absolute ceiling.
 
 ```sh
-# Run all seven release benchmark suites and compare against the committed baseline
+# Run all release benchmark suites and compare against the committed baseline
 ./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
 python3 ./Scripts/check-benchmark-baseline.py \
   --baseline docs/benchmarks/release-baseline.json \
@@ -405,9 +417,14 @@ python3 ./Scripts/check-benchmark-baseline.py \
 
 # Or run the full local CI pipeline including Tier 2 benchmarks
 DEVTYPE_BENCH=1 ./Scripts/ci-local.sh
+
+# Live on-device AI transform latency (macOS 26+ with Apple Intelligence available; skips on unavailable/deferred model)
+DEVTYPE_BENCH=1 swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AITransformBenchmarkTests'
 ```
 
-`-DDEBUG` is passed by `Scripts/run-benchmarks.sh` because other test files use `#if DEBUG` hooks that a plain release test build drops.
+`Tests/ExpanderEngineTests/AITransformBenchmarkTests.swift` uses `BenchmarkGate.requireBenchMode()` and `BenchmarkGate.verdict` to measure cold versus prewarmed single-shot streaming TTFT and total duration, plus multi-line proofread amplification via `AIDiagnosticsStore.shared.recentTransformRuns()`. It stays outside the deterministic CPU filter in `Scripts/run-benchmarks.sh` / `Scripts/ci-local.sh` because it requires a live Apple Intelligence model and skips cleanly when the model is unavailable or deferred by macOS.
+
+`-DDEBUG` is passed by `Scripts/run-benchmarks.sh` (and required for manual release benchmark commands) because other test files use `#if DEBUG` hooks that a plain release test build drops.
 
 **Where each tier runs in CI.** `.github/workflows/ci.yml` strips `DEVTYPE_BENCH` in the `test` job (macOS 14 and macOS 26) so every PR runs Tier 1 algorithmic checks cleanly without wall-clock flake. The `benchmark` job (macOS 26) runs Tier 2 (`Scripts/run-benchmarks.sh` + `Scripts/check-benchmark-baseline.py`), posts a Markdown summary table, and uploads `benchmark-report-macos-26` on pushes to `main`, `workflow_call` from `.github/workflows/release.yml` (blocking releases on regressions), `workflow_dispatch`, and pull requests carrying the `run-benchmarks` label.
 

@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 // `NSSavePanel` anywhere in `Sources/`. This adds one, offering the formats
 // the engine can produce:
 //
-//   • DevType JSON     — `SnippetStore.exportLibraryData(groups:)` (round-trips exactly)
+//   • DevType Archive  — `SnippetExporter.devTypeArchiveData(from:)` (lossless bundle with images)
+//   • DevType JSON     — `SnippetStore.exportLibraryData(groups:)` (metadata without image files)
 //   • Espanso YAML     — `SnippetExporter.data(from:format:.espansoYAML)`
 //   • Espanso folder   — `SnippetExporter.espansoYAMLFiles(from:)`, one file per group
 //   • CSV              — `SnippetExporter.data(from:format:.csv)`
@@ -26,6 +27,8 @@ enum LibraryExporter {
 
     /// Formats offered in the save panel's accessory popup.
     enum Choice: Int, CaseIterable {
+        /// Lossless `.devtypelib` ZIP archive holding `library.json` and validated `images/`.
+        case devTypeArchive
         case json
         case espansoYAML
         /// One Espanso match file per group, written into a directory. This is the layout
@@ -36,6 +39,7 @@ enum LibraryExporter {
 
         var displayName: String {
             switch self {
+            case .devTypeArchive: return LocalizationManager.shared.s("export.archive")
             case .json: return LocalizationManager.shared.s("export.json")
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.displayName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory")
@@ -45,6 +49,7 @@ enum LibraryExporter {
 
         var fileExtension: String {
             switch self {
+            case .devTypeArchive: return "devtypelib"
             case .json: return "json"
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.fileExtension
             case .espansoDirectory: return ""
@@ -54,6 +59,7 @@ enum LibraryExporter {
 
         var suggestedFileName: String {
             switch self {
+            case .devTypeArchive: return LocalizationManager.shared.s("export.archive.file")
             case .json: return LocalizationManager.shared.s("export.json.file")
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.suggestedFileName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory.file")
@@ -63,6 +69,7 @@ enum LibraryExporter {
 
         var contentType: UTType {
             switch self {
+            case .devTypeArchive: return UTType(filenameExtension: "devtypelib") ?? .zip
             case .json: return .json
             case .espansoYAML: return UTType(filenameExtension: "yml") ?? .plainText
             case .espansoDirectory: return .folder
@@ -107,32 +114,57 @@ enum LibraryExporter {
         popup.selectItem(at: 0)
         popup.setAccessibilityLabel(loc.s("export.format"))
 
-        // Accessory view: a labelled format picker above the panel's buttons.
+        // Accessory view: a labelled format picker plus a concise lossy-format notice when needed.
+        let previewGroups = restrict(store.loadSnippetGroups(), to: selectedIDs)
         let label = DevTypeTheme.makeLabel(
             loc.s("export.format"),
             style: .footnote, weight: .medium,
             color: .labelColor
         )
+        let noticeLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .footnote,
+            weight: .regular,
+            color: .secondaryLabelColor,
+            wrapping: true
+        )
+        noticeLabel.maximumNumberOfLines = 2
+        noticeLabel.isHidden = true
+
         label.translatesAutoresizingMaskIntoConstraints = false
         popup.translatesAutoresizingMaskIntoConstraints = false
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 44))
+        noticeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 74))
         accessory.addSubview(label)
         accessory.addSubview(popup)
+        accessory.addSubview(noticeLabel)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 16),
-            label.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
+            label.topAnchor.constraint(equalTo: accessory.topAnchor, constant: 12),
             popup.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
             popup.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -16),
-            popup.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
-            popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
+            popup.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            noticeLabel.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 16),
+            noticeLabel.trailingAnchor.constraint(equalTo: accessory.trailingAnchor, constant: -16),
+            noticeLabel.topAnchor.constraint(equalTo: popup.bottomAnchor, constant: 6),
+            noticeLabel.bottomAnchor.constraint(lessThanOrEqualTo: accessory.bottomAnchor, constant: -8)
         ])
         panel.accessoryView = accessory
 
-        // Keep the suggested name and allowed type in step with the popup.
+        // Keep the suggested name, allowed type, and lossy-format notice in step with the popup.
         let syncPanel: () -> Void = {
-            let choice = Choice(rawValue: popup.selectedTag()) ?? .json
+            let choice = Choice(rawValue: popup.selectedTag()) ?? .devTypeArchive
             panel.nameFieldStringValue = choice.suggestedFileName
             panel.allowedContentTypes = [choice.contentType]
+            if let notice = lossyFormatNotice(for: choice, groups: previewGroups, loc: loc) {
+                noticeLabel.stringValue = notice
+                noticeLabel.isHidden = false
+            } else {
+                noticeLabel.stringValue = ""
+                noticeLabel.isHidden = true
+            }
         }
         let formatSession = LibraryExportFormatSession(onChange: syncPanel)
         popup.target = formatSession
@@ -148,7 +180,7 @@ enum LibraryExporter {
                 operationGate.finish()
                 return
             }
-            let choice = Choice(rawValue: popup.selectedTag()) ?? .json
+            let choice = Choice(rawValue: popup.selectedTag()) ?? .devTypeArchive
             beginWrite(
                 choice: choice,
                 to: url,
@@ -267,7 +299,9 @@ enum LibraryExporter {
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = Result {
                 let groups = restrict(store.loadSnippetGroups(), to: selectedIDs)
-                return try write(choice: choice, groups: groups, to: url, protecting: store.activeLocationURL)
+                let count = try write(choice: choice, groups: groups, to: url, protecting: store.activeLocationURL)
+                let notice = lossyFormatNotice(for: choice, groups: groups, loc: loc)
+                return (count: count, notice: notice)
             }
             DispatchQueue.main.async {
                 progress.dismiss()
@@ -284,22 +318,52 @@ enum LibraryExporter {
         choice: Choice,
         groups: [SnippetGroup],
         to url: URL,
-        protecting libraryURL: URL? = nil
+        protecting libraryURL: URL? = nil,
+        options: SnippetExporter.Options = .default
     ) throws -> Int {
         if let libraryURL, destination(url, overwrites: libraryURL) {
             throw ExportError.destinationIsActiveLibrary
         }
         switch choice {
+        case .devTypeArchive:
+            try SnippetExporter.devTypeArchiveData(from: groups, options: options).write(to: url, options: .atomic)
         case .json:
             try SnippetStore.exportLibraryData(groups: groups).write(to: url, options: .atomic)
         case .espansoYAML:
-            try SnippetExporter.data(from: groups, format: .espansoYAML).write(to: url, options: .atomic)
+            try SnippetExporter.data(from: groups, format: .espansoYAML, options: options).write(to: url, options: .atomic)
         case .csv:
-            try SnippetExporter.data(from: groups, format: .csv).write(to: url, options: .atomic)
+            try SnippetExporter.data(from: groups, format: .csv, options: options).write(to: url, options: .atomic)
         case .espansoDirectory:
-            try writeEspansoDirectory(groups: groups, to: url)
+            try writeEspansoDirectory(groups: groups, to: url, options: options)
         }
         return groups.reduce(0) { $0 + $1.snippets.count }
+    }
+
+    /// Returns a concise, localized notice when exporting `groups` in `choice` omits DevType-only
+    /// fields or image attachments, or `nil` when the export is lossless for the given library.
+    static func lossyFormatNotice(
+        for choice: Choice,
+        groups: [SnippetGroup],
+        loc: LocalizationManager = .shared
+    ) -> String? {
+        let snippets = groups.flatMap(\.snippets)
+        let hasImages = snippets.contains(where: \.isImageSnippet)
+        let hasDevTypeOnlyFields = groups.contains(where: { $0.expansionPolicy != nil })
+            || snippets.contains(where: { !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil })
+        let hasCSVOnlyOmissions = snippets.contains(where: { $0.propagateCase || $0.isMarkdownFormatted })
+
+        switch choice {
+        case .devTypeArchive:
+            return nil
+        case .json:
+            return hasImages ? loc.s("export.notice.jsonImages") : nil
+        case .espansoYAML:
+            return (hasImages || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
+        case .espansoDirectory:
+            return hasDevTypeOnlyFields ? loc.s("export.notice.espansoDirectory") : nil
+        case .csv:
+            return (hasImages || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
+        }
     }
 
     enum ExportError: Error, Equatable {
@@ -325,19 +389,23 @@ enum LibraryExporter {
     }
 
     private static func report(
-        _ outcome: Result<Int, Error>,
+        _ outcome: Result<(count: Int, notice: String?), Error>,
         choice: Choice,
         window: NSWindow?,
         loc: LocalizationManager
     ) {
         switch outcome {
-        case .success(let count):
+        case .success(let receipt):
             DevTypeLog.app.info(
-                "[Export] wrote \(count, privacy: .public) snippets format=\(choice.fileExtension, privacy: .public)"
+                "[Export] wrote \(receipt.count, privacy: .public) snippets format=\(choice.fileExtension, privacy: .public)"
             )
+            var message = loc.s("export.done.body", receipt.count, choice.displayName)
+            if let notice = receipt.notice, !notice.isEmpty {
+                message += "\n\n" + notice
+            }
             DevTypeAlert.info(
                 title: loc.s("export.done.title"),
-                message: loc.s("export.done.body", count, choice.displayName),
+                message: message,
                 window: window
             )
         case .failure(let error):
@@ -359,8 +427,13 @@ enum LibraryExporter {
         choice: Choice,
         loc: LocalizationManager
     ) -> String {
-        if error is SnippetExporter.ExportError {
-            return loc.s("export.failed.encoding", choice.displayName)
+        if let exportError = error as? SnippetExporter.ExportError {
+            switch exportError {
+            case .imageUnavailable:
+                return loc.s("export.failed.imageUnavailable", choice.displayName)
+            case .yamlSerializationFailed, .encodingFailed:
+                return loc.s("export.failed.encoding", choice.displayName)
+            }
         }
 
         let cocoaError = error as NSError

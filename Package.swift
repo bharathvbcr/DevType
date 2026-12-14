@@ -29,13 +29,19 @@ let package = Package(
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
     ],
     targets: [
+        .binaryTarget(
+            name: "whisper",
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-v1.9.2-xcframework.zip",
+            checksum: "af74fed13ea7f2d5ca2a39d9f58ec177713fafd7cab63aef4e27b79f3ceca80b"
+        ),
         .target(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
-                "DevTypeSafety"
+                "DevTypeSafety",
+                "whisper"
             ],
             // UI string tables, one .strings file per table under <lang>.lproj. Loaded explicitly per
             // language by LocalizationTables; Scripts/package-app.sh ships the resulting bundle.
@@ -43,12 +49,14 @@ let package = Package(
                 .process("Localization/Resources")
             ],
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("AVFAudio"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("Metal"),
                 .linkedFramework("Security")
             ]
         ),
@@ -68,6 +76,7 @@ let package = Package(
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("ServiceManagement")
             ]
         ),
@@ -116,6 +125,22 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("Security")
             ]
+        ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: the versioned
+        // 23-kind AI corpus, deterministic & structured-judge rubrics, multi-trial runner,
+        // baseline regression gate, and scorecard renderers.
+        .target(
+            name: "AIEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Self-hosted Apple Silicon macOS 26 CLI harness for live Foundation Models evaluation.
+        // Not part of the shipped DevType.app bundle.
+        .executableTarget(
+            name: "AIEvalHarness",
+            dependencies: ["AIEvalCore", "ExpanderEngine"]
         ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.
@@ -166,6 +191,10 @@ let package = Package(
         .testTarget(
             name: "DevTypeCLITests",
             dependencies: ["DevTypeCLI", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "AIEvalCoreTests",
+            dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
         )
     ]
 )

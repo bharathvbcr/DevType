@@ -3,7 +3,7 @@ import ExpanderEngine
 
 /// Streaming preview for an AI transform result.
 ///
-/// Spinner until the first non-nil snapshot (~1.4s prefill), then streamed text.
+/// Spinner until the first non-nil snapshot (measured via `AIDiagnosticsStore.TransformRun.timeToFirstTokenMilliseconds`), then streamed text.
 /// Buttons: Replace / Copy / Retry / Diff / Cancel. Diff is one word-level control
 /// for every kind.
 ///
@@ -21,7 +21,7 @@ enum AIPreviewPanel {
     /// content view at this size so the number stays true as strings change.
     static let panelSize = NSSize(width: 660, height: 460)
 
-    private static var panel: NSPanel?
+    private static var panel: FormKeyablePanel?
     private static var controller: AIPreviewController?
     /// This panel's claim on matching being suspended — see `EventTapEngine.MatchingSuspension`.
     private static var suspension: EventTapEngine.MatchingSuspension?
@@ -50,6 +50,7 @@ enum AIPreviewPanel {
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
@@ -65,6 +66,7 @@ enum AIPreviewPanel {
             sourceApp: sourceApp,
             customInstructions: customInstructions,
             restoreOnCancel: restoreOnCancel,
+            modelAvailable: modelAvailable,
             loc: loc,
             clipboardWriter: clipboardWriter,
             onReplace: onReplace,
@@ -100,6 +102,7 @@ enum AIPreviewPanel {
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
         restoreOnCancel: String?,
+        modelAvailable: Bool?,
         loc: LocalizationManager,
         clipboardWriter: @escaping (String) -> Bool,
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
@@ -112,12 +115,13 @@ enum AIPreviewPanel {
         pendingRestoreOnCancel = restoreOnCancel
         pendingRestoreSourceApp = sourceApp
 
-        let panel = KeyablePanel(
+        let panel = FormKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .aiPreview
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
 
@@ -132,6 +136,7 @@ enum AIPreviewPanel {
             sourceApp: sourceApp,
             customInstructions: customInstructions,
             superseding: inherited,
+            modelAvailable: modelAvailable,
             loc: loc,
             isCurrent: { token == Self.generationToken && Self.panel != nil },
             clipboardWriter: clipboardWriter,
@@ -151,6 +156,19 @@ enum AIPreviewPanel {
             onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
+        panel.submitWithEventHandler = { [weak controller] event in
+            controller?.handleKeyboardSubmit(event: event) ?? false
+        }
+        panel.cancelHandler = { [weak controller] in
+            controller?.handleKeyboardCancel()
+        }
+        panel.willActivateControlHandler = { [weak controller] control, event in
+            controller?.handleWillActivateControl(control, event: event)
+        }
+        panel.shortcutHandler = { [weak controller] shortcut, event in
+            controller?.handleKeyboardShortcut(shortcut, event: event) ?? false
+        }
+        controller.rebuildKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
         // Publish the session before starting work. Local transforms complete synchronously;
@@ -161,9 +179,9 @@ enum AIPreviewPanel {
 
         NSApp.activate(ignoringOtherApps: true)
         WindowOrdering.makeKeyAndOrderFront(panel, context: "AIPreview")
-        panel.makeFirstResponder(controller.initialFirstResponder)
         FloatingPanelChrome.animateIn(panel)
         controller.startGeneration()
+        panel.makeFirstResponder(controller.initialFirstResponder)
     }
 
     /// Cancel / outside-dismiss: reinject the erased typed trigger via `erasePlan: .empty`.
@@ -545,6 +563,7 @@ private final class AIPreviewController: NSViewController {
     private let sourceApp: NSRunningApplication?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
+    private let modelAvailable: Bool
     /// The tone menu's preset, if any. Kept apart from `authoredInstructions` so choosing a
     /// tone refines the request instead of replacing it — this used to be one stored property,
     /// and picking a tone silently discarded whatever the user had typed.
@@ -580,11 +599,11 @@ private final class AIPreviewController: NSViewController {
     }
 
     private var resultText = ""
-    private var keyMonitor: Any?
     private var splitScrollObservers: [NSObjectProtocol] = []
     private var isSyncingSplitScroll = false
     private var showingDiff = false
     private var diffMode: DiffMode = .unified
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
     private let spinner = NSProgressIndicator()
     private let streamingSpinner = NSProgressIndicator()
@@ -596,7 +615,13 @@ private final class AIPreviewController: NSViewController {
     private let removedLegendLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textPrimary)
     private let addedLegendLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textPrimary)
     private let textView = NSTextView()
-    var initialFirstResponder: NSResponder { textView }
+    var initialFirstResponder: NSResponder {
+        if KeyViewLoopCoordinator.isEligible(textView) {
+            return textView
+        }
+        return keyViewLoopCoordinator.activeViews.first ?? tonePopup
+    }
+
     private var scrollView = NSScrollView()
     private let splitContainer = NSView()
     private let originalScrollView = NSScrollView()
@@ -608,6 +633,7 @@ private final class AIPreviewController: NSViewController {
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
 
+    private var cancelButton: CapsuleButton!
     private var replaceButton: CapsuleButton!
     private var replaceAndCopyButton: CapsuleButton!
     private var copyButton: CapsuleButton!
@@ -624,6 +650,7 @@ private final class AIPreviewController: NSViewController {
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
         superseding: AITransformDiscardHandle?,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager,
         isCurrent: @escaping () -> Bool,
         clipboardWriter: @escaping (String) -> Bool,
@@ -636,6 +663,8 @@ private final class AIPreviewController: NSViewController {
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
+        self.modelAvailable = modelAvailable
+            ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.supersededHandle = superseding
         self.loc = loc
         self.isCurrent = isCurrent
@@ -651,7 +680,6 @@ private final class AIPreviewController: NSViewController {
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         for observer in splitScrollObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -665,7 +693,6 @@ private final class AIPreviewController: NSViewController {
         discardHandle = nil
         supersededHandle = nil
         abandoned?.discard()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         ThemeEngine.shared.unregister(self)
         for observer in splitScrollObservers {
             NotificationCenter.default.removeObserver(observer)
@@ -734,19 +761,25 @@ private final class AIPreviewController: NSViewController {
         tonePopup.target = self
         tonePopup.action = #selector(toneChanged)
         tonePopup.setAccessibilityLabel(loc.s("ai.preview.tone.label"))
+        syncTonePopupAvailability()
 
         kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
         kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
-        for k in AITransformKind.builtInPalette {
+        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if !availableKinds.contains(kind) {
+            availableKinds.insert(kind, at: 0)
+        }
+        for k in availableKinds {
             let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
             item.representedObject = k.rawValue
             kindPopup.menu?.addItem(item)
         }
-        if let idx = AITransformKind.builtInPalette.firstIndex(of: kind) {
+        if let idx = availableKinds.firstIndex(of: kind) {
             kindPopup.selectItem(at: idx)
         }
+        kindPopup.isEnabled = availableKinds.count > 1
         kindPopup.target = self
         kindPopup.action = #selector(kindChanged)
 
@@ -871,7 +904,7 @@ private final class AIPreviewController: NSViewController {
 
         let originalHeader = DevTypeTheme.makeLabel(
             loc.s("ai.preview.diff.original"),
-            font: DevTypeTheme.font(.caption2, .semibold),
+            style: .caption2, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         originalHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -880,7 +913,7 @@ private final class AIPreviewController: NSViewController {
 
         let transformedHeader = DevTypeTheme.makeLabel(
             loc.s("ai.preview.diff.transformed"),
-            font: DevTypeTheme.font(.caption2, .semibold),
+            style: .caption2, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         transformedHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -958,6 +991,7 @@ private final class AIPreviewController: NSViewController {
             action: #selector(cancelTapped)
         )
         cancel.keyEquivalent = "\u{1b}"
+        cancelButton = cancel
 
         retryButton = CapsuleButton(
             title: loc.s("common.retry") + "  ⌘R",
@@ -1111,16 +1145,35 @@ private final class AIPreviewController: NSViewController {
         ThemeEngine.shared.register(self, applyImmediately: false)
 
         view = glass
+        rebuildKeyViewLoop()
     }
 
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        installKeyMonitor()
-    }
-
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+    @discardableResult
+    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+        guard tonePopup != nil, kindPopup != nil, diffModeControl != nil,
+              diffButton != nil, retryButton != nil, copyButton != nil,
+              cancelButton != nil, replaceAndCopyButton != nil, replaceButton != nil else {
+            return []
+        }
+        let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
+        let active = keyViewLoopCoordinator.update(
+            sections: [
+                [tonePopup, kindPopup],
+                [diffModeControl],
+                [textView, originalTextView, transformedTextView],
+                [diffButton, retryButton, copyButton],
+                [cancelButton, replaceAndCopyButton, replaceButton]
+            ],
+            in: targetPanel,
+            preferredInitialFirstResponder: textView
+        )
+        if let targetPanel,
+           let responderView = targetPanel.firstResponder as? NSView,
+           responderView.isHiddenOrHasHiddenAncestor,
+           let fallback = active.first {
+            targetPanel.makeFirstResponder(fallback)
+        }
+        return active
     }
 
     func startGeneration() {
@@ -1171,6 +1224,7 @@ private final class AIPreviewController: NSViewController {
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
         titleLabel.stringValue = loc.s(kind.localizationKey)
+        rebuildKeyViewLoop()
         postAnnouncement(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
@@ -1203,21 +1257,15 @@ private final class AIPreviewController: NSViewController {
             )
             return
         }
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            discardHandle = AITextTransformer.shared.transformStreaming(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                after: superseded,
-                onPartial: publishPartial,
-                completionQueue: .main,
-                completion: publishCompletion
-            )
-            return
-        }
-        #endif
-        applyCompletion(.failure(.unavailable(.unsupportedOS)), generation: generation)
+        discardHandle = AITransformRouter.shared.transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: superseded,
+            onPartial: publishPartial,
+            completionQueue: .main,
+            completion: publishCompletion
+        )
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:
@@ -1245,6 +1293,7 @@ private final class AIPreviewController: NSViewController {
             spinner.isHidden = true
             waitingLabel.isHidden = true
             scrollView.isHidden = false
+            rebuildKeyViewLoop()
         }
         if isStreaming {
             streamingStack.isHidden = false
@@ -1303,6 +1352,7 @@ private final class AIPreviewController: NSViewController {
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: text)
             errorLabel.isHidden = true
             updateDeltas(for: text)
+            rebuildKeyViewLoop()
             postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
             if error == .refusal {
@@ -1331,6 +1381,7 @@ private final class AIPreviewController: NSViewController {
             replaceAndCopyButton.isEnabled = !resultText.isEmpty
             copyButton.isEnabled = !resultText.isEmpty
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
+            rebuildKeyViewLoop()
             postAnnouncement(message, priority: .high)
         }
     }
@@ -1380,63 +1431,56 @@ private final class AIPreviewController: NSViewController {
         )
     }
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+    func handleKeyboardSubmit(event: NSEvent) -> Bool {
+        guard replaceButton.isEnabled else { return false }
+        let flags = ModalSheetKeyboardPolicy.normalizedModifiers(event.modifierFlags)
+        TextInjectionPipeline.shared.noteAcceptChord(
+            DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
+        )
+        self.replaceTapped()
+        return true
+    }
 
-            let action = FloatingPanelKeyRouter.previewAction(
-                keyCode: event.keyCode,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-                modifierFlags: event.modifierFlags,
-                isRetryEnabled: self.retryButton.isEnabled,
-                isCopyEnabled: self.copyButton.isEnabled,
-                isReplaceAndCopyEnabled: self.replaceAndCopyButton.isEnabled,
-                isReplaceEnabled: self.replaceButton.isEnabled,
-                hasTextSelection: self.hasActiveTextSelection,
-                isActivableControlFocused: FloatingPanelKeyRouter.isFocusedButtonOrPopup(self.view.window?.firstResponder)
+    func handleKeyboardCancel() {
+        cancelTapped()
+    }
+
+    func handleWillActivateControl(_ control: NSControl, event: NSEvent) {
+        if control === replaceButton || control === replaceAndCopyButton {
+            TextInjectionPipeline.shared.noteAcceptChord(
+                DeliveryChord(
+                    keyCode: event.keyCode,
+                    modifierFlags: ModalSheetKeyboardPolicy.normalizedModifiers(event.modifierFlags)
+                )
             )
-
-            switch action {
-            case .retry:
-                self.retryTapped()
-                return nil
-            case .copyAll:
-                self.copyTapped()
-                return nil
-            case .replaceAndCopy(let flags):
-                TextInjectionPipeline.shared.noteAcceptChord(
-                    DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
-                )
-                self.replaceAndCopyTapped()
-                return nil
-            case .cancel:
-                self.cancelTapped()
-                return nil
-            case .replace(let flags):
-                TextInjectionPipeline.shared.noteAcceptChord(
-                    DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
-                )
-                self.replaceTapped()
-                return nil
-            case .activateFocusedControl:
-                if let button = self.view.window?.firstResponder as? NSButton {
-                    if button === self.replaceButton || button === self.replaceAndCopyButton {
-                        TextInjectionPipeline.shared.noteAcceptChord(
-                            DeliveryChord(
-                                keyCode: event.keyCode,
-                                modifierFlags: FloatingPanelKeyRouter.normalizedModifiers(event.modifierFlags)
-                            )
-                        )
-                    }
-                    button.performClick(nil)
-                    return nil
-                }
-                return event
-            case .passThrough:
-                return event
-            }
         }
+    }
+
+    func handleKeyboardShortcut(_ shortcut: ModalSheetShortcut, event: NSEvent) -> Bool {
+        switch shortcut {
+        case .retry:
+            guard retryButton.isEnabled else { return false }
+            retryTapped()
+            return true
+        case .copyAll:
+            guard !hasActiveTextSelection, copyButton.isEnabled else { return false }
+            copyTapped()
+            return true
+        case .replaceAndCopy:
+            guard replaceAndCopyButton.isEnabled else { return false }
+            let flags = ModalSheetKeyboardPolicy.normalizedModifiers(event.modifierFlags)
+            TextInjectionPipeline.shared.noteAcceptChord(
+                DeliveryChord(keyCode: event.keyCode, modifierFlags: flags)
+            )
+            self.replaceAndCopyTapped()
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func syncTonePopupAvailability() {
+        tonePopup.isEnabled = kind.requiresModel
     }
 
     @objc private func kindChanged() {
@@ -1444,10 +1488,12 @@ private final class AIPreviewController: NSViewController {
               let next = AITransformKind.named(raw),
               next != kind else { return }
         kind = next
+        syncTonePopupAvailability()
         beginTransform()
     }
 
     @objc private func toneChanged() {
+        guard kind.requiresModel else { return }
         switch tonePopup.indexOfSelectedItem {
         case 1: toneInstruction = "Maintain a formal, authoritative, and professional tone."
         case 2: toneInstruction = "Maintain a friendly, conversational, and casual tone."
@@ -1467,7 +1513,12 @@ private final class AIPreviewController: NSViewController {
         let didWrite = clipboardWriter(resultText)
         onReplace(resultText, sourceApp)
         if !didWrite {
-            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+            ToastPanel.show(
+                loc.s("clipboard.write.failed"),
+                symbol: "xmark.circle.fill",
+                tone: .error,
+                preempt: true
+            )
         }
     }
 
@@ -1476,7 +1527,12 @@ private final class AIPreviewController: NSViewController {
         if clipboardWriter(resultText) {
             ToastPanel.show(loc.s("ai.preview.copy"), symbol: "doc.on.doc.fill")
         } else {
-            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+            ToastPanel.show(
+                loc.s("clipboard.write.failed"),
+                symbol: "xmark.circle.fill",
+                tone: .error,
+                preempt: true
+            )
         }
     }
 
@@ -1639,6 +1695,7 @@ private final class AIPreviewController: NSViewController {
             setPlainResultText(resultText)
         }
         updateResultAccessibilityLabel()
+        rebuildKeyViewLoop()
         restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
     }
 
@@ -1727,5 +1784,8 @@ private final class AIPreviewController: NSViewController {
 extension AIPreviewController: ThemeReactive {
     func applyTheme(_ snapshot: ThemeSnapshot) {
         refreshDiffPresentationIfNeeded()
+        if !showingDiff {
+            setPlainResultText(resultText)
+        }
     }
 }

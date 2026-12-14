@@ -16,6 +16,9 @@ final class AsyncProgressBarView: NSView, ThemeReactive {
                 return
             }
             updateFillFrame()
+            if fraction != oldValue {
+                NSAccessibility.post(element: self, notification: .valueChanged)
+            }
         }
     }
 
@@ -55,6 +58,26 @@ final class AsyncProgressBarView: NSView, ThemeReactive {
         updateColors()
     }
 
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .progressIndicator
+    }
+
+    override func accessibilityMinValue() -> Any? {
+        0.0
+    }
+
+    override func accessibilityMaxValue() -> Any? {
+        1.0
+    }
+
+    override func accessibilityValue() -> Any? {
+        fraction
+    }
+
     private func updateColors() {
         trackLayer.backgroundColor = DevTypeTheme.contrastOverlay(0.14).cgColor
         fillLayer.backgroundColor = DevTypeTheme.accent.cgColor
@@ -84,7 +107,35 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     private let operationCenter: AsyncOperationCenter
     private let loc: LocalizationManager
     private var observerToken: UUID?
+    private var escapeKeyMonitor: Any?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
+
+    /// Exposed for unit tests to verify the Escape monitor is active only while
+    /// cancellable operations are rendered in the HUD.
+    var hasActiveEscapeKeyMonitorForTesting: Bool {
+        escapeKeyMonitor != nil
+    }
+
+    /// The HUD's frame and screen while visibly displaying active operations, or `nil` otherwise.
+    var visibleFrameOnScreen: (frame: NSRect, screen: NSScreen)? {
+        guard isVisible, !renderedOperations.isEmpty, let screen else { return nil }
+        return (frame, screen)
+    }
+
+    /// Returns the frame of a visibly active `ActivityStatusHUDPanel` on `screen`, or `nil`
+    /// when hidden or positioned on another display.
+    static func visibleFrame(on screen: NSScreen) -> NSRect? {
+        guard let app = NSApp else { return nil }
+        for window in app.windows {
+            guard let hud = window as? ActivityStatusHUDPanel,
+                  let visible = hud.visibleFrameOnScreen,
+                  visible.screen == screen else {
+                continue
+            }
+            return visible.frame
+        }
+        return nil
+    }
 
     private let surfaceContainer: AdaptivePanelContainer
     private let headerTitleLabel: NSTextField
@@ -145,6 +196,9 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     deinit {
+        if let escapeKeyMonitor {
+            NSEvent.removeMonitor(escapeKeyMonitor)
+        }
         if let observerToken {
             operationCenter.removeObserver(observerToken)
         }
@@ -229,6 +283,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         headerCountLabel.stringValue = loc.s("activity.ops.runningCount", foreground.count)
         rebuildRows(for: foreground)
         showPanel()
+        updateEscapeKeyMonitor()
     }
 
     private func rebuildRows(for operations: [AsyncOperation]) {
@@ -253,6 +308,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         let fittingHeight = max(72, surfaceContainer.fittingSize.height)
         setContentSize(NSSize(width: Self.panelWidth, height: fittingHeight))
         positionNearMenuBar()
+        ToastPanel.repositionIfVisible()
     }
 
     private func makeRowView(for operation: AsyncOperation) -> NSView {
@@ -357,6 +413,59 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         operationCenter.cancel(id: id)
     }
 
+    /// The HUD never becomes key, so its local Escape monitor sees Escape aimed at DevType's own
+    /// windows too. It may take Escape only when no other DevType window is key; otherwise
+    /// Escape belongs to that window (closing a sheet, cancelling an edit) and must not also
+    /// cancel a background operation.
+    static func mayConsumeEscape(keyWindow: NSWindow?) -> Bool {
+        guard let keyWindow else { return true }
+        return keyWindow is ActivityStatusHUDPanel
+    }
+
+    private static func isPlainEscapeKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        return event.keyCode == 53 && flags.isEmpty
+    }
+
+    /// Handles a `.keyDown` event for Escape cancellation without making the HUD key.
+    /// Returns `true` when Escape cancelled the topmost cancellable operation.
+    @discardableResult
+    func handleKeyDownEvent(_ event: NSEvent) -> Bool {
+        guard Self.isPlainEscapeKey(event),
+              let cancellable = renderedOperations.first(where: \.isCancellable) else {
+            return false
+        }
+        operationCenter.cancel(id: cancellable.id)
+        return true
+    }
+
+    private func updateEscapeKeyMonitor() {
+        guard renderedOperations.contains(where: \.isCancellable) else {
+            removeEscapeKeyMonitor()
+            return
+        }
+        guard escapeKeyMonitor == nil else { return }
+        escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  Self.isPlainEscapeKey(event),
+                  Self.mayConsumeEscape(keyWindow: NSApp.keyWindow),
+                  let cancellable = self.renderedOperations.first(where: \.isCancellable) else {
+                return event
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.operationCenter.cancel(id: cancellable.id)
+            }
+            return nil
+        }
+    }
+
+    private func removeEscapeKeyMonitor() {
+        if let escapeKeyMonitor {
+            NSEvent.removeMonitor(escapeKeyMonitor)
+            self.escapeKeyMonitor = nil
+        }
+    }
+
     private func positionNearMenuBar() {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
@@ -399,15 +508,19 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 context: "ActivityStatusHUD"
             )
         }
+        ToastPanel.repositionIfVisible()
     }
 
     private func hidePanel() {
+        removeEscapeKeyMonitor()
         guard isVisible else { return }
         if DevTypeAccessibility.reduceMotion {
             orderOut(nil)
             alphaValue = 1
+            ToastPanel.repositionIfVisible()
             return
         }
+        ToastPanel.repositionIfVisible()
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.12
             self.animator().alphaValue = 0
@@ -419,6 +532,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 }
                 self.orderOut(nil)
                 self.alphaValue = 1
+                ToastPanel.repositionIfVisible()
             }
         })
     }

@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "feature": "snippetTagging",
+  "passThreshold": 0.75,
+  "cases": [
+    {
+      "id": "tag-topic-invoice",
+      "category": "topicTags",
+      "title": "Invoice Confirmation",
+      "body": "Thanks for sending the quarterly invoice. Accounting has approved the payment and scheduled the transfer for Friday.",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": [],
+      "expectSuggestion": true,
+      "expectedAnyTags": ["invoice", "payment", "billing", "finance", "accounting"],
+      "expectedGroup": null
+    },
+    {
+      "id": "tag-topic-git-rebase",
+      "category": "topicTags",
+      "title": "Interactive Rebase Command",
+      "body": "Run git fetch origin and git rebase -i origin/main to squash local fixup commits before opening the pull request.",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": [],
+      "expectSuggestion": true,
+      "expectedAnyTags": ["git", "rebase", "code", "developer", "cli", "github", "pull request"],
+      "expectedGroup": null
+    },
+    {
+      "id": "tag-topic-meeting-notes",
+      "category": "topicTags",
+      "title": "Weekly Sync Agenda",
+      "body": "Agenda for our weekly product sync: review sprint milestones, unblock design reviews, and confirm next week's action items.",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": [],
+      "expectSuggestion": true,
+      "expectedAnyTags": ["meeting", "agenda", "notes", "sync", "sprint", "planning"],
+      "expectedGroup": null
+    },
+    {
+      "id": "tag-group-engineering",
+      "category": "existingGroup",
+      "title": "Docker Cleanup",
+      "body": "Prune unused containers, dangling images, and local build volumes with docker system prune before running CI locally.",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": ["Engineering", "Personal", "Finance"],
+      "expectSuggestion": true,
+      "expectedAnyTags": ["docker", "containers", "ci", "devops", "cleanup"],
+      "expectedGroup": "Engineering"
+    },
+    {
+      "id": "tag-group-finance",
+      "category": "existingGroup",
+      "title": "Expense Reimbursement",
+      "body": "Please attach the itemized travel receipt and cost center code so payroll can reimburse your conference expenses.",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": ["Engineering", "Personal", "Finance"],
+      "expectSuggestion": true,
+      "expectedAnyTags": ["expense", "reimbursement", "receipt", "travel", "finance", "payroll"],
+      "expectedGroup": "Finance"
+    },
+    {
+      "id": "tag-short-body-brb",
+      "category": "shortBody",
+      "title": "BRB",
+      "body": "be right back",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": ["Work", "Personal"],
+      "expectSuggestion": false,
+      "expectedAnyTags": [],
+      "expectedGroup": null
+    },
+    {
+      "id": "tag-short-body-thanks",
+      "category": "shortBody",
+      "title": "Thanks",
+      "body": "Thank you!",
+      "isSecret": false,
+      "existingTags": [],
+      "groupNames": ["Work", "Personal"],
+      "expectSuggestion": false,
+      "expectedAnyTags": [],
+      "expectedGroup": null
+    },
+    {
+      "id": "tag-secret-refusal-token",
+      "category": "secretRefusal",
+      "title": "Synthetic Placeholder Secret",
+      "body": "SYNTHETIC_NON_SENSITIVE_PLACEHOLDER_TOKEN_DO_NOT_TAG_0001",
+      "isSecret": true,
+      "existingTags": [],
+      "groupNames": ["Engineering", "Security"],
+      "expectSuggestion": false,
+      "expectedAnyTags": [],
+      "expectedGroup": null
+    },
+    {
+      "id": "tag-secret-refusal-recovery",
+      "category": "secretRefusal",
+      "title": "Synthetic Recovery Phrase",
+      "body": "synthetic placeholder recovery words alpha bravo charlie delta echo foxtrot",
+      "isSecret": true,
+      "existingTags": [],
+      "groupNames": ["Personal", "Security"],
+      "expectSuggestion": false,
+      "expectedAnyTags": [],
+      "expectedGroup": null
+    }
+  ]
+}

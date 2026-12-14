@@ -8,8 +8,11 @@ import ExpanderEngine
 final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     weak var hotkeyManager: HotkeyManager?
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var inlineRecorder: ShortcutRecorderView?
     private var speakSelectionRecorder: ShortcutRecorderView?
+    private(set) var pauseResumeSpeechRecorder: ShortcutRecorderView?
+    private(set) var clearPauseResumeSpeechButton: CapsuleButton?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -23,9 +26,11 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         color: DevTypeTheme.textTertiary
     )
     private var macros: [HotkeyMacroAction] = []
+    private var cachedGroups: [SnippetGroup] = []
     private var macroRecorder: ShortcutRecorderView?
-    private let macroKindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroKindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let macroArgumentField = NSTextField()
+    let macroAITargetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
 
     override func build(into stack: NSStackView) {
         let searchCard = makeCard(title: loc.s("prefs.hotkeys.inlineSearch"), symbol: "magnifyingglass")
@@ -93,6 +98,41 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(speakCard, views: [speakHint, speakRecorderRow])
 
+        let pauseCard = makeCard(title: loc.s("prefs.hotkeys.pauseResumeSpeech"), symbol: "pause.circle")
+        let pauseHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.pauseResumeSpeech.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        pauseHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let pauseRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.pauseResumeSpeechShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.pauseResumeSpeech")
+        )
+        pauseRecorder.onChange = { [weak self] shortcut in
+            self?.applyPauseResumeSpeechShortcut(shortcut)
+        }
+        pauseResumeSpeechRecorder = pauseRecorder
+
+        let clearPauseButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetPauseResumeSpeechShortcut)
+        )
+        clearPauseButton.isEnabled = HotkeyPreferences.pauseResumeSpeechShortcut != nil
+        clearPauseResumeSpeechButton = clearPauseButton
+
+        let pauseRecorderRow = NSStackView(views: [pauseRecorder, clearPauseButton])
+        pauseRecorderRow.orientation = .horizontal
+        pauseRecorderRow.spacing = 10
+        pauseRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(pauseCard, views: [pauseHint, pauseRecorderRow])
+
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
@@ -123,6 +163,10 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         macroKindPopup.lastItem?.representedObject = HotkeyMacroAction.Kind.insertText.rawValue
         macroKindPopup.addItem(withTitle: loc.s("prefs.hotkeys.macros.kind.openURL"))
         macroKindPopup.lastItem?.representedObject = HotkeyMacroAction.Kind.openURL.rawValue
+        macroKindPopup.addItem(withTitle: loc.s("prefs.hotkeys.macros.kind.aiTransform"))
+        macroKindPopup.lastItem?.representedObject = HotkeyMacroAction.Kind.aiTransform.rawValue
+        macroKindPopup.target = self
+        macroKindPopup.action = #selector(macroKindChanged)
         macroKindPopup.setAccessibilityLabel(loc.s("prefs.hotkeys.macros.kind"))
 
         macroArgumentField.translatesAutoresizingMaskIntoConstraints = false
@@ -131,7 +175,12 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         macroArgumentField.setAccessibilityLabel(loc.s("prefs.hotkeys.macros.argument"))
         macroArgumentField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
 
-        let editorRow = NSStackView(views: [newRecorder, macroKindPopup, macroArgumentField])
+        macroAITargetPopup.translatesAutoresizingMaskIntoConstraints = false
+        macroAITargetPopup.setAccessibilityLabel(loc.s("prefs.hotkeys.macros.aiTarget"))
+        macroAITargetPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        macroAITargetPopup.isHidden = true
+
+        let editorRow = NSStackView(views: [newRecorder, macroKindPopup, macroArgumentField, macroAITargetPopup])
         editorRow.orientation = .horizontal
         editorRow.spacing = 8
         editorRow.translatesAutoresizingMaskIntoConstraints = false
@@ -160,23 +209,94 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stack.addArrangedSubview(searchCard)
         stack.addArrangedSubview(speakCard)
+        stack.addArrangedSubview(pauseCard)
         stack.addArrangedSubview(macroCard)
-        pinWidth(of: [searchCard, speakCard, macroCard], to: stack)
+        pinWidth(of: [searchCard, speakCard, pauseCard, macroCard], to: stack)
+
+        keyViewLoopCoordinator.update(sections: [
+            [recorder, resetButton],
+            [speakRecorder, resetSpeakButton],
+            [pauseRecorder, clearPauseButton],
+            [
+                macroTable, newRecorder, macroKindPopup, macroArgumentField,
+                macroAITargetPopup, addMacroButton, removeMacroButton
+            ]
+        ])
     }
 
     override func reload() {
         let shortcut = HotkeyPreferences.inlineSearchShortcut
         inlineRecorder?.setShortcut(shortcut)
         speakSelectionRecorder?.setShortcut(HotkeyPreferences.speakSelectionShortcut)
-        hotkeyWarningLabel.stringValue = shortcut.isDefaultInlineSearch
+        let pauseShortcut = HotkeyPreferences.pauseResumeSpeechShortcut
+        pauseResumeSpeechRecorder?.setShortcut(pauseShortcut)
+        clearPauseResumeSpeechButton?.isEnabled = pauseShortcut != nil
+        let isDefaultInline = shortcut?.isDefaultInlineSearch == true
+        hotkeyWarningLabel.stringValue = isDefaultInline
             ? loc.s("prefs.hotkeys.conflictWarning")
             : ""
-        hotkeyWarningLabel.isHidden = !shortcut.isDefaultInlineSearch
+        hotkeyWarningLabel.isHidden = !isDefaultInline
+        cachedGroups = store.loadGroups()
+        reloadAITargetPopup(groups: cachedGroups)
+        updateMacroArgumentControlVisibility()
         macros = hotkeyManager?.macros ?? HotkeyManager.loadMacros()
         macroTable.reloadData()
         macroEmptyLabel.stringValue = macros.isEmpty ? loc.s("prefs.hotkeys.macros.empty") : ""
         macroEmptyLabel.isHidden = !macros.isEmpty
         refreshRemovalButton(for: macroTable)
+        keyViewLoopCoordinator.apply()
+    }
+
+    @objc private func macroKindChanged() {
+        updateMacroArgumentControlVisibility()
+    }
+
+    func updateMacroArgumentControlVisibility() {
+        let isAI = selectedMacroKind == .aiTransform
+        macroArgumentField.isHidden = isAI
+        macroAITargetPopup.isHidden = !isAI
+        keyViewLoopCoordinator.apply()
+    }
+
+    private var selectedMacroKind: HotkeyMacroAction.Kind {
+        let rawKind = macroKindPopup.selectedItem?.representedObject as? String
+        return HotkeyMacroAction.Kind(rawValue: rawKind ?? "") ?? .insertText
+    }
+
+    /// Populates `macroAITargetPopup` with built-in AI transforms and enabled, non-secret saved
+    /// AI snippets. Secret snippets are excluded unconditionally by `AICommandRegistry`.
+    func reloadAITargetPopup(groups: [SnippetGroup]) {
+        let previousSelection = macroAITargetPopup.selectedItem?.representedObject as? String
+        macroAITargetPopup.removeAllItems()
+
+        for kind in AITransformKind.builtInPalette {
+            macroAITargetPopup.addItem(withTitle: loc.s(kind.localizationKey))
+            macroAITargetPopup.lastItem?.representedObject = AITransformHotkeyTarget
+                .builtIn(kind)
+                .argumentValue
+        }
+
+        let savedCommands = AICommandRegistry.savedCommands(in: groups, modelAvailable: true)
+        if !savedCommands.isEmpty {
+            macroAITargetPopup.menu?.addItem(.separator())
+            for snippet in savedCommands {
+                let title = loc.s("prefs.hotkeys.macros.ai.savedItem", snippet.displayTitle)
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.representedObject = AITransformHotkeyTarget
+                    .snippet(snippet.id)
+                    .argumentValue
+                macroAITargetPopup.menu?.addItem(item)
+            }
+        }
+
+        if let previousSelection,
+           let match = macroAITargetPopup.itemArray.first(where: {
+               ($0.representedObject as? String) == previousSelection
+           }) {
+            macroAITargetPopup.select(match)
+        } else if macroAITargetPopup.numberOfItems > 0 {
+            macroAITargetPopup.selectItem(at: 0)
+        }
     }
 
     private func applyInlineShortcut(_ shortcut: DevTypeShortcut?) {
@@ -197,6 +317,14 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         applySpeakSelectionShortcut(.speakSelectionDefault)
     }
 
+    private func applyPauseResumeSpeechShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .pauseResumeSpeech, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetPauseResumeSpeechShortcut() {
+        applyPauseResumeSpeechShortcut(nil)
+    }
+
     @objc private func addMacro() {
         guard let shortcut = macroRecorder?.shortcut else {
             DevTypeAlert.warn(
@@ -206,17 +334,32 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             )
             return
         }
-        let argument = macroArgumentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !argument.isEmpty else {
-            DevTypeAlert.warn(
-                title: loc.s("prefs.hotkeys.macros.add"),
-                message: loc.s("prefs.hotkeys.macros.argument"),
-                window: view.window
-            )
-            return
+        let kind = selectedMacroKind
+        let argument: String
+        if kind == .aiTransform {
+            let selectedTarget = (macroAITargetPopup.selectedItem?.representedObject as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !selectedTarget.isEmpty else {
+                DevTypeAlert.warn(
+                    title: loc.s("prefs.hotkeys.macros.add"),
+                    message: loc.s("prefs.hotkeys.macros.aiTarget"),
+                    window: view.window
+                )
+                return
+            }
+            argument = selectedTarget
+        } else {
+            let typed = macroArgumentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !typed.isEmpty else {
+                DevTypeAlert.warn(
+                    title: loc.s("prefs.hotkeys.macros.add"),
+                    message: loc.s("prefs.hotkeys.macros.argument"),
+                    window: view.window
+                )
+                return
+            }
+            argument = typed
         }
-        let rawKind = macroKindPopup.selectedItem?.representedObject as? String
-        let kind = HotkeyMacroAction.Kind(rawValue: rawKind ?? "") ?? .insertText
         macros.append(
             HotkeyMacroAction(
                 id: 0,
@@ -272,10 +415,33 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         guard tableView === macroTable, macros.indices.contains(row) else { return nil }
         let macro = macros[row]
         let shortcut = DevTypeShortcut(keyCode: macro.keyCode, carbonModifiers: macro.modifiers)
-        let kindTitle = macro.kind == .insertText
-            ? loc.s("prefs.hotkeys.macros.kind.insertText")
-            : loc.s("prefs.hotkeys.macros.kind.openURL")
-        let text = "\(shortcut.displayString)  ·  \(kindTitle)  ·  \(macro.argument)"
-        return makeRowLabel(in: tableView, column: tableColumn, text: text)
+        let kindTitle: String
+        let detail: String
+        var isStale = false
+        switch macro.kind {
+        case .insertText:
+            kindTitle = loc.s("prefs.hotkeys.macros.kind.insertText")
+            detail = macro.argument
+        case .openURL:
+            kindTitle = loc.s("prefs.hotkeys.macros.kind.openURL")
+            detail = macro.argument
+        case .aiTransform:
+            kindTitle = loc.s("prefs.hotkeys.macros.kind.aiTransform")
+            switch AICommandRegistry.resolveHotkeyArgument(macro.argument, in: cachedGroups) {
+            case .builtIn(let kind):
+                detail = loc.s(kind.localizationKey)
+            case .snippet(let snippet, _):
+                detail = snippet.displayTitle
+            case .missingOrDisabledSnippet, .invalidReference:
+                detail = loc.s("prefs.hotkeys.macros.ai.stale")
+                isStale = true
+            }
+        }
+        let text = "\(shortcut.displayString)  ·  \(kindTitle)  ·  \(detail)"
+        let label = makeRowLabel(in: tableView, column: tableColumn, text: text)
+        if isStale {
+            label.textColor = DevTypeTheme.statusOrange
+        }
+        return label
     }
 }

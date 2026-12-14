@@ -22,9 +22,11 @@ final class AuditBenchmarkTests: XCTestCase {
     private enum Ceiling {
         static let p1TriggerConflicts2000: Double = 25            // 2026-10-14 release 0.88 ms @ 2000; 2026-10-12 was 2.20; 180 ms before TriggerPrefixScan
         static let p2PrefixIndex2000: Double = 15                 // 2026-10-14 release 0.34 ms @ 2000; 2026-10-12 was 0.51; 118 ms before TriggerPrefixScan
+        static let p2ViableExtension8000: Double = 25             // 2,000 hasViableExtension queries @ 8,000 triggers via O(log N) binary search
         static let p3Matcher20kKeystrokes: Double = 40            // 2026-10-14 release 1.69 ms; 2026-10-12 was 3.39
         static let p4CachedSearch1kKeystrokes2000: Double = 60    // 2026-10-14 release 0.20 ms at 1,000 and at 2,000; 2026-10-12 was 5.57 / 2.82
         static let p6Localization200k: Double = 1_500             // 2026-10-14 release 10.74 ms; 2026-10-12 was 131.76
+        static let r1RegexBound1kKeystrokes: Double = 5_000        // 2026-12-14 debug 1,492 ms (min of 5, loaded host) at 32 regexes; 64 measured 3,476 ms; release not measured
         static let b1SaveToSnapshot2000: Double = 3_000           // 2026-10-14 release 29.04 ms (min of 7); 2026-10-12 was 266.12 before the off-main hop
     }
 
@@ -150,6 +152,56 @@ final class AuditBenchmarkTests: XCTestCase {
         }
     }
 
+    /// Measures `TriggerPrefixIndex.hasViableExtension(after:)` (binary search over sorted keys)
+    /// against the previous O(N) linear scan over `allKeysLowercased` at 500, 2,000, and 8,000
+    /// triggers. Interleaved so thermal and load drift hit both sides equally.
+    func testP2ViableExtensionLookup() throws {
+        try BenchmarkGate.requireBenchMode()
+        let queries = (0..<2_000).map { index in
+            index.isMultiple(of: 4)
+                ? ";trigger\(index % 100)"
+                : ";miss\(index % 500)"
+        }
+        for size in [500, 2_000, 8_000] {
+            let snippets = library(size)[0].snippets
+            let index = TriggerPrefixIndex(snippets: snippets)
+            let allKeysLowercased = snippets.map { $0.triggerKeyword.lowercased() }
+            let allKeyLengthsLowercased = allKeysLowercased.map { $0.count }
+            let maxKeyLength = allKeyLengthsLowercased.max() ?? 0
+
+            let pair = BenchmarkGate.interleaved(rounds: 5, {
+                for query in queries {
+                    _ = index.hasViableExtension(after: query)
+                }
+            }, {
+                for query in queries {
+                    guard !query.isEmpty, query.count < maxKeyLength else { continue }
+                    let folded = query.lowercased()
+                    let foldedCount = folded.count
+                    for keyIndex in allKeysLowercased.indices where allKeyLengthsLowercased[keyIndex] > foldedCount {
+                        if allKeysLowercased[keyIndex].hasPrefix(folded) { break }
+                    }
+                }
+            })
+
+            print(String(
+                format: "  P2 hasViableExtension x2k @ %4d: binary %8.2f ms vs linear %8.2f ms",
+                size, pair.a, pair.b
+            ))
+            XCTAssertLessThan(
+                pair.a, pair.b,
+                "binary search should beat linear scan at \(size) triggers"
+            )
+            let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: Ceiling.p2ViableExtension8000)
+            if !result.passed {
+                XCTFail(String(
+                    format: "P2 hasViableExtension @ %d: %.2f ms exceeds ceiling %.0f ms",
+                    size, pair.a, Ceiling.p2ViableExtension8000
+                ))
+            }
+        }
+    }
+
     func testP3MatcherKeystroke() throws {
         try BenchmarkGate.requireBenchMode()
         var snippets = library(500)[0].snippets
@@ -168,6 +220,36 @@ final class AuditBenchmarkTests: XCTestCase {
             ceilingMs: Ceiling.p3Matcher20kKeystrokes
         ) {
             for _ in 0..<20_000 { _ = matcher.match(characters: chars) }
+        }
+    }
+
+    /// #179: regex triggers run on the CGEventTap thread for every keystroke the literal and
+    /// parameterized tables miss. This pins that cost at the per-snapshot compile bound, with a
+    /// delimiter as the last character so every delimiter-mode regex actually runs.
+    func testRegexTriggerKeystrokeCostAtTheSnapshotBound() throws {
+        try BenchmarkGate.requireBenchMode()
+        var snippets = library(500)[0].snippets
+        for index in 0..<(AbbreviationMatcher.maxCompiledRegexTriggers + 8) {
+            snippets.append(SnippetModel(
+                title: "Regex \(index)",
+                triggerKeyword: #":t"# + "\(index)" + #"-(?P<a>[a-z0-9]+)(?:-(?P<b>\d{1,8}))?"#,
+                replacementText: "{{a}} {{b}}",
+                delimiterModeOverride: index.isMultiple(of: 4) ? .immediate : .keepDelimiter,
+                isRegexTrigger: true
+            ))
+        }
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.uncompilableRegexTriggers, [])
+        XCTAssertEqual(matcher.compiledRegexCount, AbbreviationMatcher.maxCompiledRegexTriggers)
+        XCTAssertEqual(matcher.regexTriggersOverBudget.count, 8)
+        let chars = Array("hello world this is what a user types while working on it now o ")
+        XCTAssertEqual(chars.count, 64)
+        XCTAssertNil(matcher.match(characters: chars))
+        BenchmarkGate.assertWithin(
+            "R1 matcher x1k keystrokes, \(AbbreviationMatcher.maxCompiledRegexTriggers) regex triggers, 64-char buffer",
+            ceilingMs: Ceiling.r1RegexBound1kKeystrokes
+        ) {
+            for _ in 0..<1_000 { _ = matcher.match(characters: chars) }
         }
     }
 
