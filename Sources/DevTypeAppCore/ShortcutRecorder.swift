@@ -252,13 +252,26 @@ enum HotkeyPreferences {
                 ? decoded.isValidForVoice
                 : (decoded.hasModifier && !decoded.isModifierOnly)
             if isValid { return decoded }
-            DevTypeLog.app.error("[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; using default")
+            DevTypeLog.app.error(
+                "[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; \(fallback == nil ? "no default, leaving it unbound" : "using default", privacy: .public)"
+            )
         } catch {
             DevTypeLog.app.error(
-                "[Hotkey] stored shortcut \(key, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); using default"
+                "[Hotkey] stored shortcut \(key, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); \(fallback == nil ? "no default, leaving it unbound" : "using default", privacy: .public)"
             )
         }
+        if fallback == nil {
+            // A hotkey with no default (Pause/Resume Speech) has nothing to fall back to: an
+            // unusable stored binding would otherwise vanish without a trace.
+            invalidStoredShortcutWithoutDefault(key)
+        }
         return fallback
+    }
+
+    /// Called when a stored binding for a hotkey that has no default cannot be used. Fails loudly
+    /// in debug builds; release builds log (above) and treat the hotkey as unbound. Tests replace it.
+    static var invalidStoredShortcutWithoutDefault: (String) -> Void = { key in
+        assertionFailure("Stored shortcut \(key) is unusable and the hotkey has no default to fall back to")
     }
 
     static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut? {

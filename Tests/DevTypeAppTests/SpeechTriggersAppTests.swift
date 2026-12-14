@@ -714,6 +714,46 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
     }
 
+    func testUnusableStoredPauseResumeShortcutFailsLoudlyInsteadOfVanishing() throws {
+        let saved = HotkeyPreferences.invalidStoredShortcutWithoutDefault
+        defer { HotkeyPreferences.invalidStoredShortcutWithoutDefault = saved }
+        var reported: [String] = []
+        HotkeyPreferences.invalidStoredShortcutWithoutDefault = { reported.append($0) }
+
+        // A modifier-less key is not a usable global hotkey, and Pause/Resume Speech has no default.
+        let modifierless = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: 0)
+        UserDefaults.standard.set(
+            try JSONEncoder().encode(modifierless),
+            forKey: HotkeyPreferences.pauseResumeSpeechKey
+        )
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertEqual(reported, [HotkeyPreferences.pauseResumeSpeechKey])
+
+        UserDefaults.standard.set(Data("not a shortcut".utf8), forKey: HotkeyPreferences.pauseResumeSpeechKey)
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertEqual(reported.count, 2)
+
+        // Deliberately unbound and never-set are not failures.
+        HotkeyPreferences.pauseResumeSpeechShortcut = nil
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        HotkeyPreferences.resetPauseResumeSpeechShortcut()
+        XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
+        XCTAssertEqual(reported.count, 2)
+
+        // A hotkey with a default keeps recovering to it quietly.
+        let savedSpeak = UserDefaults.standard.object(forKey: HotkeyPreferences.speakSelectionKey)
+        defer {
+            if let savedSpeak {
+                UserDefaults.standard.set(savedSpeak, forKey: HotkeyPreferences.speakSelectionKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: HotkeyPreferences.speakSelectionKey)
+            }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(modifierless), forKey: HotkeyPreferences.speakSelectionKey)
+        XCTAssertEqual(HotkeyPreferences.shortcut(for: .speakSelection), .speakSelectionDefault)
+        XCTAssertEqual(reported.count, 2)
+    }
+
     func testHotkeyManagerTracksAndClearsPauseResumeSpeechShortcut() {
         HotkeyPreferences.resetPauseResumeSpeechShortcut()
         let manager = HotkeyManager()
