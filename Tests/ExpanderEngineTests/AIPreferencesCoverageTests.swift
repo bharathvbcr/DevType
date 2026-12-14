@@ -4,6 +4,81 @@ import XCTest
 final class AIPreferencesCoverageTests: XCTestCase {
     // MARK: - AIPreferences
 
+    func testAIPreferencesMasterEnableDefaultsOnAndTypedTriggersDefaultsOff() {
+        let savedEnabled = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
+        let savedTypedTriggers = UserDefaults.standard.object(forKey: AIPreferences.typedTriggersEnabledKey)
+        defer {
+            if let savedEnabled {
+                UserDefaults.standard.set(savedEnabled, forKey: AIPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+            }
+            if let savedTypedTriggers {
+                UserDefaults.standard.set(savedTypedTriggers, forKey: AIPreferences.typedTriggersEnabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.typedTriggersEnabledKey)
+            }
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+
+        UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+        UserDefaults.standard.removeObject(forKey: AIPreferences.typedTriggersEnabledKey)
+
+        XCTAssertTrue(AIPreferences.isEnabled)
+        XCTAssertFalse(AIPreferences.isTypedTriggersEnabled)
+
+        AIPreferences.isEnabled = false
+        XCTAssertFalse(AIPreferences.isEnabled)
+        AIPreferences.isEnabled = true
+        XCTAssertTrue(AIPreferences.isEnabled)
+
+        AIPreferences.isTypedTriggersEnabled = true
+        XCTAssertTrue(AIPreferences.isTypedTriggersEnabled)
+        AIPreferences.isTypedTriggersEnabled = false
+        XCTAssertFalse(AIPreferences.isTypedTriggersEnabled)
+    }
+
+    func testSecondaryAIConsumersRemainInactiveOnFreshDefaults() async {
+        let savedEnabled = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
+        let savedTagSuggestions = UserDefaults.standard.object(forKey: SnippetTagSuggester.enabledKey)
+        let savedSemanticRouting = UserDefaults.standard.object(forKey: AIPreferences.semanticRoutingEnabledKey)
+        let savedProofread = UserDefaults.standard.object(forKey: VoicePreferences.proofreadBeforeInsertKey)
+        defer {
+            if let savedEnabled {
+                UserDefaults.standard.set(savedEnabled, forKey: AIPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+            }
+            if let savedTagSuggestions {
+                UserDefaults.standard.set(savedTagSuggestions, forKey: SnippetTagSuggester.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: SnippetTagSuggester.enabledKey)
+            }
+            if let savedSemanticRouting {
+                UserDefaults.standard.set(savedSemanticRouting, forKey: AIPreferences.semanticRoutingEnabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.semanticRoutingEnabledKey)
+            }
+            if let savedProofread {
+                UserDefaults.standard.set(savedProofread, forKey: VoicePreferences.proofreadBeforeInsertKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: VoicePreferences.proofreadBeforeInsertKey)
+            }
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+
+        UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+        UserDefaults.standard.removeObject(forKey: SnippetTagSuggester.enabledKey)
+        UserDefaults.standard.removeObject(forKey: AIPreferences.semanticRoutingEnabledKey)
+        UserDefaults.standard.removeObject(forKey: VoicePreferences.proofreadBeforeInsertKey)
+
+        XCTAssertTrue(AIPreferences.isEnabled)
+        XCTAssertFalse(SnippetTagSuggester.isActive)
+        XCTAssertFalse(PaletteToolRouter.shouldAttemptRouting(query: "valid query"))
+        let readiness = await AITransformCorrector(kind: .proofread).probe()
+        XCTAssertEqual(readiness, .requiresConfiguration(.missingModelDownload))
+    }
+
     func testAIPreferencesOutputMode() {
         let original = AIPreferences.outputMode(for: .proofread)
         AIPreferences.setOutputMode(.direct, for: .proofread)

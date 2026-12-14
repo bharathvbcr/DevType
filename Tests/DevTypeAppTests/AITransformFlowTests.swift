@@ -13,11 +13,13 @@ final class AITransformFlowTests: XCTestCase {
         previousLanguage = LocalizationManager.shared.language
         LocalizationManager.shared.language = .en
         ToastPanel.dismiss()
+        AIActionPanel.close()
         AIPreviewPanel.close()
     }
 
     override func tearDown() {
         ToastPanel.dismiss()
+        AIActionPanel.close()
         AIPreviewPanel.close()
         if let previousLanguage {
             LocalizationManager.shared.language = previousLanguage
@@ -251,6 +253,52 @@ final class AITransformFlowTests: XCTestCase {
         AITransformFlow.presentFromHotkey { _, _, _ in }
 
         let loc = LocalizationManager.shared
+        let toast = try XCTUnwrap(visibleToast(message: loc.s("ai.alert.disabled.title")))
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(toast.canBecomeMain)
+        let labels = descendants(of: try XCTUnwrap(toast.contentView))
+            .compactMap { $0 as? NSTextField }
+            .map(\.stringValue)
+        XCTAssertTrue(labels.contains(loc.s("ai.alert.disabled.message")))
+    }
+
+    func testPresentFromSandboxOpensActionPanelByDefaultWhenUnset() {
+        let saved = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
+        UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+        defer {
+            AIActionPanel.close()
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: AIPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+            }
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+
+        AITransformFlow.presentFromSandbox(input: "**hello** sandbox") { _ in }
+
+        let loc = LocalizationManager.shared
+        XCTAssertTrue(AIActionPanel.isOpen, "Fresh installs must open AIActionPanel from Home sandbox without an AI Is Off block")
+        XCTAssertNil(visibleToast(message: loc.s("ai.alert.disabled.title")))
+    }
+
+    func testPresentFromSandboxWhenAIDisabledShowsToastPanel() throws {
+        let original = AIPreferences.isEnabled
+        AIPreferences.isEnabled = false
+        defer {
+            AIActionPanel.close()
+            AIPreferences.isEnabled = original
+        }
+
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            XCTFail("Transient AI sandbox errors must use ToastPanel instead of modal DevTypeAlert")
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        AITransformFlow.presentFromSandbox(input: "**hello** sandbox") { _ in }
+
+        let loc = LocalizationManager.shared
+        XCTAssertFalse(AIActionPanel.isOpen)
         let toast = try XCTUnwrap(visibleToast(message: loc.s("ai.alert.disabled.title")))
         XCTAssertFalse(toast.canBecomeKey)
         XCTAssertFalse(toast.canBecomeMain)

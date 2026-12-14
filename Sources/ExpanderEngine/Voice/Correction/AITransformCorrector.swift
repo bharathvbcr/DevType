@@ -45,7 +45,7 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
     }
 
     public func probe() async -> ProviderReadiness {
-        guard AIPreferences.isEnabled else {
+        guard AIPreferences.isEnabled, VoicePreferences.isProofreadBeforeInsertEnabled else {
             return .requiresConfiguration(.missingModelDownload)
         }
         guard AITextTransformSupport.isRunningOnCompatibleOS else {

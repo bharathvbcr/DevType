@@ -130,7 +130,10 @@
 /* On-device AI transforms. */
 "prefs.ai.enable.card" = "On-Device AI";
 "prefs.ai.enable" = "Enable on-device AI transforms";
-"prefs.ai.privacy" = "When enabled, DevType may observe selected text in the frontmost app so typed AI triggers have input. Text stays on this Mac and is never sent to a cloud API. Default is off.";
+"prefs.ai.privacy" = "Runs locally on your Mac. Explicit hotkey, palette, and Home sandbox actions are ready immediately.";
+"prefs.ai.typedTriggers" = "Background selection caching for typed triggers";
+"prefs.ai.typedTriggers.hint" = "Optional. Watches text selections via Accessibility so typed AI triggers can transform selected text.";
+"prefs.ai.localOnly.hint" = "Local transforms (such as Remove Markdown) work immediately on this Mac. Turn this off to disable the AI shortcut and palette actions.";
 "prefs.ai.availability" = "Model status: %@";
 "prefs.ai.unsupported.hint" = "On-device AI transforms require macOS 26 or later with Apple Intelligence.";
 "prefs.ai.hotkey" = "AI Palette Hotkey";

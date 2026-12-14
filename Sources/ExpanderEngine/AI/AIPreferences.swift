@@ -2,11 +2,14 @@ import Foundation
 
 /// Persistence for the Preferences AI tab and runtime gates (`devtype.ai.*`).
 ///
-/// Master enable defaults **off** (`UserDefaults.bool` is false when unset).
+/// Master enable defaults **on** when unset so explicit on-demand AI and local transforms
+/// work immediately on fresh installs. Passive background `SelectionMonitor` caching for
+/// typed AI triggers is gated separately by `isTypedTriggersEnabled`, which defaults **off**.
 /// Per-action output mode falls back to `AITransformKind.defaultOutputMode` when unset.
 /// Typed-path allowlist: empty means all apps; non-empty restricts to listed bundle IDs.
 public enum AIPreferences {
-    public static let enabledKey = SelectionMonitor.featureEnabledDefaultsKey
+    public static let enabledKey = SelectionMonitor.aiEnabledDefaultsKey
+    public static let typedTriggersEnabledKey = SelectionMonitor.typedTriggersEnabledDefaultsKey
     public static let typedPathAllowlistKey = "devtype.ai.typedPathAllowlist"
 
     private static func outputModeKey(for kind: AITransformKind) -> String {
@@ -15,10 +18,30 @@ public enum AIPreferences {
 
     // MARK: - Master enable
 
+    /// Whether explicit on-device AI and local transforms are enabled.
+    ///
+    /// Defaults **on** when unset so fresh installs can use Home sandbox, hotkey, and palette
+    /// actions without first visiting Preferences.
     public static var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        get {
+            guard UserDefaults.standard.object(forKey: enabledKey) != nil else {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: enabledKey)
+        }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+    }
+
+    /// Whether passive background `SelectionMonitor` caching is enabled for typed AI triggers.
+    ///
+    /// Defaults **off** so fresh installs do not watch selections in other apps until opted in.
+    public static var isTypedTriggersEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: typedTriggersEnabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: typedTriggersEnabledKey)
             SelectionMonitor.shared.syncWithPreferences()
         }
     }
