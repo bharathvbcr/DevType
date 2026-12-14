@@ -278,4 +278,38 @@ final class LinearRegexEngineTests: XCTestCase {
         XCTAssertEqual(imported.triggerKeyword, #":(re|tk)(?P<sha>[a-f0-9]{7})"#)
         XCTAssertEqual(imported.replacementText, "commit {{sha}}")
     }
+
+    /// A delimiter-mode regex hit whose earliest start breaks the left word boundary must not hide
+    /// a later start that respects it. Before the fix the matcher took the leftmost hit, saw it
+    /// start mid-word, and gave up on the snippet entirely.
+    func testDelimiterModeRegexFindsALaterStartThatRespectsTheLeftBoundary() throws {
+        let snippet = SnippetModel(
+            title: "Issue",
+            triggerKeyword: #"(?:re)?#(?P<n>\d+)"#,
+            replacementText: "issue {{n}}",
+            delimiterModeOverride: .keepDelimiter,
+            isRegexTrigger: true
+        )
+        let matcher = AbbreviationMatcher(snippets: [snippet])
+
+        let hit = try XCTUnwrap(matcher.match(characters: Array("pre#12 "), bundleID: nil))
+        XCTAssertEqual(hit.matchedText, "#12")
+        XCTAssertEqual(hit.captures["n"], "12")
+        XCTAssertEqual(hit.backspaces, 4)
+
+        // The leftmost start is still preferred when it is admissible.
+        let whole = try XCTUnwrap(matcher.match(characters: Array("x re#7 "), bundleID: nil))
+        XCTAssertEqual(whole.matchedText, "re#7")
+
+        // A start that only exists mid-word is still refused.
+        let wordOnly = SnippetModel(
+            title: "Word",
+            triggerKeyword: #"t\d+"#,
+            replacementText: "t",
+            delimiterModeOverride: .keepDelimiter,
+            isRegexTrigger: true
+        )
+        XCTAssertNil(AbbreviationMatcher(snippets: [wordOnly]).match(characters: Array("at42 "), bundleID: nil))
+        XCTAssertNotNil(AbbreviationMatcher(snippets: [wordOnly]).match(characters: Array(" t42 "), bundleID: nil))
+    }
 }

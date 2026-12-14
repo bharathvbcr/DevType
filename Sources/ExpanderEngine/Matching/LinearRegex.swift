@@ -81,9 +81,17 @@ public struct LinearRegex: Equatable, Sendable {
     /// Runs in strict $O(n \cdot m)$ time where `n = endIndex` (at most 64 on `CGEventTap`) and
     /// `m = instructions.count` (bounded at compile time). Earlier start positions take priority
     /// (leftmost-first semantics).
-    public func matchSuffix(in chars: [Character], endIndex: Int) -> LinearRegexMatch? {
+    ///
+    /// `allowsStart`, when given, admits only start positions it accepts: a refused position never
+    /// spawns a thread, so the earliest *admissible* match wins in the same single pass (no
+    /// retries, still linear). Callers use it for left word boundaries a match must respect.
+    public func matchSuffix(
+        in chars: [Character],
+        endIndex: Int,
+        allowsStart: ((Int) -> Bool)? = nil
+    ) -> LinearRegexMatch? {
         guard endIndex > 0, endIndex <= chars.count else { return nil }
-        return runPikeVM(in: chars, endIndex: endIndex, requireMatchAtEnd: true)
+        return runPikeVM(in: chars, endIndex: endIndex, requireMatchAtEnd: true, allowsStart: allowsStart)
     }
 
     /// Convenience overload matching a suffix ending at `chars.count`.
@@ -107,7 +115,8 @@ public struct LinearRegex: Equatable, Sendable {
     private func runPikeVM(
         in chars: [Character],
         endIndex: Int,
-        requireMatchAtEnd: Bool
+        requireMatchAtEnd: Bool,
+        allowsStart: ((Int) -> Bool)? = nil
     ) -> LinearRegexMatch? {
         let slotCount = (captureGroupCount + 1) * 2
         let emptySaved = [Int](repeating: -1, count: slotCount)
@@ -122,16 +131,18 @@ public struct LinearRegex: Equatable, Sendable {
 
         var bestFirstMatch: [Int]?
 
-        addThread(
-            pc: 0,
-            saved: emptySaved,
-            pos: 0,
-            chars: chars,
-            endIndex: endIndex,
-            gen: gen,
-            visitedGen: &visitedGen,
-            into: &currentThreads
-        )
+        if allowsStart?(0) ?? true {
+            addThread(
+                pc: 0,
+                saved: emptySaved,
+                pos: 0,
+                chars: chars,
+                endIndex: endIndex,
+                gen: gen,
+                visitedGen: &visitedGen,
+                into: &currentThreads
+            )
+        }
 
         for pos in 0...endIndex {
             if pos == endIndex {
@@ -219,7 +230,7 @@ public struct LinearRegex: Equatable, Sendable {
 
             // Spawn a new start thread at `pos + 1` with lower priority than any surviving thread
             // so earlier start positions always win (leftmost-first).
-            if requireMatchAtEnd || bestFirstMatch == nil {
+            if requireMatchAtEnd || bestFirstMatch == nil, allowsStart?(pos + 1) ?? true {
                 addThread(
                     pc: 0,
                     saved: emptySaved,

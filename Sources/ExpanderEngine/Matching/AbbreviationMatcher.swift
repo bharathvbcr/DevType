@@ -528,12 +528,15 @@ public struct AbbreviationMatcher {
                 guard n >= 2 else { continue }
                 let trailingChar = chars[n - 1]
                 guard isDelimiter(trailingChar, for: entry.snippet) else { continue }
-                if let hit = entry.regex.matchSuffix(in: chars, endIndex: n - 1) {
-                    let startsWithWord = Self.isWordCharacter(chars[hit.startIndex])
-                    let leftBoundaryOK = !startsWithWord
-                        || hit.startIndex == 0
-                        || !Self.isWordCharacter(chars[hit.startIndex - 1])
-                    guard leftBoundaryOK else { continue }
+                // The left word boundary depends only on where a match starts, so it filters start
+                // positions inside the single PikeVM pass: a refused earliest start no longer hides
+                // a later admissible one (e.g. "pre#12" still finds "#12" for `(?:re)?#\d+`).
+                let hit = entry.regex.matchSuffix(in: chars, endIndex: n - 1) { start in
+                    !Self.isWordCharacter(chars[start])
+                        || start == 0
+                        || !Self.isWordCharacter(chars[start - 1])
+                }
+                if let hit {
                     let len = hit.endIndex - hit.startIndex
                     let terminator = String(trailingChar)
                     return AbbreviationMatch(
