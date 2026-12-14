@@ -82,7 +82,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         return host
     }
 
-    private func makeImportPreview() throws -> SnippetStore.ImportPreview {
+    private func makeImportPreview() throws -> SnippetStore.ImportPreviewSet {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-import-preview-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -96,7 +96,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         let source = dir.appendingPathComponent("sample.yml")
         try yaml.write(to: source, atomically: true, encoding: .utf8)
         let plan = try SnippetImporter.prepareImport(from: source)
-        return SnippetStore.previewImport(plan, against: [])
+        return SnippetStore.previewImportAllModes(plan, against: [])
     }
 
     // MARK: - ModalSheetKeyboardPolicy unit tests
@@ -747,7 +747,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         // 3. SnippetImportPreviewSheet
         let preview = try makeImportPreview()
-        SnippetImportPreviewSheet.present(from: nil, preview: preview, onConfirm: { _ in })
+        SnippetImportPreviewSheet.present(from: nil, previewSet: preview, onConfirm: { _ in })
         let importWindow = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
         )
@@ -780,7 +780,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         var cancelCount = 0
         SnippetImportPreviewSheet.present(
             from: host,
-            preview: preview,
+            previewSet: preview,
             onConfirm: { _ in },
             onCancel: { cancelCount += 1 }
         )
