@@ -21,6 +21,11 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         DevTypeFocusRing.fullKeyboardAccessOverride = nil
         DevTypeFocusRing.keyWindowOverride = nil
         DevTypeAccessibility.increaseContrastOverride = nil
+        GroupEditorSheet.dismiss()
+        SnippetAppScopeSheet.dismiss()
+        SnippetConflictResolverSheet.dismiss()
+        SnippetImportPreviewSheet.dismiss()
+        SnippetTemplatePanel.dismiss()
         super.tearDown()
     }
 
@@ -167,6 +172,206 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(updated[2] === last)
         assertClosedLoop(updated)
         XCTAssertTrue(panel.initialFirstResponder === disabled)
+    }
+
+    func testCoordinatorWorksWithModalSheetWindowAndPlainNSWindow() {
+        let window = ModalSheetWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 240),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 240))
+        window.contentView = root
+        let first = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        let hidden = NSButton(title: "Hidden", target: nil, action: nil)
+        hidden.isHidden = true
+        let second = NSButton(title: "Done", target: nil, action: nil)
+        for subview in [first, hidden, second] {
+            root.addSubview(subview)
+        }
+
+        let coordinator = KeyViewLoopCoordinator()
+        let active = coordinator.update(
+            sections: [[first, hidden], [second]],
+            in: window,
+            preferredInitialFirstResponder: first
+        )
+        XCTAssertEqual(active.count, 2)
+        assertClosedLoop(active)
+        XCTAssertNil(hidden.nextKeyView)
+        XCTAssertFalse(window.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(window.initialFirstResponder === first)
+    }
+
+    func testSnippetEditorGuideToggleAddsAndRemovesGuideButtonsFromKeyLoop() throws {
+        SnippetEditorGuideView.isDismissed = false
+        let (panel, controller) = makeController(existing: nil, groups: [SnippetGroup(name: "General")])
+        defer { panel.close() }
+
+        let guideView = try XCTUnwrap(controller.guideView)
+        XCTAssertFalse(guideView.isHidden)
+        XCTAssertEqual(guideView.starterButtons.count, 4)
+
+        let visibleLoop = walkLoop(from: controller.titleField)
+        assertClosedLoop(visibleLoop)
+        XCTAssertTrue(visibleLoop.contains(where: { $0 === guideView.hideButton }))
+        for starter in guideView.starterButtons {
+            XCTAssertTrue(visibleLoop.contains(where: { $0 === starter }))
+        }
+
+        // Hiding the guide removes hideButton and all four starterButtons and clears nextKeyView.
+        controller.toggleGuide()
+        XCTAssertTrue(guideView.isHidden)
+        let hiddenLoop = walkLoop(from: controller.titleField)
+        assertClosedLoop(hiddenLoop)
+        XCTAssertFalse(hiddenLoop.contains(where: { $0 === guideView.hideButton }))
+        XCTAssertNil(guideView.hideButton.nextKeyView)
+        for starter in guideView.starterButtons {
+            XCTAssertFalse(hiddenLoop.contains(where: { $0 === starter }))
+            XCTAssertNil(starter.nextKeyView)
+        }
+
+        // Showing the guide again restores all five buttons to the closed loop.
+        controller.toggleGuide()
+        XCTAssertFalse(guideView.isHidden)
+        let restoredLoop = walkLoop(from: controller.titleField)
+        assertClosedLoop(restoredLoop)
+        XCTAssertTrue(restoredLoop.contains(where: { $0 === guideView.hideButton }))
+        for starter in guideView.starterButtons {
+            XCTAssertTrue(restoredLoop.contains(where: { $0 === starter }))
+        }
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    func testGroupEditorAppScopeConflictImportPreviewAndTemplateKeyViewLoops() throws {
+        // 1. GroupEditorSheet: closed loop skips inactive customDelimitersField and includes it when Custom is active.
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work"),
+            validate: { _ in nil },
+            completion: { _ in }
+        )
+        let groupPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+        )
+        let groupViews = descendants(of: try XCTUnwrap(groupPanel.contentView))
+        let groupStart = try XCTUnwrap(groupPanel.initialFirstResponder)
+        let customPlaceholder = loc.s("groupeditor.delimiterSet.custom.placeholder")
+        let customDelimitersField = try XCTUnwrap(
+            groupViews.compactMap { $0 as? NSTextField }.first {
+                $0.placeholderAttributedString?.string == customPlaceholder
+            }
+        )
+        let initialGroupLoop = walkLoop(from: groupStart)
+        assertClosedLoop(initialGroupLoop)
+        XCTAssertFalse(groupPanel.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(customDelimitersField.isHidden)
+        XCTAssertFalse(initialGroupLoop.contains(where: { $0 === customDelimitersField }))
+        XCTAssertNil(customDelimitersField.nextKeyView)
+
+        let segmentedControls = groupViews.compactMap { $0 as? NSSegmentedControl }
+        let modeControl = try XCTUnwrap(
+            segmentedControls.first { $0.accessibilityLabel() == loc.s("ax.groupeditor.expansionMode") }
+        )
+        let delimiterControl = try XCTUnwrap(
+            segmentedControls.first { $0.accessibilityLabel() == loc.s("ax.groupeditor.delimiterSet") }
+        )
+        modeControl.selectedSegment = 1
+        _ = modeControl.sendAction(modeControl.action, to: modeControl.target)
+        delimiterControl.selectedSegment = 2
+        _ = delimiterControl.sendAction(delimiterControl.action, to: delimiterControl.target)
+
+        let customGroupLoop = walkLoop(from: groupStart)
+        assertClosedLoop(customGroupLoop)
+        XCTAssertFalse(customDelimitersField.isHidden)
+        XCTAssertTrue(customGroupLoop.contains(where: { $0 === customDelimitersField }))
+        GroupEditorSheet.dismiss()
+
+        // 2. SnippetAppScopeSheet: closed loop skips disabled Remove button.
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped) { _ in }
+        let appScopePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+        )
+        let appScopeStart = try XCTUnwrap(appScopePanel.initialFirstResponder)
+        let appScopeViews = descendants(of: try XCTUnwrap(appScopePanel.contentView))
+        let removeButton = try XCTUnwrap(
+            appScopeViews.compactMap { $0 as? NSButton }.first { $0.title == loc.s("appscope.remove") }
+        )
+        let appScopeLoop = walkLoop(from: appScopeStart)
+        assertClosedLoop(appScopeLoop)
+        XCTAssertFalse(appScopePanel.autorecalculatesKeyViewLoop)
+        XCTAssertFalse(removeButton.isEnabled)
+        XCTAssertFalse(appScopeLoop.contains(where: { $0 === removeButton }))
+        XCTAssertNil(removeButton.nextKeyView)
+        SnippetAppScopeSheet.dismiss()
+
+        // 3. SnippetConflictResolverSheet: closed loop includes tableView and Done button.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-loop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        SnippetConflictResolverSheet.present(from: nil, store: store)
+        let conflictWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetConflictResolverSheet }
+        )
+        let conflictStart = try XCTUnwrap(conflictWindow.initialFirstResponder)
+        let conflictLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(conflictLoop)
+        XCTAssertFalse(conflictWindow.autorecalculatesKeyViewLoop)
+        XCTAssertEqual(conflictLoop.count, 2)
+        SnippetConflictResolverSheet.dismiss()
+
+        // 4. SnippetImportPreviewSheet: closed loop skips filter chips on Importable tab and adds them on Diagnostics tab.
+        let yaml = """
+        matches:
+          - trigger: ":hi"
+            replace: "Hello"
+        """
+        let sourceURL = tempDir.appendingPathComponent("import-loop.yml")
+        try yaml.write(to: sourceURL, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: sourceURL)
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: [])
+        SnippetImportPreviewSheet.present(from: nil, previewSet: previewSet, onConfirm: { _ in })
+        let importWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
+        )
+        let importStart = try XCTUnwrap(importWindow.initialFirstResponder)
+        let importViews = descendants(of: try XCTUnwrap(importWindow.contentView))
+        let importTab = try XCTUnwrap(importViews.compactMap { $0 as? NSSegmentedControl }.first)
+        let importLoopImportable = walkLoop(from: importStart)
+        assertClosedLoop(importLoopImportable)
+        XCTAssertFalse(importWindow.autorecalculatesKeyViewLoop)
+
+        importTab.selectedSegment = SnippetImportPreviewSheet.ActiveTab.diagnostics.rawValue
+        _ = importTab.sendAction(importTab.action, to: importTab.target)
+        let importLoopDiagnostics = walkLoop(from: importStart)
+        assertClosedLoop(importLoopDiagnostics)
+        XCTAssertGreaterThan(
+            importLoopDiagnostics.count,
+            importLoopImportable.count,
+            "Switching to Diagnostics tab must include visible filter buttons in the key-view loop"
+        )
+        SnippetImportPreviewSheet.dismiss()
+
+        // 5. SnippetTemplatePanel: closed loop includes tableView, Cancel, and Use buttons.
+        SnippetTemplatePanel.present(from: nil) { _ in }
+        let templatePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SnippetTemplateKeyablePanel }.first
+        )
+        let templateStart = try XCTUnwrap(templatePanel.initialFirstResponder)
+        let templateLoop = walkLoop(from: templateStart)
+        assertClosedLoop(templateLoop)
+        XCTAssertFalse(templatePanel.autorecalculatesKeyViewLoop)
+        XCTAssertEqual(templateLoop.count, 3)
+        SnippetTemplatePanel.dismiss()
     }
 
     // MARK: - SnippetEditorSheet key-view loop across states

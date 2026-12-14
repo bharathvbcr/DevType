@@ -76,7 +76,7 @@ struct AIActionPaletteProjection: Equatable {
 /// Modeled on `InlineSearchPanel`: suspend matching on open, resume on close,
 /// capture `sourceApp` for reactivation after a pick.
 enum AIActionPanel {
-    private static var panel: NSPanel?
+    private static var panel: FormKeyablePanel?
     private static var controller: AIActionController?
     /// This panel's claim on matching being suspended. Owned, so double-open and double-close are
     /// both harmless — see `EventTapEngine.MatchingSuspension`.
@@ -94,7 +94,8 @@ enum AIActionPanel {
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
-        onCancel: (() -> Void)? = nil
+        onCancel: (() -> Void)? = nil,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         if isOpen { close() }
         open(
@@ -103,7 +104,8 @@ enum AIActionPanel {
             loc: loc,
             modelUnavailable: modelUnavailable,
             onPick: onPick,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onAnnouncement: onAnnouncement
         )
     }
 
@@ -127,7 +129,8 @@ enum AIActionPanel {
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
-        onCancel: (() -> Void)?
+        onCancel: (() -> Void)?,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         let sourceApp = NSWorkspace.shared.frontmostApplication
         // Assigning over a live token releases the old one (ARC → `deinit` → `release`), so a
@@ -140,12 +143,13 @@ enum AIActionPanel {
             Task { await AITransformRouter.shared.prewarm(kind: .proofread) }
         }
 
-        let panel = KeyablePanel(
+        let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .aiActionPalette
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
 
@@ -162,9 +166,26 @@ enum AIActionPanel {
                 close(resumeMatching: true)
                 sourceApp?.activate()
                 onCancel?()
-            }
+            },
+            onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
+        panel.submitHandler = { [weak controller] in
+            controller?.confirmReturn()
+        }
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        panel.shortcutHandler = { [weak controller] shortcut, _ in
+            controller?.handleKeyboardShortcut(shortcut) ?? false
+        }
+        panel.moveSelectionHandler = { [weak controller] delta in
+            controller?.handleKeyboardMove(delta) ?? false
+        }
+        panel.isEditingTextFieldHandler = { [weak controller] in
+            controller?.isEditingAnyTextField ?? false
+        }
+        controller.rebuildKeyViewLoop(in: panel)
         FloatingPanelChrome.positionNearTop(panel)
 
         NSApp.activate(ignoringOtherApps: true)
@@ -204,14 +225,26 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let loc: LocalizationManager
     private let onPick: (AIActionSelection) -> Void
     private let onCancel: () -> Void
+    private let onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     private let modelUnavailable: AIModelAvailability.Reason?
     private let allActions: [AITransformKind]
     private var filteredActions: [AITransformKind] = []
     private var selection = 0
-    private var keyMonitor: Any?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private var hasLoadedInitialProjection = false
+    private lazy var announcementCoordinator = VoiceOverAnnouncementCoordinator(
+        post: { [weak self] message, priority, allowDuringVoiceCapture in
+            self?.onAnnouncement?(message, priority)
+            DevTypeAccessibility.announce(
+                message,
+                priority: priority,
+                allowDuringVoiceCapture: allowDuringVoiceCapture
+            )
+        }
+    )
 
     private let searchField = NSSearchField()
-    private let customField = NSTextField()
+    private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
     private let emptyState = NSView()
@@ -223,7 +256,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
         onPick: @escaping (AIActionSelection) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         self.modelUnavailable = modelUnavailable
         self.allActions = AITransformKind.palette(modelAvailable: modelUnavailable == nil)
@@ -238,16 +272,13 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         self.loc = loc
         self.onPick = onPick
         self.onCancel = onCancel
+        self.onAnnouncement = onAnnouncement
         self.filteredActions = allActions
         super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
-    deinit {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-    }
 
     /// Save the text this panel already holds. `close` drops the panel without
     /// activating the source app, which would cover the editor that is about to open.
@@ -371,10 +402,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             ? loc.s("ai.palette.hint.pick") + " / " + loc.s("ai.panel.customPrompt")
             : loc.s("ai.palette.customUnavailable")
         customField.isEnabled = modelUnavailable == nil
-        customField.dtBindFont(style: .footnote)
         customField.focusRingType = .default
         customField.delegate = self
-        customField.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(customField)
 
         let footerDivider = DevTypeTheme.makeHairline()
@@ -438,16 +467,17 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             previewBox.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            previewBox.heightAnchor.constraint(equalToConstant: 28),
+            previewBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
 
             previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 8),
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -8),
-            previewLabel.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+            previewLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 6),
+            previewLabel.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -6),
 
             searchField.topAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: 8),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            searchField.heightAnchor.constraint(equalToConstant: 24),
+            searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
             divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -460,7 +490,6 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
             customField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             customField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            customField.heightAnchor.constraint(equalToConstant: 24),
             customField.bottomAnchor.constraint(
                 equalTo: showSaveSelection ? saveSelectionButton.topAnchor : footerDivider.topAnchor,
                 constant: -6
@@ -535,17 +564,18 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        hasLoadedInitialProjection = false
         applyProjection(AIActionPaletteProjection(
             actions: allActions,
             query: searchField.stringValue,
             localize: { loc.s($0) }
         ))
-        installKeyMonitor()
+        hasLoadedInitialProjection = true
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+        announcementCoordinator.reset(clearHistory: true)
     }
 
     func focusSearch() {
@@ -554,6 +584,23 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     func focusTable() {
         view.window?.makeFirstResponder(tableView)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+        let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
+        let tableSection: [NSView] = filteredActions.isEmpty ? [] : [tableView]
+        let footerSection: [NSView] = [saveSelectionButton].compactMap { $0 }
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [searchField],
+                tableSection,
+                [customField],
+                footerSection
+            ],
+            in: targetPanel,
+            preferredInitialFirstResponder: searchField
+        )
     }
 
     /// Whether the instruction field is taking keystrokes.
@@ -567,44 +614,51 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.currentEditor() != nil
     }
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+    /// Whether either the search field or custom instruction field currently has an active
+    /// field editor, used to suppress bare `1`–`9` quick-picks while typing.
+    var isEditingAnyTextField: Bool {
+        searchField.currentEditor() != nil || customField.currentEditor() != nil
+    }
 
-            let action = FloatingPanelKeyRouter.actionPanelAction(
-                keyCode: event.keyCode,
-                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-                modifierFlags: event.modifierFlags,
-                filteredActionCount: self.filteredActions.count,
-                isEditingInstructionField: self.isEditingInstructionField,
-                hasMarkedText: FloatingPanelKeyRouter.hasMarkedText(self.view.window?.firstResponder),
-                isSaveSelectionButtonFocused: FloatingPanelKeyRouter.isControlFocused(
-                    self.saveSelectionButton,
-                    in: self.view.window
-                )
-            )
+    func cancelFromKeyboard() {
+        onCancel()
+    }
 
-            switch action {
-            case .quickPick(let idx):
-                self.onPick(AIActionSelection(kind: self.filteredActions[idx]))
-                return nil
-            case .moveSelection(let delta):
-                self.moveSelection(delta)
-                return nil
-            case .cancel:
-                self.onCancel()
-                return nil
-            case .confirmReturn:
-                self.confirmReturn()
-                return nil
-            case .activateSaveSelection:
-                self.saveSelectionButton?.performClick(nil)
-                return nil
-            case .passThrough:
-                return event
-            }
+    func handleKeyboardShortcut(_ shortcut: ModalSheetShortcut) -> Bool {
+        guard case .quickPick(let idx) = shortcut,
+              filteredActions.indices.contains(idx) else {
+            return false
         }
+        onPick(AIActionSelection(kind: filteredActions[idx]))
+        return true
+    }
+
+    func handleKeyboardMove(_ delta: Int) -> Bool {
+        guard !filteredActions.isEmpty else { return false }
+        moveSelection(delta)
+        return true
+    }
+
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        ModalSheetKeyboardPolicy.aiActionPalette.dispatchPaletteCommand(
+            commandSelector,
+            in: textView,
+            actions: ModalSheetPaletteActions(
+                moveSelection: { [weak self] delta in
+                    self?.moveSelection(delta)
+                },
+                commit: { [weak self] in
+                    self?.confirmReturn()
+                },
+                cancel: { [weak self] in
+                    self?.onCancel()
+                }
+            )
+        )
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -627,6 +681,19 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         } else {
             tableView.deselectAll(nil)
         }
+        rebuildKeyViewLoop()
+        if hasLoadedInitialProjection {
+            if projection.showsEmptyState {
+                let title = loc.s("ai.palette.empty")
+                let subtitle = loc.s("ai.palette.emptyHint")
+                let emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
+                announcementCoordinator.announceCoalesced(emptyAnnouncement)
+            } else {
+                announcementCoordinator.announceCoalesced(
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(projection.actions.count, localization: loc)
+                )
+            }
+        }
     }
 
     private func moveSelection(_ delta: Int) {
@@ -639,7 +706,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     /// ⏎: the instruction field wins while it is being edited, otherwise the highlighted row.
     /// `AIActionSelection` owns that decision so the typed text and `.custom` travel together —
     /// `.custom` on its own is a wrapper prompt with no direction in it.
-    private func confirmReturn() {
+    func confirmReturn() {
         guard let selection = AIActionSelection.confirmingReturn(
             instructionFieldText: customField.stringValue,
             // `.custom` is a model transform, so with no model there is no custom pick to

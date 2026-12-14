@@ -65,6 +65,9 @@ extension AppDelegate {
             case .saveFailed:
                 activityIssue = .saveFailed
                 affectedCount = nil
+            case .backupFailed:
+                activityIssue = .backupFailed
+                affectedCount = nil
             case .conflicts(let versions):
                 activityIssue = .conflicts
                 affectedCount = versions.count
@@ -72,8 +75,8 @@ extension AppDelegate {
             ActivityHistoryStore.publish(
                 .libraryIssue(activityIssue, affectedCount: affectedCount)
             )
-            // Only a hard read block interrupts at launch; save failures and
-            // iCloud conflicts ride the non-modal banner in the manager window.
+            // Only a hard read block interrupts at launch; save failures,
+            // backup warnings, and iCloud conflicts ride the non-modal banner.
             switch condition {
             case .readBlocked, .corrupted, .emptyFile:
                 guard !self.libraryAlertShown else { return }
@@ -83,9 +86,22 @@ extension AppDelegate {
                 DispatchQueue.main.async {
                     LibraryHealthPresenter.present(condition, window: nil)
                 }
-            case .saveFailed, .conflicts:
+            case .saveFailed, .backupFailed, .conflicts:
                 break
             }
+        }
+    }
+
+    /// Mirrors `presentLibraryHealthIfNeeded()`: observes `VaultHealthMonitor.shared` so master
+    /// key ACL mismatches, unreadable live archives, quarantined `.unreadable` copies, and pending
+    /// legacy accounts surface immediately in the status item and Secrets menu.
+    func presentVaultHealthIfNeeded() {
+        let monitor = VaultHealthMonitor.shared
+        monitor.start()
+        vaultHealthToken = monitor.addObserver { [weak self] _ in
+            guard let self else { return }
+            self.refreshStatusItemUI()
+            self.rebuildSecretsMenu()
         }
     }
 

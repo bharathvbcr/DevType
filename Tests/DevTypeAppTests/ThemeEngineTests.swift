@@ -10,6 +10,11 @@ import XCTest
 final class ThemeEngineTests: XCTestCase {
 
     override func tearDown() {
+        WindowContentSizeLock.visibleFrameOverride = nil
+        GroupEditorSheet.dismiss()
+        SnippetAppScopeSheet.dismiss()
+        ToastPanel.dismiss()
+        AIPreviewPanel.close()
         ThemeEngine.shared.resetSimulation()
         super.tearDown()
     }
@@ -291,6 +296,10 @@ final class ThemeEngineTests: XCTestCase {
         weak var weakRow: RoundedSelectionRowView?
         weak var weakRecorder: ShortcutRecorderView?
         weak var weakField: NSTextField?
+        weak var weakThemedField: ThemedTextField?
+        weak var weakBar: ThemedBarContainer?
+        weak var weakSheetScroll: ThemedSheetScrollContainer?
+        weak var weakNavRow: SidebarNavRow?
         weak var weakTable: NSTableView?
 
         autoreleasepool {
@@ -313,6 +322,10 @@ final class ThemeEngineTests: XCTestCase {
             let recorder = ShortcutRecorderView(shortcut: nil, accessibilityLabel: "Shortcut")
             let field = NSTextField(string: "Bound")
             field.dtBindFont(style: .body)
+            let themedField = ThemedTextField(style: .footnote, minimumHeight: 24)
+            let bar = ThemedBarContainer(verticalPadding: 8, minimumHeight: 42)
+            let sheetScroll = ThemedSheetScrollContainer()
+            let navRow = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
             let table = NSTableView()
             table.dtBindRowHeight(base: 36)
 
@@ -327,6 +340,10 @@ final class ThemeEngineTests: XCTestCase {
             weakRow = row
             weakRecorder = recorder
             weakField = field
+            weakThemedField = themedField
+            weakBar = bar
+            weakSheetScroll = sheetScroll
+            weakNavRow = navRow
             weakTable = table
         }
 
@@ -351,6 +368,10 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertNil(weakRow)
         XCTAssertNil(weakRecorder)
         XCTAssertNil(weakField)
+        XCTAssertNil(weakThemedField)
+        XCTAssertNil(weakBar)
+        XCTAssertNil(weakSheetScroll)
+        XCTAssertNil(weakNavRow)
         XCTAssertNil(weakTable)
     }
 
@@ -435,5 +456,271 @@ final class ThemeEngineTests: XCTestCase {
                 "\(file) must use shared AdaptivePanelContainer for theme- and appearance-reactive chrome"
             )
         }
+    }
+
+    func testNoRawFontMarqueeLabelInitializersInDevTypeAppCore() throws {
+        let callPattern = try NSRegularExpression(pattern: #"\bMarqueeLabel\s*\(\s*font\s*:"#)
+        let declPattern = try NSRegularExpression(pattern: #"init\s*\(\s*font\s*:\s*NSFont\s*,\s*color\s*:\s*NSColor\s*\)"#)
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if callPattern.firstMatch(in: text, range: range) != nil
+                || (url.lastPathComponent == "DevTypeTheme.swift" && declPattern.firstMatch(in: text, range: range) != nil) {
+                violations.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Raw-font MarqueeLabel(font:color:) initializers are forbidden; use MarqueeLabel(style:color:). Found in: \(violations.joined(separator: ", "))"
+        )
+    }
+
+    /// Detects unscaled `heightAnchor.constraint(equalToConstant: <positive literal>)` calls on
+    /// text fields and bar containers unless explicitly allowlisted.
+    private func unscaledFixedHeightViolations(in text: String, fileName: String) throws -> [String] {
+        let pattern = try NSRegularExpression(
+            pattern: #"\b([A-Za-z0-9_]*(?:Field|Input|Bar|Toolbar|Overflow|ChipsStack))\.heightAnchor\.constraint\(\s*equalToConstant\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*\)"#
+        )
+        // Explicit allowlist for thin non-text progress tracks and legacy import preview chrome.
+        let allowlistedReceivers: Set<String> = ["progressBar"]
+        let allowlistedFileReceivers: [String: Set<String>] = [
+            "SnippetImportPreviewSheet.swift": ["toolbarBar", "footerBar"]
+        ]
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var findings: [String] = []
+        for match in pattern.matches(in: text, range: range) {
+            guard let receiverRange = Range(match.range(at: 1), in: text),
+                  let valueRange = Range(match.range(at: 2), in: text),
+                  let constant = Double(text[valueRange]),
+                  constant > 0 else { continue }
+            let receiver = String(text[receiverRange])
+            if allowlistedReceivers.contains(receiver) { continue }
+            if allowlistedFileReceivers[fileName]?.contains(receiver) == true { continue }
+            findings.append("\(fileName): \(receiver) (\(text[valueRange])pt)")
+        }
+        return findings
+    }
+
+    func testNoUnscaledFixedHeightConstraintsOnTextFieldsAndBarContainers() throws {
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            violations.append(contentsOf: try unscaledFixedHeightViolations(in: text, fileName: url.lastPathComponent))
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Unscaled fixed heightAnchor constraints on text fields or bar containers are forbidden; use ThemedTextField or ThemedBarContainer. Found: \(violations.joined(separator: ", "))"
+        )
+
+        // Verify the guardrail itself rejects newly introduced unscaled constraints.
+        let syntheticField = "searchField.heightAnchor.constraint(equalToConstant: 24)"
+        let syntheticBar = "actionBar.heightAnchor.constraint(equalToConstant: 42)"
+        XCTAssertFalse(try unscaledFixedHeightViolations(in: syntheticField, fileName: "NewSurface.swift").isEmpty)
+        XCTAssertFalse(try unscaledFixedHeightViolations(in: syntheticBar, fileName: "NewSurface.swift").isEmpty)
+    }
+
+    // MARK: - 1.5x Dynamic Type Layout Verification
+
+    func testThemedTextFieldScalesFontPlaceholderAndIntrinsicHeightAt15x() {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let field = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
+        field.isBezeled = false
+        field.setThemedPlaceholder("Search snippets...")
+
+        let baseFontSize = field.font?.pointSize ?? 0
+        let basePlaceholderFont = field.placeholderAttributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let baseHeight = field.intrinsicContentSize.height
+        XCTAssertEqual(baseHeight, 30, accuracy: 0.5)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let scaledFontSize = field.font?.pointSize ?? 0
+        let scaledPlaceholderFont = field.placeholderAttributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let scaledHeight = field.intrinsicContentSize.height
+
+        XCTAssertGreaterThan(scaledFontSize, baseFontSize)
+        XCTAssertGreaterThan(scaledPlaceholderFont?.pointSize ?? 0, basePlaceholderFont?.pointSize ?? 0)
+        XCTAssertGreaterThanOrEqual(scaledHeight, 45)
+        XCTAssertGreaterThan(scaledHeight, scaledFontSize)
+    }
+
+    func testThemedBarContainerFitsCapsuleButtonsAt15xWithoutClipping() {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let bar = ThemedBarContainer(verticalPadding: 8, horizontalPadding: 12, minimumHeight: 42, showsTopHairline: true)
+        let button = CapsuleButton(title: "New Group", symbol: "folder.badge.plus", style: .secondary, target: nil, action: nil)
+        bar.contentView.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: bar.contentView.centerXAnchor),
+            button.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
+            button.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor)
+        ])
+
+        let window = hostInWindow(bar)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let baseFittingHeight = bar.fittingSize.height
+        XCTAssertGreaterThanOrEqual(baseFittingHeight, 42)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let scaledFittingHeight = bar.fittingSize.height
+        let scaledButtonHeight = button.intrinsicContentSize.height
+
+        XCTAssertGreaterThanOrEqual(scaledButtonHeight, 39)
+        XCTAssertGreaterThanOrEqual(scaledFittingHeight, scaledButtonHeight + 16)
+    }
+
+    func testGroupEditorAndAppScopeSheetsScrollVerticallyWhenClampedToCompactScreenAt15x() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 520)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        GroupEditorSheet.present(from: nil, existing: nil, validate: { _ in nil }, completion: { _ in })
+        let groupPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+        )
+        groupPanel.contentView?.layoutSubtreeIfNeeded()
+        groupPanel.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(groupPanel.contentRect(forFrameRect: groupPanel.frame).height, 520 - 32 + 0.5)
+        let groupRoot = try XCTUnwrap(groupPanel.contentView)
+        let groupScroll = try XCTUnwrap(findView(ofType: ThemedSheetScrollContainer.self, in: groupRoot))
+        XCTAssertTrue(groupScroll.isClamped)
+        XCTAssertTrue(groupScroll.scrollView.hasVerticalScroller)
+        XCTAssertGreaterThan(groupScroll.bodyView.bounds.height, groupScroll.scrollView.contentView.bounds.height)
+        let groupFooterFrame = groupScroll.footerView.convert(groupScroll.footerView.bounds, to: groupRoot)
+        XCTAssertTrue(groupRoot.bounds.contains(groupFooterFrame), "GroupEditorSheet footer must remain reachable when clamped")
+        GroupEditorSheet.dismiss()
+
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped, completion: { _ in })
+        let scopePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+        )
+        scopePanel.contentView?.layoutSubtreeIfNeeded()
+        scopePanel.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(scopePanel.contentRect(forFrameRect: scopePanel.frame).height, 520 - 32 + 0.5)
+        let scopeRoot = try XCTUnwrap(scopePanel.contentView)
+        let scopeScroll = try XCTUnwrap(findView(ofType: ThemedSheetScrollContainer.self, in: scopeRoot))
+        XCTAssertTrue(scopeScroll.isClamped)
+        XCTAssertTrue(scopeScroll.scrollView.hasVerticalScroller)
+        let scopeFooterFrame = scopeScroll.footerView.convert(scopeScroll.footerView.bounds, to: scopeRoot)
+        XCTAssertTrue(scopeRoot.bounds.contains(scopeFooterFrame), "SnippetAppScopeSheet footer must remain reachable when clamped")
+        SnippetAppScopeSheet.dismiss()
+    }
+
+    func testConflictResolverLayoutMetricsScaleFor15xAndFitStackedCapsuleButtons() {
+        let base = ConflictResolverLayout(snapshot: ThemeSnapshot(textScale: 1.0))
+        let large = ConflictResolverLayout(snapshot: ThemeSnapshot(textScale: 1.5))
+
+        XCTAssertGreaterThan(large.headerRowHeight, base.headerRowHeight)
+        XCTAssertGreaterThan(large.snippetRowHeight, base.snippetRowHeight)
+        XCTAssertGreaterThan(large.inlineRenameExtraHeight, base.inlineRenameExtraHeight)
+        XCTAssertGreaterThan(large.rowHeight(snippetCount: 2), base.rowHeight(snippetCount: 2))
+
+        // Two stacked 1.5x CapsuleButtons (at least 39pt each) plus 6pt spacing must fit in snippetRowHeight.
+        let largeSnapshot = ThemeSnapshot(textScale: 1.5)
+        XCTAssertGreaterThanOrEqual(large.snippetRowHeight, largeSnapshot.controlHeight * 2 + largeSnapshot.scaled(6))
+    }
+
+    func testSidebarNavRowScalesIntrinsicHeightAt15x() {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let row = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
+        let baseHeight = row.intrinsicContentSize.height
+        XCTAssertEqual(baseHeight, 30, accuracy: 0.5)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        let scaledHeight = row.intrinsicContentSize.height
+        XCTAssertGreaterThanOrEqual(scaledHeight, 45)
+    }
+
+    func testToastPanelExpandsForTitleAndDetailAt15xWithoutClipping() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        let message = "Copied snippet to clipboard"
+        let detail = "Clipboard will clear automatically after 30 seconds to protect secret values."
+        ToastPanel.show(message, detail: detail, symbol: "checkmark.circle.fill", preempt: true)
+
+        let toast = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first { panel in
+                guard let glass = panel.contentView as? GlassContainerView else { return false }
+                return findViews(ofType: NSTextField.self, in: glass.contentView).contains { $0.stringValue == message }
+            }
+        )
+        let glass = try XCTUnwrap(toast.contentView as? GlassContainerView)
+        glass.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(toast.frame.height, 64)
+        XCTAssertGreaterThan(toast.frame.width, 380)
+
+        let detailLabel = try XCTUnwrap(
+            findViews(ofType: NSTextField.self, in: glass.contentView).first { $0.stringValue == detail }
+        )
+        let detailFrame = detailLabel.convert(detailLabel.bounds, to: glass.contentView)
+        XCTAssertTrue(glass.contentView.bounds.contains(detailFrame), "Toast detail label must not clip at 1.5x scale")
+    }
+
+    func testAIPreviewPanelRefreshesPlainResultTextOnThemeChange() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        AIPreviewPanel.present(
+            input: "**bold text**",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            onReplace: { _, _ in }
+        )
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView
+            }
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        let textView = try XCTUnwrap(findViews(ofType: NSTextView.self, in: root).first { !$0.string.isEmpty })
+        let baseFont = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        let scaledFont = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+
+        XCTAssertGreaterThan(
+            scaledFont?.pointSize ?? 0,
+            baseFont?.pointSize ?? 0,
+            "AIPreviewController.applyTheme must re-render plain result text at the updated text scale"
+        )
+        AIPreviewPanel.close()
+    }
+
+    private func findView<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
+        if let match = root as? T { return match }
+        for subview in root.subviews {
+            if let found = findView(ofType: type, in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func findViews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        if let match = root as? T { result.append(match) }
+        for subview in root.subviews {
+            result.append(contentsOf: findViews(ofType: type, in: subview))
+        }
+        return result
+    }
+
+    func testLiquidGlassAndKVCTrampolineAreCentralizedInAdaptivePanelContainer() throws {
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() where url.lastPathComponent != "AdaptivePanelContainer.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains("NSGlassEffectView") || text.contains("DTSetValueForKeyCatching") {
+                violations.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Only AdaptivePanelContainer.swift may reference NSGlassEffectView or DTSetValueForKeyCatching; found in: \(violations.joined(separator: ", "))"
+        )
+
+        let coordinatorSource = try SourceTree.text("Sources/DevTypeAppCore/AdaptivePanelContainer.swift")
+        XCTAssertTrue(coordinatorSource.contains("NSGlassEffectView"))
+        XCTAssertTrue(coordinatorSource.contains("DTSetValueForKeyCatching"))
     }
 }
