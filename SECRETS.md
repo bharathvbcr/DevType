@@ -255,10 +255,17 @@ reported explicitly.
 - **Not protected against:** software already running as you with debugger rights, and the
   value being on the clipboard for the seconds a paste needs. These are the standard limits
   of every macOS password manager.
-- **Device-only by design:** the master key is `ThisDeviceOnly`. The archive file may land in
-  a backup, but restored to another Mac it cannot be decrypted — a secret is re-entered, not
-  migrated. Deleting the master key in Keychain Access makes every sealed value permanently
-  unreadable; the report will say so (`master key: MISSING with sealed secrets`).
+- **Device-only master key + portable encrypted vault export:** the Keychain master key is
+  `ThisDeviceOnly`, and `secrets.enc` version 2 binds its entries to that key via a
+  `keyFingerprint` header. If the master key disappears or no longer matches the archive's
+  key epoch, DevType refuses to silently mint a replacement key into `secrets.enc` and reports
+  the recovery state explicitly (`MISSING with sealed secrets` or `MISMATCH with archive key
+  epoch`) in diagnostics and the Secrets manager banner. To move secrets to another Mac or
+  recover from Keychain loss, use **Manage Secrets → Export Vault…** (gated by `BiometricGate`,
+  PBKDF2-HMAC-SHA256 + AES-256-GCM `.devtypevault` container) and **Restore Vault…**, or use
+  **Reset Vault…** to quarantine the unreadable `secrets.enc` copy before minting a fresh
+  master key. Ordinary snippet library exports (`LibraryExporter`) continue to exclude all
+  secret metadata and values.
 
 ---
 

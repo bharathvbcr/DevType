@@ -1300,4 +1300,96 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertNil(AppDelegate.unrecoveredSecretAccessNotice(for: .secretUnavailable, snippet: snippet, loc: loc))
     }
 
+    func testManagerShowsExportRestoreButtonsAndVaultBannerWhenVaultKeyIsMissing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suite = "SecretManagementTests.VaultBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let secret = SecretModel(title: "Synthetic API Key")
+        let libraryURL = dir.appendingPathComponent("library.json")
+        try JSONEncoder().encode(SnippetDocument(groups: [], secrets: [secret])).write(to: libraryURL)
+
+        let tier = InMemorySecretBackingStore()
+        let archiveURL = dir.appendingPathComponent(ConsolidatedSecretBackingStore.archiveFileName)
+        let consolidated = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL,
+            tier: tier,
+            diagnostics: SecretAccessDiagnostics()
+        )
+        let store = SnippetStore(
+            location: .init(fileURL: libraryURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir,
+            secretStore: SecretStore(backing: consolidated)
+        )
+        XCTAssertEqual(store.secretStore.store("synthetic-secret-value", for: secret.id), .success(()))
+
+        // Healthy vault: banner hidden, Export Vault and Restore Vault buttons present.
+        let healthyManager = SecretManagerViewController(store: store, onCopy: { _ in }, onRepair: {})
+        let healthyViews = descendants(healthyManager.view)
+        let healthyButtons = healthyViews.compactMap { $0 as? NSButton }
+        XCTAssertFalse(healthyManager.isKeyEpochBannerVisibleForTesting)
+        XCTAssertTrue(healthyButtons.contains { $0.title == LocalizationManager.shared.s("secrets.vault.export") })
+        XCTAssertTrue(healthyButtons.contains { $0.title == LocalizationManager.shared.s("secrets.vault.restore") })
+
+        // Missing master key: amber warning banner appears with Restore and Reset actions.
+        XCTAssertEqual(tier.delete(account: ConsolidatedSecretBackingStore.masterKeyAccount), errSecSuccess)
+        let brokenBacking = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL,
+            tier: tier,
+            diagnostics: SecretAccessDiagnostics()
+        )
+        let brokenStore = SnippetStore(
+            location: .init(fileURL: libraryURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir,
+            secretStore: SecretStore(backing: brokenBacking)
+        )
+        let brokenManager = SecretManagerViewController(store: brokenStore, onCopy: { _ in }, onRepair: {})
+        _ = brokenManager.view
+        XCTAssertTrue(brokenManager.isKeyEpochBannerVisibleForTesting)
+        XCTAssertTrue(brokenManager.keyEpochBannerTextForTesting.contains("1"))
+        let brokenButtons = descendants(brokenManager.view).compactMap { $0 as? NSButton }
+        XCTAssertTrue(brokenButtons.contains { $0.title == LocalizationManager.shared.s("secrets.vault.reset") })
+    }
+
+    func testVaultExportAuthorizationRequiresFreshBiometricGateApproval() {
+        final class StubAuth: BiometricAuthenticating {
+            var nextOutcome: BiometricGate.Outcome = .cancelled
+            var evaluateCount = 0
+            var invalidateCount = 0
+
+            func availability() -> BiometricGate.Availability { .biometry("Touch ID") }
+
+            func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
+                evaluateCount += 1
+                completion(nextOutcome)
+            }
+
+            func invalidate() {
+                invalidateCount += 1
+            }
+        }
+
+        let stub = StubAuth()
+        let gate = BiometricGate(authenticator: stub)
+
+        var cancelledResult: SecretVaultFlow.AuthorizationResult?
+        SecretVaultFlow.authorizeExport(gate: gate) { cancelledResult = $0 }
+        XCTAssertEqual(cancelledResult, .cancelled)
+        XCTAssertEqual(stub.invalidateCount, 1)
+        XCTAssertEqual(stub.evaluateCount, 1)
+
+        stub.nextOutcome = .authorized
+        var authorizedResult: SecretVaultFlow.AuthorizationResult?
+        SecretVaultFlow.authorizeExport(gate: gate) { authorizedResult = $0 }
+        XCTAssertEqual(authorizedResult, .authorized)
+        XCTAssertEqual(stub.invalidateCount, 2)
+        XCTAssertEqual(stub.evaluateCount, 2)
+    }
 }

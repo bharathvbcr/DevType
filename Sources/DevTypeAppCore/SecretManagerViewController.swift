@@ -278,6 +278,7 @@ private final class SecretLockStatusButton: NSButton, ThemeReactive {
 
 final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation, NSPopoverDelegate {
     private let store: SnippetStore
+    private let secretStore: SecretStore
     private let checklistStore: OnboardingChecklistStore
     private let biometricGate: BiometricGate
     private let defaults: UserDefaults
@@ -298,6 +299,17 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let vaultBanner = VaultHealthBannerView()
     private let search = NSSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
+    private let keyEpochBanner = GlassCardView(
+        cornerRadius: DevTypeTheme.Radius.card,
+        tint: DevTypeTheme.statusOrange.withAlphaComponent(0.12)
+    )
+    private let keyEpochBannerIcon = NSImageView()
+    private let keyEpochBannerLabel = DevTypeTheme.makeLabel(
+        "", style: .caption2, weight: .medium, color: DevTypeTheme.statusOrange, wrapping: true
+    )
+    private var bannerRestoreButton: CapsuleButton?
+    private var bannerResetButton: CapsuleButton?
+    private var lastKeyEpochHealth: SecretVaultHealth = .healthy
     private let table = SecretTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let lockStatusButton = SecretLockStatusButton(text: "", tint: DevTypeTheme.statusGray)
@@ -329,7 +341,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var pendingDeletionClampIDs: Set<UUID> = []
     private var selectionButtons: [NSButton] = []
     private var actionButtons: [NSButton] = []
+    private var vaultButtons: [NSButton] = []
     private var copyButton: NSButton?
+    private var exportVaultButton: CapsuleButton?
+    private var restoreVaultButton: CapsuleButton?
     private var repairButton: NSButton?
     private var protectionPopover: NSPopover?
     private var protectionPopoverController: SecretProtectionPopoverController?
@@ -346,8 +361,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var bannerAddSecretButtonForTesting: NSButton { bannerAddSecretButton }
     var isVaultBannerVisibleForTesting: Bool { !vaultBanner.isHidden }
     var vaultBannerTextForTesting: String { vaultBanner.messageTextForTesting }
+    var isKeyEpochBannerVisibleForTesting: Bool { !keyEpochBanner.isHidden }
+    var keyEpochBannerTextForTesting: String { keyEpochBannerLabel.stringValue }
 
-    init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
+    init(store: SnippetStore = .shared, secretStore: SecretStore? = nil,
+         loc: LocalizationManager = .shared,
          checklistStore: OnboardingChecklistStore = .shared,
          biometricGate: BiometricGate = .shared,
          defaults: UserDefaults = .standard,
@@ -364,6 +382,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          onClearClipboard: (() -> Void)? = nil,
          onOpenVaultRecovery: (() -> Void)? = nil) {
         self.store = store
+        self.secretStore = secretStore ?? store.secretStore
         self.loc = loc
         self.checklistStore = checklistStore
         self.biometricGate = biometricGate
@@ -426,6 +445,61 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         search.action = #selector(reload)
         search.sendsSearchStringImmediately = true
         search.setAccessibilityLabel(loc.s("menu.searchSecrets.placeholder"))
+
+        keyEpochBanner.identifier = .init("secrets.keyEpochBanner")
+        keyEpochBanner.translatesAutoresizingMaskIntoConstraints = false
+        keyEpochBanner.isHidden = true
+
+        if let shield = NSImage(systemSymbolName: "exclamationmark.shield.fill", accessibilityDescription: nil) {
+            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            keyEpochBannerIcon.image = shield.withSymbolConfiguration(config)
+        }
+        keyEpochBannerIcon.contentTintColor = DevTypeTheme.statusOrange
+        keyEpochBannerIcon.translatesAutoresizingMaskIntoConstraints = false
+        keyEpochBannerIcon.setContentHuggingPriority(.required, for: .horizontal)
+        keyEpochBannerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        keyEpochBannerLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        keyEpochBannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let bannerRestore = CapsuleButton(
+            title: loc.s("secrets.vault.restore"),
+            style: .secondary,
+            target: self,
+            action: #selector(restoreVaultTapped)
+        )
+        bannerRestore.identifier = .init("secrets.banner.restoreVault")
+        bannerRestore.dtBindFont(style: .caption2, weight: .medium)
+        bannerRestoreButton = bannerRestore
+
+        let bannerReset = CapsuleButton(
+            title: loc.s("secrets.vault.reset"),
+            style: .destructive,
+            target: self,
+            action: #selector(resetVaultTapped)
+        )
+        bannerReset.identifier = .init("secrets.banner.resetVault")
+        bannerReset.dtBindFont(style: .caption2, weight: .medium)
+        bannerResetButton = bannerReset
+
+        let bannerActions = NSStackView(views: [bannerRestore, bannerReset])
+        bannerActions.orientation = .horizontal
+        bannerActions.alignment = .centerY
+        bannerActions.spacing = 6
+        bannerActions.setContentHuggingPriority(.required, for: .horizontal)
+
+        let bannerRow = NSStackView(views: [keyEpochBannerIcon, keyEpochBannerLabel, bannerActions])
+        bannerRow.orientation = .horizontal
+        bannerRow.alignment = .centerY
+        bannerRow.spacing = 10
+        bannerRow.translatesAutoresizingMaskIntoConstraints = false
+        keyEpochBanner.contentView.addSubview(bannerRow)
+        NSLayoutConstraint.activate([
+            bannerRow.leadingAnchor.constraint(equalTo: keyEpochBanner.contentView.leadingAnchor, constant: 12),
+            bannerRow.trailingAnchor.constraint(equalTo: keyEpochBanner.contentView.trailingAnchor, constant: -12),
+            bannerRow.topAnchor.constraint(equalTo: keyEpochBanner.contentView.topAnchor, constant: 10),
+            bannerRow.bottomAnchor.constraint(equalTo: keyEpochBanner.contentView.bottomAnchor, constant: -10)
+        ])
 
         let column = NSTableColumn(identifier: .init("secret"))
         column.resizingMask = .autoresizingMask
@@ -497,6 +571,30 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         buttons.addArrangedSubview(buttonSpacer)
 
+        let exportBtn = CapsuleButton(
+            title: loc.s("secrets.vault.export"),
+            symbol: "lock",
+            style: .secondary,
+            target: self,
+            action: #selector(exportVaultTapped)
+        )
+        exportBtn.identifier = .init("secrets.exportVault")
+        exportVaultButton = exportBtn
+
+        let restoreBtn = CapsuleButton(
+            title: loc.s("secrets.vault.restore"),
+            symbol: "archivebox",
+            style: .secondary,
+            target: self,
+            action: #selector(restoreVaultTapped)
+        )
+        restoreBtn.identifier = .init("secrets.restoreVault")
+        restoreVaultButton = restoreBtn
+
+        vaultButtons = [exportBtn, restoreBtn]
+        buttons.addArrangedSubview(exportBtn)
+        buttons.addArrangedSubview(restoreBtn)
+
         clearClipboardButton.title = loc.s("secrets.clearClipboard")
         clearClipboardButton.identifier = .init("secrets.clearClipboard")
         clearClipboardButton.target = self
@@ -513,8 +611,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         footer.alignment = .centerY
         footer.spacing = 12
 
-        // One banner slot above the search field: vault health / recovery outranks the setup banner.
-        let stack = NSStackView(views: [header, vaultBanner, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
+        // One banner slot above the search field, highest priority first: vault health /
+        // recovery (#243), key-epoch warning (#248), setup (#204). At most one is visible.
+        let stack = NSStackView(views: [header, vaultBanner, keyEpochBanner, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -530,6 +629,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
             setupBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             vaultBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            keyEpochBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             search.widthAnchor.constraint(equalTo: stack.widthAnchor),
             card.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -585,6 +685,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         hasCompletedInitialLoad = true
         refreshLockStatus()
         refreshClipboardAction()
+        refreshVaultHealthBanner()
     }
 
     override func viewDidAppear() {
@@ -594,6 +695,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         refreshLockStatus()
         refreshSetupBanner()
         refreshClipboardAction()
+        refreshVaultHealthBanner()
         // The list is what this window is for; typing should filter, but arrowing should work
         // without a click first.
         view.window?.makeFirstResponder(table)
@@ -728,7 +830,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     func refreshSetupBanner(hasSecrets overrideHasSecrets: Bool? = nil) {
         // One banner slot above the search field: vault health / recovery outranks setup.
-        let shouldShow = (!checklistStore.isSecretVaultConfigured || highlightSetup) && vaultBanner.isHidden
+        let shouldShow = (!checklistStore.isSecretVaultConfigured || highlightSetup) && vaultBanner.isHidden && keyEpochBanner.isHidden
         setupBanner.isHidden = !shouldShow
         guard shouldShow else {
             enableProtectionButton.isHidden = true
@@ -902,8 +1004,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 VaultRecoverySheet.present(from: self.view.window, monitor: self.vaultMonitor, loc: self.loc)
             }
         }
-        // The banner slot holds one banner: a vault-health banner hides the setup banner.
-        refreshSetupBanner()
+        // The banner slot holds one banner: a vault-health banner hides the lower-priority ones.
+        applyKeyEpochBanner()
     }
 
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
@@ -968,15 +1070,48 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         var chain: [NSView] = [
             lockStatusButton,
             enableProtectionButton,
-            bannerAddSecretButton,
-            search,
-            table,
-            clearClipboardButton
-        ] + actionButtons
+            bannerAddSecretButton
+        ]
+        if !keyEpochBanner.isHidden {
+            if let bannerRestoreButton { chain.append(bannerRestoreButton) }
+            if let bannerResetButton { chain.append(bannerResetButton) }
+        }
+        chain.append(contentsOf: [search, table, clearClipboardButton])
+        chain.append(contentsOf: actionButtons)
+        chain.append(contentsOf: vaultButtons)
         if let repairButton {
             chain.append(repairButton)
         }
         listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: table)
+    }
+
+    /// The key-epoch banner (#248): a missing, mismatched, unreadable or malformed master key
+    /// beside sealed secrets, with Restore / Reset actions. It shares the single banner slot:
+    /// a vault-health / recovery banner outranks it, and it outranks the setup banner.
+    func refreshVaultHealthBanner(health overrideHealth: SecretVaultHealth? = nil) {
+        let health = overrideHealth ?? secretStore.vaultHealth()
+        lastKeyEpochHealth = health
+        applyKeyEpochBanner()
+    }
+
+    private func applyKeyEpochBanner() {
+        let health = lastKeyEpochHealth
+        switch health {
+        case .healthy:
+            keyEpochBannerLabel.stringValue = ""
+        case .vaultKeyMissing(let count):
+            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.missingKey", "\(count)")
+        case .vaultKeyMismatch(let count):
+            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.mismatchKey", "\(count)")
+        case .vaultKeyUnreadable:
+            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.unreadableKey")
+        case .vaultKeyMalformed:
+            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.malformedKey")
+        case .archiveUnreadable, .archiveUnavailable:
+            keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.archiveUnavailable")
+        }
+        keyEpochBanner.isHidden = !health.needsRecovery || !vaultBanner.isHidden
+        refreshSetupBanner()
     }
 
     @objc private func clearClipboardTapped() {
@@ -1135,6 +1270,39 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     @objc private func repairStorage() { onRepair() }
+
+    @objc private func exportVaultTapped() {
+        SecretVaultFlow.beginExport(
+            from: view.window,
+            store: store,
+            secretStore: secretStore,
+            gate: biometricGate,
+            loc: loc
+        )
+    }
+
+    @objc private func restoreVaultTapped() {
+        SecretVaultFlow.beginRestore(
+            from: view.window,
+            store: store,
+            secretStore: secretStore,
+            loc: loc
+        ) { [weak self] in
+            self?.reload()
+            self?.refreshVaultHealthBanner()
+        }
+    }
+
+    @objc private func resetVaultTapped() {
+        SecretVaultFlow.beginReset(
+            from: view.window,
+            secretStore: secretStore,
+            loc: loc
+        ) { [weak self] in
+            self?.reload()
+            self?.refreshVaultHealthBanner()
+        }
+    }
 
     @objc private func deleteSecret() {
         guard let secret = selection else { return }
