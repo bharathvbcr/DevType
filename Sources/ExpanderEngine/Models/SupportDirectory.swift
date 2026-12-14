@@ -51,6 +51,12 @@ public enum SupportDirectory {
         devType.appendingPathComponent("LocalModels", isDirectory: true)
     }
 
+    /// `~/Library/Application Support/DevType/UpdateRollback`: the previous app bundle the
+    /// in-app updater keeps for one-step rollback, created by `UpdateInstaller` when it swaps.
+    public static var updateRollback: URL {
+        devType.appendingPathComponent("UpdateRollback", isDirectory: true)
+    }
+
     /// A file directly inside `devType`.
     public static func file(_ name: String) -> URL {
         devType.appendingPathComponent(name)

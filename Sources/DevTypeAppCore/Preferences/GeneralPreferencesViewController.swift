@@ -16,9 +16,21 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private let updateAlertLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     private var updateStatusObserver: NSObjectProtocol?
     private var operationObserverToken: UUID?
     private var checkNowButton: CapsuleButton?
+    private var installUpdateButton: CapsuleButton?
+    private var releaseNotesButton: CapsuleButton?
+    private var rollbackButton: CapsuleButton?
+    private var rollbackRow: NSStackView?
+    private var verifiedBackup: PreviousBackupInfo?
+    private var backupRefreshTask: Task<Void, Never>?
     private let operationCenter: AsyncOperationCenter
     private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let mutedAppsEditor: AppListEditorView
@@ -66,6 +78,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             queue: .main
         ) { [weak self] _ in
             self?.refreshUpdateStatusLabel()
+            self?.refreshUpdateCheckButton()
+            self?.refreshPreviousBackupAvailability()
         }
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshUpdateCheckButton()
@@ -76,6 +90,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        backupRefreshTask?.cancel()
         if let updateStatusObserver {
             NotificationCenter.default.removeObserver(updateStatusObserver)
         }
@@ -145,8 +160,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(mutedCard, views: [mutedHint, mutedAppsEditor])
 
-        // Updates (§7.5). Off by default — the toggle governs only whether DevType checks on
-        // its own; the menu bar's "Check for Updates…" works regardless.
+        // Updates (§7.5). On by default (opt-out) — the toggle governs only whether DevType
+        // checks on its own; the menu bar's "Check for Updates…" works regardless.
         let updatesCard = makeCard(title: loc.s("prefs.general.updates"), symbol: "arrow.down.circle")
         let updatesRow = makeToggleRow(
             title: loc.s("prefs.general.updates.auto"),
@@ -161,6 +176,19 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         )
         updatesNote.translatesAutoresizingMaskIntoConstraints = false
         updateStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        updateAlertLabel.translatesAutoresizingMaskIntoConstraints = false
+        updateAlertLabel.isHidden = true
+
+        let installUpdateButton = CapsuleButton(
+            title: loc.s("prefs.general.updates.installNow"),
+            symbol: "arrow.down.circle.fill",
+            style: .primary,
+            target: self,
+            action: #selector(installPendingUpdate)
+        )
+        installUpdateButton.isHidden = true
+        self.installUpdateButton = installUpdateButton
+
         let checkNowButton = CapsuleButton(
             title: loc.s("prefs.general.updates.checkNow"),
             symbol: "arrow.clockwise",
@@ -169,12 +197,41 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             action: #selector(checkForUpdatesNow)
         )
         self.checkNowButton = checkNowButton
+
+        let releaseNotesButton = CapsuleButton(
+            title: loc.s("prefs.general.updates.viewReleaseNotes"),
+            symbol: "doc.text",
+            style: .secondary,
+            target: self,
+            action: #selector(viewInstalledReleaseNotes)
+        )
+        self.releaseNotesButton = releaseNotesButton
+
+        let rollbackButton = CapsuleButton(
+            title: loc.s("prefs.general.updates.rollback"),
+            symbol: "arrow.uturn.backward",
+            style: .secondary,
+            target: self,
+            action: #selector(rollbackToPreviousVersion)
+        )
+        self.rollbackButton = rollbackButton
+
+        let rollbackRow = NSStackView(views: [rollbackButton])
+        rollbackRow.orientation = .horizontal
+        rollbackRow.spacing = 8
+        rollbackRow.translatesAutoresizingMaskIntoConstraints = false
+        rollbackRow.isHidden = true
+        self.rollbackRow = rollbackRow
+
         refreshUpdateCheckButton()
-        let updatesButtons = NSStackView(views: [checkNowButton])
+        let updatesButtons = NSStackView(views: [installUpdateButton, checkNowButton, releaseNotesButton])
         updatesButtons.orientation = .horizontal
         updatesButtons.spacing = 8
         updatesButtons.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(updatesCard, views: [updatesRow, updatesNote, updateStatusLabel, updatesButtons])
+        stackInCard(
+            updatesCard,
+            views: [updatesRow, updatesNote, updateStatusLabel, updateAlertLabel, updatesButtons, rollbackRow]
+        )
 
         stack.addArrangedSubview(startupCard)
         stack.addArrangedSubview(undoCard)
@@ -194,6 +251,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         expansionUndoSwitch.state = TextInjectionPipeline.shared.expansionUndoEnabled ? .on : .off
         refreshUpdateStatusLabel()
         refreshUpdateCheckButton()
+        refreshPreviousBackupAvailability()
         let current = loc.language.rawValue
         for (index, language) in AppLanguage.allCases.enumerated()
         where language.rawValue == current {
@@ -215,33 +273,112 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         UpdateFlow.checkManually(window: view.window, operationCenter: operationCenter, checker: nil)
     }
 
+    @objc private func installPendingUpdate() {
+        UpdateFlow.checkManually(window: view.window, operationCenter: operationCenter, checker: nil)
+    }
+
+    @objc private func viewInstalledReleaseNotes() {
+        UpdateFlow.presentInstalledReleaseNotes(window: view.window)
+    }
+
+    @objc private func rollbackToPreviousVersion() {
+        guard let verifiedBackup else { return }
+        UpdateFlow.rollbackToPreviousVersion(backup: verifiedBackup, window: view.window)
+    }
+
+    private func refreshPreviousBackupAvailability() {
+        backupRefreshTask?.cancel()
+        backupRefreshTask = Task { @MainActor [weak self] in
+            let backup = await UpdateInstaller.shared.verifiedPreviousBackup()
+            guard !Task.isCancelled, let self else { return }
+            self.verifiedBackup = backup
+            if let backup {
+                self.rollbackButton?.title = self.loc.s("prefs.general.updates.rollbackVersion", backup.version)
+                self.rollbackRow?.isHidden = false
+            } else {
+                self.rollbackButton?.title = self.loc.s("prefs.general.updates.rollback")
+                self.rollbackRow?.isHidden = true
+            }
+            self.refreshUpdateCheckButton()
+        }
+    }
+
     private func refreshUpdateCheckButton() {
         guard let checkNowButton else { return }
         let checking = operationCenter.isRunning(.updateCheck)
-        checkNowButton.isEnabled = !checking
-        checkNowButton.title = loc.s(
-            checking ? "prefs.general.updates.checking" : "prefs.general.updates.checkNow"
-        )
+        let installing = operationCenter.isRunning(.updateInstall)
+        let busy = checking || installing
+        let hasFailure = UpdatePreferences.lastAutomaticCheckFailureMessage != nil
+        let pending = UpdatePreferences.pendingUpdateVersion()
+
+        checkNowButton.isEnabled = !busy
+        if installing {
+            checkNowButton.title = loc.s("prefs.general.updates.installing")
+        } else if checking {
+            checkNowButton.title = loc.s("prefs.general.updates.checking")
+        } else if hasFailure {
+            checkNowButton.title = loc.s("prefs.general.updates.retryCheck")
+        } else {
+            checkNowButton.title = loc.s("prefs.general.updates.checkNow")
+        }
+
+        if let installUpdateButton {
+            installUpdateButton.isHidden = pending == nil
+            installUpdateButton.isEnabled = !busy
+            if let pending {
+                installUpdateButton.title = loc.s("prefs.general.updates.installVersion", pending.releaseCore)
+            } else {
+                installUpdateButton.title = loc.s("prefs.general.updates.installNow")
+            }
+        }
+        rollbackButton?.isEnabled = !busy
     }
 
     var checkNowButtonForTesting: CapsuleButton? { checkNowButton }
+    var installUpdateButtonForTesting: CapsuleButton? { installUpdateButton }
+    var releaseNotesButtonForTesting: CapsuleButton? { releaseNotesButton }
+    var rollbackButtonForTesting: CapsuleButton? { rollbackButton }
+    var updateStatusLabelForTesting: NSTextField { updateStatusLabel }
+    var updateAlertLabelForTesting: NSTextField { updateAlertLabel }
 
-    /// Shows the running version plus when a check last *succeeded*.
+    /// Shows the running version plus when a check last *succeeded*, along with any pending
+    /// update or non-intrusive background check failure summary.
     ///
     /// "Never checked" is shown until one completes, so a run of failed checks never renders as
     /// a recent successful one.
     private func refreshUpdateStatusLabel() {
         let version = AppVersion.current()?.rawValue ?? "—"
         var lines = [loc.s("prefs.general.updates.currentVersion", version)]
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+
         if let last = UpdatePreferences.lastSuccessfulCheck {
-            let formatter = DateFormatter()
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .short
             lines.append(loc.s("prefs.general.updates.lastChecked", formatter.string(from: last)))
         } else {
             lines.append(loc.s("prefs.general.updates.never"))
         }
         updateStatusLabel.stringValue = lines.joined(separator: " · ")
+
+        var alertLines: [String] = []
+        if let pending = UpdatePreferences.pendingUpdateVersion() {
+            alertLines.append(loc.s("prefs.general.updates.available", pending.releaseCore))
+        }
+        if let failureMessage = UpdatePreferences.lastAutomaticCheckFailureMessage {
+            if let failureDate = UpdatePreferences.lastAutomaticCheckFailureDate {
+                alertLines.append(
+                    loc.s(
+                        "prefs.general.updates.lastFailureAt",
+                        formatter.string(from: failureDate),
+                        failureMessage
+                    )
+                )
+            } else {
+                alertLines.append(loc.s("prefs.general.updates.lastFailure", failureMessage))
+            }
+        }
+        updateAlertLabel.stringValue = alertLines.joined(separator: "\n")
+        updateAlertLabel.isHidden = alertLines.isEmpty
     }
 
     @objc private func openAtLoginChanged() {
