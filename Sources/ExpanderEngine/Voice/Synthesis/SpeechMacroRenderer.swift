@@ -5,7 +5,7 @@ import Foundation
 /// Unlike `MacroPreview`, which emits visual markers such as `(name)` or `[clipboard]`,
 /// `SpeechMacroRenderer` produces natural spoken words without parentheses or brackets,
 /// peeks counters without advancing them, formats `%date:...%` tokens, and drops non-spoken
-/// cursor (`%|`) and keystroke (`%key:...%`) tokens.
+/// cursor (`%|`), keystroke (`%key:...%`), `%shell:...%` and `%script:...%` tokens.
 public struct SpeechMacroRenderer: Sendable {
     /// Configurable spoken labels for dynamic runtime tokens that must not be evaluated
     /// with live side effects during audition or preview playback.
@@ -85,7 +85,8 @@ public struct SpeechMacroRenderer: Sendable {
                     endsByStart[start] = index
                 }
             case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
-                 .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd:
+                 .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
+                 .shell, .script:
                 break
             }
         }
@@ -155,6 +156,11 @@ public struct SpeechMacroRenderer: Sendable {
                 break
 
             case .cursor:
+                break
+
+            case .shell, .script:
+                // Never executed and never read aloud: speaking the command text would disclose it,
+                // and running it would be a side effect during audition or playback.
                 break
 
             case .date(let format):

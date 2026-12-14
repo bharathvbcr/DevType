@@ -1320,6 +1320,14 @@ final class SpeechSynthesisTests: XCTestCase {
 
     // MARK: - Speech Macro, Markdown & Snippet Rendering Pipeline
 
+    func testSpeechMacroRendererDropsShellAndScriptMacrosWithoutSpeakingTheirCommands() {
+        let renderer = SpeechMacroRenderer(labels: SpeechMacroRenderer.Labels())
+        let spoken = renderer.render("Before %shell:echo secret-token% middle %script:say hi% after")
+        XCTAssertEqual(spoken, "Before  middle  after")
+        XCTAssertFalse(spoken.contains("secret-token"))
+        XCTAssertFalse(spoken.contains("say hi"))
+    }
+
     func testSpeechMacroRendererCoversEveryMacroTokenCaseWithoutSideEffects() throws {
         let suiteName = "devtype.tests.speechMacro.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
