@@ -599,7 +599,7 @@ fi
 for required_line in \
   'if devtype_binary_links_whisper_framework "${BINARY}"; then' \
   'echo "error: ${BINARY} links whisper.framework but ${WHISPER_FW_SRC} is missing" >&2' \
-  '&& "${WHISPER_FW_UNCHANGED}" -eq 1 ]] \' \
+  '&& "${WHISPER_FW_UNCHANGED}" -eq 1 ]]' \
   'if ! devtype_verify_whisper_framework "${APP_BUNDLE}" "${REQUIRE_WHISPER_FW}" "${HARDENED}"; then'
 do
   if ! grep -Fq -- "${required_line}" "${ROOT}/Scripts/package-app.sh"; then
