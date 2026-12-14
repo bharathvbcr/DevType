@@ -10,9 +10,33 @@ import ExpanderEngine
 /// panel below never becomes key and never activates the app: it is a floating, non-activating
 /// label that the user's next action dismisses.
 ///
-/// Dismissed by whichever comes first: the timer, a click anywhere, a keystroke anywhere, an app
-/// switch, or the next toast replacing it.
+/// Dismissed by whichever comes first: the timer, a click anywhere, a keystroke in DevType, or
+/// the next toast replacing it. App activation changes do not dismiss it so focus handoffs back
+/// to the source app leave transient feedback readable.
 enum ToastPanel {
+
+    enum Tone: Equatable {
+        case info
+        case success
+        case warning
+        case error
+
+        var accentColor: NSColor {
+            switch self {
+            case .info:
+                return DevTypeTheme.accent
+            case .success:
+                return DevTypeTheme.statusGreen
+            case .warning:
+                return DevTypeTheme.statusOrange
+            case .error:
+                return DevTypeTheme.accentBright
+            }
+        }
+    }
+
+    /// Vertical gap in points between a visible `ActivityStatusHUDPanel` and a stacked toast.
+    static let hudStackSpacing: CGFloat = 8
 
     /// Longest message the toast will lay out.
     ///
@@ -50,7 +74,6 @@ enum ToastPanel {
     private static var sizingBinding: ToastSizingBinding?
     private static var dismissWorkItem: DispatchWorkItem?
     private static var monitors: [Any] = []
-    private static var observers: [NSObjectProtocol] = []
 
     @MainActor
     private final class ToastSizingBinding: ThemeReactive {
@@ -96,6 +119,7 @@ enum ToastPanel {
         let message: String
         let detail: String?
         let symbol: String
+        let tone: Tone
         let duration: TimeInterval
     }
 
@@ -124,6 +148,7 @@ enum ToastPanel {
         _ message: String,
         detail: String? = nil,
         symbol: String = "checkmark.circle.fill",
+        tone: Tone = .info,
         duration: TimeInterval? = nil,
         preempt: Bool = false,
         announce: Bool = true
@@ -135,6 +160,7 @@ enum ToastPanel {
                     message,
                     detail: detail,
                     symbol: symbol,
+                    tone: tone,
                     duration: resolved,
                     preempt: preempt,
                     announce: announce
@@ -155,7 +181,13 @@ enum ToastPanel {
             SecretVaultAccessibilityCoordinator.shared.noteToastAnnouncement(spoken)
         }
 
-        let pending = Pending(message: message, detail: detail, symbol: symbol, duration: resolved)
+        let pending = Pending(
+            message: message,
+            detail: detail,
+            symbol: symbol,
+            tone: tone,
+            duration: resolved
+        )
 
         if preempt {
             queue.removeAll()
@@ -186,6 +218,7 @@ enum ToastPanel {
         let message = pending.message
         let detail = pending.detail
         let symbol = pending.symbol
+        let tone = pending.tone
 
         let snapshot = ThemeEngine.currentSnapshot
         let initialSize = NSSize(
@@ -205,7 +238,13 @@ enum ToastPanel {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        let built = makeContent(message: message, detail: detail, symbol: symbol, snapshot: snapshot)
+        let built = makeContent(
+            message: message,
+            detail: detail,
+            symbol: symbol,
+            tone: tone,
+            snapshot: snapshot
+        )
         panel.contentView = built.glass
         MainActor.assumeIsolated {
             let binding = ToastSizingBinding(
@@ -273,7 +312,7 @@ enum ToastPanel {
         if drainingQueue {
             drainWorkItem?.cancel()
             drainWorkItem = nil
-            // A user gesture (click, keystroke, app switch) dismisses the whole run rather than
+            // A user gesture (click, keystroke) dismisses the whole run rather than
             // stepping through a backlog they did not ask to read.
             queue.removeAll()
         }
@@ -300,6 +339,7 @@ enum ToastPanel {
         message: String,
         detail: String?,
         symbol: String,
+        tone: Tone,
         snapshot: ThemeSnapshot
     ) -> (
         glass: GlassContainerView,
@@ -307,11 +347,12 @@ enum ToastPanel {
         widthConstraint: NSLayoutConstraint,
         minHeightConstraint: NSLayoutConstraint
     ) {
+        let toneColor = tone.accentColor
         let width = snapshot.scaled(baseWidth)
         let minHeight = snapshot.scaled(baseHeight)
         let glass = GlassContainerView(
             cornerRadius: DevTypeTheme.Radius.card,
-            tint: DevTypeTheme.accent.withAlphaComponent(0.10),
+            tint: toneColor.withAlphaComponent(0.10),
             material: .popover,
             showsBorder: true
         )
@@ -320,8 +361,9 @@ enum ToastPanel {
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.image = DevTypeTheme.symbol(symbol, size: 18, weight: .semibold, color: DevTypeTheme.accent)
+        icon.image = DevTypeTheme.symbol(symbol, size: 18, weight: .semibold, color: toneColor)
         icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.contentTintColor = toneColor
 
         let title = DevTypeTheme.makeLabel(
             clamped(message),
@@ -382,19 +424,48 @@ enum ToastPanel {
         text.count > messageLimit ? String(text.prefix(messageLimit)) + "…" : text
     }
 
+    /// Repositions the active toast, if one is visible, so it stays stacked cleanly
+    /// below `ActivityStatusHUDPanel` as the HUD appears, resizes, or hides.
+    static func repositionIfVisible() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { repositionIfVisible() }
+            return
+        }
+        guard let panel else { return }
+        position(panel)
+    }
+
+    /// Computes the top-right origin for a toast of `size` inside `visibleFrame`,
+    /// stacking `hudStackSpacing` points below `hudFrame` when present and clamping
+    /// the Y origin to `visibleFrame.minY + 12`.
+    static func targetOrigin(
+        for size: NSSize,
+        in visibleFrame: NSRect,
+        below hudFrame: NSRect?
+    ) -> NSPoint {
+        let x = visibleFrame.maxX - size.width - 16
+        let y: CGFloat
+        if let hudFrame {
+            y = max(visibleFrame.minY + 12, hudFrame.minY - size.height - hudStackSpacing)
+        } else {
+            y = visibleFrame.maxY - size.height - 12
+        }
+        return NSPoint(x: x, y: y)
+    }
+
     private static func position(_ panel: NSPanel) {
         // Under the menu bar on the screen with the pointer — the toast follows the click that
         // caused it, which on a multi-display setup is not necessarily the main screen.
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
             ?? NSScreen.main
-        guard let frame = screen?.visibleFrame else { return }
-        let size = panel.frame.size
+            ?? NSScreen.screens.first
+        guard let screen else { return }
+        let hudFrame: NSRect? = MainActor.assumeIsolated {
+            ActivityStatusHUDPanel.visibleFrame(on: screen)
+        }
         panel.setFrameOrigin(
-            NSPoint(
-                x: frame.maxX - size.width - 16,
-                y: frame.maxY - size.height - 12
-            )
+            targetOrigin(for: panel.frame.size, in: screen.visibleFrame, below: hudFrame)
         )
     }
 
@@ -427,22 +498,10 @@ enum ToastPanel {
         }) {
             monitors.append(local)
         }
-        for name in [
-            NSApplication.didResignActiveNotification,
-            NSApplication.didBecomeActiveNotification,
-        ] {
-            observers.append(
-                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                    dismiss()
-                }
-            )
-        }
     }
 
     private static func removeDismissWatchers() {
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        observers.removeAll()
     }
 }
