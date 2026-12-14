@@ -253,7 +253,9 @@ extension AppDelegate {
         switch speechAdmissionGate.validate(selection: resolved) {
         case .success(let validatedText):
             guard !SelectionReader.isBlankSelection(validatedText) else { return }
-            speechController.speak(validatedText)
+            // This check only decides the toast. The coordinator's speak(selection:) re-validates
+            // the same result and is what actually refuses a concealed or secure-input selection.
+            speechController.speak(selection: resolved)
         case .failure(.emptyText):
             return
         case .failure(let failure):

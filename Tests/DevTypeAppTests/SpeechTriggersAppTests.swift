@@ -60,6 +60,13 @@ final class SpeechTriggersAppTests: XCTestCase {
             setSpeaking(true)
         }
 
+        private(set) var spokenSelections: [SelectionReader.Result] = []
+
+        func speak(selection: SelectionReader.Result) {
+            spokenSelections.append(selection)
+            speak(selection.text)
+        }
+
         func stop() {
             stopCount += 1
             setSpeaking(false)
@@ -576,5 +583,31 @@ final class SpeechTriggersAppTests: XCTestCase {
 
         delegate.bindSpeechController()
         XCTAssertEqual(speech.observerCount, 1, "Rebinding must replace, not add, the observer")
+    }
+
+    func testAdmittedSpeakSelectionIsHandedToTheControllerAsASelectionForCoordinatorEnforcement() {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.speakSelectionToastPresenter = { _, _ in }
+
+        let allowed = SelectionReader.Result(
+            text: "Normal selection text",
+            bundleID: "com.example.editor",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        delegate.speakSelectionReader = { completion in completion(.selection(allowed)) }
+        delegate.toggleSpeakSelection(nil)
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+
+        XCTAssertEqual(
+            speech.spokenSelections,
+            [allowed, allowed],
+            "Hotkey and palette Speak Selection must pass the selection itself, so the coordinator's speak(selection:) re-checks its privacy markers"
+        )
     }
 }

@@ -6,6 +6,9 @@ import ExpanderEngine
 protocol SpeechPlaybackControlling: AnyObject {
     var isSpeaking: Bool { get }
     func speak(_ text: String)
+    /// Speaks a resolved selection; the coordinator re-validates it (clipboard privacy markers,
+    /// secure input) so this is the one enforcement point however the selection was read.
+    func speak(selection: SelectionReader.Result)
     func stop()
     @discardableResult
     func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID
@@ -102,12 +105,39 @@ public final class VoiceSpeechController: @unchecked Sendable {
         volume: Float? = nil,
         suppressHUD: Bool = false
     ) -> Task<Void, Never> {
+        startPlayback(displayText: text, suppressHUD: suppressHUD) { coordinator in
+            try await coordinator.speak(
+                text,
+                voiceIdentifier: voiceIdentifier,
+                rate: rate,
+                pitchMultiplier: pitchMultiplier,
+                volume: volume,
+                privacyRoute: .onDeviceOnly
+            )
+        }
+    }
+
+    /// Speaks a resolved Speak Selection result. `SpeechSynthesisCoordinator.speak(selection:)`
+    /// enforces clipboard privacy markers and secure input, so a concealed selection is refused
+    /// here even if a caller skipped its own admission check.
+    @discardableResult
+    public func speak(selection: SelectionReader.Result) -> Task<Void, Never> {
+        startPlayback(displayText: selection.text, suppressHUD: false) { coordinator in
+            try await coordinator.speak(selection: selection, privacyRoute: .onDeviceOnly)
+        }
+    }
+
+    private func startPlayback(
+        displayText: String,
+        suppressHUD: Bool,
+        start: @escaping @Sendable (SpeechSynthesisCoordinator) async throws -> SessionGeneration
+    ) -> Task<Void, Never> {
         Task { [weak self] in
             guard let self else { return }
             await self.ensureWired()
             let shouldHidePreviousHUD = self.lock.withLock { () -> Bool in
                 let hide = suppressHUD && self.isActivePlayback && !self.suppressHUDForActiveUtterance
-                self.activeText = text
+                self.activeText = displayText
                 self.suppressHUDForActiveUtterance = suppressHUD
                 return hide
             }
@@ -117,14 +147,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 }
             }
             do {
-                let generation = try await self.coordinator.speak(
-                    text,
-                    voiceIdentifier: voiceIdentifier,
-                    rate: rate,
-                    pitchMultiplier: pitchMultiplier,
-                    volume: volume,
-                    privacyRoute: .onDeviceOnly
-                )
+                let generation = try await start(self.coordinator)
                 let didBecomeActive = self.lock.withLock { () -> Bool in
                     let wasActive = self.isActivePlayback
                     self.activeGeneration = generation
@@ -519,6 +542,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
 }
 
 extension VoiceSpeechController: SpeechPlaybackControlling {
+    @_disfavoredOverload
+    func speak(selection: SelectionReader.Result) {
+        _ = speak(selection: selection) as Task<Void, Never>
+    }
+
     @_disfavoredOverload
     func speak(_ text: String) {
         _ = speak(

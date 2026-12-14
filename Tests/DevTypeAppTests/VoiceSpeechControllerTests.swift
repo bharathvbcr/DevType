@@ -772,6 +772,43 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
     }
 
+    func testSpeakSelectionIsEnforcedByTheCoordinatorEvenWithoutACallerCheck() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
+
+        let concealed = SelectionReader.Result(
+            text: "password-from-a-vault",
+            bundleID: "com.example.vault",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.concealed]
+        )
+        await speechController.speak(selection: concealed).value
+        XCTAssertEqual(backend.speakCount, 0, "A concealed selection must never reach the synthesizer")
+        XCTAssertFalse(speechController.isSpeaking)
+
+        let allowed = SelectionReader.Result(
+            text: "Plain selected text",
+            bundleID: "com.example.editor",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        await speechController.speak(selection: allowed).value
+        XCTAssertEqual(backend.speakCount, 1)
+        XCTAssertTrue(speechController.isSpeaking)
+        await coordinator.stop()
+    }
+
     func testSystemLifecycleObserverStopsActiveVoiceSpeechOnSleepAndLock() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
