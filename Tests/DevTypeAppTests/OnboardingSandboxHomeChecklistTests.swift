@@ -1138,6 +1138,54 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(controller.refreshCount, hiddenBefore, "hidden Home must skip live-status refreshes")
     }
 
+    func testHomeCatchesUpOnALiveStatusChangeMissedWhileHiddenOrOrderedOut() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-catchup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeCatchUp.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            notificationCenter: liveStatusCenter
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.orderFront(nil)
+        defer { window.close() }
+        drainMainQueue()
+
+        // The live-status gate skips a change while the window is ordered out; showing the
+        // window again goes through viewWillAppear, which refreshes.
+        window.orderOut(nil)
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        let orderedOut = controller.refreshCount
+        window.orderFront(nil)
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, orderedOut + 1, "re-showing the window must catch Home up")
+
+        // Same for a hidden Home (another Preferences tab showing) that is revealed again.
+        controller.view.isHidden = true
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        let hidden = controller.refreshCount
+        controller.view.isHidden = false
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, hidden + 1, "revealing Home must catch it up")
+    }
+
     private func drainMainQueue() {
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async { drained.fulfill() }
