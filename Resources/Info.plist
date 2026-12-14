@@ -62,6 +62,47 @@
     <string>DevType uses Apple Speech Recognition for Apple-based transcription and optional live previews.</string>
     <!-- devtype:// is a closed allowlist (new, palette, preferences, dictation/toggle, copy).
          There is no expand action: a URL must not inject text or read a secret. -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>devtype</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>DevType Library Package</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.devtype.library-package</string>
+            </array>
+            <key>LSTypeIsPackage</key>
+            <true/>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>com.apple.package</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>DevType Library Package</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.devtype.library-package</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>devtype</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

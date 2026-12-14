@@ -30,6 +30,11 @@ extension SnippetStore {
             // Reentrancy guard: an apply in flight is generating these events itself.
             guard isCurrent, !applying else { return }
 
+            if LibraryPackage.isPackageURL(self.fileURL.deletingLastPathComponent()) {
+                AppMuteStore.shared.reloadFromDisk()
+                SyncedPreferencesStore.shared.reloadFromDisk()
+            }
+
             let onDisk = Self.currentDigest(at: self.fileURL)
             // Self-writes update `savedDigest` before the watcher fires, so they
             // are filtered out here and never round-trip through the cache.
@@ -148,6 +153,10 @@ extension SnippetStore {
         let groupListenersCopy = groupListeners
         lock.unlock()
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
+
+        if LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+            ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+        }
 
         let flat = Self.expandableSnippets(in: loaded.groups)
         // `self` is only needed to prove the store is still alive — all listener tables were

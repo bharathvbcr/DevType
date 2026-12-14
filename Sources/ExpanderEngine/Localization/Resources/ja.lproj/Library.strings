@@ -421,6 +421,10 @@
 "export.title" = "スニペットを書き出す";
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
+"export.package" = "DevType パッケージ (.devtype)";
+"export.package.file" = "DevTypeLibrary.devtype";
+"export.packageZip" = "DevType パッケージアーカイブ (.devtype.zip)";
+"export.packageZip.file" = "DevTypeLibrary.devtype.zip";
 "export.archive" = "DevType アーカイブ (.devtypelib)";
 "export.archive.file" = "devtype-library.devtypelib";
 "export.json" = "DevType JSON";
