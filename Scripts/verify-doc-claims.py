@@ -12,6 +12,7 @@ from pathlib import Path
 
 CLAIMS_REL = Path("docs/benchmarks/devtype-claims.json")
 REQUIRES_MODEL_REL = Path("Sources/ExpanderEngine/AI/AITransformKind.swift")
+CAPABILITIES_REL = Path("docs/capabilities.json")
 
 # (regex, reason) blocked in DevType architecture and release docs.
 RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
@@ -146,6 +147,27 @@ def verify_requires_model_parity(repo_root: Path, claims: dict) -> list[str]:
     return errors
 
 
+def verify_capabilities_agreement(repo_root: Path, claims: dict) -> list[str]:
+    """devtype-claims.json and docs/capabilities.json both name the release version, and
+    release-preflight.sh checks each against the tag. Require them to agree on every run, so a
+    manifest bump without regenerated claims (or the reverse) fails before anyone tags."""
+    manifest_path = repo_root / CAPABILITIES_REL
+    if not manifest_path.is_file():
+        return []
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"invalid JSON in {CAPABILITIES_REL}: {exc}"]
+    manifest_version = manifest.get("version") if isinstance(manifest, dict) else None
+    if claims.get("version") != manifest_version:
+        return [
+            f"{CLAIMS_REL} version {claims.get('version')!r} disagrees with "
+            f"{CAPABILITIES_REL} version {manifest_version!r}; regenerate the claims with "
+            "DEVTYPE_BENCH=1 ./Scripts/ci-local.sh"
+        ]
+    return []
+
+
 def verify_docs(repo_root: Path) -> list[str]:
     errors: list[str] = []
     doc_paths: list[Path] = []
@@ -185,6 +207,7 @@ def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
 
     errors.extend(validate_claims_schema(claims, release_tag=release_tag))
     errors.extend(verify_requires_model_parity(repo_root, claims))
+    errors.extend(verify_capabilities_agreement(repo_root, claims))
     errors.extend(verify_docs(repo_root))
     return errors
 

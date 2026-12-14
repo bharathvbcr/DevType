@@ -16,6 +16,7 @@ DEFAULT_MIN_MACOS = "14.0"
 DEFAULT_AI_MIN_MACOS = "26.0"
 REQUIRES_MODEL_REL = Path("Sources/ExpanderEngine/AI/AITransformKind.swift")
 DEFAULT_OUTPUT_REL = Path("docs/benchmarks/devtype-claims.json")
+CAPABILITIES_REL = Path("docs/capabilities.json")
 
 
 def parse_requires_model(swift_source: str) -> tuple[list[str], list[str]]:
@@ -67,8 +68,30 @@ def git_output(repo_root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+def manifest_version(repo_root: Path) -> str | None:
+    """The release version declared in docs/capabilities.json, when that manifest exists."""
+    path = repo_root / CAPABILITIES_REL
+    if not path.is_file():
+        return None
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"{CAPABILITIES_REL} has no strict SemVer 'version' (got {version!r})")
+    return version
+
+
 def resolve_tag_and_version(repo_root: Path, explicit_tag: str | None) -> tuple[str, str]:
+    """Release tag for the claims document.
+
+    docs/capabilities.json is the one declared release version: a release bumps it with the
+    notes, regenerates these claims, commits, and only then tags. Deriving the tag from the
+    manifest avoids the old `git describe --exact-match` lookup, which could only find the tag
+    after tagging, when the committed claims could no longer change.
+    """
+    declared = manifest_version(repo_root)
     tag = explicit_tag
+    if not tag and declared:
+        tag = f"v{declared}"
     if not tag:
         exact = git_output(repo_root, "describe", "--tags", "--exact-match", "--match", "v[0-9]*.[0-9]*.[0-9]*")
         if exact:
@@ -79,6 +102,8 @@ def resolve_tag_and_version(repo_root: Path, explicit_tag: str | None) -> tuple[
 
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError(f"Release tag '{tag}' is not strict SemVer vMAJOR.MINOR.PATCH")
+    if declared and tag != f"v{declared}":
+        raise ValueError(f"Release tag '{tag}' disagrees with {CAPABILITIES_REL} version '{declared}'")
     return tag, tag[1:]
 
 

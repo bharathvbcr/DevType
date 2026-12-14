@@ -170,6 +170,25 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("zero dropped keystrokes" in e for e in errors), errors)
         self.assertTrue(any("toTable" in e for e in errors), errors)
 
+    def write_manifest(self, version: str) -> None:
+        (self.repo / "docs/capabilities.json").write_text(json.dumps({"version": version}), encoding="utf-8")
+
+    def test_claims_must_agree_with_the_capabilities_manifest(self):
+        self.emit_fixture("v1.2.0")
+        self.write_manifest("1.6.1")
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("disagrees with docs/capabilities.json" in e for e in errors), errors)
+        self.write_manifest("1.2.0")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_emitter_takes_the_release_version_from_the_capabilities_manifest(self):
+        # Before tagging there is no exact-match tag; the manifest already names the release.
+        self.write_manifest("1.6.1")
+        doc = EMIT.build_claims_document(self.repo, commit="e" * 40, generated_at="2026-10-14T00:00:00Z")
+        self.assertEqual((doc["tag"], doc["version"]), ("v1.6.1", "1.6.1"))
+        with self.assertRaises(ValueError):
+            EMIT.build_claims_document(self.repo, tag="v1.6.2", commit="e" * 40)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 

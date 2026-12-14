@@ -19,7 +19,9 @@ seed_fixture() {
   rm -rf "${dest}"
   mkdir -p "${dest}/Sources/DevTypeAppCore" \
            "${dest}/Sources/ExpanderEngine/Sync" \
-           "${dest}/docs/releases"
+           "${dest}/Sources/ExpanderEngine/AI" \
+           "${dest}/docs/releases" \
+           "${dest}/docs/benchmarks"
 
   cp "${ROOT}/docs/capabilities.json" "${dest}/docs/capabilities.json"
   cp "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" \
@@ -35,6 +37,10 @@ seed_fixture() {
   cp "${ROOT}/CHANGELOG.md" "${dest}/CHANGELOG.md"
   cp "${ROOT}/docs/USER_GUIDE.md" "${dest}/docs/USER_GUIDE.md"
   cp "${ROOT}/docs/index.html" "${dest}/docs/index.html"
+  # release-preflight.sh also runs verify-doc-claims.py (#252) against the same tag.
+  cp "${ROOT}/docs/benchmarks/devtype-claims.json" "${dest}/docs/benchmarks/devtype-claims.json"
+  cp "${ROOT}/Sources/ExpanderEngine/AI/AITransformKind.swift" \
+     "${dest}/Sources/ExpanderEngine/AI/AITransformKind.swift"
 }
 
 FIXTURE="${TMP_ROOT}/fixture"
@@ -118,6 +124,23 @@ git -C "${GIT_FIXTURE}" add .
 git -C "${GIT_FIXTURE}" commit -q -m 'test: v1.6.1 passing preflight fixture'
 git -C "${GIT_FIXTURE}" tag v1.6.1
 expect_ok "release-preflight.sh passes with synced docs and enums" v1.6.1 "${GIT_FIXTURE}"
+
+# Both version manifests are checked against the tag; one drifting must fail the release.
+python3 - "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+doc = json.loads(p.read_text(encoding="utf-8"))
+doc["version"], doc["tag"] = "1.2.0", "v1.2.0"
+p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
+git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
+git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
+expect_fail "release-preflight.sh rejects claims that disagree with docs/capabilities.json" v1.6.1 "${GIT_FIXTURE}"
+cp "${ROOT}/docs/benchmarks/devtype-claims.json" "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json"
+git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
+git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
+git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
 
 python3 - "${GIT_FIXTURE}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" <<'PY'
 import pathlib, sys

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "version": "1.2.0",
-  "tag": "v1.2.0",
-  "commit": "56040aa005f1b1c15d4e0b7825c1cd94321d93fe",
-  "generatedAt": "2026-10-14T00:00:00Z",
+  "version": "1.6.1",
+  "tag": "v1.6.1",
+  "commit": "0e805799c0c6448eadb3c304e2278c6e68d39c24",
+  "generatedAt": "2026-12-14T22:57:22Z",
   "minMacOS": "14.0",
   "aiModelMinMacOS": "26.0",
   "capabilities": {
@@ -43,87 +43,208 @@
   },
   "benchmarks": {
     "configuration": "release",
-    "recordedDate": "2026-10-14",
-    "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+    "recordedDate": "2026-12-14",
+    "source": "Scripts/run-benchmarks.sh",
     "metrics": {
-      "ai_markdown_stripper_precomputed": {
+      "ai_markdown.precomputed_constructs_30x": {
         "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
-        "method": "interleaved min-of-3",
-        "minSpeedupFloor": 4.0,
-        "unit": "x"
+        "suite": "AIMarkdownStripperTests",
+        "measuredMs": 7.75,
+        "unit": "ms",
+        "comparisonMs": 228.64,
+        "speedup": 29.5
       },
-      "b11_locks_and_ring_1k": {
-        "ceilingMs": 20,
+      "audit.b11_lock_and_ring_1000": {
         "label": "B11 7 locks + ring copy x1000 (stand-in)",
-        "measuredMs": 0.14,
-        "method": "min-of-5",
-        "unit": "ms"
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.13,
+        "unit": "ms",
+        "ceilingMs": 20.0
       },
-      "b1_save_to_snapshot_2000": {
-        "ceilingMs": 3000,
+      "audit.b1_save_to_snapshot_2000": {
         "label": "B1 save -> listener -> snapshot @ 2000",
-        "measuredMs": 29.04,
-        "method": "min-of-7",
-        "unit": "ms"
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 25.54,
+        "unit": "ms",
+        "ceilingMs": 3000.0
       },
-      "b5_usage_sort_hoisted": {
-        "ceilingMs": 50,
-        "comparisonMs": 0.31,
+      "audit.b5_usage_sort_hoisted": {
         "label": "B5 hoisted usage sort @ 2000",
-        "measuredMs": 0.18,
-        "method": "interleaved min-of-3",
-        "unit": "ms"
-      },
-      "b6_clipboard_preview_window": {
-        "ceilingMs": 15,
-        "comparisonMs": 27.91,
-        "label": "B6 clipboard preview clip window",
-        "measuredMs": 0.01,
-        "method": "interleaved min-of-5",
-        "unit": "ms"
-      },
-      "b8_conflict_scan_once": {
-        "ceilingMs": 50,
-        "comparisonMs": 6.44,
-        "label": "B8 conflict scan once @ 400",
-        "measuredMs": 0.16,
-        "method": "interleaved min-of-3",
-        "unit": "ms"
-      },
-      "p1_trigger_conflicts_2000": {
-        "ceilingMs": 25,
-        "label": "P1 triggerConflicts @ 2000",
-        "measuredMs": 0.88,
-        "method": "min-of-5",
-        "unit": "ms"
-      },
-      "p2_prefix_index_2000": {
-        "ceilingMs": 15,
-        "label": "P2 TriggerPrefixIndex @ 2000",
-        "measuredMs": 0.34,
-        "method": "min-of-5",
-        "unit": "ms"
-      },
-      "p3_matcher_20k_keystrokes": {
-        "ceilingMs": 40,
-        "label": "P3 matcher x20k keystrokes (longest 61)",
-        "measuredMs": 1.69,
-        "method": "min-of-5",
-        "unit": "ms"
-      },
-      "p4_cached_search_1k_2000": {
-        "ceilingMs": 60,
-        "label": "P4 cached search x1k keystrokes @ 2000",
+        "suite": "AuditBenchmarkTests",
         "measuredMs": 0.2,
-        "method": "min-of-5",
-        "unit": "ms"
+        "unit": "ms",
+        "ceilingMs": 50.0,
+        "comparisonMs": 0.39
       },
-      "p6_localization_200k": {
-        "ceilingMs": 1500,
+      "audit.b6_clip_window": {
+        "label": "B6 clipboard preview clip window",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.01,
+        "unit": "ms",
+        "ceilingMs": 15.0,
+        "comparisonMs": 27.51
+      },
+      "audit.b8_conflict_scan_once": {
+        "label": "B8 conflict scan once @ 400",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.19,
+        "unit": "ms",
+        "ceilingMs": 50.0,
+        "comparisonMs": 8.39
+      },
+      "audit.p1_trigger_conflicts_1000": {
+        "label": "P1 triggerConflicts @ 1000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.47,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p1_trigger_conflicts_2000": {
+        "label": "P1 triggerConflicts @ 2000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 1.03,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p1_trigger_conflicts_500": {
+        "label": "P1 triggerConflicts @ 500",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.23,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p2_prefix_index_1000": {
+        "label": "P2 TriggerPrefixIndex @ 1000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.15,
+        "unit": "ms",
+        "ceilingMs": 15.0
+      },
+      "audit.p2_prefix_index_2000": {
+        "label": "P2 TriggerPrefixIndex @ 2000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.26,
+        "unit": "ms",
+        "ceilingMs": 15.0
+      },
+      "audit.p2_prefix_index_500": {
+        "label": "P2 TriggerPrefixIndex @ 500",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.06,
+        "unit": "ms",
+        "ceilingMs": 15.0
+      },
+      "audit.p3_matcher_20k": {
+        "label": "P3 matcher x20k keystrokes (longest 61)",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 1.26,
+        "unit": "ms",
+        "ceilingMs": 40.0
+      },
+      "audit.p4_cached_search_1000": {
+        "label": "P4 cached search x1k keystrokes @ 1000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.17,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "audit.p4_cached_search_2000": {
+        "label": "P4 cached search x1k keystrokes @ 2000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.18,
+        "unit": "ms",
+        "ceilingMs": 60.0
+      },
+      "audit.p6_localization_200k": {
         "label": "P6 loc.s x200k",
-        "measuredMs": 10.74,
-        "method": "min-of-5",
-        "unit": "ms"
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 9.17,
+        "unit": "ms",
+        "ceilingMs": 1500.0
+      },
+      "follow_through.b4_folded_macro_rank_40": {
+        "label": "follow_through.b4_folded_macro_rank_40",
+        "suite": "FollowThroughBenchmarkTests",
+        "measuredMs": 19.74,
+        "unit": "ms",
+        "ceilingMs": 80.0
+      },
+      "follow_through.b9_cached_formatter_80": {
+        "label": "follow_through.b9_cached_formatter_80",
+        "suite": "FollowThroughBenchmarkTests",
+        "measuredMs": 0.0,
+        "unit": "ms",
+        "ceilingMs": 30.0
+      },
+      "palette.q1_narrowing_2000": {
+        "label": "palette.q1_narrowing_2000",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 6.66,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "palette.q2_boost_revision_2000": {
+        "label": "palette.q2_boost_revision_2000",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 0.02,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "palette.q3_revision_filter_2000": {
+        "label": "palette.q3_revision_filter_2000",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 51.89,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "palette.q4_palette_rows_2000": {
+        "label": "palette.q4_palette_rows_2000",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 0.19,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "palette.q5_tied_ranking_2000": {
+        "label": "palette.q5_tied_ranking_2000",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 4.42,
+        "unit": "ms",
+        "ceilingMs": 1000.0
+      },
+      "palette.q6_digest_hex_20k": {
+        "label": "palette.q6_digest_hex_20k",
+        "suite": "PaletteSearchBenchmarkTests",
+        "measuredMs": 20.51,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "selection_monitor.hop_ms": {
+        "label": "selection_monitor.hop_ms",
+        "suite": "SelectionMonitorBenchmarkTests",
+        "measuredMs": 0.0,
+        "unit": "ms",
+        "ceilingMs": 5.0
+      },
+      "snippet_store.async_dispatch_2000": {
+        "label": "snippet_store.async_dispatch_2000",
+        "suite": "SnippetStoreAsyncMutationTests",
+        "measuredMs": 0.0,
+        "unit": "ms",
+        "ceilingMs": 1.0
+      },
+      "trigger_conflict.single_candidate_2000": {
+        "label": "trigger_conflict.single_candidate_2000",
+        "suite": "TriggerConflictTests",
+        "measuredMs": 0.16,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "voice_streaming.reconciler_500x3": {
+        "label": "voice_streaming.reconciler_500x3",
+        "suite": "VoiceStreamingBenchmarkTests",
+        "measuredMs": 84.0,
+        "unit": "ms",
+        "ceilingMs": 3000.0
       }
     }
   }

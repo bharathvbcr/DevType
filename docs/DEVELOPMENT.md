@@ -62,7 +62,7 @@ flowchart TD
 | **Reset Permissions** | `./Scripts/reset-tcc.sh` | Resets the macOS TCC database for `com.devtype.app` to test fresh onboarding flows. |
 | **Release & Notarize** | `./Scripts/release.sh` | Build → Developer ID sign → notarize → staple → DMG. Takes no positional arguments; see configuration below. |
 | **DMG Selection** | `./Scripts/select-release-dmg.sh` | Picks exactly one `DevType-<version>.dmg`; zero or multiple candidates is fatal. Has a stubbed self-test (`test-release-dmg-select.sh`). |
-| **Release Preflight** | `./Scripts/release-preflight.sh` | Requires an existing exact tag at HEAD, a clean worktree, matching release notes, and disabled default voice tracing. Run local CI separately. |
+| **Release Preflight** | `./Scripts/release-preflight.sh` | Requires an existing exact tag at HEAD, a clean worktree, matching release notes, disabled default voice tracing, and `docs/capabilities.json` plus `docs/benchmarks/devtype-claims.json` both naming the tag. Run local CI separately. |
 | **Signing Preflight** | `./Scripts/release-signing-preflight.sh` | Validates that the active signing identity meets distribution requirements. |
 | **Release Version Check** | `./Scripts/verify-release-version.sh` | Refuses to package a bundle whose stamped version differs from the exact release tag. |
 | **Verify Packaged Bundle** | `./Scripts/verify-packaged-bundle.sh` | Validates `.build/DevType.app` bundle structure, executable presence, Info.plist metadata, codesign validity, and required embedded resources. |
@@ -288,6 +288,12 @@ xcrun notarytool store-credentials DevTypeNotary
 # Set release_tag to the intended NEW vMAJOR.MINOR.PATCH version first.
 : "${release_tag:?Set the intended new release tag before continuing}"
 # Ensure docs/releases/<tag>.md is included in the release commit.
+# Bump "version" in docs/capabilities.json to the new version, then regenerate
+# docs/benchmarks/devtype-claims.json from a release benchmark run. The claims take
+# their version from that manifest, so this works before the tag exists; preflight
+# rejects either file disagreeing with the tag or with the other.
+./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
+python3 ./Scripts/emit-devtype-claims.py --report .build/benchmark-report.json
 # Commit and tag locally, then validate that exact clean release commit.
 # If the tag already exists, inspect its local and remote state first; never
 # move a published tag. Preserve an unpublished tag object before replacing it.
