@@ -244,51 +244,28 @@ extension SnippetEditorController {
             return
         }
 
-        let reason = loc.s("script.approval.biometricReason")
-        if let existing {
-            ScriptTrustLedger.shared.approveWithGate(
-                snippetID: existing.id,
-                content: content,
-                isSecret: false,
-                reason: reason
-            ) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let approvedHash):
-                    self.pendingApprovedScriptHash = approvedHash
-                    self.refreshScriptTrustState()
-                case .failure(.biometricCancelled):
-                    break
-                case .failure:
-                    ToastPanel.show(
-                        self.loc.s("script.approval.failed"),
-                        symbol: "exclamationmark.triangle.fill",
-                        preempt: true
-                    )
-                }
-            }
-        } else {
-            let availability = BiometricGate.shared.availability()
-            if ScriptMacroPreferences.requireBiometry(availability: availability) {
-                BiometricGate.shared.authenticate(reason: reason) { [weak self] outcome in
-                    guard let self else { return }
-                    switch outcome {
-                    case .authenticated:
-                        self.pendingApprovedScriptHash = hash
-                        self.refreshScriptTrustState()
-                    case .cancelled:
-                        break
-                    case .failed:
-                        ToastPanel.show(
-                            self.loc.s("script.approval.failed"),
-                            symbol: "exclamationmark.triangle.fill",
-                            preempt: true
-                        )
-                    }
-                }
-            } else {
-                pendingApprovedScriptHash = hash
-                refreshScriptTrustState()
+        // One approval path for saved and unsaved snippets: the ledger owns the biometric gate and
+        // persists the hash when there is a snippet ID, or hands it back for the save to bind.
+        let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        ScriptTrustLedger.shared.approveWithGate(
+            snippetID: existing?.id,
+            content: content,
+            snippetTitle: title.isEmpty ? triggerField.stringValue : title,
+            isSecret: false
+        ) { [weak self] (result: Result<String, ScriptApprovalError>) in
+            guard let self else { return }
+            switch result {
+            case .success(let approvedHash):
+                self.pendingApprovedScriptHash = approvedHash
+                self.refreshScriptTrustState()
+            case .failure(.biometricCancelled):
+                break
+            case .failure:
+                ToastPanel.show(
+                    self.loc.s("script.approval.failed"),
+                    symbol: "exclamationmark.triangle.fill",
+                    preempt: true
+                )
             }
         }
     }

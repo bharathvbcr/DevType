@@ -20,7 +20,8 @@ final class ScriptMacroTests: XCTestCase {
 
         XCTAssertFalse(ScriptMacroPreferences.isEnabled(defaults: defaults))
         XCTAssertEqual(ScriptMacroPreferences.timeout(defaults: defaults), 2.0)
-        XCTAssertTrue(ScriptMacroPreferences.requireBiometryForApproval(defaults: defaults))
+        XCTAssertTrue(ScriptMacroPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID")))
+        XCTAssertFalse(ScriptMacroPreferences.requireBiometry(defaults: defaults, availability: .unavailable))
 
         ScriptMacroPreferences.setEnabled(true, defaults: defaults)
         XCTAssertTrue(ScriptMacroPreferences.isEnabled(defaults: defaults))
@@ -48,7 +49,10 @@ final class ScriptMacroTests: XCTestCase {
         XCTAssertTrue(ScriptMacroExtractor.containsExecutableMacros(mixed))
         XCTAssertFalse(ScriptMacroExtractor.containsExecutableMacros("Plain {{date:iso}} %clipboard"))
 
-        XCTAssertEqual(MacroPreview.render(teTokens), "Commit: [shell] / [script]")
+        XCTAssertEqual(
+            MacroPreview.render("Commit: %shell:git rev-parse --short HEAD% / %script:applescript:return 1%"),
+            "Commit: [shell] / [script]"
+        )
     }
 
     // MARK: - Trust Ledger
@@ -61,7 +65,7 @@ final class ScriptMacroTests: XCTestCase {
         let content = "Branch: {{shell:git branch --show-current}}"
 
         XCTAssertFalse(ledger.isApproved(snippetID: snippetID, content: content))
-        XCTAssertTrue(ledger.approve(snippetID: snippetID, content: content, isSecret: false))
+        XCTAssertNoThrow(try ledger.approve(snippetID: snippetID, content: content))
         XCTAssertTrue(ledger.isApproved(snippetID: snippetID, content: content))
 
         // Editing a single character immediately invalidates approval.
@@ -70,7 +74,7 @@ final class ScriptMacroTests: XCTestCase {
 
         // Secret snippets can never be approved.
         let secretID = UUID()
-        XCTAssertFalse(ledger.approve(snippetID: secretID, content: content, isSecret: true))
+        XCTAssertEqual(ledger.status(snippetID: secretID, content: content, isSecret: true), .blockedSecret)
         XCTAssertFalse(ledger.isApproved(snippetID: secretID, content: content))
 
         // Owner-only 0600 permissions on disk.
@@ -161,7 +165,7 @@ final class ScriptMacroTests: XCTestCase {
     func testRenderedScriptOutputIsNeverReparsedAsNestedMacros() {
         var env = MacroEnvironment.default
         env.scriptResolver = { _, _ in
-            "Injected {{clipboard}} %date:iso% {{counter:never}}"
+            .success("Injected {{clipboard}} %date:iso% {{counter:never}}")
         }
 
         let mustache = MacroRenderer.expand(
@@ -193,7 +197,7 @@ final class ScriptMacroTests: XCTestCase {
         var env = MacroEnvironment.default
         env.scriptResolver = { _, _ in
             resolverCalled = true
-            return "SHOULD_NOT_RUN"
+            return .success("SHOULD_NOT_RUN")
         }
 
         _ = MacroRenderer.preview(content: "Out: {{shell:echo nope}} %script:echo nope%", environment: env)
