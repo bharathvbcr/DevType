@@ -172,6 +172,7 @@ enum BuiltInHotkey: CaseIterable {
     case aiPalette
     case voiceDictation
     case speakSelection
+    case pauseResumeSpeech
 
     var logName: String {
         switch self {
@@ -179,6 +180,7 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return "AI palette"
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
+        case .pauseResumeSpeech: return "Pause or resume speech"
         }
     }
 
@@ -188,15 +190,17 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return HotkeyPreferences.aiPaletteKey
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
+        case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
         }
     }
 
-    var fallback: DevTypeShortcut {
+    var fallback: DevTypeShortcut? {
         switch self {
         case .inlineSearch: return .inlineSearchDefault
         case .aiPalette: return .aiPaletteDefault
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
+        case .pauseResumeSpeech: return nil
         }
     }
 }
@@ -210,6 +214,7 @@ enum HotkeyPreferences {
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
+    static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -222,30 +227,54 @@ enum HotkeyPreferences {
         set { UserDefaults.standard.set(newValue, forKey: shortcutsDisabledKey) }
     }
 
+    /// Explicit unbound sentinel stored as JSON `Data` under a built-in shortcut's defaults key,
+    /// distinct from an absent key (which still resolves to `kind.fallback` for new installs).
+    private struct StoredShortcutRecord: Codable {
+        var unbound: Bool
+    }
+
     /// A stored shortcut that is present but unreadable falls back to the default; the fallback
-    /// is logged so a shortcut that "reset itself" is explainable. Absent is the normal case.
+    /// is logged so a shortcut that "reset itself" is explainable. Absent is the normal case,
+    /// while an explicit unbound record resolves to `nil`.
     private static func storedShortcut(
         forKey key: String,
-        fallback: DevTypeShortcut,
+        fallback: DevTypeShortcut?,
         allowModifierOnly: Bool = false
-    ) -> DevTypeShortcut {
+    ) -> DevTypeShortcut? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return fallback }
+        if let record = try? JSONDecoder().decode(StoredShortcutRecord.self, from: data),
+           record.unbound {
+            return nil
+        }
         do {
             let decoded = try JSONDecoder().decode(DevTypeShortcut.self, from: data)
             let isValid = allowModifierOnly
                 ? decoded.isValidForVoice
                 : (decoded.hasModifier && !decoded.isModifierOnly)
             if isValid { return decoded }
-            DevTypeLog.app.error("[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; using default")
+            DevTypeLog.app.error(
+                "[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; \(fallback == nil ? "no default, leaving it unbound" : "using default", privacy: .public)"
+            )
         } catch {
             DevTypeLog.app.error(
-                "[Hotkey] stored shortcut \(key, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); using default"
+                "[Hotkey] stored shortcut \(key, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); \(fallback == nil ? "no default, leaving it unbound" : "using default", privacy: .public)"
             )
+        }
+        if fallback == nil {
+            // A hotkey with no default (Pause/Resume Speech) has nothing to fall back to: an
+            // unusable stored binding would otherwise vanish without a trace.
+            invalidStoredShortcutWithoutDefault(key)
         }
         return fallback
     }
 
-    static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut {
+    /// Called when a stored binding for a hotkey that has no default cannot be used. Fails loudly
+    /// in debug builds; release builds log (above) and treat the hotkey as unbound. Tests replace it.
+    static var invalidStoredShortcutWithoutDefault: (String) -> Void = { key in
+        assertionFailure("Stored shortcut \(key) is unusable and the hotkey has no default to fall back to")
+    }
+
+    static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut? {
         storedShortcut(
             forKey: kind.defaultsKey,
             fallback: kind.fallback,
@@ -253,42 +282,56 @@ enum HotkeyPreferences {
         )
     }
 
-    static func setShortcut(_ shortcut: DevTypeShortcut, for kind: BuiltInHotkey) {
-        guard let data = try? JSONEncoder().encode(shortcut) else { return }
-        UserDefaults.standard.set(data, forKey: kind.defaultsKey)
+    static func setShortcut(_ shortcut: DevTypeShortcut?, for kind: BuiltInHotkey) {
+        if let shortcut {
+            guard let data = try? JSONEncoder().encode(shortcut) else { return }
+            UserDefaults.standard.set(data, forKey: kind.defaultsKey)
+        } else {
+            guard let data = try? JSONEncoder().encode(StoredShortcutRecord(unbound: true)) else { return }
+            UserDefaults.standard.set(data, forKey: kind.defaultsKey)
+        }
     }
 
     static func reset(_ kind: BuiltInHotkey) {
         UserDefaults.standard.removeObject(forKey: kind.defaultsKey)
     }
 
-    static var inlineSearchShortcut: DevTypeShortcut {
+    static var inlineSearchShortcut: DevTypeShortcut? {
         get { shortcut(for: .inlineSearch) }
         set { setShortcut(newValue, for: .inlineSearch) }
     }
 
     static func resetInlineSearchShortcut() { reset(.inlineSearch) }
 
-    static var aiPaletteShortcut: DevTypeShortcut {
+    static var aiPaletteShortcut: DevTypeShortcut? {
         get { shortcut(for: .aiPalette) }
         set { setShortcut(newValue, for: .aiPalette) }
     }
 
     static func resetAIPaletteShortcut() { reset(.aiPalette) }
 
-    static var voiceShortcut: DevTypeShortcut {
+    static var voiceShortcut: DevTypeShortcut? {
         get { shortcut(for: .voiceDictation) }
         set { setShortcut(newValue, for: .voiceDictation) }
     }
 
     static func resetVoiceShortcut() { reset(.voiceDictation) }
 
-    static var speakSelectionShortcut: DevTypeShortcut {
+    static var speakSelectionShortcut: DevTypeShortcut? {
         get { shortcut(for: .speakSelection) }
         set { setShortcut(newValue, for: .speakSelection) }
     }
 
     static func resetSpeakSelectionShortcut() { reset(.speakSelection) }
+
+    /// Optional global shortcut to pause or resume active speech playback. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var pauseResumeSpeechShortcut: DevTypeShortcut? {
+        get { shortcut(for: .pauseResumeSpeech) }
+        set { setShortcut(newValue, for: .pauseResumeSpeech) }
+    }
+
+    static func resetPauseResumeSpeechShortcut() { reset(.pauseResumeSpeech) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
@@ -317,18 +360,17 @@ enum HotkeyPreferences {
     }
 }
 
-/// Persists one built-in shortcut and re-registers it when a manager exists.
+/// Persists one built-in shortcut (or explicit unbound `nil`) and re-registers it when a
+/// manager exists.
 ///
-/// `onFailure` is how Preferences tells the user Carbon refused the chord. Voice does not
-/// pass one, so a voice rebind stays silent the way it always has. A Bool would mean
-/// "do the other thing"; the closure is the caller's own failure policy.
+/// `failureLoc` is how Preferences tells the user Carbon refused the chord.
 enum HotkeyBindingApply {
-    /// Stands in for `manager.apply` (the `registerAll` path) on the non-nil branch.
+    /// Stands in for `manager.apply` (the `registerAll` path) on the non-nil manager branch.
     /// Nil in production. A test sets it to count that branch without Carbon registration;
     /// the defaults-only branch never calls it.
-    static var commitApplyHook: ((DevTypeShortcut, BuiltInHotkey) -> OSStatus)?
+    static var commitApplyHook: ((DevTypeShortcut?, BuiltInHotkey) -> OSStatus)?
 
-    /// `failureLoc` is the caller's choice to surface a Carbon refusal. Voice omits it.
+    /// `failureLoc` is the caller's choice to surface a Carbon refusal inline in Preferences.
     static func commit(
         _ shortcut: DevTypeShortcut?,
         kind: BuiltInHotkey,
@@ -337,7 +379,6 @@ enum HotkeyBindingApply {
         failureWindow: NSWindow? = nil,
         reload: () -> Void
     ) {
-        guard let shortcut else { return }
         guard let manager else {
             HotkeyPreferences.setShortcut(shortcut, for: kind)
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -347,9 +388,10 @@ enum HotkeyBindingApply {
         // Hook replaces apply. Calling both would reach InstallEventHandler / RegisterEventHotKey.
         let status = commitApplyHook?(shortcut, kind) ?? manager.apply(shortcut, to: kind)
         if status != noErr, let failureLoc {
+            let display = shortcut?.displayString ?? failureLoc.s("shortcut.none")
             DevTypeAlert.warn(
                 title: failureLoc.s("prefs.hotkeys.failed.title"),
-                message: failureLoc.s("prefs.hotkeys.failed.message", shortcut.displayString, Int(status)),
+                message: failureLoc.s("prefs.hotkeys.failed.message", display, Int(status)),
                 window: failureWindow
             )
         }

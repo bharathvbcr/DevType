@@ -599,7 +599,7 @@ extension CommandPaletteCatalog {
                 insertText: "",
                 preview: preview
             )
-        case .textOp, .navigate, .voiceDictation, .speakSelection, .stopSpeaking:
+        case .textOp, .navigate, .voiceDictation, .speakSelection, .togglePauseSpeaking, .stopSpeaking:
             return PaletteCommandHit(
                 command: command,
                 score: score,

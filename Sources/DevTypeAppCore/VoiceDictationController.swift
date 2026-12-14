@@ -288,32 +288,46 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var hideHUDForTesting: (@Sendable () -> Void)?
     private var closeRecoveryPopoverForTesting: (@Sendable () -> Void)?
     private var continuePostConsentForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)?
+    private let audioArbitrator: VoiceAudioArbitrator
     private let speechHandoff: @Sendable () async -> Void
 
-    private convenience init() {
-        self.init(speechHandoff: {
+    init(
+        audioArbitrator: VoiceAudioArbitrator = .shared,
+        speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
-        })
-    }
-
-    init(speechHandoff: @escaping @Sendable () async -> Void) {
+        }
+    ) {
+        self.audioArbitrator = audioArbitrator
         self.speechHandoff = speechHandoff
     }
 
-    /// Stops any active speech synthesis before dictation captures the microphone.
+    /// Preempts any active speech output lease via `VoiceAudioArbitrator` before dictation
+    /// captures the microphone.
+    func preemptActiveSpeechForDictation() async {
+        await audioArbitrator.preemptActiveOutput(reason: "dictation")
+    }
+
+    /// Single active audio owner: preempts the arbitrator's output lease, then stops any
+    /// speech still owned by `VoiceSpeechController`, before dictation opens the microphone.
     func performSpeechHandoff() async {
+        await preemptActiveSpeechForDictation()
         await speechHandoff()
     }
 
     // MARK: - Testing
 
     static func makeForTesting(
+        audioArbitrator: VoiceAudioArbitrator = VoiceAudioArbitrator(),
+        speechHandoff: @escaping @Sendable () async -> Void = {},
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
         onHideHUD: (@Sendable () -> Void)? = nil,
         onCloseRecoveryPopover: (@Sendable () -> Void)? = nil,
         onContinuePostConsent: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)? = nil
     ) -> VoiceDictationController {
-        let controller = VoiceDictationController()
+        let controller = VoiceDictationController(
+            audioArbitrator: audioArbitrator,
+            speechHandoff: speechHandoff
+        )
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
         controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
@@ -508,16 +522,23 @@ public final class VoiceDictationController: @unchecked Sendable {
         } else {
             Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
         }
-        let handoff = speechHandoff
-        Task { await handoff() }
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        startDictation(
-            attempt: attempt,
-            app: app,
-            mode: mode,
-            engine: VoicePreferences.effectiveEngine,
-            liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
-        )
+        let engine = VoicePreferences.effectiveEngine
+        let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
+        Task { [weak self] in
+            guard let self else { return }
+            await self.performSpeechHandoff()
+            guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
+                return
+            }
+            self.startDictation(
+                attempt: attempt,
+                app: app,
+                mode: mode,
+                engine: engine,
+                liveRecognitionRequested: liveRecognitionRequested
+            )
+        }
     }
 
     /// Stops an active `.handsFree` session.
@@ -1016,7 +1037,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             let effectiveMode = lock.withLock { activeDictationMode }
             // Single active audio owner: stop any speech synthesis before opening the microphone
             // so spoken output cannot leak into the dictation transcript.
-            await speechHandoff()
+            await performSpeechHandoff()
             guard lock.withLock({ lifecycle.mayEnterCoordinator(attempt: attempt) }) else {
                 clearCoordinatorStartTask(attempt: attempt)
                 return

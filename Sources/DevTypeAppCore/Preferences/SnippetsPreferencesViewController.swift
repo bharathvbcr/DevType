@@ -7,11 +7,22 @@ import ExpanderEngine
 /// and trigger conflicts. Library statistics live in their own Stats pane.
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
+    private let operationCenter: AsyncOperationCenter
+    private var operationObserverToken: UUID?
+    let restoreProgressRow: AsyncProgressRowView
+
     private let requireBiometrySwitch = NSSwitch()
+    private let scriptMacrosEnabledSwitch = NSSwitch()
+    private let scriptMacrosBiometrySwitch = NSSwitch()
+    private let scriptMacrosTimeoutPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let repetitionSwitch = NSSwitch()
+    private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
+    private(set) var restoreBackupButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
+    private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
+    private var relocationProgressSheet: RelocationProgressSheet?
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, family: .monospaced,
@@ -25,11 +36,42 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
+    init(operationCenter: AsyncOperationCenter = .shared) {
+        self.operationCenter = operationCenter
+        self.restoreProgressRow = AsyncProgressRowView(
+            operationCenter: operationCenter,
+            kind: .libraryBackupRestore,
+            symbol: "clock.arrow.circlepath"
+        )
+        super.init()
+        operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
+            self?.refreshRestoreButtonState()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let operationObserverToken {
+            operationCenter.removeObserver(operationObserverToken)
+        }
+    }
+
     override func build(into stack: NSStackView) {
         buildSecretsCard(into: stack)
+        buildScriptMacrosCard(into: stack)
 
         let libraryCard = makeCard(title: loc.s("manager.title"), symbol: "square.stack.3d.up")
         libraryPathLabel.translatesAutoresizingMaskIntoConstraints = false
+        let restoreButton = CapsuleButton(
+            title: loc.s("prefs.snippets.restore"),
+            symbol: "clock.arrow.circlepath",
+            style: .secondary,
+            target: self,
+            action: #selector(restoreFromBackupClicked)
+        )
+        restoreBackupButton = restoreButton
         let ioButtons = NSStackView(views: [
             CapsuleButton(
                 title: loc.s("manager.import"),
@@ -45,17 +87,12 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 target: self,
                 action: #selector(exportLibrary)
             ),
-            CapsuleButton(
-                title: loc.s("prefs.snippets.restore"),
-                symbol: "clock.arrow.circlepath",
-                style: .secondary,
-                target: self,
-                action: #selector(restoreFromBackupClicked)
-            )
+            restoreButton
         ])
         ioButtons.orientation = .horizontal
         ioButtons.spacing = 8
         ioButtons.translatesAutoresizingMaskIntoConstraints = false
+        refreshRestoreButtonState()
 
         // Where the library lives. `SnippetStore.saveSnippetsAs` / `linkToSnippets` /
         // `stopSyncing` have always persisted the choice under `storeLocationPath` and been
@@ -97,7 +134,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         locationButtons.spacing = 8
         locationButtons.translatesAutoresizingMaskIntoConstraints = false
 
-        stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, locationNote, locationButtons])
+        stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
@@ -158,6 +195,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        refreshScriptMacrosCard()
         refreshLibraryLocation()
         rescanConflicts()
     }
@@ -225,6 +263,105 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    private func buildScriptMacrosCard(into stack: NSStackView) {
+        let card = makeCard(title: loc.s("prefs.scripts.card"), symbol: "terminal")
+
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.scripts.enable"),
+            toggle: scriptMacrosEnabledSwitch,
+            action: #selector(scriptMacrosEnabledChanged)
+        )
+
+        let biometryRow = makeToggleRow(
+            title: loc.s("prefs.scripts.requireBiometry"),
+            toggle: scriptMacrosBiometrySwitch,
+            action: #selector(scriptMacrosBiometryChanged)
+        )
+
+        scriptMacrosTimeoutPopup.removeAllItems()
+        for seconds in Self.scriptTimeoutOptions {
+            let label = seconds == ScriptMacroPreferences.defaultTimeout
+                ? loc.s("prefs.scripts.timeout.defaultOption", Int(seconds))
+                : loc.s("prefs.scripts.timeout.option", Int(seconds))
+            scriptMacrosTimeoutPopup.addItem(withTitle: label)
+            scriptMacrosTimeoutPopup.lastItem?.representedObject = seconds
+        }
+        scriptMacrosTimeoutPopup.target = self
+        scriptMacrosTimeoutPopup.action = #selector(scriptMacrosTimeoutChanged)
+        scriptMacrosTimeoutPopup.setAccessibilityLabel(loc.s("prefs.scripts.timeout"))
+        scriptMacrosTimeoutPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let timeoutLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.scripts.timeout"),
+            style: .callout,
+            color: DevTypeTheme.textPrimary
+        )
+        timeoutLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let timeoutRow = PreferenceRowView()
+        timeoutRow.translatesAutoresizingMaskIntoConstraints = false
+        timeoutRow.addSubview(timeoutLabel)
+        timeoutRow.addSubview(scriptMacrosTimeoutPopup)
+        NSLayoutConstraint.activate([
+            timeoutLabel.leadingAnchor.constraint(equalTo: timeoutRow.leadingAnchor),
+            timeoutLabel.centerYAnchor.constraint(equalTo: timeoutRow.centerYAnchor),
+            scriptMacrosTimeoutPopup.leadingAnchor.constraint(greaterThanOrEqualTo: timeoutLabel.trailingAnchor, constant: 12),
+            scriptMacrosTimeoutPopup.trailingAnchor.constraint(equalTo: timeoutRow.trailingAnchor),
+            scriptMacrosTimeoutPopup.topAnchor.constraint(equalTo: timeoutRow.topAnchor),
+            scriptMacrosTimeoutPopup.bottomAnchor.constraint(equalTo: timeoutRow.bottomAnchor)
+        ])
+
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.scripts.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        refreshScriptMacrosCard()
+        stackInCard(card, views: [enableRow, biometryRow, timeoutRow, note])
+        stack.addArrangedSubview(card)
+        pinWidth(of: [card], to: stack)
+    }
+
+    private func refreshScriptMacrosCard() {
+        let enabled = ScriptMacroPreferences.isEnabled()
+        let availability = BiometricGate.shared.availability()
+        scriptMacrosEnabledSwitch.state = enabled ? .on : .off
+        scriptMacrosBiometrySwitch.state =
+            ScriptMacroPreferences.requireBiometry(availability: availability) ? .on : .off
+        scriptMacrosBiometrySwitch.isEnabled = enabled && availability.canGate
+        scriptMacrosTimeoutPopup.isEnabled = enabled
+
+        let currentTimeout = ScriptMacroPreferences.timeout()
+        if let idx = Self.scriptTimeoutOptions.firstIndex(where: { abs($0 - currentTimeout) < 0.01 }) {
+            scriptMacrosTimeoutPopup.selectItem(at: idx)
+        } else if let defaultIdx = Self.scriptTimeoutOptions.firstIndex(of: ScriptMacroPreferences.defaultTimeout) {
+            scriptMacrosTimeoutPopup.selectItem(at: defaultIdx)
+        }
+    }
+
+    @objc private func scriptMacrosEnabledChanged() {
+        ScriptMacroPreferences.setEnabled(scriptMacrosEnabledSwitch.state == .on)
+        refreshScriptMacrosCard()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func scriptMacrosBiometryChanged() {
+        ScriptMacroPreferences.setRequireBiometry(scriptMacrosBiometrySwitch.state == .on)
+        refreshScriptMacrosCard()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func scriptMacrosTimeoutChanged() {
+        guard let seconds = scriptMacrosTimeoutPopup.selectedItem?.representedObject as? TimeInterval else {
+            return
+        }
+        ScriptMacroPreferences.setTimeout(seconds)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
     /// "Stop Syncing" is enabled only when there is something to stop — while the library is
     /// already at the default local path the button would be a no-op that still moves files.
     private func refreshLibraryLocation() {
@@ -236,7 +373,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     /// Copies the library into a folder the user picks (an iCloud/Dropbox folder, typically)
-    /// and switches to it. `saveSnippetsAs` backs up anything it overwrites there.
+    /// and switches to it. `saveSnippetsAsAsync` materializes evicted iCloud files, stages
+    /// images, and backs up anything it overwrites there.
     @objc private func libraryMoveClicked() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -246,8 +384,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.move")
         panel.message = loc.s("prefs.snippets.library.move.message")
         panel.prompt = loc.s("prefs.snippets.library.move")
-        presentLibraryPanel(panel) { url in
-            SnippetStore.shared.saveSnippetsAs(toDirectory: url)
+        presentLibraryPanel(panel) { [weak self] url in
+            guard let self else { return }
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.saveSnippetsAsAsync(
+                    toDirectory: url,
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
         }
     }
 
@@ -262,8 +408,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.link")
         panel.message = loc.s("prefs.snippets.library.link.message")
         panel.prompt = loc.s("prefs.snippets.library.link")
-        presentLibraryPanel(panel) { url in
-            SnippetStore.shared.linkToSnippets(at: url)
+        presentLibraryPanel(panel) { [weak self] url in
+            guard let self else { return }
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.linkToSnippetsAsync(
+                    at: url,
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
         }
     }
 
@@ -275,7 +429,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         alert.addButton(withTitle: loc.s("common.cancel"))
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
-            self.reportRelocation(SnippetStore.shared.stopSyncing())
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.stopSyncingAsync(
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
         }
         if let window = view.window {
             alert.beginSheetModal(for: window, completionHandler: finish)
@@ -286,11 +446,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private func presentLibraryPanel(
         _ panel: NSOpenPanel,
-        perform: @escaping (URL) -> SnippetStore.RelocationResult
+        perform: @escaping (URL) -> Void
     ) {
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self, response == .OK, let url = panel.url else { return }
-            self.reportRelocation(perform(url))
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            perform(url)
         }
         if let window = view.window {
             panel.beginSheetModal(for: window, completionHandler: finish)
@@ -299,13 +459,67 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    private func runAsyncRelocation(
+        _ start: (
+            SnippetStore.RelocationCancellationToken,
+            @escaping (SnippetStore.RelocationStage) -> Void,
+            @escaping (SnippetStore.RelocationResult) -> Void
+        ) -> Void
+    ) {
+        guard activeRelocationToken == nil else { return }
+        let token = SnippetStore.RelocationCancellationToken()
+        activeRelocationToken = token
+
+        let sheet = RelocationProgressSheet(
+            title: loc.s("prefs.snippets.library.progress.title"),
+            status: loc.s("prefs.snippets.library.progress.preflight"),
+            cancelTitle: loc.s("common.cancel")
+        ) {
+            token.cancel()
+        }
+        relocationProgressSheet = sheet
+        sheet.present(on: view.window)
+
+        start(
+            token,
+            { [weak self, weak sheet] stage in
+                guard let self, let sheet else { return }
+                sheet.updateStatus(self.localizedStatus(for: stage))
+            },
+            { [weak self] result in
+                guard let self else { return }
+                self.relocationProgressSheet?.dismiss()
+                self.relocationProgressSheet = nil
+                self.activeRelocationToken = nil
+                self.reportRelocation(result)
+            }
+        )
+    }
+
+    private func localizedStatus(for stage: SnippetStore.RelocationStage) -> String {
+        switch stage {
+        case .preflight:
+            return loc.s("prefs.snippets.library.progress.preflight")
+        case .materializing(let pendingCount, let totalCount):
+            return loc.s("prefs.snippets.library.progress.materializing", pendingCount, totalCount)
+        case .stagingImages(let copiedCount, let totalCount):
+            return loc.s("prefs.snippets.library.progress.stagingImages", copiedCount, totalCount)
+        case .committing:
+            return loc.s("prefs.snippets.library.progress.committing")
+        }
+    }
+
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
     private func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
+        LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         if result.success {
             var message = loc.s("prefs.snippets.library.done.body", result.activeLocation.path)
+            if let migration = result.imageMigration, migration.copiedCount > 0 {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.images", migration.copiedCount)
+            }
             if let backup = result.backupURL {
                 message += "\n\n" + loc.s("prefs.snippets.library.done.backup", backup.path)
             }
@@ -319,23 +533,94 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 message: message,
                 window: view.window
             )
-        } else {
-            DevTypeAlert.warn(
-                title: loc.s("prefs.snippets.library.failed.title"),
-                message: result.message ?? loc.s("prefs.snippets.library.failed.title"),
+            return
+        }
+
+        if result.failureKind == .cancelled {
+            DevTypeAlert.info(
+                title: loc.s("prefs.snippets.library.cancelled.title"),
+                message: loc.s("prefs.snippets.library.cancelled.body"),
                 window: view.window
             )
+            return
         }
+
+        DevTypeAlert.warn(
+            title: loc.s("prefs.snippets.library.failed.title"),
+            message: localizedFailureMessage(for: result),
+            window: view.window
+        )
+    }
+
+    private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {
+        switch result.failureKind {
+        case .healthBlocked:
+            return loc.s("prefs.snippets.library.failed.health")
+        case .newerSchema:
+            return loc.s("prefs.snippets.library.failed.newerSchema")
+        case .unresolvedConflicts:
+            return loc.s("prefs.snippets.library.failed.conflicts")
+        case .materializationTimedOut(let pendingFiles):
+            return loc.s("prefs.snippets.library.failed.timeout", pendingFiles.joined(separator: ", "))
+        case .imageMigrationFailed(let migration):
+            if let dirError = migration.directoryCreationError, !dirError.isEmpty {
+                return loc.s("prefs.snippets.library.failed.imagesFolder", dirError)
+            }
+            return loc.s(
+                "prefs.snippets.library.failed.images",
+                migration.failedCount + migration.evictedCount,
+                migration.failedFiles.joined(separator: ", ")
+            )
+        case .concurrentModification:
+            return loc.s("prefs.snippets.library.failed.concurrent")
+        case .targetUnreadable:
+            return loc.s("prefs.snippets.library.failed.targetUnreadable")
+        case .cancelled:
+            return loc.s("prefs.snippets.library.cancelled.body")
+        case .writeFailed, .none:
+            return result.message ?? loc.s("prefs.snippets.library.failed.title")
+        }
+    }
+
+    private func refreshRestoreButtonState() {
+        restoreBackupButton?.isEnabled = !operationCenter.isRunning(.libraryBackupRestore)
     }
 
     /// Lists the library backups (date, snippet count, why it was taken) and restores the chosen
     /// one. Listing decodes every backup, so it runs off main; so does the restore, which writes.
     @objc private func restoreFromBackupClicked() {
         let store = self.store
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let backups = store.libraryBackups()
-            DispatchQueue.main.async {
+        enumerateBackupsForRestore(
+            enumerate: { store.libraryBackups() },
+            onLoaded: { [weak self] backups in
                 self?.presentRestoreChooser(backups, store: store)
+            }
+        )
+    }
+
+    func enumerateBackupsForRestore(
+        enumerate: @escaping () -> [SnippetStore.LibraryBackup],
+        onLoaded: @escaping @MainActor ([SnippetStore.LibraryBackup]) -> Void
+    ) {
+        guard let opID = operationCenter.begin(
+            kind: .libraryBackupRestore,
+            title: loc.s("prefs.snippets.restore"),
+            progress: .indeterminate,
+            showsInFloatingHUD: false,
+            blocksPreferencesLocalization: true,
+            singleFlight: true
+        ) else {
+            return
+        }
+        refreshRestoreButtonState()
+        let center = operationCenter
+        DispatchQueue.global(qos: .userInitiated).async {
+            let backups = enumerate()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    center.finish(id: opID)
+                    onLoaded(backups)
+                }
             }
         }
     }
@@ -396,38 +681,69 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     private func restore(_ backup: SnippetStore.LibraryBackup, store: SnippetStore) {
+        performBackupRestore(backup) {
+            store.restoreLibrary(fromBackup: backup.url)
+        }
+    }
+
+    func performBackupRestore(
+        _ backup: SnippetStore.LibraryBackup,
+        presentAlerts: Bool = true,
+        runner: @escaping () -> SnippetStore.RestoreResult,
+        onFinished: (@MainActor (SnippetStore.RestoreResult) -> Void)? = nil
+    ) {
+        guard let opID = operationCenter.begin(
+            kind: .libraryBackupRestore,
+            title: loc.s("prefs.snippets.restore"),
+            progress: .indeterminate,
+            showsInFloatingHUD: false,
+            blocksPreferencesLocalization: true,
+            singleFlight: true
+        ) else {
+            return
+        }
+        refreshRestoreButtonState()
+        let center = operationCenter
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = store.restoreLibrary(fromBackup: backup.url)
+            let result = runner()
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.reload()
-                LibraryHealthMonitor.shared.refresh()
-                NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
-                guard result.didRestore else {
-                    let reason: String
-                    switch result.outcome {
-                    case .failed(let message): reason = message
-                    case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
-                    case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
-                    case .saved, .savedWithoutBackup: return
+                MainActor.assumeIsolated {
+                    center.finish(id: opID)
+                    guard let self else {
+                        onFinished?(result)
+                        return
                     }
-                    DevTypeAlert.warn(
-                        title: self.loc.s("prefs.snippets.restore.failed.title"),
-                        message: reason,
+                    self.reload()
+                    LibraryHealthMonitor.shared.refresh()
+                    NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+                    onFinished?(result)
+                    guard presentAlerts else { return }
+                    guard result.didRestore else {
+                        let reason: String
+                        switch result.outcome {
+                        case .failed(let message): reason = message
+                        case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
+                        case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
+                        case .saved, .savedWithoutBackup: return
+                        }
+                        DevTypeAlert.warn(
+                            title: self.loc.s("prefs.snippets.restore.failed.title"),
+                            message: reason,
+                            window: self.view.window
+                        )
+                        return
+                    }
+                    let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
+                    var message = self.loc.s("prefs.snippets.restore.done.body", date)
+                    if let preRestore = result.preRestoreBackupURL {
+                        message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
+                    }
+                    DevTypeAlert.info(
+                        title: self.loc.s("prefs.snippets.restore.done.title"),
+                        message: message,
                         window: self.view.window
                     )
-                    return
                 }
-                let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
-                var message = self.loc.s("prefs.snippets.restore.done.body", date)
-                if let preRestore = result.preRestoreBackupURL {
-                    message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
-                }
-                DevTypeAlert.info(
-                    title: self.loc.s("prefs.snippets.restore.done.title"),
-                    message: message,
-                    window: self.view.window
-                )
             }
         }
     }
@@ -515,5 +831,110 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             message: loc.s("prefs.repetition.forget.done"),
             window: view.window
         )
+    }
+}
+
+/// Lightweight cancelable progress sheet displayed while iCloud files materialize
+/// and images stage during library relocation.
+private final class RelocationProgressSheet: NSObject {
+    private let panel: NSPanel
+    private let spinner: NSProgressIndicator
+    private let statusLabel: NSTextField
+    private let cancelButton: CapsuleButton
+    private let onCancel: () -> Void
+    private weak var hostWindow: NSWindow?
+
+    init(title: String, status: String, cancelTitle: String, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+        self.panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 128),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        self.spinner = NSProgressIndicator()
+        self.statusLabel = DevTypeTheme.makeLabel(
+            status,
+            style: .caption2,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        self.cancelButton = CapsuleButton(
+            title: cancelTitle,
+            style: .secondary,
+            target: nil,
+            action: nil
+        )
+        super.init()
+
+        panel.title = title
+        panel.isReleasedWhenClosed = false
+
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.isIndeterminate = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            title,
+            style: .body,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelClicked)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
+        content.addSubview(spinner)
+        content.addSubview(titleLabel)
+        content.addSubview(statusLabel)
+        content.addSubview(cancelButton)
+
+        NSLayoutConstraint.activate([
+            spinner.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            spinner.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
+
+            titleLabel.leadingAnchor.constraint(equalTo: spinner.trailingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            titleLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+
+            statusLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            statusLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+
+            cancelButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            cancelButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
+        ])
+
+        panel.contentView = content
+    }
+
+    func present(on window: NSWindow?) {
+        spinner.startAnimation(nil)
+        guard let window else { return }
+        hostWindow = window
+        window.beginSheet(panel, completionHandler: nil)
+    }
+
+    func updateStatus(_ text: String) {
+        statusLabel.stringValue = text
+    }
+
+    func dismiss() {
+        spinner.stopAnimation(nil)
+        if let hostWindow, panel.isSheet {
+            hostWindow.endSheet(panel)
+        }
+        panel.close()
+        hostWindow = nil
+    }
+
+    @objc private func cancelClicked() {
+        cancelButton.isEnabled = false
+        onCancel()
     }
 }

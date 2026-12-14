@@ -21,6 +21,24 @@ private final class PostConsentProbe: @unchecked Sendable {
     }
 }
 
+private final class AlertHandlerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _handler: ((Int) -> Void)?
+
+    var handler: ((Int) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _handler
+        }
+        set {
+            lock.lock()
+            _handler = newValue
+            lock.unlock()
+        }
+    }
+}
+
 @MainActor
 final class VoicePushToTalkTests: XCTestCase {
 
@@ -108,6 +126,16 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertTrue(hud.lockButtonForTesting.isHidden)
         XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
 
+        // Speaking hides mode badge and Lock button, keeps Esc hint.
+        hud.updateState(.speaking(
+            text: "Hello offline speech",
+            progress: SpeechSynthesisProgress(),
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
+        XCTAssertTrue(hud.lockButtonForTesting.isHidden)
+        XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+
         // Terminal state hides mode badge, Lock button, and Esc hint.
         hud.updateState(.success(text: "Hello"))
         XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
@@ -120,7 +148,7 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(cancelSize.height, 22)
     }
 
-    func testGeminiHoldReleaseDuringCloudConsentPromotesToHandsFreeAndStartsOnConfirm() {
+    func testGeminiHoldReleaseDuringCloudConsentPromotesToHandsFreeAndStartsOnConfirm() async {
         VoicePreferences.transcriptionEngine = .gemini
         VoicePreferences.hasCloudAudioConsent = false
         defer {
@@ -128,9 +156,11 @@ final class VoicePushToTalkTests: XCTestCase {
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
 
-        var capturedHandler: ((Int) -> Void)?
+        let alertPresented = expectation(description: "cloud consent alert presented")
+        let handlerBox = AlertHandlerBox()
         DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
-            capturedHandler = handler
+            handlerBox.handler = handler
+            alertPresented.fulfill()
         }
 
         let probe = PostConsentProbe()
@@ -142,10 +172,11 @@ final class VoicePushToTalkTests: XCTestCase {
         )
 
         controller.startHoldDictation()
+        await fulfillment(of: [alertPresented], timeout: 2.0)
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: false))
         XCTAssertEqual(controller.activeDictationModeForTesting, .hold)
         XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
-        XCTAssertNotNil(capturedHandler)
+        XCTAssertNotNil(handlerBox.handler)
 
         // Releasing the held key while the consent prompt is open must NOT cancel the attempt.
         controller.releaseHoldDictation()
@@ -154,7 +185,7 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertFalse(VoicePreferences.hasCloudAudioConsent)
 
         // Clicking Allow & Start persists consent, promotes to hands-free, and continues preflight.
-        capturedHandler?(0)
+        handlerBox.handler?(0)
 
         XCTAssertTrue(VoicePreferences.hasCloudAudioConsent)
         XCTAssertEqual(controller.activeDictationModeForTesting, .handsFree)
@@ -166,7 +197,7 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertEqual(recorded.first?.engine, .gemini)
     }
 
-    func testGeminiCloudConsentCancelResetsLifecycleAndClearsTapFlag() {
+    func testGeminiCloudConsentCancelResetsLifecycleAndClearsTapFlag() async {
         VoicePreferences.transcriptionEngine = .gemini
         VoicePreferences.hasCloudAudioConsent = false
         defer {
@@ -174,9 +205,11 @@ final class VoicePushToTalkTests: XCTestCase {
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
 
-        var capturedHandler: ((Int) -> Void)?
+        let alertPresented = expectation(description: "cloud consent alert presented")
+        let handlerBox = AlertHandlerBox()
         DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
-            capturedHandler = handler
+            handlerBox.handler = handler
+            alertPresented.fulfill()
         }
 
         let probe = PostConsentProbe()
@@ -188,11 +221,12 @@ final class VoicePushToTalkTests: XCTestCase {
         )
 
         controller.startHoldDictation()
+        await fulfillment(of: [alertPresented], timeout: 2.0)
         controller.releaseHoldDictation()
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: true))
 
         // Clicking Cancel aborts modal preflight without persisting consent.
-        capturedHandler?(1)
+        handlerBox.handler?(1)
 
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
         XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
@@ -200,7 +234,7 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertTrue(probe.events.isEmpty)
     }
 
-    func testEscapeDuringGeminiCloudConsentCancelsPreflightAndIgnoresLateConfirm() {
+    func testEscapeDuringGeminiCloudConsentCancelsPreflightAndIgnoresLateConfirm() async {
         VoicePreferences.transcriptionEngine = .gemini
         VoicePreferences.hasCloudAudioConsent = false
         defer {
@@ -208,9 +242,11 @@ final class VoicePushToTalkTests: XCTestCase {
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
 
-        var capturedHandler: ((Int) -> Void)?
+        let alertPresented = expectation(description: "cloud consent alert presented")
+        let handlerBox = AlertHandlerBox()
         DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
-            capturedHandler = handler
+            handlerBox.handler = handler
+            alertPresented.fulfill()
         }
 
         let probe = PostConsentProbe()
@@ -223,6 +259,7 @@ final class VoicePushToTalkTests: XCTestCase {
         )
 
         controller.startHoldDictation()
+        await fulfillment(of: [alertPresented], timeout: 2.0)
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: false))
 
         XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
@@ -230,7 +267,7 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
 
         // A stale confirm arriving after Escape cancellation must neither persist consent nor start capture.
-        capturedHandler?(0)
+        handlerBox.handler?(0)
 
         XCTAssertFalse(VoicePreferences.hasCloudAudioConsent)
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)

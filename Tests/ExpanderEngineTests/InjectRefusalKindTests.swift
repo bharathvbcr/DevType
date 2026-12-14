@@ -103,6 +103,24 @@ final class InjectRefusalKindTests: XCTestCase {
         }
     }
 
+    /// #152's inline-`%key:` refusal is a property of the snippet: it must classify to its own
+    /// kind with its own guidance, never to `.unknown` (which offers "Restart Engine").
+    func testInlineKeyRefusalHasItsOwnKindAndNeverOffersAnEngineRestart() {
+        let refusal = InjectRefusalKind.classify(
+            TextInjectionPipeline.inlineKeyRefusalMessage,
+            path: InjectRefusalKind.inlineKeyRefusalPath
+        )
+        XCTAssertEqual(refusal.kind, .inlineKeyMacro)
+        XCTAssertNotEqual(refusal.sentence, "Injection refused")
+        XCTAssertFalse(refusal.kind.warrantsEngineRestart)
+        XCTAssertEqual(refusal.kind.guidanceKey, "recovery.refuse.inlineKey")
+        // The sentence is fixed English telemetry; the localized message must not leak into it.
+        XCTAssertEqual(
+            InjectRefusalKind.classify("anything", path: InjectRefusalKind.inlineKeyRefusalPath).sentence,
+            refusal.sentence
+        )
+    }
+
     func testErasePreconditionIsNotGenericAndDoesNotOfferAnEngineRestart() {
         let kind = PermissionCoordinator.refusalKind(
             "Erase precondition failed — the target text changed", path: "erasePrecondition"
