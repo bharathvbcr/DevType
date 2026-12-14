@@ -489,6 +489,7 @@ enum SnippetTriggerAuthoringValidator {
         trigger: String,
         caseSensitive: Bool,
         requireWordBoundary: Bool,
+        isRegexTrigger: Bool = false,
         delimiterModeOverride: ExpansionDelimiterMode? = nil,
         groupID: UUID? = nil,
         enabled: Bool = true,
@@ -504,7 +505,8 @@ enum SnippetTriggerAuthoringValidator {
             isCaseSensitive: caseSensitive,
             requireWordBoundary: requireWordBoundary,
             delimiterModeOverride: delimiterModeOverride,
-            enabled: enabled
+            enabled: enabled,
+            isRegexTrigger: isRegexTrigger
         )
         return conflict(
             for: candidate,

@@ -222,7 +222,15 @@ final class SnippetEditorFormStateTests: XCTestCase {
             (.tooLong(limit: 64), loc.s("editor.error.tooLong", 64)),
             (.duplicate(trigger: ":eml"), loc.s("editor.error.conflict.duplicate", ":eml")),
             (.caseShadow(trigger: ":eml"), loc.s("editor.error.conflict.caseShadow", ":eml")),
-            (.prefixShadow(trigger: ":e", blocked: ":eml"), loc.s("editor.error.conflict.prefixShadow", ":e", ":eml"))
+            (.prefixShadow(trigger: ":e", blocked: ":eml"), loc.s("editor.error.conflict.prefixShadow", ":e", ":eml")),
+            (
+                .unsupportedRegexFeature(detail: "Lookarounds (?=...) are not supported"),
+                loc.s("editor.error.regex.unsupported", "Lookarounds (?=...) are not supported")
+            ),
+            (
+                .invalidRegex(detail: "Unclosed group '('"),
+                loc.s("editor.error.regex.invalid", "Unclosed group '('")
+            )
         ]
 
         for (validation, expectedReason) in cases {

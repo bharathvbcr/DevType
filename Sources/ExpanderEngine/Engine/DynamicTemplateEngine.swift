@@ -257,6 +257,8 @@ public final class DynamicTemplateEngine {
                     let offset = name.utf16.count + 1
                     let range = NSRange(location: bodyRange.location + offset, length: bodyRange.length - offset)
                     replacement = document.slice(range).transformed(transform, locale: environment.locale)
+                } else if spec == nil, name != "cursor", let captured = environment.regexCaptures[name] {
+                    replacement = MacroDocument(captured, literal: true)
                 } else {
                     switch name {
                     case "cursor" where spec == nil:

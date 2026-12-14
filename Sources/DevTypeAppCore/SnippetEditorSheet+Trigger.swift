@@ -24,7 +24,24 @@ extension SnippetEditorController {
         guard !trigger.isEmpty else {
             return .empty
         }
-        if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
+        let isRegex = regexChip?.isOn ?? false
+        if isRegex {
+            if trigger.count > LinearRegex.maxPatternLength {
+                return .tooLong(limit: LinearRegex.maxPatternLength)
+            }
+            switch LinearRegex.compile(
+                pattern: trigger,
+                caseInsensitive: !(caseChip?.isOn ?? false)
+            ) {
+            case .success:
+                break
+            case .failure(let error):
+                if error.isUnsupportedLinearFeature {
+                    return .unsupportedRegexFeature(detail: error.detailDescription)
+                }
+                return .invalidRegex(detail: error.detailDescription)
+            }
+        } else if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
             return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         }
         let effectiveMode = effectiveDelimiterModeForDraft()
@@ -32,6 +49,7 @@ extension SnippetEditorController {
             trigger: trigger,
             caseSensitive: caseChip?.isOn ?? false,
             requireWordBoundary: effectiveMode.requiresDelimiter,
+            isRegexTrigger: isRegex,
             delimiterModeOverride: selectedDelimiterModeOverride,
             groupID: selectedGroupID,
             enabled: enabledChip?.isOn ?? true,
@@ -119,6 +137,18 @@ extension SnippetEditorController {
     }
 
     private func validTriggerRuleText(for trigger: String) -> String {
+        if regexChip?.isOn == true {
+            if case .success(let compiled) = LinearRegex.compile(
+                pattern: trigger,
+                caseInsensitive: !(caseChip?.isOn ?? false)
+            ) {
+                let tokens = regexCapturePreviewTokens(for: compiled)
+                if !tokens.isEmpty {
+                    return loc.s("editor.trigger.regexCaptures", tokens.joined(separator: ", "))
+                }
+            }
+            return loc.s("editor.trigger.regexRule")
+        }
         let effectiveMode = effectiveDelimiterModeForDraft()
         if selectedDelimiterModeOverride == nil, let group = selectedGroup, let policy = group.expansionPolicy {
             let modeName = localizedDelimiterModeName(policy.delimiterMode)
@@ -132,6 +162,14 @@ extension SnippetEditorController {
             requireWordBoundary: effectiveMode.requiresDelimiter,
             loc: loc
         )
+    }
+
+    private func regexCapturePreviewTokens(for compiled: LinearRegex) -> [String] {
+        if !compiled.captureGroupNames.isEmpty {
+            return compiled.captureGroupNames.map { "{{\($0)}}" }
+        }
+        guard compiled.captureGroupCount > 0 else { return [] }
+        return (1...compiled.captureGroupCount).map { "{{\($0)}}" }
     }
 
     private func applyBodyError(_ message: String?) {
@@ -200,6 +238,7 @@ extension SnippetEditorController {
         enabledChip?.isEnabled = editable
         caseChip?.isEnabled = editable
         propagateCaseChip?.isEnabled = editable
+        regexChip?.isEnabled = editable
         plainChip?.isEnabled = editable
         appScopeChip?.isEnabled = editable
         for chip in existingTagChips { chip.isEnabled = editable }
