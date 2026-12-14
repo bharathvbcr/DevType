@@ -14,19 +14,21 @@
     ]
   },
   "globalHotkeys": {
-    "count": 4,
+    "count": 5,
     "items": [
       { "id": "inlineSearch", "title": "Command Palette", "defaultShortcut": "⌘/" },
       { "id": "aiPalette", "title": "AI Action Palette", "defaultShortcut": "⌘⌥A" },
       { "id": "voiceDictation", "title": "Voice Dictation", "defaultShortcut": "⌘⌥V" },
-      { "id": "speakSelection", "title": "Speak Selection", "defaultShortcut": "⌘⌥S" }
+      { "id": "speakSelection", "title": "Speak Selection", "defaultShortcut": "⌘⌥S" },
+      { "id": "pauseResumeSpeech", "title": "Pause or Resume Speech", "defaultShortcut": null }
     ]
   },
   "importers": {
-    "count": 6,
+    "count": 7,
     "formats": [
       { "id": "textExpander", "name": "TextExpander" },
       { "id": "espanso", "name": "Espanso" },
+      { "id": "devTypeArchive", "name": "DevType Archive" },
       { "id": "devTypeJSON", "name": "DevType JSON" },
       { "id": "raycastJSON", "name": "Raycast JSON" },
       { "id": "csv", "name": "CSV" },

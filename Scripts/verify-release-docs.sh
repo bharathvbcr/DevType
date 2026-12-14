@@ -198,7 +198,8 @@ if importer_src is not None:
 # 3. Validate documentation files against manifest
 importer_names = [f["name"] for f in importer_formats]
 tab_titles = [c["title"] for c in tab_cases]
-hotkey_shortcuts = [h["defaultShortcut"] for h in hotkey_items]
+# A hotkey with no default binding (defaultShortcut null) has no key caps to document.
+hotkey_shortcuts = [h["defaultShortcut"] for h in hotkey_items if h.get("defaultShortcut")]
 
 readme = read_text("README.md")
 if readme is not None:

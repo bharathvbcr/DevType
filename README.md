@@ -12,7 +12,7 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ## What you can do
 
-- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, or Alfred snippets from **Preferences → Snippets**; export to DevType JSON, Espanso YAML, an Espanso folder, or CSV.
+- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, DevType Archive (`.devtypelib`), DevType JSON, Raycast JSON, CSV, or Alfred snippets from **Preferences → Snippets**; export to DevType JSON, Espanso YAML, an Espanso folder, or CSV.
 - **Find it with `⌘/`.** Search snippets, calculate, insert dates, change case, format JSON, generate UUIDs, or run a custom AI instruction. Structured queries such as `group:"Client Work" -tag:draft` narrow your library.
 - **Work on selected text with `⌘⌥A`.** Proofread, rewrite, condense, translate, and use code-oriented actions through Apple Foundation Models. Remove Markdown and other deterministic text operations also work without an AI model.
 - **Dictate with `⌘⌥V` and speak text with `⌘⌥S`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end. Press `⌘⌥S` to speak selected text aloud on-device.
@@ -58,7 +58,7 @@ App availability and model readiness are separate. Preferences reports the selec
 | `⌘⌥V` | Voice dictation |
 | `⌘⌥S` | Speak Selection |
 
-These four global shortcuts are configurable in **Preferences → Hotkeys**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
+These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers a fifth, **Pause or Resume Speech**, unbound by default. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
 
 ## Privacy, with the boundaries explained
 
