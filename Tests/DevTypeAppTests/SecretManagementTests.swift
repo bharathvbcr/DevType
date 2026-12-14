@@ -1283,4 +1283,21 @@ final class SecretManagementTests: XCTestCase {
         freshDelegate.bindSecretAccessCoordinator()
         XCTAssertTrue(freshCoordinator.hasConfiguredRecovery)
     }
+
+    /// A failure that survives `SecretAccessCoordinator`'s single recovery attempt maps to the
+    /// existing locked / migration toast text instead of being dropped.
+    func testUnrecoveredKeychainLockAndMigrationMapToTheExistingToasts() {
+        let loc = LocalizationManager.shared
+        let snippet = SecretModel(title: "Deploy token").snippetAdapter
+        let locked = AppDelegate.unrecoveredSecretAccessNotice(for: .keychainLocked, snippet: snippet, loc: loc)
+        XCTAssertEqual(locked?.message, loc.s("secret.keychainLocked.stillLocked"))
+        XCTAssertEqual(locked?.symbol, "lock.fill")
+        let migration = AppDelegate.unrecoveredSecretAccessNotice(
+            for: .migrationRequired(pendingCount: 2), snippet: snippet, loc: loc
+        )
+        XCTAssertEqual(migration?.message, loc.s("secret.migrate.declined.toast", snippet.displayTitle))
+        XCTAssertNil(AppDelegate.unrecoveredSecretAccessNotice(for: .authenticationCancelled, snippet: snippet, loc: loc))
+        XCTAssertNil(AppDelegate.unrecoveredSecretAccessNotice(for: .secretUnavailable, snippet: snippet, loc: loc))
+    }
+
 }

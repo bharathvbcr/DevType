@@ -1399,6 +1399,31 @@ final class SourceContractTests: XCTestCase {
             plainTextBody.contains("applyCopyResult(.failure(.secretUnavailable)"),
             "A .plainText payload for a secret must surface the secret-unavailable failure."
         )
+        // A keychain-locked or migration-required failure reaching the result handlers has
+        // already had its one coordinator recovery attempt; dropping it with `break` leaves the
+        // user with no feedback at all.
+        let residualArm = try XCTUnwrap(
+            applyBody.components(separatedBy: "case .failure(.migrationRequired), .failure(.keychainLocked):").dropFirst().first,
+            "applyCopyResult must handle unrecovered keychain-locked / migration failures explicitly."
+        )
+        let residualBody = residualArm.components(separatedBy: "case .").first ?? ""
+        XCTAssertTrue(
+            residualBody.contains("showUnrecoveredSecretAccessNotice("),
+            "An unrecovered keychain-locked / migration failure must show the existing locked/migration toast."
+        )
+        let noticeBody = try SourceTree.functionBody("func showUnrecoveredSecretAccessNotice(", in: appDelegate)
+        XCTAssertTrue(
+            noticeBody.contains("unrecoveredSecretAccessNotice(for:") && noticeBody.contains("ToastPanel.show("),
+            "The unrecovered-access notice must be shown as the non-activating toast."
+        )
+        let searchResidualArm = try XCTUnwrap(
+            searchExpansion.components(separatedBy: "case .failure(.migrationRequired), .failure(.keychainLocked):").dropFirst().first,
+            "expandFromSearch must handle unrecovered keychain-locked / migration failures explicitly."
+        )
+        XCTAssertTrue(
+            (searchResidualArm.components(separatedBy: "case .").first ?? "").contains("applyCopyResult(result"),
+            "Search expansion must surface an unrecovered keychain-locked / migration failure, not drop it."
+        )
         let paletteCopy = try XCTUnwrap(paletteBody.range(of: "clipboardCopyRouter.copy(.userText("))
         let paletteUsage = try XCTUnwrap(paletteBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
         XCTAssertLessThan(

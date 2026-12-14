@@ -397,6 +397,33 @@ extension AppDelegate {
         }
     }
 
+    func showUnrecoveredSecretAccessNotice(
+        _ result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>,
+        for snippet: SnippetModel
+    ) {
+        guard case .failure(let failure) = result,
+              let notice = Self.unrecoveredSecretAccessNotice(for: failure, snippet: snippet, loc: loc)
+        else { return }
+        ToastPanel.show(notice.message, symbol: notice.symbol, preempt: true)
+    }
+
+    /// The toast for a keychain-locked or migration-required failure that survived the
+    /// coordinator's single recovery attempt. `nil` for every other failure.
+    static func unrecoveredSecretAccessNotice(
+        for failure: SecretMenuFlow.ResolveFailure,
+        snippet: SnippetModel,
+        loc: LocalizationManager
+    ) -> (message: String, symbol: String)? {
+        switch failure {
+        case .keychainLocked:
+            return (loc.s("secret.keychainLocked.stillLocked"), "lock.fill")
+        case .migrationRequired:
+            return (loc.s("secret.migrate.declined.toast", snippet.displayTitle), "exclamationmark.lock.fill")
+        default:
+            return nil
+        }
+    }
+
     /// Read on every nested lookup, not when the resolver is built. One cached snapshot serves
     /// every app; tests replace this instead of touching `SnippetStore.shared`.
     static var nestedSnippetFrontmostBundleID: () -> String? = {
@@ -542,8 +569,10 @@ extension AppDelegate {
             break
 
         case .failure(.migrationRequired), .failure(.keychainLocked):
-            // Handled by `SecretAccessCoordinator` before `applyCopyResult` runs.
-            break
+            // `SecretAccessCoordinator` already offered unlock / migration once and retried. A
+            // failure that still reaches here means that one recovery attempt did not take; say
+            // so instead of dropping the user's copy silently.
+            showUnrecoveredSecretAccessNotice(result, for: snippet)
 
         case .failure(.authenticationCancelled):
             // Silence on purpose. The user dismissed the prompt; telling them they dismissed the

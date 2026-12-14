@@ -124,7 +124,10 @@ extension AppDelegate {
                     // it and never drop the request silently.
                     DevTypeLog.inject.error("[Secret] search expansion refused — resolver returned plain text for a secret")
                     self.applyCopyResult(.failure(.secretUnavailable), for: snippet)
-                case .failure(.migrationRequired), .failure(.keychainLocked), .failure(.authenticationCancelled):
+                case .failure(.migrationRequired), .failure(.keychainLocked):
+                    // The coordinator already tried its one recovery; tell the user it did not take.
+                    self.applyCopyResult(result, for: snippet)
+                case .failure(.authenticationCancelled):
                     break
                 case .failure(.selectionChanged):
                     self.applyCopyResult(.failure(.selectionChanged), for: snippet)
