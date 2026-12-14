@@ -858,6 +858,7 @@ extension AppDelegate {
     /// Start/stop `SelectionMonitor` from persisted AI and speech-trigger preferences.
     /// Preferences also syncs via `AIPreferences.isEnabled`; this covers cold launch.
     func syncSelectionMonitorWithAIPreferences() {
+        AIPreferences.migrateTypedTriggersOptInIfNeeded()
         SelectionMonitor.shared.syncWithPreferences()
     }
 

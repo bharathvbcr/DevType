@@ -43,4 +43,19 @@ final class SnippetTemplateTriggerTests: XCTestCase {
             )
         }
     }
+
+    /// Built-in AI templates must not seed instructional replacementText that could leak or
+    /// masquerade as a custom prompt body.
+    func testBuiltInAITemplatesHaveEmptyReplacementText() {
+        XCTAssertEqual(SnippetTemplateCatalog.aiTemplates.count, AITransformKind.builtInPalette.count)
+        for template in SnippetTemplateCatalog.aiTemplates {
+            XCTAssertTrue(
+                template.replacement.isEmpty,
+                "\(template.id) should have empty replacementText, found \"\(template.replacement)\""
+            )
+            let kind = AITransformKind.named(template.aiTransform)
+            XCTAssertNotNil(kind, "\(template.id) must reference a valid AITransformKind")
+            XCTAssertNotEqual(kind, .custom, "\(template.id) must be a built-in AI transform")
+        }
+    }
 }

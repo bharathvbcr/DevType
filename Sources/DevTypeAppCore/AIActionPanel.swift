@@ -42,33 +42,79 @@ struct AIActionPresentation: Equatable {
     }
 }
 
+/// One selectable row in `AIActionPanel`: either a built-in transform or a saved AI snippet.
+enum AIActionPaletteItem: Equatable {
+    case builtIn(AITransformKind)
+    case savedSnippet(SnippetModel)
+
+    var selection: AIActionSelection? {
+        switch self {
+        case .builtIn(let kind):
+            return AIActionSelection(kind: kind)
+        case .savedSnippet(let snippet):
+            return AIActionSelection.forSnippet(snippet)
+        }
+    }
+}
+
 /// Immutable filter result so zero matches is a first-class presentation state rather than an
 /// accidental empty table. `localize` is injected to make every searchable field testable.
 struct AIActionPaletteProjection: Equatable {
-    let actions: [AITransformKind]
+    let items: [AIActionPaletteItem]
+
+    var actions: [AITransformKind] {
+        items.compactMap { item in
+            if case .builtIn(let kind) = item { return kind }
+            return nil
+        }
+    }
 
     init(
         actions candidates: [AITransformKind],
         query: String,
         localize: (String) -> String
     ) {
+        self.init(
+            items: candidates.map(AIActionPaletteItem.builtIn),
+            query: query,
+            localize: localize
+        )
+    }
+
+    init(
+        items candidates: [AIActionPaletteItem],
+        query: String,
+        localize: (String) -> String
+    ) {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else {
-            actions = candidates
+            items = candidates
             return
         }
-        actions = candidates.filter { kind in
-            let presentation = AIActionPresentation(kind: kind)
-            return TokenizedFilter.matches(query: needle, fields: [
-                localize(kind.localizationKey),
-                localize(presentation.descriptionKey),
-                localize(presentation.behavior.localizationKey)
-            ])
+        items = candidates.filter { item in
+            switch item {
+            case .builtIn(let kind):
+                let presentation = AIActionPresentation(kind: kind)
+                return TokenizedFilter.matches(query: needle, fields: [
+                    localize(kind.localizationKey),
+                    localize(presentation.descriptionKey),
+                    localize(presentation.behavior.localizationKey)
+                ])
+            case .savedSnippet(let snippet):
+                var fields = [
+                    snippet.displayTitle,
+                    snippet.triggerKeyword,
+                    snippet.replacementText,
+                    localize("ai.palette.savedBadge")
+                ]
+                fields.append(contentsOf: snippet.tags)
+                return TokenizedFilter.matches(query: needle, fields: fields)
+            }
         }
     }
 
-    var showsEmptyState: Bool { actions.isEmpty }
-    var initialSelection: Int? { actions.isEmpty ? nil : 0 }
+    var showsEmptyState: Bool { items.isEmpty }
+    var initialSelection: Int? { items.isEmpty ? nil : 0 }
 }
 
 /// Spotlight-style action picker for on-device AI transforms (hotkey path).
@@ -93,16 +139,33 @@ enum AIActionPanel {
         source: SelectionReader.Source,
         loc: LocalizationManager = .shared,
         modelUnavailable: AIModelAvailability.Reason? = nil,
+        savedCommands: [SnippetModel]? = nil,
+        onSaveCustomPrompt: ((String) -> Void)? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         if isOpen { close() }
+        let modelAvailable = modelUnavailable == nil
+        let resolvedSavedCommands: [SnippetModel]
+        if let savedCommands {
+            resolvedSavedCommands = AICommandRegistry.savedCommands(
+                from: savedCommands,
+                modelAvailable: modelAvailable
+            )
+        } else {
+            resolvedSavedCommands = AICommandRegistry.savedCommands(
+                in: SnippetStore.shared.loadGroups(),
+                modelAvailable: modelAvailable
+            )
+        }
         open(
             input: input,
             source: source,
             loc: loc,
             modelUnavailable: modelUnavailable,
+            savedCommands: resolvedSavedCommands,
+            onSaveCustomPrompt: onSaveCustomPrompt,
             onPick: onPick,
             onCancel: onCancel,
             onAnnouncement: onAnnouncement
@@ -128,6 +191,8 @@ enum AIActionPanel {
         source: SelectionReader.Source,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
+        savedCommands: [SnippetModel],
+        onSaveCustomPrompt: ((String) -> Void)?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
@@ -158,6 +223,8 @@ enum AIActionPanel {
             source: source,
             loc: loc,
             modelUnavailable: modelUnavailable,
+            savedCommands: savedCommands,
+            onSaveCustomPrompt: onSaveCustomPrompt,
             onPick: { selection in
                 close(resumeMatching: true)
                 onPick(selection, sourceApp)
@@ -225,10 +292,11 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let loc: LocalizationManager
     private let onPick: (AIActionSelection) -> Void
     private let onCancel: () -> Void
+    private let onSaveCustomPrompt: ((String) -> Void)?
     private let onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     private let modelUnavailable: AIModelAvailability.Reason?
-    private let allActions: [AITransformKind]
-    private var filteredActions: [AITransformKind] = []
+    private let allItems: [AIActionPaletteItem]
+    private var filteredItems: [AIActionPaletteItem] = []
     private var selection = 0
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var hasLoadedInitialProjection = false
@@ -245,6 +313,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     private let searchField = NSSearchField()
     private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
+    private var saveCommandButton: NSButton?
     private let tableView = NSTableView()
     private var scrollView = NSScrollView()
     private let emptyState = NSView()
@@ -255,12 +324,17 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         source: SelectionReader.Source,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
+        savedCommands: [SnippetModel],
+        onSaveCustomPrompt: ((String) -> Void)?,
         onPick: @escaping (AIActionSelection) -> Void,
         onCancel: @escaping () -> Void,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         self.modelUnavailable = modelUnavailable
-        self.allActions = AITransformKind.palette(modelAvailable: modelUnavailable == nil)
+        let savedItems = savedCommands.map(AIActionPaletteItem.savedSnippet)
+        let builtInItems = AITransformKind.palette(modelAvailable: modelUnavailable == nil)
+            .map(AIActionPaletteItem.builtIn)
+        self.allItems = savedItems + builtInItems
         self.rawInput = input
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let preview = trimmed
@@ -270,10 +344,11 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             : preview
         self.source = source
         self.loc = loc
+        self.onSaveCustomPrompt = onSaveCustomPrompt
         self.onPick = onPick
         self.onCancel = onCancel
         self.onAnnouncement = onAnnouncement
-        self.filteredActions = allActions
+        self.filteredItems = allItems
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -286,6 +361,28 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         let text = rawInput
         AIActionPanel.close(resumeMatching: true)
         let draft = SnippetManagerViewController.SelectionSnippetDraft.make(fromCapturedText: text)
+        (NSApp.delegate as? AppDelegate)?.presentNewSnippet(draft: draft)
+    }
+
+    /// Save the one-shot custom prompt typed in `customField` as a reusable custom AI snippet.
+    @objc private func saveCustomPromptAsSnippet() {
+        guard modelUnavailable == nil,
+              let prompt = AIActionSelection.normalized(customField.stringValue) else {
+            return
+        }
+        AIActionPanel.close(resumeMatching: true)
+        if let onSaveCustomPrompt {
+            onSaveCustomPrompt(prompt)
+            return
+        }
+        let draft = SnippetModel(
+            title: SnippetEditorSheet.derivedTitle(from: prompt, localization: loc),
+            triggerKeyword: "",
+            replacementText: prompt,
+            isCaseSensitive: false,
+            aiTransform: AITransformKind.custom.rawValue,
+            isSecret: false
+        )
         (NSApp.delegate as? AppDelegate)?.presentNewSnippet(draft: draft)
     }
 
@@ -397,14 +494,37 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         root.addSubview(scrollView)
         setupEmptyState(in: root)
 
-        // Custom Instruction Field
+        // Custom Instruction Field + Save Command action
         customField.placeholderString = modelUnavailable == nil
             ? loc.s("ai.palette.hint.pick") + " / " + loc.s("ai.panel.customPrompt")
             : loc.s("ai.palette.customUnavailable")
         customField.isEnabled = modelUnavailable == nil
         customField.focusRingType = .default
         customField.delegate = self
-        root.addSubview(customField)
+        customField.translatesAutoresizingMaskIntoConstraints = false
+
+        let saveCmdButton = NSButton(
+            title: loc.s("ai.palette.saveCommand"),
+            target: self,
+            action: #selector(saveCustomPromptAsSnippet)
+        )
+        saveCmdButton.bezelStyle = .rounded
+        saveCmdButton.controlSize = .small
+        saveCmdButton.dtBindFont(style: .footnote, weight: .medium)
+        saveCmdButton.keyEquivalent = ""
+        saveCmdButton.isEnabled = false
+        saveCmdButton.isHidden = modelUnavailable != nil
+        saveCmdButton.setContentHuggingPriority(.required, for: .horizontal)
+        saveCmdButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        saveCmdButton.translatesAutoresizingMaskIntoConstraints = false
+        saveCommandButton = saveCmdButton
+
+        let customRow = NSStackView(views: [customField, saveCmdButton])
+        customRow.orientation = .horizontal
+        customRow.alignment = .centerY
+        customRow.spacing = 6
+        customRow.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(customRow)
 
         let footerDivider = DevTypeTheme.makeHairline()
         root.addSubview(footerDivider)
@@ -486,11 +606,11 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             scrollView.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: customField.topAnchor, constant: -6),
+            scrollView.bottomAnchor.constraint(equalTo: customRow.topAnchor, constant: -6),
 
-            customField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            customField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            customField.bottomAnchor.constraint(
+            customRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            customRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            customRow.bottomAnchor.constraint(
                 equalTo: showSaveSelection ? saveSelectionButton.topAnchor : footerDivider.topAnchor,
                 constant: -6
             ),
@@ -566,7 +686,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         super.viewDidAppear()
         hasLoadedInitialProjection = false
         applyProjection(AIActionPaletteProjection(
-            actions: allActions,
+            items: allItems,
             query: searchField.stringValue,
             localize: { loc.s($0) }
         ))
@@ -589,13 +709,14 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     @discardableResult
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
-        let tableSection: [NSView] = filteredActions.isEmpty ? [] : [tableView]
+        let tableSection: [NSView] = filteredItems.isEmpty ? [] : [tableView]
+        let customSection: [NSView] = [customField, saveCommandButton].compactMap { $0 }
         let footerSection: [NSView] = [saveSelectionButton].compactMap { $0 }
         return keyViewLoopCoordinator.update(
             sections: [
                 [searchField],
                 tableSection,
-                [customField],
+                customSection,
                 footerSection
             ],
             in: targetPanel,
@@ -626,15 +747,16 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     func handleKeyboardShortcut(_ shortcut: ModalSheetShortcut) -> Bool {
         guard case .quickPick(let idx) = shortcut,
-              filteredActions.indices.contains(idx) else {
+              filteredItems.indices.contains(idx),
+              let picked = filteredItems[idx].selection else {
             return false
         }
-        onPick(AIActionSelection(kind: filteredActions[idx]))
+        onPick(picked)
         return true
     }
 
     func handleKeyboardMove(_ delta: Int) -> Bool {
-        guard !filteredActions.isEmpty else { return false }
+        guard !filteredItems.isEmpty else { return false }
         moveSelection(delta)
         return true
     }
@@ -664,15 +786,23 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     func controlTextDidChange(_ obj: Notification) {
         if (obj.object as? NSSearchField) === searchField {
             applyProjection(AIActionPaletteProjection(
-                actions: allActions,
+                items: allItems,
                 query: searchField.stringValue,
                 localize: { loc.s($0) }
             ))
+        } else if (obj.object as? NSTextField) === customField {
+            let wasEnabled = saveCommandButton?.isEnabled ?? false
+            let isEnabled = modelUnavailable == nil
+                && AIActionSelection.normalized(customField.stringValue) != nil
+            saveCommandButton?.isEnabled = isEnabled
+            if wasEnabled != isEnabled {
+                rebuildKeyViewLoop()
+            }
         }
     }
 
     private func applyProjection(_ projection: AIActionPaletteProjection) {
-        filteredActions = projection.actions
+        filteredItems = projection.items
         selection = projection.initialSelection ?? -1
         tableView.reloadData()
         emptyState.isHidden = !projection.showsEmptyState
@@ -690,15 +820,15 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
                 announcementCoordinator.announceCoalesced(emptyAnnouncement)
             } else {
                 announcementCoordinator.announceCoalesced(
-                    VoiceOverAnnouncementCoordinator.resultsCountMessage(projection.actions.count, localization: loc)
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(projection.items.count, localization: loc)
                 )
             }
         }
     }
 
     private func moveSelection(_ delta: Int) {
-        guard !filteredActions.isEmpty else { return }
-        selection = min(max(0, selection + delta), filteredActions.count - 1)
+        guard !filteredItems.isEmpty else { return }
+        selection = min(max(0, selection + delta), filteredItems.count - 1)
         tableView.selectRowIndexes(IndexSet(integer: selection), byExtendingSelection: false)
         tableView.scrollRowToVisible(selection)
     }
@@ -713,26 +843,26 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             // make. The field is disabled in that state too; this does not lean on a
             // disabled NSTextField refusing to open a field editor.
             isEditingInstructionField: isEditingInstructionField && modelUnavailable == nil,
-            highlightedAction: highlightedAction
+            highlightedSelection: highlightedSelection
         ) else { return }
         onPick(selection)
     }
 
     /// Double-click: always the row under the cursor, never the instruction field.
     @objc private func confirmSelection() {
-        guard let kind = highlightedAction else { return }
-        onPick(AIActionSelection(kind: kind))
+        guard let picked = highlightedSelection else { return }
+        onPick(picked)
     }
 
-    private var highlightedAction: AITransformKind? {
-        filteredActions.indices.contains(selection) ? filteredActions[selection] : nil
+    private var highlightedSelection: AIActionSelection? {
+        filteredItems.indices.contains(selection) ? filteredItems[selection].selection : nil
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { filteredActions.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { filteredItems.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard filteredActions.indices.contains(row) else { return nil }
-        let kind = filteredActions[row]
+        guard filteredItems.indices.contains(row) else { return nil }
+        let item = filteredItems[row]
         let identifier = NSUserInterfaceItemIdentifier("aiActionCell")
         let cell: AIActionRowView
         if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? AIActionRowView {
@@ -743,15 +873,39 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         }
 
         let numStr = row < 9 ? "\(row + 1)" : nil
-        let presentation = AIActionPresentation(kind: kind)
-        cell.configure(
-            shortcut: numStr,
-            title: loc.s(kind.localizationKey),
-            detail: loc.s(presentation.descriptionKey),
-            tag: loc.s(presentation.behavior.localizationKey),
-            tagTint: behaviorTint(for: presentation.behavior),
-            loc: loc
-        )
+        switch item {
+        case .builtIn(let kind):
+            let presentation = AIActionPresentation(kind: kind)
+            cell.configure(
+                shortcut: numStr,
+                title: loc.s(kind.localizationKey),
+                detail: loc.s(presentation.descriptionKey),
+                tag: loc.s(presentation.behavior.localizationKey),
+                tagTint: behaviorTint(for: presentation.behavior),
+                loc: loc
+            )
+        case .savedSnippet(let snippet):
+            let kind = AITransformKind.named(snippet.aiTransform) ?? .custom
+            let detail: String
+            if kind == .custom {
+                let singleLine = snippet.replacementText
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "\n", with: " ")
+                detail = singleLine.count > 80
+                    ? String(singleLine.prefix(77)) + "…"
+                    : singleLine
+            } else {
+                detail = loc.s(kind.localizationKey)
+            }
+            cell.configure(
+                shortcut: numStr,
+                title: snippet.displayTitle,
+                detail: detail,
+                tag: loc.s("ai.palette.savedBadge"),
+                tagTint: DevTypeTheme.accent,
+                loc: loc
+            )
+        }
         return cell
     }
 
