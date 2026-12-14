@@ -361,6 +361,47 @@ public final class WhisperServerController: ResourceGovernorParticipant, @unchec
         return stopManagedProcess(running)
     }
 
+    public enum IdleStopOutcome: Equatable, Sendable {
+        /// The managed server was idle and has been told to exit.
+        case stopped
+        /// Starting, downloading, serving an inference, or the app reports active dictation.
+        case active
+        /// Nothing of ours is running (an external server is never ours to stop).
+        case notManaged
+    }
+
+    /// Stops the managed server only if it is idle, deciding and taking ownership in one lock
+    /// hold. Checking `isActiveForDictation` and then calling `stop()` left a window in which
+    /// a `beginActiveInference()` or `start()` could land and have its server killed under it.
+    ///
+    /// The app's dictation provider is evaluated first and outside the lock (it is app code and
+    /// must not run under this controller's lock); every controller-owned condition is then
+    /// re-checked under the same lock hold that drops ownership, so an inference or start that
+    /// begins after the provider answered is still seen.
+    @discardableResult
+    public func stopIfIdle() -> IdleStopOutcome {
+        let provider = lock.withLock { isDictationActiveProvider }
+        let appDictationActive = provider()
+        let claimed: Process?
+        let outcome: IdleStopOutcome
+        (claimed, outcome) = lock.withLock { () -> (Process?, IdleStopOutcome) in
+            guard let running = process, running.isRunning else { return (nil, .notManaged) }
+            if appDictationActive || isStarting || isDownloadingModel || activeInferenceCount > 0 {
+                return (nil, .active)
+            }
+            // Drop ownership now, as `stopManagedProcess` does, so no later inference can be
+            // routed to a server that is on its way down.
+            process = nil
+            boundInferenceURL = nil
+            return (running, .stopped)
+        }
+        guard let claimed else { return outcome }
+        DevTypeLog.voice.info("[Voice] stopping idle whisper-server pid=\(claimed.processIdentifier)")
+        scheduleForcedExit(of: claimed)
+        deliverSIGTERM(claimed)
+        return .stopped
+    }
+
     /// Called when DevType quits. A server we spawned must not outlive the app that
     /// spawned it.
     public func stopIfManaged() {
@@ -420,28 +461,19 @@ public final class WhisperServerController: ResourceGovernorParticipant, @unchec
                 skippedReason: "normal"
             )
         }
-        guard isManagedByApp else {
-            return ResourceGovernor.EvictionOutcome(
-                participantName: resourceParticipantName,
-                evictedItems: 0,
-                reclaimedBytesEstimate: 0,
-                skippedReason: "not-managed"
-            )
+        let outcome = stopIfIdle()
+        let stopped = outcome == .stopped
+        let skippedReason: String?
+        switch outcome {
+        case .stopped: skippedReason = nil
+        case .active: skippedReason = "active-dictation"
+        case .notManaged: skippedReason = "not-managed"
         }
-        guard !isActiveForDictation else {
-            return ResourceGovernor.EvictionOutcome(
-                participantName: resourceParticipantName,
-                evictedItems: 0,
-                reclaimedBytesEstimate: 0,
-                skippedReason: "active-dictation"
-            )
-        }
-        let stopped = stop()
         return ResourceGovernor.EvictionOutcome(
             participantName: resourceParticipantName,
             evictedItems: stopped ? 1 : 0,
             reclaimedBytesEstimate: stopped ? 150 * 1_024 * 1_024 : 0,
-            skippedReason: stopped ? nil : "not-managed"
+            skippedReason: skippedReason
         )
     }
 

@@ -173,6 +173,44 @@ final class ResourceGovernorTests: XCTestCase {
         XCTAssertFalse(controller.isManagedByApp)
     }
 
+    func testInferenceStartingDuringTheIdleCheckIsNotKilledByMemoryPressure() async throws {
+        let fixture = try makeWhisperLaunchFixture(port: 18_193)
+        let probeCounter = ProbeCounter()
+        let controllerBox = WeakControllerBox()
+        let controller = WhisperServerController(
+            binaryPathProvider: { fixture.scriptURL.path },
+            modelDirectory: fixture.directory,
+            artifactProvider: { _ in fixture.artifact },
+            readinessProbe: { _, _ in probeCounter.next() > 1 },
+            // Models an inference that begins between "is it idle?" and the stop: the app's
+            // dictation flag still reads false, but a request has just been admitted.
+            isDictationActiveProvider: {
+                controllerBox.controller?.beginActiveInference()
+                return false
+            }
+        )
+        defer { controller.stopIfManaged() }
+
+        let startResult = await controller.start(model: "fixture", endpoint: fixture.endpoint)
+        guard case .success = startResult else {
+            return XCTFail("Expected managed server to start, got \(startResult)")
+        }
+        controllerBox.controller = controller
+
+        let governor = ResourceGovernor()
+        let token = controller.registerWithResourceGovernor(governor)
+        defer { governor.unregister(token) }
+
+        let outcomes = governor.simulateMemoryPressure(.critical)
+        XCTAssertEqual(outcomes.first?.evictedItems, 0)
+        XCTAssertEqual(outcomes.first?.skippedReason, "active-dictation")
+        XCTAssertTrue(controller.isManagedByApp, "an admitted inference must not lose its server")
+    }
+
+    private final class WeakControllerBox: @unchecked Sendable {
+        weak var controller: WhisperServerController?
+    }
+
     func testExternalUnmanagedWhisperServerIsUnaffectedByMemoryPressure() {
         let controller = WhisperServerController(
             binaryPathProvider: { nil },
