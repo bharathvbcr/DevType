@@ -31,6 +31,7 @@ final class PaletteContextCaptureTests: XCTestCase {
         let failures: [SelectionReader.Failure] = [
             .accessibilityUntrusted,
             .secureInputActive,
+            .concealedSelection,
             .appMuted("com.example.app"),
             .noFocusedElement,
             .noSourceSelection,
