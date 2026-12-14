@@ -233,8 +233,7 @@ public final class SnippetStore {
         /// The library is unreadable, blank, conflicted, held, or otherwise not authoritative.
         case refusedUnhealthy
         /// A retained backup could not be scanned for references, so nothing was deleted.
-        case refusedUnreadableBackup
-    }
+        case refusedUnreadableBackup    }
 
     /// Deterministic synchronization points for concurrency regression tests. Production leaves
     /// this unset, so the persistence path pays only a lock-and-nil-check at each boundary.
@@ -807,8 +806,11 @@ public final class SnippetStore {
         self.watcher = watcherFactory(fileURL)
         startWatching()
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
+        // Deferred, backup-aware image GC: once pruning drops the last backup that references an
+        // attachment, the attachment is collected — through the same health gates as the manual
+        // cleanup, and never for a file young enough to be an in-flight edit's staged image.
         backups.onDidPrune = { [weak self] _ in
-            _ = self?.collectOrphanedImagesChecked(dryRun: false)
+            _ = self?.collectDeferredOrphanedImages()
         }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it

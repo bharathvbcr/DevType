@@ -115,6 +115,34 @@ extension SnippetStore {
         dryRun: Bool = false,
         imageStore: ImageAttachmentStore = .shared
     ) -> OrphanImageCleanupResult {
+        collectOrphanedImagesChecked(dryRun: dryRun, imageStore: imageStore, modifiedBefore: nil)
+    }
+
+    /// How old an unreferenced attachment must be before the automatic post-prune sweep may
+    /// collect it. The editor writes a picked image into `Images/` before the library commit that
+    /// references it (and may wait on a Keychain prompt in between), so a sweep triggered by an
+    /// unrelated save must not treat a just-staged file as an orphan.
+    static let deferredImageCollectionGracePeriod: TimeInterval = 15 * 60
+
+    /// The automatic sweep `LibraryBackupStore.onDidPrune` runs: the same gates as the manual
+    /// cleanup, restricted to files older than `deferredImageCollectionGracePeriod`.
+    @discardableResult
+    func collectDeferredOrphanedImages(
+        imageStore: ImageAttachmentStore = .shared,
+        now: Date = Date()
+    ) -> OrphanImageCleanupResult {
+        collectOrphanedImagesChecked(
+            dryRun: false,
+            imageStore: imageStore,
+            modifiedBefore: now.addingTimeInterval(-Self.deferredImageCollectionGracePeriod)
+        )
+    }
+
+    private func collectOrphanedImagesChecked(
+        dryRun: Bool,
+        imageStore: ImageAttachmentStore,
+        modifiedBefore cutoff: Date?
+    ) -> OrphanImageCleanupResult {
         rmwLock.lock()
         let groups = loadGroups()
         let knownDigest = lastKnownDigest()
@@ -137,8 +165,7 @@ extension SnippetStore {
             } else {
                 switch backups.referencedImagePaths() {
                 case .failedUnreadableBackup:
-                    result = .refusedUnreadableBackup
-                case .scanned(let backupPaths):
+                    result = .refusedUnreadableBackup                case .scanned(let backupPaths):
                     let livePaths = Set(
                         groups
                             .flatMap(\.snippets)
@@ -148,7 +175,8 @@ extension SnippetStore {
                     result = .completed(imageStore.collectOrphans(
                         liveReferencedPaths: livePaths,
                         backupReferencedPaths: backupPaths,
-                        dryRun: dryRun
+                        dryRun: dryRun,
+                        modifiedBefore: cutoff
                     ))
                 }
             }

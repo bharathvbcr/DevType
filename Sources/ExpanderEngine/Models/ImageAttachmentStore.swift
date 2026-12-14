@@ -624,11 +624,16 @@ public final class ImageAttachmentStore {
 
     /// Removes stored images referenced by neither the live library nor any retained backup.
     /// Files referenced only by retained backups are preserved and reported in `protectedByBackups`.
+    ///
+    /// `modifiedBefore`, when set, leaves alone any file modified at or after that instant. The
+    /// automatic post-prune sweep uses it so an attachment staged by an in-flight edit (written to
+    /// `Images/` before the library commit that references it) is never collected underneath it.
     @discardableResult
     public func collectOrphans(
         liveReferencedPaths: Set<String>,
         backupReferencedPaths: Set<String>,
-        dryRun: Bool = false
+        dryRun: Bool = false,
+        modifiedBefore cutoff: Date? = nil
     ) -> OrphanCollectionReport {
         let directory = resolvedDirectory()
         let fm = FileManager.default
@@ -657,6 +662,13 @@ public final class ImageAttachmentStore {
             if backupNames.contains(name) {
                 protectedByBackups.append(name)
                 continue
+            }
+            if let cutoff {
+                let modified = (try? directory.appendingPathComponent(name)
+                    .resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate
+                // Unknown age counts as recent: the automatic sweep fails closed.
+                guard let modified, modified < cutoff else { continue }
             }
             if dryRun {
                 removed.append(name)

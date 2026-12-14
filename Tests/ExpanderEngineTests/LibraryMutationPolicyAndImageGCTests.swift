@@ -269,6 +269,11 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(imageName).path))
 
         // Delete all backup files that reference the image, then prune — onDidPrune must collect it.
+        // The attachment is older than the deferred sweep's grace period.
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-2 * SnippetStore.deferredImageCollectionGracePeriod)],
+            ofItemAtPath: imagesDir.appendingPathComponent(imageName).path
+        )
         for entry in store.backups.entries() {
             try FileManager.default.removeItem(at: entry.url)
         }
@@ -277,6 +282,39 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(imageName).path),
             "Pruning backups must collect images no longer referenced by live library or retained backups"
+        )
+    }
+
+    func testDeferredPruneSweepNeverCollectsAFreshlyStagedAttachment() throws {
+        let store = makeStore()
+        let imageStore = makeImageStore()
+        let png = try makeTestPNGData()
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet(":plain")])]).didSave)
+
+        // An editor has written its picked image but has not committed the snippet yet.
+        let staged = try imageStore.save(data: png, preferredExtension: "png")
+        let stale = try imageStore.save(data: png, preferredExtension: "png")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-2 * SnippetStore.deferredImageCollectionGracePeriod)],
+            ofItemAtPath: imagesDir.appendingPathComponent(stale).path
+        )
+
+        // An unrelated save's prune runs the automatic sweep.
+        store.backups.prune()
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(staged).path),
+            "The automatic sweep must not delete an attachment staged moments ago by an in-flight edit"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(stale).path),
+            "An old unreferenced attachment is still collected by the deferred sweep"
+        )
+
+        // The confirmed manual cleanup is not age-limited.
+        XCTAssertEqual(
+            store.collectOrphanedImagesChecked(dryRun: true, imageStore: imageStore),
+            .completed(.init(removed: [staged]))
         )
     }
 
