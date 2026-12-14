@@ -17,6 +17,54 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         )
     }
 
+    func testSwitchingImportModeAnnouncesTheNewModeSummaryOnce() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewAnnounce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let yaml = """
+        matches:
+          - trigger: ":same"
+            replace: "updated"
+          - trigger: ":new"
+            replace: "fresh"
+        """
+        let source = directory.appendingPathComponent("General.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let groupName = try XCTUnwrap(plan.groups.first?.name)
+        let existing = [
+            SnippetGroup(name: groupName, snippets: [
+                SnippetModel(title: "Exact", triggerKeyword: ":same", replacementText: "old")
+            ])
+        ]
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: existing)
+
+        let sheet = SnippetImportPreviewSheet(previewSet: previewSet, onConfirm: { _ in }, onCancel: nil)
+        var announcements: [String] = []
+        sheet.announceModeChange = { announcements.append($0) }
+        _ = sheet.view
+        XCTAssertTrue(announcements.isEmpty, "Building the sheet must not announce a mode change")
+
+        sheet.selectMode(.skipConflicts)
+        XCTAssertEqual(
+            announcements,
+            [SnippetImportPreviewSheet.modeAnnouncement(for: previewSet.skipConflicts)]
+        )
+        XCTAssertTrue(announcements[0].contains(SnippetImportPreviewSheet.modeTitle(for: .skipConflicts)))
+        XCTAssertTrue(announcements[0].contains(SnippetImportPreviewSheet.modeSummary(for: previewSet.skipConflicts)))
+
+        sheet.selectMode(.skipConflicts)
+        XCTAssertEqual(announcements.count, 1, "Reselecting the current mode must not announce again")
+
+        sheet.selectMode(.intoNewGroup)
+        XCTAssertEqual(
+            announcements.last,
+            SnippetImportPreviewSheet.modeAnnouncement(for: previewSet.intoNewGroup)
+        )
+    }
+
     func testSlowImportPhasesAreVisibleAndFailuresAreNotRawFrameworkProse() throws {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
 

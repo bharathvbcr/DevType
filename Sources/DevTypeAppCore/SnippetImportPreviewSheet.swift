@@ -463,10 +463,24 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
     }
 
+    /// VoiceOver hears the newly selected mode and what it would do, so switching cards is
+    /// audible and not only visible. Replaceable so tests can observe the announcement.
+    var announceModeChange: (String) -> Void = { DevTypeAccessibility.announce($0) }
+
+    static func modeAnnouncement(for preview: SnippetStore.ImportPreview, loc: LocalizationManager = .shared) -> String {
+        [modeTitle(for: preview.mode, loc: loc), modeSummary(for: preview, loc: loc)]
+            .filter { !$0.isEmpty }
+            .joined(separator: loc.s("import.preview.summary.separator"))
+    }
+
     func selectMode(_ mode: SnippetImportMode, focusCard: Bool = false) {
         guard Self.selectableModes.contains(mode) else { return }
+        let changed = (mode != selectedMode)
         selectedMode = mode
         syncModeSelectionUI()
+        if changed {
+            announceModeChange(Self.modeAnnouncement(for: activePreview, loc: loc))
+        }
         if focusCard, let card = modeCards.first(where: { $0.mode == mode }) {
             view.window?.makeFirstResponder(card)
         }
