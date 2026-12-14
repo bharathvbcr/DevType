@@ -10,8 +10,13 @@ import ExpanderEngine
 /// ordinary pasteboard write, followed by the user's own ⌘V, which is their keystroke going to
 /// their app with nothing of ours in the path.
 enum SecretMenuFlow {
+    /// Typed resolution output distinguishing concealed secrets from persistent plain text.
+    enum CopyPayload: Equatable, Sendable {
+        case secret(String)
+        case plainText(String)
+    }
 
-    /// Resolve a snippet to text, asking for Touch ID first when the snippet is a secret.
+    /// Resolve a snippet to a typed copy payload, asking for Touch ID first when the snippet is a secret.
     ///
     /// **Every** read of a secret goes through here — the menu, the copy palette, the insert
     /// palette. Putting the gate in the resolver rather than at each call site is what makes it
@@ -31,7 +36,7 @@ enum SecretMenuFlow {
         renderContext: MacroRenderContext? = nil,
         pendingMigration: (() -> Set<UUID>)? = nil,
         loc: LocalizationManager = .shared,
-        completion: @escaping (Result<String, ResolveFailure>) -> Void
+        completion: @escaping (Result<CopyPayload, ResolveFailure>) -> Void
     ) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async {
@@ -48,7 +53,7 @@ enum SecretMenuFlow {
                 libraryStore.loadCurrentSecrets()?.first(where: { $0.id == snippet.id }) == selectedSecret)
         }
         guard selectionIsCurrent() else { completion(.failure(.selectionChanged)); return }
-        let deliverIfCurrent = { (result: Result<String, ResolveFailure>) in
+        let deliverIfCurrent = { (result: Result<CopyPayload, ResolveFailure>) in
             completion(selectionIsCurrent() ? result : .failure(.selectionChanged))
         }
         // A busy archive lock must not be answered as "no secret" before the off-main wait
@@ -124,7 +129,7 @@ enum SecretMenuFlow {
         lookup: ((String) -> String?)? = nil,
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil
-    ) -> Result<String, ResolveFailure> {
+    ) -> Result<CopyPayload, ResolveFailure> {
         if snippet.isSecret {
             // Synchronous callers (coverage, edit rollback) still read here. The menu path uses
             // `deliverSecret`, which does not report a busy lock as a missing secret.
@@ -148,7 +153,7 @@ enum SecretMenuFlow {
         // otherwise copying after the panel loops back to the panel and never copies.
         if rendered.needsFillIn && fillValues.isEmpty { return .failure(.needsFillIn(rendered.fillFields)) }
         guard !rendered.text.isEmpty else { return .failure(.emptySnippet) }
-        return .success(rendered.text)
+        return .success(.plainText(rendered.text))
     }
 
     /// A locked login keychain fails every decrypt while metadata still answers — reporting
@@ -157,14 +162,14 @@ enum SecretMenuFlow {
     private static func resultForSecretValue(
         _ value: String?,
         secretStore: SecretStore
-    ) -> Result<String, ResolveFailure> {
+    ) -> Result<CopyPayload, ResolveFailure> {
         guard let value, !value.isEmpty else {
             if secretStore.isKeychainLocked() {
                 return .failure(.keychainLocked)
             }
             return .failure(.secretUnavailable)
         }
-        return .success(value)
+        return .success(.secret(value))
     }
 
     enum ResolveFailure: Error, Equatable {

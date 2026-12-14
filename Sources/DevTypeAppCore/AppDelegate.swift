@@ -13,6 +13,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretsSubmenu: NSMenu?
     var secretWindowController: NSWindowController?
     var secretClipboard: SecretClipboard = .shared
+    var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?

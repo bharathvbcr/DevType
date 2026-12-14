@@ -452,8 +452,8 @@ public final class PasteboardBroker {
     /// Invalidates any in-flight expansion restore so a later restore cannot clobber
     /// the copied text, and so `changeCount` tracking stays coherent with ownership.
     @discardableResult
-    public func writeUserClipboardString(_ string: String) -> Bool {
-        writeUserClipboard(representations: [(.string, Data(string.utf8))], pasteboard: .general)
+    public func writeUserClipboardString(_ string: String, pasteboard: NSPasteboard = .general) -> Bool {
+        writeUserClipboard(representations: [(.string, Data(string.utf8))], pasteboard: pasteboard)
     }
 
     /// A deliberate image copy uses the same checked publication and recovery as a text copy.

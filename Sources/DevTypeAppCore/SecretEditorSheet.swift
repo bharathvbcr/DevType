@@ -42,7 +42,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     /// same Touch ID gate as the copy flow. Injected only so tests can drive the gate's outcomes
     /// without a prompt — the default is the one gated resolver, never `SecretStore` directly.
     typealias GatedSecretRead =
-        (SnippetModel, @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void) -> Void
+        (SnippetModel, @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void) -> Void
     typealias AccessibilityAnnouncer = (String, NSAccessibilityPriorityLevel) -> Void
 
     let nameField = NSTextField()
@@ -319,12 +319,15 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
             guard let self else { return }
             self.isAuthenticating = false
             switch result {
-            case .success(let value):
+            case .success(.secret(let value)):
                 self.hasLoadedStoredValue = true
                 self.loadedValueDigest = SHA256.hash(data: Data(value.utf8))
                 // The concealed twin is the installed one here, so the swap carries it across.
                 self.valueField.stringValue = value
                 self.swapValueTwins()
+            case .success(.plainText):
+                self.applyRevealState()
+                self.setError(self.loc.s("editor.transaction.secretReadFailed"))
             case .failure(let failure):
                 self.applyRevealState()
                 // A dismissed prompt is the user's own decision, already visible to them.
