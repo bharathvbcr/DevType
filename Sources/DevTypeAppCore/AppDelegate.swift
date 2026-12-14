@@ -17,6 +17,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
+    var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -151,6 +152,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         bindSnippetStore()
         bindSecretClipboard()
         bindSecretAccessCoordinator()
+        _ = secretVaultAccessibilityCoordinator
         wireExpansionUsage()
         wireRepetitionSuggestions()
         registerHotkeys()
@@ -279,6 +281,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             secretClipboard.removeObserver(secretClipboardObserverToken)
             self.secretClipboardObserverToken = nil
         }
+        secretVaultAccessibilityCoordinator.reset()
         secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
         // and leave the snippet there in place of the user's clipboard.

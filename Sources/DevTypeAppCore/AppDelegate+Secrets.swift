@@ -217,6 +217,7 @@ extension AppDelegate {
             let controller = SecretManagerViewController(
                 secretClipboard: secretClipboard,
                 secretAccessCoordinator: secretAccessCoordinator,
+                vaultAccessibilityCoordinator: secretVaultAccessibilityCoordinator,
                 highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
@@ -619,10 +620,14 @@ extension AppDelegate {
             break
 
         case .failure(.authenticationFailed(let reason)):
+            let title = loc.s("secret.auth.failed")
+            let detail = reason.isEmpty ? nil : reason
+            secretVaultAccessibilityCoordinator.announceBiometricFailure(reason: detail)
             ToastPanel.show(
-                loc.s("secret.auth.failed"),
-                detail: reason,
-                symbol: "exclamationmark.lock.fill"
+                title,
+                detail: detail,
+                symbol: "exclamationmark.lock.fill",
+                announce: false
             )
         }
     }
