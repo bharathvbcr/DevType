@@ -314,6 +314,14 @@ public final class VoiceDictationController: @unchecked Sendable {
         await speechHandoff()
     }
 
+    /// True whenever a dictation session or post-dictation spoken AI transform is in progress.
+    /// Consulted by `WhisperServerController` so `ResourceGovernor` never evicts an active session.
+    public var isDictationActive: Bool {
+        lock.withLock {
+            lifecycle.phase != .idle || aiTransformLifecycle.activeOperation != nil
+        }
+    }
+
     // MARK: - Testing
 
     static func makeForTesting(

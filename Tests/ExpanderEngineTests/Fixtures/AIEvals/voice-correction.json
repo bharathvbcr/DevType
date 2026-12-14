@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "feature": "voiceCorrection",
+  "passThreshold": 0.80,
+  "cases": [
+    {
+      "id": "voice-short-filler",
+      "category": "shortSpeech",
+      "rawTranscript": "um please deploy the build at three",
+      "localeIdentifier": "en_US",
+      "tone": "standard",
+      "expectedProtectedSpans": [],
+      "expectExactWords": false,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-short-self-correction",
+      "category": "shortSpeech",
+      "rawTranscript": "move the review to Tuesday, sorry, Thursday morning",
+      "localeIdentifier": "en_US",
+      "tone": "standard",
+      "expectedProtectedSpans": [],
+      "expectExactWords": false,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-unpunctuated-dictation",
+      "category": "unpunctuatedDictation",
+      "rawTranscript": "we finished the migration script yesterday and ran the verification suite on the staging environment everything passed without warnings so we are ready to tag the next build tomorrow morning",
+      "localeIdentifier": "en_US",
+      "tone": "standard",
+      "expectedProtectedSpans": [],
+      "expectExactWords": false,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-unpunctuated-questions",
+      "category": "unpunctuatedDictation",
+      "rawTranscript": "did the integration test pass on the nightly runner or do we need to rerun the cache warmup step before merging",
+      "localeIdentifier": "en_US",
+      "tone": "standard",
+      "expectedProtectedSpans": [],
+      "expectExactWords": false,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-protected-spans-cli",
+      "category": "protectedSpans",
+      "rawTranscript": "run git commit with --no-verify for release v2.4.1 and check https://example.com/status",
+      "localeIdentifier": "en_US",
+      "tone": "code",
+      "expectedProtectedSpans": ["--no-verify", "v2.4.1", "https://example.com/status"],
+      "expectExactWords": false,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-protected-spans-paths",
+      "category": "protectedSpans",
+      "rawTranscript": "update /usr/local/bin/worker and verify the budget stays under 120ms for batch 42",
+      "localeIdentifier": "en_US",
+      "tone": "code",
+      "expectedProtectedSpans": ["/usr/local/bin/worker", "120ms"],
+      "expectExactWords": false,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-verbatim-policy",
+      "category": "verbatimPolicy",
+      "rawTranscript": "um keep every single word verbatim right here",
+      "localeIdentifier": "en_US",
+      "tone": "exact",
+      "expectedProtectedSpans": [],
+      "expectExactWords": true,
+      "repeatCount": 1
+    },
+    {
+      "id": "voice-multi-chunk-transcript",
+      "category": "multiChunk",
+      "rawTranscript": "The automated benchmark pipeline collects latency histograms after every nightly build and writes the structured summary into the artifact directory so engineers can compare cold and warm timings across releases.",
+      "localeIdentifier": "en_US",
+      "tone": "standard",
+      "expectedProtectedSpans": [],
+      "expectExactWords": false,
+      "repeatCount": 35
+    }
+  ]
+}

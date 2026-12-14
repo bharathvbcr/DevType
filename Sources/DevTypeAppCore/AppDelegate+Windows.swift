@@ -113,9 +113,17 @@ extension AppDelegate {
         }
         DevTypeLog.permission.info("[Permission] UI → open Permission Recovery")
         if permissionWindowController == nil || permissionWindowController?.window == nil {
-            let viewController = PermissionRecoveryController { [weak self] in
-                self?.refreshStatusItemUI()
-            }
+            let viewController = PermissionRecoveryController(onStatusChanged: { [weak self] in
+                let notify = {
+                    self?.refreshStatusItemUI()
+                    NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
+                }
+                if Thread.isMainThread {
+                    notify()
+                } else {
+                    DispatchQueue.main.async(execute: notify)
+                }
+            })
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             PermissionRecoveryWindowLayout.apply(to: window)
@@ -147,7 +155,13 @@ extension AppDelegate {
         }
     }
 
-    func openOnboarding() {
+    @objc func openOnboarding(_ sender: Any? = nil) {
+        if let recoveryWindow = permissionWindowController?.window, recoveryWindow.isVisible {
+            DevTypeLog.permission.info(
+                "[Permission] UI → closing Permission Recovery before opening Setup"
+            )
+            recoveryWindow.close()
+        }
         // Single-flight: launch path + onIdentityResolved can both call presentOnboardingOrRecoveryIfNeeded.
         if let existing = onboardingWindowController?.window, existing.isVisible {
             DevTypeLog.permission.debug("[Permission] UI → onboarding already visible (single-flight)")
@@ -170,6 +184,9 @@ extension AppDelegate {
                         self?.openHomeAfterOnboardingClose = true
                     }
                     self?.refreshStatusItemUI()
+                    if PreferencesWindowController.shared.window?.isVisible == true {
+                        PreferencesWindowController.shared.refreshPermissionState()
+                    }
                     PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
                 }
             )
@@ -180,6 +197,7 @@ extension AppDelegate {
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
             window.center()
             window.isReleasedWhenClosed = false
+            window.delegate = viewController
             // Replace rather than accumulate: a re-created window would otherwise leave the
             // previous block-based observer registered against a dead window forever.
             if let onboardingCloseObserver {
@@ -215,6 +233,11 @@ extension AppDelegate {
                 }
             }
             onboardingWindowController = NSWindowController(window: window)
+        } else if let onboarding = onboardingWindowController?.window?.contentViewController
+            as? PermissionOnboardingController {
+            // The window is retained across closes; start the wizard over rather than
+            // reopening on whatever step it was dismissed from.
+            onboarding.prepareForPresentation()
         }
         AppActivationPolicyCoordinator.shared.trackWindow(onboardingWindowController?.window)
         PermissionRequester.shared.beginSetupActivation()

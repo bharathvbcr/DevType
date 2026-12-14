@@ -41,6 +41,12 @@ extension AppDelegate {
         // installed yet. Refreshing would flash Tap Failed before coordinator.start().
     }
 
+    /// "Complete Setup…" is offered until onboarding completes, and not while Setup is already
+    /// on screen (Troubleshooting › Setup Wizard… stays available either way).
+    var shouldOfferCompleteSetupMenuItem: Bool {
+        !ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults) && !isOnboardingVisible
+    }
+
     func rebuildMenu() {
         guard !statusItemContext.menuIsOpen else {
             menuRebuildPending = true
@@ -173,6 +179,15 @@ extension AppDelegate {
         stopSpeakingItem.isHidden = !isSpeaking
         menu.addItem(stopSpeakingItem)
         stopSpeakingMenuItem = stopSpeakingItem
+
+        let completeSetupItem = item(
+            loc.s("menu.completeSetup"),
+            "sparkles",
+            #selector(openOnboarding(_:))
+        )
+        completeSetupItem.isHidden = !shouldOfferCompleteSetupMenuItem
+        menu.addItem(completeSetupItem)
+        completeSetupMenuItem = completeSetupItem
 
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
@@ -323,6 +338,14 @@ extension AppDelegate {
         let recoveryItem = AppMenuCommand.permissionRecovery.makeMenuItem(target: self, loc: loc, includeIcon: true)
         troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
+
+        let setupWizardItem = item(
+            loc.s("menu.setupWizard"),
+            "wand.and.stars",
+            #selector(openOnboarding(_:))
+        )
+        troubleshootingMenu.addItem(setupWizardItem)
+        setupWizardMenuItem = setupWizardItem
 
         // Straight to the evidence tab — logs, identity, Copy Logs — without
         // walking through Status & Fix first.
@@ -559,6 +582,7 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
             display: display,
@@ -842,11 +866,13 @@ extension AppDelegate {
     /// Start/stop `SelectionMonitor` from persisted AI and speech-trigger preferences.
     /// Preferences also syncs via `AIPreferences.isEnabled`; this covers cold launch.
     func syncSelectionMonitorWithAIPreferences() {
+        AIPreferences.migrateTypedTriggersOptInIfNeeded()
         SelectionMonitor.shared.syncWithPreferences()
     }
 
     @objc func quitApp(_ sender: Any?) {
         DevTypeLog.app.info("[App] quit requested")
+        isTerminating = true
         SelectionMonitor.shared.stop()
         EventTapEngine.shared.stop()
         SecureInputMonitor.shared.stopMonitoring()

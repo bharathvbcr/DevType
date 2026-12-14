@@ -109,6 +109,11 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 LocalizationManager.shared.s("onboarding.skip"),
                 "cancelButton must never be relabeled on \(step)"
             )
+            XCTAssertEqual(controller.utilityButtonForTesting?.keyEquivalent, "", "utilityButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.limitedModeActionButtonForTesting.keyEquivalent, "", "limitedModeActionButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.secondaryButtonForTesting?.keyEquivalent, "", "secondaryButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.backButtonForTesting?.keyEquivalent, "", "backButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.primaryButtonForTesting?.keyEquivalent, "\r", "primaryButton must keep Return on \(step)")
 
             controller.triggerCancelActionForTesting()
             XCTAssertEqual(finishedCount, 1, "Triggering cancel on \(step) must invoke onFinished()")
@@ -320,6 +325,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         var deferredCount = 0
+        var relaunchCount = 0
         var completedFlags: [Bool] = []
         let deniedSnapshot = PermissionSnapshot(
             canListenTap: false,
@@ -329,6 +335,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let controller = PermissionOnboardingController(
             defaults: defaults,
             permissionSnapshotProvider: { deniedSnapshot },
+            relaunchHandler: {
+                relaunchCount += 1
+                return true
+            },
             onDeferred: { deferredCount += 1 },
             onFinished: { completed in completedFlags.append(completed) }
         )
@@ -339,27 +349,89 @@ final class PermissionOnboardingUXTests: XCTestCase {
         controller.view.layoutSubtreeIfNeeded()
 
         controller.setStepForTesting(.accessibilityAndPost)
-        XCTAssertNotEqual(
-            controller.viewModel.utilityTitle,
-            LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
-            "Open Home (Limited Mode) stays hidden before an Accessibility request attempt"
-        )
-        XCTAssertEqual(controller.viewModel.utilityTitle, LocalizationManager.shared.s("onboarding.relaunch"))
-        XCTAssertFalse(controller.viewModel.isLimitedModeBannerVisible)
+        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
+        let limitedModeButton = controller.limitedModeActionButtonForTesting
+        // Before an Accessibility request attempt, Relaunch DevType is visible in the footer
+        // while the limited-mode banner and its inline action stay hidden.
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(limitedModeButton.isHidden)
 
         controller.setDidAttemptAccessibilityRequestForTesting(true)
-        XCTAssertTrue(controller.viewModel.isUtilityVisible, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
-        XCTAssertEqual(controller.viewModel.utilityTitle, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
-        XCTAssertEqual(controller.viewModel.primaryTitle, LocalizationManager.shared.s("onboarding.requestAccessibility"))
-        XCTAssertEqual(controller.viewModel.secondaryTitle, LocalizationManager.shared.s("onboarding.openAccessibility"))
-        XCTAssertTrue(controller.viewModel.isLimitedModeBannerVisible)
+        XCTAssertFalse(utility.isHidden, "Relaunch DevType must stay visible in the footer after declining Accessibility")
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
+        XCTAssertTrue(utility.keyEquivalent.isEmpty, "utilityButton must keep an empty keyEquivalent")
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.requestAccessibility"))
+        XCTAssertEqual(controller.secondaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.openAccessibility"))
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertEqual(controller.limitedModeTextForTesting, LocalizationManager.shared.s("onboarding.ax.limitedModeNote"))
+        XCTAssertFalse(limitedModeButton.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode) inside the banner")
+        XCTAssertTrue(limitedModeButton.isEnabled)
+        XCTAssertEqual(limitedModeButton.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(limitedModeButton.keyEquivalent.isEmpty, "limitedModeActionButton must keep an empty keyEquivalent")
 
-        controller.triggerUtilityActionForTesting()
+        utility.performClick(nil)
+        XCTAssertEqual(relaunchCount, 1, "Clicking utilityButton on Step 3 must invoke relaunchApp()")
+        XCTAssertEqual(deferredCount, 0)
+        XCTAssertTrue(completedFlags.isEmpty)
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+
+        limitedModeButton.performClick(nil)
         XCTAssertEqual(deferredCount, 1)
         XCTAssertEqual(completedFlags, [false])
         XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
         XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+    }
+
+    func testStep3LimitedModeBannerHidesWhenRequestInFlightOrGrantedAndRefreshesLocalization() throws {
+        var snapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+        controller.setStepForTesting(.accessibilityAndPost)
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+
+        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
+        let limitedModeButton = controller.limitedModeActionButtonForTesting
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            controller.refreshLocalization()
+            XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            XCTAssertFalse(limitedModeButton.isHidden)
+            XCTAssertEqual(
+                limitedModeButton.title,
+                LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
+                "[\(language.rawValue)] refreshLocalization must update limitedModeActionButton title"
+            )
+            XCTAssertEqual(
+                utility.title,
+                LocalizationManager.shared.s("onboarding.relaunch"),
+                "[\(language.rawValue)] utilityButton must keep Relaunch DevType title"
+            )
+        }
+
+        // Hide immediately while a new Accessibility request is in flight.
+        controller.setRequestInFlightForTesting(true)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(limitedModeButton.isHidden)
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
+
+        controller.setRequestInFlightForTesting(false)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(limitedModeButton.isHidden)
+
+        // Hide immediately once Accessibility is granted, while keeping Relaunch if Post Events is still missing.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.renderForTesting()
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(limitedModeButton.isHidden)
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
     }
 
     func testStep3LimitedModeCalloutFitsAtFixed620x640GeometryAcrossLanguages() {
@@ -383,8 +455,635 @@ final class PermissionOnboardingUXTests: XCTestCase {
             window.contentView?.layoutSubtreeIfNeeded()
             controller.view.layoutSubtreeIfNeeded()
 
+            XCTAssertNotNil(controller.hostingController)
             XCTAssertTrue(controller.viewModel.isLimitedModeBannerVisible)
             XCTAssertFalse(controller.limitedModeTextForTesting.isEmpty)
+            XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+            XCTAssertEqual(
+                controller.limitedModeActionButtonForTesting.title,
+                LocalizationManager.shared.s("onboarding.openHomeLimitedMode")
+            )
+            XCTAssertEqual(
+                controller.utilityButtonForTesting?.title,
+                LocalizationManager.shared.s("onboarding.relaunch")
+            )
+            XCTAssertGreaterThanOrEqual(controller.view.bounds.width, 560)
+            XCTAssertGreaterThanOrEqual(controller.view.bounds.height, 520)
         }
+    }
+
+    func testDoneMissingAccessibilityShowsInlineRecoveryHidesTestExpansionAndShowsBack() {
+        _ = NSApplication.shared
+        let missingAX = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var openedKinds: [PermissionKind] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { missingAX },
+            isTapRunningProvider: { false },
+            openSettingsHandler: { openedKinds.append($0) },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let loc = LocalizationManager.shared
+        XCTAssertFalse(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertEqual(controller.permissionActionBarForTesting.targetKind, .accessibility)
+        XCTAssertFalse(controller.sandboxRequestPermissionButtonForTesting.isHidden)
+        XCTAssertEqual(
+            controller.sandboxRequestPermissionButtonForTesting.title,
+            loc.s("onboarding.requestAccessibility")
+        )
+        XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertEqual(
+            controller.sandboxOpenSettingsButtonForTesting.title,
+            loc.s("onboarding.openAccessibility")
+        )
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
+        XCTAssertTrue(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertFalse(controller.viewModel.isSandboxTestExpansionVisible)
+        XCTAssertFalse(controller.viewModel.isSecondaryVisible)
+        XCTAssertEqual(
+            controller.sandboxHintLabelForTesting.stringValue,
+            loc.s("onboarding.sandbox.blockedAXHint")
+        )
+
+        controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        XCTAssertEqual(openedKinds, [.accessibility])
+    }
+
+    func testDoneInlineRequestAccessibilityIsSingleFlightShowsLimitedModeAndEnablesFinishOnGrant() {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var requestedKinds: [PermissionKind] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            requestPermissionHandler: { requestedKinds.append($0) },
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        let loc = LocalizationManager.shared
+        let requestButton = controller.sandboxRequestPermissionButtonForTesting
+        XCTAssertTrue(requestButton.isEnabled)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        // Rapid double-click and programmatic re-entry must be single-flight: only one request fires while settling.
+        requestButton.performClick(nil)
+        requestButton.performClick(nil)
+        controller.permissionActionBarForTesting.onRequest?(.accessibility)
+        XCTAssertEqual(requestedKinds, [.accessibility])
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertFalse(requestButton.isEnabled)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        // Wait for settle while Accessibility remains denied -> reveals limited-mode deferral.
+        let deniedSettled = expectation(description: "Accessibility request settles while denied")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            deniedSettled.fulfill()
+        }
+        wait(for: [deniedSettled], timeout: 1.0)
+
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertTrue(requestButton.isEnabled)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeTextForTesting, loc.s("onboarding.ax.limitedModeNote"))
+        // Limited Mode is offered inside its banner; the footer utility slot stays Relaunch.
+        XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeActionButtonForTesting.title, loc.s("onboarding.openHomeLimitedMode"))
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.ax.stillMissing")))
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
+
+        // Second request succeeds before settle -> Finish unlocks and bar pivots to Input Monitoring.
+        requestButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.accessibility, .accessibility])
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+
+        let grantedSettled = expectation(description: "Accessibility request settles after grant")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            grantedSettled.fulfill()
+        }
+        wait(for: [grantedSettled], timeout: 1.0)
+
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.permissionActionBarForTesting.targetKind, .inputMonitoring)
+        XCTAssertEqual(requestButton.title, loc.s("onboarding.requestInputMonitoring"))
+    }
+
+    func testDoneSingleTestExpansionOwnerAcrossPermissionStates() {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        var tapRunning = false
+        var requestedKinds: [PermissionKind] = []
+        var openedKinds: [PermissionKind] = []
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            openSettingsHandler: { openedKinds.append($0) },
+            requestPermissionHandler: { requestedKinds.append($0) },
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        let loc = LocalizationManager.shared
+
+        // State 1: canUseAX && !canListenTap -> Request Input Monitoring + Open Settings + 1 Test Expansion in sandbox.
+        XCTAssertFalse(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertEqual(controller.permissionActionBarForTesting.targetKind, .inputMonitoring)
+        XCTAssertEqual(
+            controller.sandboxRequestPermissionButtonForTesting.title,
+            loc.s("onboarding.requestInputMonitoring")
+        )
+        XCTAssertEqual(
+            controller.sandboxOpenSettingsButtonForTesting.title,
+            loc.s("onboarding.openSettings")
+        )
+        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+
+        controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        controller.sandboxRequestPermissionButtonForTesting.performClick(nil)
+        XCTAssertEqual(openedKinds, [.inputMonitoring])
+        XCTAssertEqual(requestedKinds, [.inputMonitoring])
+
+        // State 2: canUseAX && canListenTap && !tap -> 1 Test Expansion (sandbox) + Relaunch; Request/Open hidden.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        tapRunning = false
+        controller.renderForTesting()
+
+        XCTAssertTrue(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertNil(controller.permissionActionBarForTesting.targetKind)
+        XCTAssertTrue(controller.sandboxRequestPermissionButtonForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+
+        // State 3: canUseAX && canListenTap && tap -> footer owns the sole Test Expansion button, Back hides.
+        tapRunning = true
+        controller.renderForTesting()
+
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.title, loc.s("onboarding.testExpansion"))
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+    }
+
+    func testOpenSettingsHintOmitsImThenAXOnDoneStep() {
+        let missingBoth = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { missingBoth })
+        let loc = LocalizationManager.shared
+
+        let step2Hint = controller.openSettingsHintForTesting(
+            for: .inputMonitoring,
+            didOpen: true,
+            snapshot: missingBoth,
+            step: .inputMonitoring
+        )
+        XCTAssertTrue(step2Hint.contains(loc.s("onboarding.hint.imThenAX")))
+
+        let doneHint = controller.openSettingsHintForTesting(
+            for: .inputMonitoring,
+            didOpen: true,
+            snapshot: missingBoth,
+            step: .done
+        )
+        XCTAssertFalse(doneHint.contains(loc.s("onboarding.hint.imThenAX")))
+    }
+
+    func testDoneInlineRecoveryStatesFitAtFixed620x640GeometryAcrossLanguages() {
+        let scenarios: [(name: String, snapshot: PermissionSnapshot, tapRunning: Bool, attemptedAX: Bool)] = [
+            ("missingAX", PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, false),
+            ("missingAXLimitedMode", PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, true),
+            ("missingInputMonitoring", PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false), false, false),
+            ("tapStopped", PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), false, false)
+        ]
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            for scenario in scenarios {
+                _ = NSApplication.shared
+                let controller = PermissionOnboardingController(
+                    permissionSnapshotProvider: { scenario.snapshot },
+                    isTapRunningProvider: { scenario.tapRunning },
+                    onFinished: { _ in }
+                )
+                let window = NSWindow(contentViewController: controller)
+                window.styleMask = [.titled, .closable, .miniaturizable]
+                window.setContentSize(NSSize(width: 620, height: 640))
+                controller.setStepForTesting(.done)
+                if scenario.attemptedAX {
+                    controller.setDidAttemptAccessibilityRequestForTesting(true)
+                }
+                window.contentView?.layoutSubtreeIfNeeded()
+                controller.view.layoutSubtreeIfNeeded()
+
+                XCTAssertNotNil(controller.hostingController)
+                XCTAssertFalse(controller.viewModel.titleText.isEmpty)
+                XCTAssertFalse(controller.viewModel.bodyText.isEmpty)
+                XCTAssertFalse(controller.viewModel.sandboxHint.isEmpty)
+                XCTAssertGreaterThanOrEqual(controller.view.bounds.width, 560)
+                XCTAssertGreaterThanOrEqual(controller.view.bounds.height, 520)
+            }
+        }
+    }
+
+    func testDoneLimitedModeKeepsRelaunchVisibleBesideTheBannerAction() {
+        _ = NSApplication.shared
+        let missingAX = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var relaunchCount = 0
+        var deferredCount = 0
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { missingAX },
+            isTapRunningProvider: { false },
+            relaunchHandler: {
+                relaunchCount += 1
+                return true
+            },
+            onDeferred: { deferredCount += 1 },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let loc = LocalizationManager.shared
+        let banner = controller.limitedModeBannerForTesting
+        let limitedModeButton = controller.limitedModeActionButtonForTesting
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertFalse(limitedModeButton.isHidden)
+        XCTAssertEqual(limitedModeButton.title, loc.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(limitedModeButton.keyEquivalent.isEmpty)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
+
+        // The banner action is hosted inside the limited-mode banner in SwiftUI.
+        XCTAssertTrue(controller.viewModel.isLimitedModeBannerVisible)
+        XCTAssertTrue(controller.viewModel.isLimitedModeActionVisible)
+        XCTAssertEqual(controller.viewModel.limitedModeActionTitle, loc.s("onboarding.openHomeLimitedMode"))
+
+        // The footer utility relaunches; it must not defer to Home.
+        controller.utilityButtonForTesting?.performClick(nil)
+        XCTAssertEqual(relaunchCount, 1)
+        XCTAssertEqual(deferredCount, 0)
+    }
+
+    func testWindowShouldCloseInterceptionAndThreeSheetBranches() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let deniedSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        // Branch 1: Continue Setup & Escape keep Setup open on the current step without deferring.
+        do {
+            let suite = "com.devtype.tests.onboarding.closeSheet.continue.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var presentedAlerts: [NSAlert] = []
+            var nextResponse: NSApplication.ModalResponse = .alertSecondButtonReturn
+            var deferredCount = 0
+            var finishedFlags: [Bool] = []
+
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                isTerminatingProvider: { false },
+                closeSheetPresenter: { _, alert, completion in
+                    presentedAlerts.append(alert)
+                    completion(nextResponse)
+                },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { finishedFlags.append($0) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.delegate = controller
+            controller.setStepForTesting(.inputMonitoring)
+
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(presentedAlerts.count, 1)
+            let alert = try XCTUnwrap(presentedAlerts.first)
+            XCTAssertEqual(alert.messageText, loc.s("onboarding.closeSheet.title"))
+            XCTAssertEqual(alert.informativeText, loc.s("onboarding.closeSheet.message"))
+            XCTAssertEqual(
+                alert.buttons.map(\.title),
+                [
+                    loc.s("onboarding.openHomeLimitedMode"),
+                    loc.s("onboarding.closeSheet.continue"),
+                    loc.s("onboarding.closeSheet.closeToMenuBar")
+                ]
+            )
+            XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
+            XCTAssertEqual(alert.buttons[2].keyEquivalent, "")
+            XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+            XCTAssertEqual(deferredCount, 0)
+            XCTAssertTrue(finishedFlags.isEmpty)
+            XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+
+            // Pressing Escape (cancel response) also keeps Setup open on the same step.
+            nextResponse = .cancel
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(presentedAlerts.count, 2)
+            XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+            XCTAssertEqual(deferredCount, 0)
+            XCTAssertTrue(finishedFlags.isEmpty)
+            XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+        }
+
+        // Branch 2: Open Home (Limited Mode) persists deferral, calls onDeferred and onFinished(false).
+        do {
+            let suite = "com.devtype.tests.onboarding.closeSheet.openHome.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var deferredCount = 0
+            var finishedFlags: [Bool] = []
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                isTerminatingProvider: { false },
+                closeSheetPresenter: { _, _, completion in
+                    completion(.alertFirstButtonReturn)
+                },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { finishedFlags.append($0) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.delegate = controller
+
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(deferredCount, 1)
+            XCTAssertEqual(finishedFlags, [false])
+            XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+            XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        }
+
+        // Branch 3: Close to Menu Bar persists deferral and calls onFinished(false) without opening Home.
+        do {
+            let suite = "com.devtype.tests.onboarding.closeSheet.menuBar.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var deferredCount = 0
+            var finishedFlags: [Bool] = []
+            let controller = PermissionOnboardingController(
+                defaults: defaults,
+                permissionSnapshotProvider: { deniedSnapshot },
+                isTerminatingProvider: { false },
+                closeSheetPresenter: { _, _, completion in
+                    completion(.alertThirdButtonReturn)
+                },
+                onDeferred: { deferredCount += 1 },
+                onFinished: { finishedFlags.append($0) }
+            )
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.delegate = controller
+
+            XCTAssertFalse(controller.windowShouldClose(window))
+            XCTAssertEqual(deferredCount, 0)
+            XCTAssertEqual(finishedFlags, [false])
+            XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+            XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        }
+    }
+
+    func testWindowShouldCloseBypassesSheetWhenTerminatingDeferredOrCompleted() throws {
+        _ = NSApplication.shared
+        let deniedSnapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+
+        let suite = "com.devtype.tests.onboarding.closeSheet.bypass.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var isTerminating = true
+        var sheetPresentations = 0
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { deniedSnapshot },
+            isTerminatingProvider: { isTerminating },
+            closeSheetPresenter: { _, _, completion in
+                sheetPresentations += 1
+                completion(.alertSecondButtonReturn)
+            },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.delegate = controller
+
+        // App termination bypasses sheet.
+        XCTAssertTrue(controller.windowShouldClose(window))
+        XCTAssertEqual(sheetPresentations, 0)
+
+        // Already deferred bypasses sheet.
+        isTerminating = false
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertTrue(controller.windowShouldClose(window))
+        XCTAssertEqual(sheetPresentations, 0)
+
+        // Completed onboarding bypasses sheet.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            defaults: defaults
+        )
+        XCTAssertTrue(controller.windowShouldClose(window))
+        XCTAssertEqual(sheetPresentations, 0)
+    }
+
+    func testHomeSetupIncompleteBannerVisibilityAndActions() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let suite = "com.devtype.tests.home.setupBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var resumeCalls = 0
+        var recoveryCalls = 0
+        let home = HomeViewController(
+            defaults: defaults,
+            openOnboarding: { resumeCalls += 1 },
+            openPermissionRecovery: { recoveryCalls += 1 }
+        )
+        home.view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        home.view.layoutSubtreeIfNeeded()
+
+        let banner = try XCTUnwrap(home.setupIncompleteBannerForTesting)
+        let resumeButton = try XCTUnwrap(home.resumeSetupButtonForTesting)
+        let recoveryButton = try XCTUnwrap(home.setupBannerRecoveryButtonForTesting)
+
+        // Hidden when onboarding is neither deferred nor completed.
+        XCTAssertTrue(banner.isHidden)
+
+        // Visible when deferred and incomplete.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        home.refresh()
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertEqual(resumeButton.title, loc.s("home.setupIncomplete.resume"))
+        XCTAssertEqual(recoveryButton.title, loc.s("home.setupIncomplete.recovery"))
+
+        resumeButton.performClick(nil)
+        recoveryButton.performClick(nil)
+        XCTAssertEqual(resumeCalls, 1)
+        XCTAssertEqual(recoveryCalls, 1)
+
+        // Hidden once onboarding completes or deferred onboarding promotes.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            defaults: defaults
+        )
+        home.refresh()
+        XCTAssertTrue(banner.isHidden)
+    }
+
+    func testMenuBarShowsCompleteSetupUntilCompletedAndKeepsSetupWizardInTroubleshooting() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let suite = "com.devtype.tests.menu.setupItems.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let appDelegate = AppDelegate()
+        appDelegate.onboardingDefaults = defaults
+        appDelegate.rebuildMenuForTesting()
+
+        let completeSetupItem = try XCTUnwrap(appDelegate.completeSetupMenuItemForTesting)
+        let setupWizardItem = try XCTUnwrap(appDelegate.setupWizardMenuItemForTesting)
+        let troubleshootingSubmenu = try XCTUnwrap(appDelegate.troubleshootingMenuItemForTesting?.submenu)
+
+        XCTAssertEqual(completeSetupItem.title, loc.s("menu.completeSetup"))
+        XCTAssertEqual(completeSetupItem.action, #selector(AppDelegate.openOnboarding(_:)))
+        XCTAssertFalse(completeSetupItem.isHidden)
+
+        XCTAssertEqual(setupWizardItem.title, loc.s("menu.setupWizard"))
+        XCTAssertEqual(setupWizardItem.action, #selector(AppDelegate.openOnboarding(_:)))
+        XCTAssertFalse(setupWizardItem.isHidden)
+        XCTAssertTrue(troubleshootingSubmenu.items.contains(setupWizardItem))
+
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            defaults: defaults
+        )
+        appDelegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(completeSetupItem.isHidden)
+        XCTAssertFalse(setupWizardItem.isHidden)
+    }
+
+    func testCloseSheetHomeBannerAndMenuStringsExistInAllLanguages() {
+        let keys = [
+            "onboarding.openHomeLimitedMode",
+            "onboarding.closeSheet.title",
+            "onboarding.closeSheet.message",
+            "onboarding.closeSheet.continue",
+            "onboarding.closeSheet.closeToMenuBar",
+            "menu.completeSetup",
+            "menu.setupWizard",
+            "home.setupIncomplete.title",
+            "home.setupIncomplete.message",
+            "home.setupIncomplete.resume",
+            "home.setupIncomplete.recovery"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "[\(language.rawValue)] missing \(key)")
+                XCTAssertFalse(table[key]?.isEmpty ?? true, "[\(language.rawValue)] empty value for \(key)")
+            }
+        }
+    }
+
+    func testPrepareForPresentationRestartsRetainedSetupAtFirstActionableStep() {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+
+        // Dismissed mid-wizard after navigating Back: the step and the Back pause are stale state.
+        controller.setStepForTesting(.accessibilityAndPost)
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
+
+        controller.prepareForPresentation()
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
+
+        // Re-opened after everything was granted elsewhere: start on Done, not the old step.
+        controller.setStepForTesting(.inputMonitoring)
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        controller.prepareForPresentation()
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+    }
+
+    func testCompleteSetupMenuItemHidesWhileSetupIsVisible() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.menu.completeSetupVisible.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let appDelegate = AppDelegate()
+        appDelegate.onboardingDefaults = defaults
+        appDelegate.rebuildMenuForTesting()
+        let completeSetupItem = try XCTUnwrap(appDelegate.completeSetupMenuItemForTesting)
+        XCTAssertFalse(completeSetupItem.isHidden)
+
+        let setupWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        setupWindow.isReleasedWhenClosed = false
+        appDelegate.onboardingWindowController = NSWindowController(window: setupWindow)
+        setupWindow.orderFront(nil)
+        defer { setupWindow.orderOut(nil) }
+        appDelegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(completeSetupItem.isHidden, "Complete Setup… duplicates the visible Setup window")
+        XCTAssertFalse(try XCTUnwrap(appDelegate.setupWizardMenuItemForTesting).isHidden)
+
+        setupWindow.orderOut(nil)
+        appDelegate.refreshStatusItemUIForTesting()
+        XCTAssertFalse(completeSetupItem.isHidden)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 import SwiftUI
 
 // MARK: - Permission Onboarding View Model
@@ -32,6 +33,9 @@ final class PermissionOnboardingViewModel: ObservableObject {
 
     @Published var isLimitedModeBannerVisible: Bool = false
     @Published var limitedModeText: String = ""
+    @Published var isLimitedModeActionVisible: Bool = false
+    @Published var isLimitedModeActionEnabled: Bool = true
+    @Published var limitedModeActionTitle: String = LocalizationManager.shared.s("onboarding.openHomeLimitedMode")
 
     @Published var isAnomalyBannerVisible: Bool = false
     @Published var anomalyText: String = ""
@@ -53,7 +57,12 @@ final class PermissionOnboardingViewModel: ObservableObject {
     @Published var sandboxInactiveBadgeText: String = ""
     @Published var sandboxChips: [OnboardingStarterChipState] = []
     @Published var isSandboxActionsVisible: Bool = false
+    @Published var sandboxRecoveryTargetKind: PermissionKind?
+    @Published var isSandboxRequestPermissionVisible: Bool = false
+    @Published var isSandboxRequestPermissionEnabled: Bool = true
+    @Published var sandboxRequestPermissionTitle: String = ""
     @Published var isSandboxOpenSettingsVisible: Bool = false
+    @Published var isSandboxTestExpansionVisible: Bool = false
     @Published var sandboxTestExpansionTitle: String = ""
     @Published var sandboxOpenSettingsTitle: String = ""
 
@@ -75,8 +84,10 @@ final class PermissionOnboardingViewModel: ObservableObject {
     var onBack: (() -> Void)?
     var onCancel: (() -> Void)?
     var onToggleTroubleshooting: (() -> Void)?
+    var onOpenHomeLimitedMode: (() -> Void)?
     var onSelectSandboxChip: ((String) -> Void)?
     var onSandboxTextChanged: ((String) -> Void)?
+    var onSandboxRequestPermission: (() -> Void)?
     var onSandboxTestExpansion: (() -> Void)?
     var onSandboxOpenSettings: (() -> Void)?
 
@@ -281,19 +292,25 @@ struct PermissionOnboardingView: View {
                 .disabled(!viewModel.isSandboxEnabled)
                 .focused($focusedTarget, equals: .sandboxField)
                 .accessibilityLabel(viewModel.sandboxTitle)
+                .onSubmit {
+                    // Consume Return inside the sandbox field so Finish (.defaultAction) is not triggered.
+                }
                 .onChange(of: viewModel.sandboxInputText) { _, newValue in
                     viewModel.onSandboxTextChanged?(newValue)
                 }
 
             if viewModel.isSandboxActionsVisible {
                 DevTypeAdaptiveButtonGroup(horizontalSpacing: 8, verticalSpacing: 8) {
-                    Button {
-                        viewModel.onSandboxTestExpansion?()
-                    } label: {
-                        DevTypeCapsuleLabel(viewModel.sandboxTestExpansionTitle)
+                    if viewModel.isSandboxRequestPermissionVisible {
+                        Button {
+                            viewModel.onSandboxRequestPermission?()
+                        } label: {
+                            DevTypeCapsuleLabel(viewModel.sandboxRequestPermissionTitle)
+                        }
+                        .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, controlSize: .small))
+                        .disabled(!viewModel.isSandboxRequestPermissionEnabled)
+                        .accessibilityLabel(viewModel.sandboxRequestPermissionTitle)
                     }
-                    .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, controlSize: .small))
-                    .accessibilityLabel(viewModel.sandboxTestExpansionTitle)
 
                     if viewModel.isSandboxOpenSettingsVisible {
                         Button {
@@ -303,6 +320,16 @@ struct PermissionOnboardingView: View {
                         }
                         .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, controlSize: .small))
                         .accessibilityLabel(viewModel.sandboxOpenSettingsTitle)
+                    }
+
+                    if viewModel.isSandboxTestExpansionVisible {
+                        Button {
+                            viewModel.onSandboxTestExpansion?()
+                        } label: {
+                            DevTypeCapsuleLabel(viewModel.sandboxTestExpansionTitle)
+                        }
+                        .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, controlSize: .small))
+                        .accessibilityLabel(viewModel.sandboxTestExpansionTitle)
                     }
                 }
             }
@@ -336,11 +363,25 @@ struct PermissionOnboardingView: View {
                 .foregroundStyle(DevTypeSwiftUIColors.statusOrange)
                 .accessibilityHidden(true)
 
-            Text(viewModel.limitedModeText)
-                .devTypeFont(.caption)
-                .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(viewModel.limitedModeText)
+                    .devTypeFont(.caption)
+                    .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if viewModel.isLimitedModeActionVisible {
+                    Button {
+                        viewModel.onOpenHomeLimitedMode?()
+                    } label: {
+                        DevTypeCapsuleLabel(viewModel.limitedModeActionTitle)
+                    }
+                    .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, controlSize: .small))
+                    .disabled(!viewModel.isLimitedModeActionEnabled)
+                    .accessibilityLabel(viewModel.limitedModeActionTitle)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

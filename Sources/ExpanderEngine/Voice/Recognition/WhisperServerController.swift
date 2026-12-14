@@ -16,7 +16,7 @@ import Foundation
 /// The binary comes from `WhisperServerSetup.installedBinaryPath()` and the host is pinned
 /// to loopback, so neither is user-supplied text that could redirect what gets executed or
 /// where audio goes.
-public final class WhisperServerController: @unchecked Sendable {
+public final class WhisperServerController: ResourceGovernorParticipant, @unchecked Sendable {
     private enum StartAdmission {
         case admitted
         case alreadyRunning
@@ -79,6 +79,8 @@ public final class WhisperServerController: @unchecked Sendable {
     private var outputLog = ""
     private var isStarting = false
     private var isDownloadingModel = false
+    private var activeInferenceCount = 0
+    private var isDictationActiveProvider: @Sendable () -> Bool
     private let binaryPathProvider: @Sendable () -> String?
     private let modelDirectory: URL
     private let artifactProvider: @Sendable (String) -> WhisperModelDownloadPolicy.Artifact?
@@ -95,6 +97,7 @@ public final class WhisperServerController: @unchecked Sendable {
         }
         beforeModelIdentityRecheckForTesting = nil
         beforeDownloadForTesting = nil
+        isDictationActiveProvider = { false }
     }
 
     /// Isolated dependency seam for model-integrity and process-policy tests. Production always
@@ -105,7 +108,8 @@ public final class WhisperServerController: @unchecked Sendable {
         artifactProvider: @escaping @Sendable (String) -> WhisperModelDownloadPolicy.Artifact?,
         readinessProbe: @escaping @Sendable (URL, TimeInterval) async -> Bool,
         beforeModelIdentityRecheckForTesting: (@Sendable (URL) -> Void)? = nil,
-        beforeDownloadForTesting: (@Sendable () async -> Void)? = nil
+        beforeDownloadForTesting: (@Sendable () async -> Void)? = nil,
+        isDictationActiveProvider: @escaping @Sendable () -> Bool = { false }
     ) {
         self.binaryPathProvider = binaryPathProvider
         self.modelDirectory = modelDirectory
@@ -113,6 +117,7 @@ public final class WhisperServerController: @unchecked Sendable {
         self.readinessProbe = readinessProbe
         self.beforeModelIdentityRecheckForTesting = beforeModelIdentityRecheckForTesting
         self.beforeDownloadForTesting = beforeDownloadForTesting
+        self.isDictationActiveProvider = isDictationActiveProvider
     }
 
     // MARK: - State
@@ -356,10 +361,137 @@ public final class WhisperServerController: @unchecked Sendable {
         return stopManagedProcess(running)
     }
 
+    public enum IdleStopOutcome: Equatable, Sendable {
+        /// The managed server was idle and has been told to exit.
+        case stopped
+        /// Starting, downloading, serving an inference, or the app reports active dictation.
+        case active
+        /// Nothing of ours is running (an external server is never ours to stop).
+        case notManaged
+    }
+
+    /// Stops the managed server only if it is idle, deciding and taking ownership in one lock
+    /// hold. Checking `isActiveForDictation` and then calling `stop()` left a window in which
+    /// a `beginActiveInference()` or `start()` could land and have its server killed under it.
+    ///
+    /// The app's dictation provider is evaluated first and outside the lock (it is app code and
+    /// must not run under this controller's lock); every controller-owned condition is then
+    /// re-checked under the same lock hold that drops ownership, so an inference or start that
+    /// begins after the provider answered is still seen.
+    @discardableResult
+    public func stopIfIdle() -> IdleStopOutcome {
+        let provider = lock.withLock { isDictationActiveProvider }
+        let appDictationActive = provider()
+        let claimed: Process?
+        let outcome: IdleStopOutcome
+        (claimed, outcome) = lock.withLock { () -> (Process?, IdleStopOutcome) in
+            guard let running = process, running.isRunning else { return (nil, .notManaged) }
+            if appDictationActive || isStarting || isDownloadingModel || activeInferenceCount > 0 {
+                return (nil, .active)
+            }
+            // Drop ownership now, as `stopManagedProcess` does, so no later inference can be
+            // routed to a server that is on its way down.
+            process = nil
+            boundInferenceURL = nil
+            return (running, .stopped)
+        }
+        guard let claimed else { return outcome }
+        DevTypeLog.voice.info("[Voice] stopping idle whisper-server pid=\(claimed.processIdentifier)")
+        scheduleForcedExit(of: claimed)
+        deliverSIGTERM(claimed)
+        return .stopped
+    }
+
     /// Called when DevType quits. A server we spawned must not outlive the app that
     /// spawned it.
     public func stopIfManaged() {
         if isManagedByApp { stop() }
+    }
+
+    // MARK: - Active Session & Resource Governance
+
+    /// Registers a closure that reports whether an app-level dictation session is currently active.
+    public func setDictationActiveProvider(_ provider: @escaping @Sendable () -> Bool) {
+        lock.withLock {
+            isDictationActiveProvider = provider
+        }
+    }
+
+    /// Marks the start of an active Whisper inference request so `ResourceGovernor` will not
+    /// terminate the managed server mid-transcription.
+    public func beginActiveInference() {
+        lock.withLock {
+            activeInferenceCount = Saturating.incrementing(activeInferenceCount)
+        }
+    }
+
+    /// Marks the completion of an active Whisper inference request.
+    public func endActiveInference() {
+        lock.withLock {
+            activeInferenceCount = max(0, activeInferenceCount - 1)
+        }
+    }
+
+    /// True when the controller is starting a server, downloading a model, serving an in-flight
+    /// transcription, or when the app reports an active dictation session.
+    public var isActiveForDictation: Bool {
+        let (locallyActive, provider) = lock.withLock { () -> (Bool, @Sendable () -> Bool) in
+            (isStarting || isDownloadingModel || activeInferenceCount > 0, isDictationActiveProvider)
+        }
+        return locallyActive || provider()
+    }
+
+    public var resourceParticipantName: String { "WhisperServerController" }
+
+    @discardableResult
+    public func registerWithResourceGovernor(_ governor: ResourceGovernor = .shared) -> UUID {
+        governor.register(self)
+    }
+
+    /// Stops an idle managed `whisper-server` child under warning or critical memory pressure.
+    /// Never stops an active dictation session or a user-started external server.
+    public func handleMemoryPressure(
+        _ level: ResourceGovernor.MemoryPressureLevel
+    ) -> ResourceGovernor.EvictionOutcome {
+        guard level != .normal else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: resourceParticipantName,
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "normal"
+            )
+        }
+        let outcome = stopIfIdle()
+        let stopped = outcome == .stopped
+        let skippedReason: String?
+        switch outcome {
+        case .stopped: skippedReason = nil
+        case .active: skippedReason = "active-dictation"
+        case .notManaged: skippedReason = "not-managed"
+        }
+        return ResourceGovernor.EvictionOutcome(
+            participantName: resourceParticipantName,
+            evictedItems: stopped ? 1 : 0,
+            reclaimedBytesEstimate: stopped ? 150 * 1_024 * 1_024 : 0,
+            skippedReason: skippedReason
+        )
+    }
+
+    public func resourceMetricsSnapshot() -> ResourceGovernor.ParticipantMetrics {
+        let managed = isManagedByApp
+        let active = isActiveForDictation
+        let state: String
+        if managed {
+            state = active ? "managed-active" : "managed-idle"
+        } else {
+            state = active ? "unmanaged-active" : "stopped-or-external"
+        }
+        return ResourceGovernor.ParticipantMetrics(
+            name: resourceParticipantName,
+            itemCount: managed ? 1 : 0,
+            estimatedBytes: managed ? 150 * 1_024 * 1_024 : 0,
+            state: state
+        )
     }
 
     // MARK: - Internals
