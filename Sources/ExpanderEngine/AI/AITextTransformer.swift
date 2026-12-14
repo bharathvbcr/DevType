@@ -1307,6 +1307,9 @@ public actor AITextTransformer {
         case .promptEcho: return "promptEcho"
         case .discarded: return "discarded"
         case .deferredBySystem: return "deferredBySystem"
+        case .localServerUnreachable: return "localServerUnreachable"
+        case .localEndpointInvalid: return "localEndpointInvalid"
+        case .localResponseTooLarge: return "localResponseTooLarge"
         case .unknown: return "unknown"
         }
     }
