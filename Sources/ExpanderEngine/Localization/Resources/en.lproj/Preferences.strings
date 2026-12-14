@@ -368,10 +368,19 @@
 "prefs.voice.triggers.column.action" = "AI action";
 "prefs.voice.triggers.empty" = "No custom voice triggers configured.";
 "prefs.voice.speech.card" = "Speech Output";
+"prefs.voice.speech.enable" = "Enable Read Aloud";
+"prefs.voice.speech.status.enabled" = "Enabled";
+"prefs.voice.speech.status.disabled" = "Disabled";
+"prefs.voice.speech.disabledNotice" = "Read Aloud is turned off. Enable it above to configure voice and speaking cadence.";
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.quality.enhanced" = "Enhanced";
+"prefs.voice.speech.quality.premium" = "Premium";
+"prefs.voice.speech.autoDetectLanguage" = "Auto-switch voice by language";
+"prefs.voice.speech.autoDetectLanguage.hint" = "Temporarily switch to an installed Apple voice matching the snippet's language when detected with high confidence.";
 "prefs.voice.speech.rate" = "Speaking Rate";
+"prefs.voice.speech.ratePresets" = "Speaking Rate Presets";
 "prefs.voice.speech.pitch" = "Pitch";
 "prefs.voice.speech.volume" = "Volume";
 "prefs.voice.speech.preview" = "Preview Voice";
@@ -392,6 +401,8 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "Speak Selection";
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
+"prefs.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
+"prefs.hotkeys.pauseResumeSpeech.hint" = "Pause active speech playback and resume from the same position. Leave unset if you prefer using the Voice HUD or menu bar.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";

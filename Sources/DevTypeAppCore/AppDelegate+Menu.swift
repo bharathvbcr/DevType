@@ -154,6 +154,17 @@ extension AppDelegate {
             return menuItem
         }
 
+        let pauseResumeItem = item(
+            loc.s(isSpeechPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking"),
+            isSpeechPaused ? "play.circle.fill" : "pause.circle.fill",
+            #selector(togglePauseSpeaking(_:)),
+            key: hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? "",
+            modifiers: hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
+        )
+        pauseResumeItem.isHidden = !isSpeaking
+        menu.addItem(pauseResumeItem)
+        pauseResumeSpeakingMenuItem = pauseResumeItem
+
         let stopSpeakingItem = item(
             loc.s("menu.stopSpeaking"),
             "speaker.wave.2.fill",
@@ -373,6 +384,9 @@ extension AppDelegate {
         speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? ""
         speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
 
+        pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
+        pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
+
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
         refreshCheckForUpdatesMenuItem()
@@ -509,6 +523,13 @@ extension AppDelegate {
         let vaultCondition = VaultHealthMonitor.shared.condition
         let vaultUnhealthy = vaultCondition != nil
         vaultRecoveryMenuItem?.isHidden = !vaultUnhealthy
+        pauseResumeSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        pauseResumeSpeakingMenuItem?.title = loc.s(isSpeechPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking")
+        pauseResumeSpeakingMenuItem?.image = DevTypeTheme.menuIcon(
+            isSpeechPaused ? "play.circle.fill" : "pause.circle.fill"
+        )
+        pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
+        pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
@@ -565,23 +586,91 @@ extension AppDelegate {
     }
 
     /// Updates active speech playback status in the menu bar on the main thread.
-    func setSpeakingStatus(_ speaking: Bool, onStop: (() -> Void)? = nil) {
+    /// Mirrors `speechController` playback into the menu-bar speaking status (icon and Stop
+    /// Speaking item), including the state it is already in. Rebinding replaces the previous
+    /// registration, so a swapped controller never drives the menu twice.
+    func bindSpeechController() {
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
+        speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
+            self?.syncSpeakingStatus(isSpeaking)
+        }
+        syncSpeakingStatus(speechController.isSpeaking)
+    }
+
+    /// Mirrors one controller state into the menu bar. The handlers are passed by label: a trailing
+    /// closure here would bind to `onTogglePause`, leaving the menu's Stop with no handler.
+    private func syncSpeakingStatus(_ speaking: Bool) {
+        setSpeakingStatus(
+            speaking,
+            isPaused: speaking && speechController.isPaused,
+            onStop: { [weak self] in self?.speechController.stop() },
+            onTogglePause: { [weak self] in self?.speechController.togglePause() }
+        )
+    }
+
+    func setSpeakingStatus(
+        _ speaking: Bool,
+        isPaused: Bool = false,
+        onStop: (() -> Void)? = nil,
+        onTogglePause: (() -> Void)? = nil
+    ) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
-                self?.setSpeakingStatus(speaking, onStop: onStop)
+                self?.setSpeakingStatus(
+                    speaking,
+                    isPaused: isPaused,
+                    onStop: onStop,
+                    onTogglePause: onTogglePause
+                )
             }
             return
         }
         assertMainThread()
         isSpeaking = speaking
         if speaking {
+            isSpeechPaused = isPaused
             if let onStop {
                 stopSpeakingHandler = onStop
             }
+            if let onTogglePause {
+                togglePauseSpeakingHandler = onTogglePause
+            }
         } else {
+            isSpeechPaused = false
             stopSpeakingHandler = nil
+            togglePauseSpeakingHandler = nil
         }
         refreshStatusItemUI()
+    }
+
+    @objc func togglePauseSpeaking(_ sender: Any?) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.togglePauseSpeaking(sender)
+            }
+            return
+        }
+        assertMainThread()
+        if let handler = togglePauseSpeakingHandler {
+            isSpeechPaused.toggle()
+            handler()
+            // VoiceOver hears the pause or resume once, from VoiceHUDPanel as the controller's
+            // state reaches it; announcing here as well spoke it twice.
+            refreshStatusItemUI()
+            return
+        }
+        if VoiceSpeechController.shared.isSpeaking {
+            VoiceSpeechController.shared.togglePause()
+            return
+        }
+        if speechController.isSpeaking {
+            speechController.togglePause()
+            isSpeechPaused = speechController.isPaused
+            refreshStatusItemUI()
+        }
     }
 
     @objc func stopSpeaking(_ sender: Any?) {
@@ -594,7 +683,9 @@ extension AppDelegate {
         assertMainThread()
         let handler = stopSpeakingHandler
         isSpeaking = false
+        isSpeechPaused = false
         stopSpeakingHandler = nil
+        togglePauseSpeakingHandler = nil
         handler?()
         refreshStatusItemUI()
     }
