@@ -603,6 +603,7 @@ extension EventTapEngine {
             refuseContext: nil,
             path: "aiTransformPlannerRefused"
         )
+        notifyExpansionRefused(.aiTransformRefused)
         return nil
     }
 
@@ -812,6 +813,9 @@ extension EventTapEngine {
                 path: refusePath
             )
         }
+        if let refusalReason = drop.refusalReason {
+            notifyExpansionRefused(refusalReason)
+        }
         endExpansion()
     }
 
@@ -905,6 +909,7 @@ extension EventTapEngine {
         DispatchQueue.main.async {
             PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
         }
+        notifyExpansionRefused(.renderFailed)
     }
 
     /// Runs approved shell/script commands asynchronously off the tap and main threads without
@@ -1002,6 +1007,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused("User input during script execution"))
             }
+            notifyExpansionRefused(.userInputAfterArm)
             return
         }
 
@@ -1033,6 +1039,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(AXContextChecker.secureInputActiveReason))
             }
+            notifyExpansionRefused(.secureInputLive)
             notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secureInput")
             return
         }
@@ -1046,6 +1053,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(mainProbe.decision.reason))
             }
+            notifyExpansionRefused(.gateRefused)
             return
         }
 
@@ -1058,6 +1066,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused("Focus moved during script execution"))
             }
+            notifyExpansionRefused(.focusMoved)
             return
         }
 
@@ -1123,6 +1132,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
             }
+            notifyExpansionRefused(.plannerRefused)
             return
         }
 

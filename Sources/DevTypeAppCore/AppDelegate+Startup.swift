@@ -260,16 +260,17 @@ extension AppDelegate {
         }
     }
 
-    /// Brief menu-bar hint when secure clipboard paste leaves the payload for a manual ⌘V.
+    /// Non-activating toast and VoiceOver cue when secure clipboard paste leaves the payload for a manual ⌘V.
     func wireSecureClipboardPasteHint() {
         TextInjectionPipeline.shared.onSecureClipboardManualPasteHint = { [weak self] in
-            guard let self, let button = self.statusItem?.button else { return }
             let message = LocalizationManager.shared.s(TextInjectionPipeline.secureClipboardManualPasteHintKey)
-            button.toolTip = message
             DevTypeLog.app.notice("[App] \(message, privacy: .public)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-                self?.refreshStatusItemUI()
-            }
+            ToastPanel.show(
+                message,
+                symbol: "doc.on.clipboard.fill",
+                preempt: true
+            )
+            self?.refreshStatusItemUI()
         }
         // A replace refused because its selection was gone. The pipeline already put the result on
         // the clipboard; without this toast the user would see nothing happen and assume the

@@ -456,6 +456,7 @@ extension AppDelegate {
         let secureInputActive = AXContextChecker.isSecureEventInputEnabledLive()
         if let signal = activityTransitionTracker.signalForSecureInput(active: secureInputActive) {
             ActivityHistoryStore.publish(signal)
+            expansionAnnouncer.announceSecureInputChanged(active: secureInputActive)
         }
         EventTapEngine.shared.isSecureInputActive = secureInputActive
         statusItemContext.refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)

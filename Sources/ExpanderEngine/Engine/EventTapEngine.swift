@@ -4,6 +4,28 @@ import Carbon
 import CoreGraphics
 import Foundation
 
+/// Typed reason why a matched snippet expansion was refused or aborted before delivery.
+public enum ExpansionRefusalReason: String, CaseIterable, Equatable, Sendable {
+    /// Live Secure Input check blocked expansion in a protected field.
+    case secureInputLive
+    /// Deferred AX / permission gate blocked the expansion.
+    case gateRefused
+    /// Focus moved to a different application before injection.
+    case focusMoved
+    /// Snippet macros or script execution failed to render.
+    case renderFailed
+    /// InjectionPlanner refused due to missing Accessibility / Post Events permissions.
+    case plannerRefused
+    /// Typed AI transform expansion was refused before delivery.
+    case aiTransformRefused
+    /// Inline `%key:` macro appeared mid-text and was refused.
+    case inlineKeyRefused
+    /// User typed additional keys after the expansion was armed.
+    case userInputAfterArm
+    /// Fill-in panel was cancelled or could not be presented.
+    case fillInAborted
+}
+
 public final class EventTapEngine {
     public static let shared = EventTapEngine()
 
@@ -83,6 +105,8 @@ public final class EventTapEngine {
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
     var _isSecureInputActive: Bool = false
     var _onEscapeKey: (@Sendable () -> Bool)?
+    var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
+    var _onMutedContextChanged: ((Bool) -> Void)?
 
     // MARK: - §2.1 cached matcher
 
@@ -199,6 +223,36 @@ public final class EventTapEngine {
 
     /// Called on the main queue after a snippet expansion inject completes successfully.
     public var onExpansionSucceeded: ((SnippetModel) -> Void)?
+
+    /// Called asynchronously on the main queue when a matched expansion is refused or aborted.
+    /// Never blocks the `CGEventTap` thread.
+    public var onExpansionRefused: ((ExpansionRefusalReason) -> Void)? {
+        get { lock.withLock { _onExpansionRefused } }
+        set { lock.withLock { _onExpansionRefused = newValue } }
+    }
+
+    /// Edge-triggered callback invoked asynchronously on the main queue when the frontmost
+    /// application's effective muted state transitions.
+    public var onMutedContextChanged: ((Bool) -> Void)? {
+        get { lock.withLock { _onMutedContextChanged } }
+        set { lock.withLock { _onMutedContextChanged = newValue } }
+    }
+
+    func notifyExpansionRefused(_ reason: ExpansionRefusalReason) {
+        let handler = lock.withLock { _onExpansionRefused }
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(reason)
+        }
+    }
+
+    func notifyMutedContextChanged(_ isMuted: Bool) {
+        let handler = lock.withLock { _onMutedContextChanged }
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(isMuted)
+        }
+    }
 
     /// Fires once when a phrase reaches `TypedRepetitionDetector.repeatThreshold`, so the app
     /// can offer to turn it into a snippet. Never fires unless the user switched the feature on

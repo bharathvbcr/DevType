@@ -259,6 +259,7 @@ extension AppDelegate {
                     if outcome.isConfirmedSuccess {
                         SnippetStore.shared.incrementUsage(for: snippet.id)
                         self?.recordRecent(snippet)
+                        self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
                     }
                     self?.refreshStatusItemUI()
                 }

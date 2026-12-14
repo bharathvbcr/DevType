@@ -66,6 +66,21 @@ extension EventTapEngine {
         case plannerRefused, secureInputLive, expansionInFlight
         case userInputAfterArm, focusMoved, gateRefused, renderFailed, inlineKeyRefused, fillInAborted
         case aiTransformRefused
+
+        var refusalReason: ExpansionRefusalReason? {
+            switch self {
+            case .plannerRefused: return .plannerRefused
+            case .secureInputLive: return .secureInputLive
+            case .expansionInFlight: return nil
+            case .userInputAfterArm: return .userInputAfterArm
+            case .focusMoved: return .focusMoved
+            case .gateRefused: return .gateRefused
+            case .renderFailed: return .renderFailed
+            case .inlineKeyRefused: return .inlineKeyRefused
+            case .fillInAborted: return .fillInAborted
+            case .aiTransformRefused: return .aiTransformRefused
+            }
+        }
     }
 
     public var matchDropCounters: MatchDropCounters {
