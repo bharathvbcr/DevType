@@ -742,6 +742,14 @@ final class AIPanelInteractionContractTests: XCTestCase {
         let searchField = try XCTUnwrap(
             views.compactMap { $0 as? NSTextField }.first { $0.isEditable }
         )
+        // With an empty query the command section leads the list (ties keep the canonical
+        // commands-first order), so the first selectable row is a command and the snippet
+        // actions button stays hidden. Search for the snippet so it is the selected row.
+        searchField.stringValue = "Greeting"
+        let searchDelegate = try XCTUnwrap(searchField.delegate as? NSControlTextEditingDelegate)
+        searchDelegate.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: searchField))
+        spin(0.05)
+
         let actionsButton = try button(action: "toggleActionPopover", in: panel)
         XCTAssertFalse(actionsButton.isHidden)
         XCTAssertFalse(actionsButton.isAccessibilityExpanded())
@@ -760,7 +768,9 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertFalse((popover.accessibilityLabel() ?? "").isEmpty)
 
         let menuItems = descendants(of: popover).filter { $0.accessibilityRole() == .menuItem }
-        XCTAssertGreaterThanOrEqual(menuItems.count, 2)
+        guard menuItems.count >= 2 else {
+            return XCTFail("Expected at least two action rows in the popover, found \(menuItems.count)")
+        }
         XCTAssertTrue(menuItems[0].isAccessibilitySelected())
         XCTAssertFalse(menuItems[1].isAccessibilitySelected())
 
