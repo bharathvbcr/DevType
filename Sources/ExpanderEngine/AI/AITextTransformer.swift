@@ -1213,6 +1213,94 @@ public actor AITextTransformer {
 
     // MARK: - Internals
 
+    private struct TransformMetrics {
+        let startedAtNanoseconds: UInt64
+        let wasPrewarmed: Bool
+        let inputCharacters: Int
+        var timeToFirstTokenMilliseconds: Int?
+        var generationCalls = 0
+        var policyRetries = 0
+        var chunkCount = 0
+        var usedLineRepair = false
+
+        func elapsedMilliseconds(
+            now: UInt64 = DispatchTime.now().uptimeNanoseconds
+        ) -> Int {
+            guard now >= startedAtNanoseconds else { return 0 }
+            return Int((now - startedAtNanoseconds) / 1_000_000)
+        }
+
+        mutating func recordFirstTokenIfNeeded(
+            now: UInt64 = DispatchTime.now().uptimeNanoseconds
+        ) {
+            guard timeToFirstTokenMilliseconds == nil else { return }
+            timeToFirstTokenMilliseconds = elapsedMilliseconds(now: now)
+        }
+    }
+
+    private func finishTransform(
+        kind: AITransformKind,
+        result: Result<String, AITransformError>,
+        metrics: TransformMetrics,
+        once: AITransformOnceCompletion
+    ) {
+        let elapsedMs = metrics.elapsedMilliseconds()
+        let outcome: String
+        let outputCharacters: Int
+        switch result {
+        case .success(let text):
+            outcome = "success"
+            outputCharacters = text.count
+        case .failure(let error):
+            outcome = Self.outcomeLabel(for: error)
+            outputCharacters = 0
+        }
+        let run = AIDiagnosticsStore.TransformRun(
+            kind: kind.rawValue,
+            outcome: outcome,
+            elapsedMilliseconds: elapsedMs,
+            timeToFirstTokenMilliseconds: metrics.timeToFirstTokenMilliseconds,
+            generationCalls: metrics.generationCalls,
+            policyRetries: metrics.policyRetries,
+            chunkCount: metrics.chunkCount,
+            usedLineRepair: metrics.usedLineRepair,
+            wasPrewarmed: metrics.wasPrewarmed,
+            inputCharacters: metrics.inputCharacters,
+            outputCharacters: outputCharacters
+        )
+        AIDiagnosticsStore.shared.recordTransformRun(run)
+        let ttftLabel = metrics.timeToFirstTokenMilliseconds.map(String.init) ?? "none"
+        DevTypeLog.store.debug(
+            "[AI] transform run kind=\(kind.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) ttftMs=\(ttftLabel, privacy: .public) calls=\(metrics.generationCalls, privacy: .public) retries=\(metrics.policyRetries, privacy: .public) chunks=\(metrics.chunkCount, privacy: .public) lineRepair=\(metrics.usedLineRepair, privacy: .public) prewarmed=\(metrics.wasPrewarmed, privacy: .public) inChars=\(metrics.inputCharacters, privacy: .public) outChars=\(outputCharacters, privacy: .public)"
+        )
+        once.complete(result)
+    }
+
+    private static func outcomeLabel(for error: AITransformError) -> String {
+        switch error {
+        case .unavailable: return "unavailable"
+        case .busy: return "busy"
+        case .emptyInput: return "emptyInput"
+        case .missingInstructions: return "missingInstructions"
+        case .inputTooLarge: return "inputTooLarge"
+        case .guardrailViolation: return "guardrailViolation"
+        case .exceededContextWindowSize: return "exceededContextWindowSize"
+        case .rateLimited: return "rateLimited"
+        case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
+        case .assetsUnavailable: return "assetsUnavailable"
+        case .decodingFailure: return "decodingFailure"
+        case .refusal: return "refusal"
+        case .concurrentRequests: return "concurrentRequests"
+        case .unsupportedGuide: return "unsupportedGuide"
+        case .languageDrift: return "languageDrift"
+        case .unexpectedRewrite: return "unexpectedRewrite"
+        case .promptEcho: return "promptEcho"
+        case .discarded: return "discarded"
+        case .deferredBySystem: return "deferredBySystem"
+        case .unknown: return "unknown"
+        }
+    }
+
     private func runTransform(
         kind: AITransformKind,
         input: String,
@@ -1221,15 +1309,21 @@ public actor AITextTransformer {
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
     ) async {
+        var metrics = TransformMetrics(
+            startedAtNanoseconds: DispatchTime.now().uptimeNanoseconds,
+            wasPrewarmed: warmSession != nil,
+            inputCharacters: input.count
+        )
+
         // A request cancelled before it started must not take the latch on its way out.
         guard !Task.isCancelled else {
-            once.complete(.failure(.discarded))
+            finishTransform(kind: kind, result: .failure(.discarded), metrics: metrics, once: once)
             return
         }
 
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            once.complete(.failure(.emptyInput))
+            finishTransform(kind: kind, result: .failure(.emptyInput), metrics: metrics, once: once)
             return
         }
 
@@ -1242,7 +1336,7 @@ public actor AITextTransformer {
                 AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
                 onPartial(text)
             }
-            once.complete(local)
+            finishTransform(kind: kind, result: local, metrics: metrics, once: once)
             return
         }
 
@@ -1254,17 +1348,17 @@ public actor AITextTransformer {
         // and the availability probe on purpose: a request that can never succeed should say
         // so, not report `.busy` and invite a retry.
         if kind == .custom, AIActionSelection.normalized(customInstructions ?? "") == nil {
-            once.complete(.failure(.missingInstructions))
+            finishTransform(kind: kind, result: .failure(.missingInstructions), metrics: metrics, once: once)
             return
         }
 
         guard !inFlight else {
-            once.complete(.failure(.busy))
+            finishTransform(kind: kind, result: .failure(.busy), metrics: metrics, once: once)
             return
         }
 
         if case .unavailable(let reason) = availability {
-            once.complete(.failure(.unavailable(reason)))
+            finishTransform(kind: kind, result: .failure(.unavailable(reason)), metrics: metrics, once: once)
             return
         }
 
@@ -1304,6 +1398,7 @@ public actor AITextTransformer {
                 instructions: instructions,
                 input: trimmed
             )
+            metrics.chunkCount = 1
             let text = try await generateOnce(
                 kind: kind,
                 instructions: instructions,
@@ -1312,7 +1407,8 @@ public actor AITextTransformer {
                 maxResponseTokens: budget.maxResponseTokens,
                 attempt: attempt,
                 streamPartials: streamPartials,
-                onPartial: onPartial
+                onPartial: onPartial,
+                metrics: &metrics
             )
             if kind.preservesLineStructure,
                kind.isChunkSafe,
@@ -1323,21 +1419,32 @@ public actor AITextTransformer {
                 DevTypeLog.store.debug(
                     "[AI] line structure lost kind=\(kind.rawValue, privacy: .public) — repairing per line"
                 )
+                metrics.usedLineRepair = true
                 chunkGranularity = .line
             } else {
                 AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
-                once.complete(.success(AITransformText.restoringAffixes(of: input, to: text)))
+                finishTransform(
+                    kind: kind,
+                    result: .success(AITransformText.restoringAffixes(of: input, to: text)),
+                    metrics: metrics,
+                    once: once
+                )
                 return
             }
         } catch let error as AITransformError {
             if case .inputTooLarge = error, kind.isChunkSafe {
                 // Fall through to chunking.
             } else {
-                once.complete(.failure(error))
+                finishTransform(kind: kind, result: .failure(error), metrics: metrics, once: once)
                 return
             }
         } catch {
-            once.complete(.failure(Self.mapGenerationError(error, kind: kind, input: trimmed)))
+            finishTransform(
+                kind: kind,
+                result: .failure(Self.mapGenerationError(error, kind: kind, input: trimmed)),
+                metrics: metrics,
+                once: once
+            )
             return
         }
 
@@ -1366,10 +1473,11 @@ public actor AITextTransformer {
                 } catch {
                     budgetErr = Self.mapGenerationError(error, kind: kind, input: trimmed)
                 }
-                once.complete(.failure(budgetErr))
+                finishTransform(kind: kind, result: .failure(budgetErr), metrics: metrics, once: once)
                 return
             }
 
+            metrics.chunkCount = chunks.count
             var pieces: [String] = []
             pieces.reserveCapacity(chunks.count)
             var assembled = ""
@@ -1386,13 +1494,15 @@ public actor AITextTransformer {
                     maxResponseTokens: plan.maxResponseTokens,
                     attempt: attempt,
                     streamPartials: false,
-                    onPartial: { _ in }
+                    onPartial: { _ in },
+                    metrics: &metrics
                 )
                 pieces.append(piece)
                 // Rejoin on the author's own separators, not a canned "\n\n".
                 assembled = AITransformText.joined(Array(chunks.prefix(pieces.count)), bodies: pieces)
                 if streamPartials {
                     let progress = assembled + (index + 1 < chunks.count ? "…" : "")
+                    metrics.recordFirstTokenIfNeeded()
                     onPartial(progress)
                 }
             }
@@ -1410,15 +1520,25 @@ public actor AITextTransformer {
                     kind: kind,
                     attempt: attempt
                 )
-                once.complete(.failure(.promptEcho))
+                finishTransform(kind: kind, result: .failure(.promptEcho), metrics: metrics, once: once)
                 return
             }
             AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
-            once.complete(.success(AITransformText.restoringAffixes(of: input, to: assembled)))
+            finishTransform(
+                kind: kind,
+                result: .success(AITransformText.restoringAffixes(of: input, to: assembled)),
+                metrics: metrics,
+                once: once
+            )
         } catch let error as AITransformError {
-            once.complete(.failure(error))
+            finishTransform(kind: kind, result: .failure(error), metrics: metrics, once: once)
         } catch {
-            once.complete(.failure(Self.mapGenerationError(error, kind: kind, input: trimmed)))
+            finishTransform(
+                kind: kind,
+                result: .failure(Self.mapGenerationError(error, kind: kind, input: trimmed)),
+                metrics: metrics,
+                once: once
+            )
         }
     }
 
@@ -1433,7 +1553,8 @@ public actor AITextTransformer {
         maxResponseTokens: Int,
         attempt: Int,
         streamPartials: Bool,
-        onPartial: @escaping @Sendable (String?) -> Void
+        onPartial: @escaping @Sendable (String?) -> Void,
+        metrics: inout TransformMetrics
     ) async throws -> String {
         // Compute input constructs once for this generation (including any re-roll and
         // every streamed snapshot). Skip entirely under `.preserve` so `.toTable` and
@@ -1445,6 +1566,9 @@ public actor AITextTransformer {
         for extraAttempt in 0...1 {
             // Never spend a re-roll on a request the caller has already taken back.
             try Task.checkCancellation()
+            if extraAttempt > 0 {
+                metrics.policyRetries += 1
+            }
             let text = try await generateRaw(
                 kind: kind,
                 instructions: instructions,
@@ -1454,7 +1578,8 @@ public actor AITextTransformer {
                 maxResponseTokens: maxResponseTokens,
                 attempt: attempt + extraAttempt,
                 streamPartials: streamPartials,
-                onPartial: onPartial
+                onPartial: onPartial,
+                metrics: &metrics
             )
 
             if let script = kind.scriptPolicy.violation(input: input, output: text) {
@@ -1525,8 +1650,10 @@ public actor AITextTransformer {
         maxResponseTokens: Int,
         attempt: Int,
         streamPartials: Bool,
-        onPartial: @escaping @Sendable (String?) -> Void
+        onPartial: @escaping @Sendable (String?) -> Void,
+        metrics: inout TransformMetrics
     ) async throws -> String {
+        metrics.generationCalls += 1
         let session = LanguageModelSession(model: model, instructions: instructions)
         if session.isResponding {
             DevTypeLog.store.debug("[AI] session.isResponding was unexpectedly true before respond")
@@ -1559,7 +1686,8 @@ public actor AITextTransformer {
                 streamPartials: streamPartials,
                 onPartial: onPartial,
                 kind: kind,
-                attempt: attempt
+                attempt: attempt,
+                metrics: &metrics
             )
         } else if streamPartials {
             let stream = session.streamResponse(to: Prompt(prompt), options: options)
@@ -1583,7 +1711,12 @@ public actor AITextTransformer {
                     policy: markdownPolicy,
                     preservedConstructs: preservedConstructs
                 )
-                onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+                if AIStreamedPartial.isPublishable(shown, input: input) {
+                    metrics.recordFirstTokenIfNeeded()
+                    onPartial(shown)
+                } else {
+                    onPartial(nil)
+                }
             }
             raw = lastText
         } else {
@@ -1658,7 +1791,8 @@ public actor AITextTransformer {
         streamPartials: Bool,
         onPartial: @escaping @Sendable (String?) -> Void,
         kind: AITransformKind,
-        attempt: Int
+        attempt: Int,
+        metrics: inout TransformMetrics
     ) async throws -> String {
         let schema: GenerationSchema
         do {
@@ -1685,6 +1819,7 @@ public actor AITextTransformer {
                 try Task.checkCancellation()
                 guard let markdown = AITableFormat.markdown(from: snapshot.rawContent) else { continue }
                 lastMarkdown = markdown
+                metrics.recordFirstTokenIfNeeded()
                 onPartial(
                     AIMarkdownStripper.strip(
                         markdown,
