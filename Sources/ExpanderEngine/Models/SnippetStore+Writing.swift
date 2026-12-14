@@ -105,6 +105,9 @@ extension SnippetStore {
                 if revealAfterCommit, let backupURL {
                     self.backups.reveal(backupURL)
                 }
+                if createdBackup, let required, required.isCappedSafety {
+                    self.backups.schedulePrune()
+                }
                 result = .written(backupURL: backupURL, backupFailure: backupFailure)
             } catch {
                 if createdBackup, let backupURL, self.backupGuardsNothing(backupURL, live: actualURL, previous: onDisk) {

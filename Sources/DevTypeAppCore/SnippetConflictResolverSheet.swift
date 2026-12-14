@@ -6,7 +6,7 @@ import ExpanderEngine
 /// The table renders an immutable `ConflictResolverSnapshot`; destructive actions resolve their
 /// UUID against the store's latest state so a sheet left open cannot write its stale projection
 /// back over a newer library.
-final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
     private static let presenter = ModalSheetPresenter(context: "SnippetConflict")
 
     static var isOpen: Bool { presenter.isOpen }
@@ -48,12 +48,16 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         sheetWindow.cancelHandler = { [weak controller] in
             controller?.closeTapped()
         }
+        controller.rebuildKeyViewLoop(in: sheetWindow)
 
         presenter.present(
             window: sheetWindow,
             controller: controller,
             from: window,
-            onExternalClose: finishOnce
+            onExternalClose: finishOnce,
+            initialFocus: {
+                controller.focusInitialControl()
+            }
         )
     }
 
@@ -66,6 +70,8 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private let onDismiss: (() -> Void)?
     private let loc = LocalizationManager.shared
     private let tableView = NSTableView()
+    private var closeButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let summaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption, weight: .medium,
@@ -114,6 +120,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             action: #selector(closeTapped)
         )
         closeButton.translatesAutoresizingMaskIntoConstraints = false
+        self.closeButton = closeButton
 
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -158,7 +165,34 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         ])
 
         view = root
+        ThemeEngine.shared.register(self, applyImmediately: false)
         reloadConflicts()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let count = tableView.numberOfRows
+        if count > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<count))
+        }
+        tableView.needsLayout = true
+    }
+
+    func focusInitialControl() {
+        view.window?.makeFirstResponder(tableView)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let headerSection: [NSView] = [closeButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                headerSection,
+                [tableView]
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: tableView
+        )
     }
 
     private func reloadConflicts() {
@@ -180,6 +214,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             )
         }
         tableView.reloadData()
+        rebuildKeyViewLoop()
     }
 
     @objc func closeTapped() {
@@ -209,17 +244,15 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        let snapshot = ThemeEngine.currentSnapshot
+        let metrics = ConflictResolverLayout(snapshot: ThemeEngine.currentSnapshot)
         guard snapshotRowsContain(row) else {
-            return snapshot.rowHeight(base: ConflictResolverLayout.emptyRowHeight)
+            return metrics.emptyRowHeight
         }
         let isExpanded = activeInlineRename?.rowIndex == row
             && self.snapshot.rows[row].items.contains(where: { $0.target == activeInlineRename?.target })
-        return snapshot.rowHeight(
-            base: ConflictResolverLayout.rowHeight(
-                snippetCount: self.snapshot.rows[row].affectedSnippetCount,
-                hasExpandedInlineRename: isExpanded
-            )
+        return metrics.rowHeight(
+            snippetCount: self.snapshot.rows[row].affectedSnippetCount,
+            hasExpandedInlineRename: isExpanded
         )
     }
 
@@ -435,7 +468,7 @@ final class ConflictSnippetActionTarget: NSObject {
     }
 }
 
-private final class ConflictRowView: NSView {
+private final class ConflictRowView: NSView, ThemeReactive {
     private let row: ConflictResolverSnapshot.Row
     private let allGroups: [SnippetGroup]
     private let detectionEnabled: Bool
@@ -449,6 +482,10 @@ private final class ConflictRowView: NSView {
     private let loc = LocalizationManager.shared
     private var actionTargets: [ConflictSnippetActionTarget] = []
     private var renameButtons: [(target: SnippetStore.TriggerConflictTarget, button: NSButton)] = []
+    private var winnerBadgeHeightConstraint: NSLayoutConstraint?
+    private var snippetsStackRef: NSStackView?
+    private var itemHeightConstraints: [(constraint: NSLayoutConstraint, isRenaming: Bool)] = []
+    private var summaryBandHeightConstraints: [NSLayoutConstraint] = []
 
     func renameButton(for target: SnippetStore.TriggerConflictTarget) -> NSButton? {
         renameButtons.first { $0.target == target }?.button
@@ -495,15 +532,19 @@ private final class ConflictRowView: NSView {
             explanationText = loc.s("conflict.winner.shorter")
         }
 
+        let metrics = ConflictResolverLayout(snapshot: ThemeEngine.shared.snapshot)
+
         let winnerBadge = PillBadgeView(
             text: explanationText,
             tint: DevTypeTheme.statusOrange,
             showsDot: row.conflict.kind != .emptyTrigger
         )
         winnerBadge.translatesAutoresizingMaskIntoConstraints = false
-        winnerBadge.heightAnchor.constraint(
-            equalToConstant: ConflictResolverLayout.headerRowHeight
-        ).isActive = true
+        let winnerHeight = winnerBadge.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: metrics.headerRowHeight
+        )
+        winnerHeight.isActive = true
+        winnerBadgeHeightConstraint = winnerHeight
 
         let countBadge = PillBadgeView(
             text: loc.p(
@@ -519,14 +560,17 @@ private final class ConflictRowView: NSView {
         let snippetsStack = NSStackView()
         snippetsStack.orientation = .vertical
         snippetsStack.alignment = .width
-        snippetsStack.spacing = ConflictResolverLayout.snippetSpacing
+        snippetsStack.spacing = metrics.snippetSpacing
         snippetsStack.translatesAutoresizingMaskIntoConstraints = false
+        snippetsStackRef = snippetsStack
         for item in row.items {
             let isRenaming = expandedRenameTarget == item.target
-            let summary = makeSnippetSummary(item, isRenaming: isRenaming)
-            summary.heightAnchor.constraint(
-                equalToConstant: ConflictResolverLayout.snippetItemHeight(isRenaming: isRenaming)
-            ).isActive = true
+            let summary = makeSnippetSummary(item, isRenaming: isRenaming, metrics: metrics)
+            let itemHeight = summary.heightAnchor.constraint(
+                equalToConstant: metrics.snippetItemHeight(isRenaming: isRenaming)
+            )
+            itemHeight.isActive = true
+            itemHeightConstraints.append((itemHeight, isRenaming))
             snippetsStack.addArrangedSubview(summary)
         }
 
@@ -552,12 +596,30 @@ private final class ConflictRowView: NSView {
             snippetsStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
             snippetsStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
         ])
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func makeSnippetSummary(_ item: ConflictResolverSnapshot.Item, isRenaming: Bool) -> NSView {
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let metrics = ConflictResolverLayout(snapshot: snapshot)
+        winnerBadgeHeightConstraint?.constant = metrics.headerRowHeight
+        snippetsStackRef?.spacing = metrics.snippetSpacing
+        for entry in itemHeightConstraints {
+            entry.constraint.constant = metrics.snippetItemHeight(isRenaming: entry.isRenaming)
+        }
+        for constraint in summaryBandHeightConstraints {
+            constraint.constant = metrics.snippetRowHeight
+        }
+        needsLayout = true
+    }
+
+    private func makeSnippetSummary(
+        _ item: ConflictResolverSnapshot.Item,
+        isRenaming: Bool,
+        metrics: ConflictResolverLayout
+    ) -> NSView {
         let snippet = item.snippet
         let title = conflictSnippetTitle(snippet, loc: loc)
         let trigger = snippet.triggerKeyword.isEmpty
@@ -694,11 +756,14 @@ private final class ConflictRowView: NSView {
         summaryBand.addSubview(buttonStack)
         container.addSubview(summaryBand)
 
+        let summaryBandHeight = summaryBand.heightAnchor.constraint(equalToConstant: metrics.snippetRowHeight)
+        summaryBandHeightConstraints.append(summaryBandHeight)
+
         var constraints: [NSLayoutConstraint] = [
             summaryBand.topAnchor.constraint(equalTo: container.topAnchor),
             summaryBand.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             summaryBand.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            summaryBand.heightAnchor.constraint(equalToConstant: ConflictResolverLayout.snippetRowHeight),
+            summaryBandHeight,
 
             infoStack.leadingAnchor.constraint(equalTo: summaryBand.leadingAnchor, constant: 8),
             infoStack.centerYAnchor.constraint(equalTo: summaryBand.centerYAnchor),
@@ -747,7 +812,12 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private let loc: LocalizationManager
     private let onSave: (String) -> Void
     private let onCancel: () -> Void
-    private let triggerField = GlassTextField()
+    private let triggerField = GlassTextField(
+        style: .footnote,
+        weight: .medium,
+        family: .monospaced,
+        minimumHeight: 26
+    )
     private let saveButton: CapsuleButton
     private let cancelButton: CapsuleButton
     private let statusLabel = DevTypeTheme.makeLabel(
@@ -777,7 +847,6 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         super.init(frame: .zero)
 
-        triggerField.dtBindFont(style: .footnote, weight: .medium, family: .monospaced)
         triggerField.stringValue = item.snippet.triggerKeyword
         triggerField.placeholderString = loc.s("editor.trigger.placeholder")
         triggerField.delegate = self
@@ -810,8 +879,6 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             inputRow.topAnchor.constraint(equalTo: topAnchor),
             inputRow.leadingAnchor.constraint(equalTo: leadingAnchor),
             inputRow.trailingAnchor.constraint(equalTo: trailingAnchor),
-
-            triggerField.heightAnchor.constraint(equalToConstant: 26),
 
             statusLabel.topAnchor.constraint(equalTo: inputRow.bottomAnchor, constant: 4),
             statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),

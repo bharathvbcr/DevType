@@ -59,6 +59,8 @@ public enum SnippetExporter {
 
     /// Directory name, relative to the match file, that holds exported images.
     public static let espansoImageDirectoryName = "images"
+    /// Manifest file inside a `.devtypelib` archive bundle.
+    public static let devTypeArchiveLibraryFileName = "library.json"
 
     /// Options shared by every format.
     public struct Options {
@@ -92,6 +94,68 @@ public enum SnippetExporter {
         }
         guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
         return data
+    }
+
+    // MARK: - DevType Archive (.devtypelib)
+
+    /// Builds a lossless `.devtypelib` ZIP archive containing `library.json` and validated
+    /// image attachment bytes under `images/`. Each image snippet's `imagePath` inside
+    /// `library.json` is rewritten to its relative archive key (`images/<safe name>`).
+    ///
+    /// Secret snippets are never written into the archive. Missing, symlinked, or out-of-store
+    /// images fail with `ExportError.imageUnavailable` before any archive bytes are returned.
+    public static func devTypeArchiveData(
+        from groups: [SnippetGroup],
+        options: Options = .default
+    ) throws -> Data {
+        var images = ImageExportPlan()
+        var rewrittenGroups: [SnippetGroup] = []
+        rewrittenGroups.reserveCapacity(groups.count)
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            var rewrittenGroup = group
+            var rewrittenSnippets: [SnippetModel] = []
+            rewrittenSnippets.reserveCapacity(group.snippets.count)
+
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                // Belt-and-braces: callers should pass `loadSnippetGroups()`, but never emit
+                // secret records even if a caller hands in a mixed group list.
+                if snippet.isSecret { continue }
+
+                var copy = snippet
+                if copy.isImageSnippet {
+                    let relativePath = try images.relativePath(for: copy, store: options.imageStore)
+                    guard isSafeImageRelativePath(relativePath) else {
+                        throw ExportError.imageUnavailable(copy.triggerKeyword)
+                    }
+                    copy.imagePath = relativePath
+                }
+                rewrittenSnippets.append(copy)
+            }
+
+            rewrittenGroup.snippets = rewrittenSnippets
+            rewrittenGroups.append(rewrittenGroup)
+        }
+
+        let libraryJSON = try SnippetStore.exportLibraryData(groups: rewrittenGroups)
+        var entries: [InMemoryZipWriter.Entry] = [
+            InMemoryZipWriter.Entry(
+                name: devTypeArchiveLibraryFileName,
+                data: libraryJSON,
+                compress: true
+            )
+        ]
+        entries.reserveCapacity(1 + images.files.count)
+        for image in images.files {
+            entries.append(InMemoryZipWriter.Entry(
+                name: image.relativePath,
+                data: image.data,
+                compress: false
+            ))
+        }
+        return try InMemoryZipWriter.writeArchive(entries: entries)
     }
 
     // MARK: - Espanso YAML
@@ -219,7 +283,11 @@ public enum SnippetExporter {
 
         // `{{cursor}}` is DevType's marker; Espanso spells it `$|$`.
         let replacement = snippet.replacementText.replacingOccurrences(of: "{{cursor}}", with: "$|$")
-        pairs.append((Node("replace"), Node(replacement)))
+        if snippet.isMarkdownFormatted {
+            pairs.append((Node("markdown"), Node(replacement)))
+        } else {
+            pairs.append((Node("replace"), Node(replacement)))
+        }
 
         let label = snippet.label.isEmpty ? snippet.title : snippet.label
         if !label.isEmpty, label != snippet.triggerKeyword {
@@ -227,6 +295,9 @@ public enum SnippetExporter {
         }
         if snippet.requireWordBoundary {
             pairs.append((Node("word"), Node("true", Tag(.bool))))
+        }
+        if snippet.propagateCase {
+            pairs.append((Node("propagate_case"), Node("true", Tag(.bool))))
         }
         if !snippet.tags.isEmpty {
             pairs.append((Node("search_terms"), Node(snippet.tags.map { Node($0) }, Tag(.seq))))
