@@ -287,6 +287,63 @@ final class LibrarySafetyBackupTests: XCTestCase {
         XCTAssertTrue(result.success, "the local file is not replaced by a link, so linking may proceed")
         XCTAssertEqual(store.loadSnippets().map(\.triggerKeyword), ["remote"])
     }
+
+    func testSaveSnippetsAsPackageBacksUpExistingPackageAndRefusesWhenBackupBlocked() throws {
+        let support = try dir("pkg-safety-support")
+        let store = makeStore(file: support.appendingPathComponent("snippets.json"), support: support)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet("new")])]).didSave)
+
+        let targetDir = try dir("pkg-safety-icloud")
+        let existingPkg = targetDir.appendingPathComponent(SnippetLibraryPackage.defaultPackageName, isDirectory: true)
+        try FileManager.default.createDirectory(at: existingPkg, withIntermediateDirectories: true)
+        let existingSnippets = SnippetLibraryPackage.snippetsFileURL(for: existingPkg)
+        let theirs = try libraryBytes("theirs")
+        try theirs.write(to: existingSnippets)
+
+        // When backups are blocked, replacing an existing package must fail closed.
+        try blockBackups(support)
+        let blockedResult = store.saveSnippetsAs(toDirectory: targetDir, asPackage: true)
+        XCTAssertFalse(blockedResult.success, "existing package was replaced although no backup could be written")
+        XCTAssertEqual(try Data(contentsOf: existingSnippets), theirs)
+
+        // Once backups are writable again, replacing the package preserves the previous bytes first.
+        try FileManager.default.removeItem(at: backupsDirectory(support))
+        let okResult = store.saveSnippetsAs(toDirectory: targetDir, asPackage: true)
+        XCTAssertTrue(okResult.success, okResult.message ?? "")
+        let backup = try XCTUnwrap(okResult.backupURL)
+        XCTAssertEqual(try Data(contentsOf: backup), theirs)
+        XCTAssertEqual(
+            try SnippetStore.decodeSnippets(from: Data(contentsOf: existingSnippets)).map(\.triggerKeyword),
+            ["new"]
+        )
+    }
+
+    func testLinkFromNewerSchemaBacksUpRawBytesWithoutDowngrading() throws {
+        let support = try dir("newer-link-support")
+        let localFile = support.appendingPathComponent("snippets.json")
+        let rawFuture = Data("""
+        {
+          "schemaVersion": 77,
+          "futureOnly": "preserved",
+          "groups": [],
+          "secrets": []
+        }
+        """.utf8)
+        try rawFuture.write(to: localFile)
+
+        let store = makeStore(file: localFile, support: support)
+        XCTAssertEqual(store.blockedReason(), .blockedByNewerSchema)
+
+        let sharedFile = try dir("newer-link-shared").appendingPathComponent(SnippetStore.syncedFileName)
+        try libraryBytes("remote").write(to: sharedFile)
+
+        let result = store.linkToSnippets(at: sharedFile)
+        XCTAssertTrue(result.success, result.message ?? "")
+        let backup = try XCTUnwrap(result.backupURL)
+        XCTAssertEqual(try Data(contentsOf: backup), rawFuture,
+                       "local-before-link backup of a newer-schema library must keep original raw bytes")
+        XCTAssertNil(store.blockedReason(), "linking to a readable v3 library clears the newer-schema latch")
+    }
 }
 
 /// The shape the safety guarantees depend on, which no single behavioural test can pin: every

@@ -60,6 +60,44 @@
     <string>DevType requires Microphone access to capture audio for Smart Dictation. Your selected voice engine determines whether audio stays on this Mac or is sent to a cloud service.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>DevType uses Apple Speech Recognition for Apple-based transcription and optional live previews.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>DevType Snippet Library</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSTypeIsPackage</key>
+            <true/>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.devtype.snippetslibrary</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.devtype.snippetslibrary</string>
+            <key>UTTypeDescription</key>
+            <string>DevType Snippet Library</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>com.apple.package</string>
+                <string>public.composite-content</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>snippetslibrary</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
     <!-- devtype:// is a closed allowlist (new, palette, preferences, dictation/toggle, copy).
          There is no expand action: a URL must not inject text or read a secret. -->
     <key>CFBundleURLTypes</key>

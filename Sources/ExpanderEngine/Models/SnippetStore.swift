@@ -445,10 +445,36 @@ public final class SnippetStore {
         public let backupURL: URL?
         public let message: String?
         public let activeLocation: URL
+        /// `true` when a newer-schema library was relocated via raw-byte copy
+        /// (preserving its higher schema version and keeping saves latched read-only).
+        public let preservedNewerSchema: Bool
+        /// Non-nil when one or more image attachments could not be copied or were
+        /// evicted in iCloud during relocation.
+        public let imageError: String?
+
+        public init(
+            success: Bool,
+            backupURL: URL?,
+            message: String?,
+            activeLocation: URL,
+            preservedNewerSchema: Bool = false,
+            imageError: String? = nil
+        ) {
+            self.success = success
+            self.backupURL = backupURL
+            self.message = message
+            self.activeLocation = activeLocation
+            self.preservedNewerSchema = preservedNewerSchema
+            self.imageError = imageError
+        }
     }
 
     public enum DeviceStateKey {
         public static let storeLocationPath = "devtype.storeFileURL"
+        /// Opt-in toggle for creating `.snippetslibrary` packages on Move Library
+        /// instead of legacy loose `DevType-snippets.json` files (which older DevType
+        /// versions on other Macs require).
+        public static let usePackageLibraryFormat = "devtype.usePackageLibraryFormat"
     }
 
     public static let storeDirEnvKey = "DEVTYPE_STORE_DIR"
@@ -620,6 +646,10 @@ public final class SnippetStore {
 
     public var activeLocationURL: URL { fileURL }
 
+    /// The enclosing `.snippetslibrary` package URL when the active library is
+    /// stored as a package bundle, or `nil` for legacy loose-file libraries.
+    public var activePackageURL: URL? { SnippetLibraryPackage.packageURL(containing: fileURL) }
+
     public var isUsingConfiguredLocation: Bool { expectsExistingLibrary }
 
     public var allSnippets: [SnippetModel] {
@@ -642,7 +672,11 @@ public final class SnippetStore {
             )
         }
         if let path = defaults.string(forKey: DeviceStateKey.storeLocationPath), !path.isEmpty {
-            return Location(fileURL: URL(fileURLWithPath: path), expectsExistingLibrary: true)
+            let storedURL = URL(fileURLWithPath: path)
+            return Location(
+                fileURL: SnippetLibraryPackage.snippetsFileURL(for: storedURL),
+                expectsExistingLibrary: true
+            )
         }
         return Location(
             fileURL: defaultLocalSupportDirectory.appendingPathComponent("snippets.json"),

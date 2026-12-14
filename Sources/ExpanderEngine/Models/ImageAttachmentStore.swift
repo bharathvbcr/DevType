@@ -88,6 +88,33 @@ public final class ImageAttachmentStore {
         }
     }
 
+    /// Report returned by `adoptLibraryLocation` / `migrateImages` so relocation
+    /// callers can surface evicted or failed image copies instead of silently dropping them.
+    public struct ImageMigrationReport: Equatable {
+        public let copiedCount: Int
+        public let failedNames: [String]
+        public let evictedNames: [String]
+        public let errorMessage: String?
+
+        public var succeeded: Bool {
+            failedNames.isEmpty && evictedNames.isEmpty && errorMessage == nil
+        }
+
+        public static let empty = ImageMigrationReport(
+            copiedCount: 0,
+            failedNames: [],
+            evictedNames: [],
+            errorMessage: nil
+        )
+    }
+
+    /// Dedicated background queue for requesting iCloud materialization of evicted
+    /// image attachments without blocking snippet expansion.
+    private static let ubiquitousDownloadQueue = DispatchQueue(
+        label: "devtype.imagestore.ubiquitous-download",
+        qos: .utility
+    )
+
     /// §3.7: returned by `url(forImagePath:)` when the path fails containment
     /// validation. Deterministic, inside the store, and can never exist — callers
     /// fail closed instead of reaching outside the store.
@@ -98,6 +125,7 @@ public final class ImageAttachmentStore {
     /// follows the library location.
     private let explicitDirectory: URL?
     private let removeItemAtURL: (URL) throws -> Void
+    private let startDownloadingUbiquitousItem: (URL) throws -> Void
     /// Last directory adopted via `adoptLibraryLocation`.
     private var overrideDirectory: URL?
 
@@ -106,6 +134,7 @@ public final class ImageAttachmentStore {
     public init(directory: URL? = nil) {
         self.explicitDirectory = directory
         self.removeItemAtURL = { try FileManager.default.removeItem(at: $0) }
+        self.startDownloadingUbiquitousItem = { try FileManager.default.startDownloadingUbiquitousItem(at: $0) }
     }
 
     /// Fault-injection seam for transactional import cleanup tests. Production
@@ -116,6 +145,29 @@ public final class ImageAttachmentStore {
     ) {
         self.explicitDirectory = directory
         self.removeItemAtURL = removeItemAtURL
+        self.startDownloadingUbiquitousItem = { try FileManager.default.startDownloadingUbiquitousItem(at: $0) }
+    }
+
+    /// Test seam for observing/injecting iCloud download requests on evicted images.
+    internal static func makeForTesting(
+        directory: URL? = nil,
+        startDownloadingUbiquitousItem: @escaping (URL) throws -> Void
+    ) -> ImageAttachmentStore {
+        ImageAttachmentStore(
+            directory: directory,
+            removeItemAtURL: { try FileManager.default.removeItem(at: $0) },
+            startDownloadingUbiquitousItem: startDownloadingUbiquitousItem
+        )
+    }
+
+    private init(
+        directory: URL?,
+        removeItemAtURL: @escaping (URL) throws -> Void,
+        startDownloadingUbiquitousItem: @escaping (URL) throws -> Void
+    ) {
+        self.explicitDirectory = directory
+        self.removeItemAtURL = removeItemAtURL
+        self.startDownloadingUbiquitousItem = startDownloadingUbiquitousItem
     }
 
     public var imagesDirectory: URL { resolvedDirectory() }
@@ -141,24 +193,31 @@ public final class ImageAttachmentStore {
             .appendingPathComponent("Images", isDirectory: true)
     }
 
-    /// §3.7: point the store at the directory beside `libraryFileURL`, copying any
-    /// images that lived beside the previous library. Called by
+    /// §3.7: point the store at the directory beside `libraryFileURL` (or inside a
+    /// `.snippetslibrary` package), copying any images that lived beside the previous
+    /// library via `NSFileCoordinator` when `migrateImages` is `true`. Called by
     /// `SnippetStore.relocate` so images follow the library to and from iCloud.
     /// A store constructed with an explicit directory ignores this.
-    public func adoptLibraryLocation(_ libraryFileURL: URL, migratingFrom oldImagesDirectory: URL? = nil) {
-        let target = libraryFileURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("Images", isDirectory: true)
+    @discardableResult
+    public func adoptLibraryLocation(
+        _ libraryFileURL: URL,
+        migratingFrom oldImagesDirectory: URL? = nil,
+        migrateImages shouldMigrate: Bool = true
+    ) -> ImageMigrationReport {
+        let target = SnippetLibraryPackage.imagesDirectoryURL(for: libraryFileURL)
         let previous = oldImagesDirectory ?? resolvedDirectory()
 
         lock.lock()
         let isPinned = explicitDirectory != nil
         if !isPinned { overrideDirectory = target }
         lock.unlock()
-        guard !isPinned else { return }
+        guard !isPinned else { return .empty }
 
-        if previous.standardizedFileURL.path != target.standardizedFileURL.path {
-            migrateImages(from: previous, to: target)
+        let report: ImageMigrationReport
+        if shouldMigrate, previous.standardizedFileURL.path != target.standardizedFileURL.path {
+            report = migrateImages(from: previous, to: target)
+        } else {
+            report = .empty
         }
 
         NotificationCenter.default.post(
@@ -166,41 +225,135 @@ public final class ImageAttachmentStore {
             object: self,
             userInfo: ["directory": target]
         )
+        return report
     }
 
-    /// Copies (never moves) so the previous location keeps working as a fallback
-    /// if the relocation is later undone.
-    private func migrateImages(from source: URL, to target: URL) {
+    /// Copies (never moves) images under `NSFileCoordinator` so iCloud materializes
+    /// package/directory contents and the previous location keeps working as a fallback
+    /// if the relocation is later undone. Reports evicted `.icloud` placeholders and
+    /// copy failures back to the caller instead of silently dropping them.
+    internal func migrateImages(from source: URL, to target: URL) -> ImageMigrationReport {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: source.path),
-              let names = try? fm.contentsOfDirectory(atPath: source.path),
-              !names.isEmpty else {
-            return
+        let sourceParent = source.deletingLastPathComponent()
+        let isFromPackage = SnippetLibraryPackage.isPackageURL(sourceParent)
+        let coordinatedReadURL = isFromPackage ? sourceParent : source
+        guard fm.fileExists(atPath: coordinatedReadURL.path) else {
+            return .empty
         }
-        do {
-            try fm.createDirectory(at: target, withIntermediateDirectories: true)
-        } catch {
-            DevTypeLog.store.error(
-                "[Store] Could not create image directory \(DevTypeLog.errorMetadata(error), privacy: .public)"
-            )
-            return
-        }
-        var copied = 0
-        for name in names where !name.hasPrefix(".") {
-            let destination = target.appendingPathComponent(name)
-            guard !fm.fileExists(atPath: destination.path) else { continue }
+
+        var report = ImageMigrationReport.empty
+        var coordinationError: NSError?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(
+            readingItemAt: coordinatedReadURL,
+            options: [],
+            error: &coordinationError
+        ) { actualReadURL in
+            let actualSource = isFromPackage
+                ? actualReadURL.appendingPathComponent(SnippetLibraryPackage.imagesDirectoryName, isDirectory: true)
+                : actualReadURL
+            guard fm.fileExists(atPath: actualSource.path) else {
+                report = .empty
+                return
+            }
+
+            let names: [String]
             do {
-                try fm.copyItem(at: source.appendingPathComponent(name), to: destination)
-                copied += 1
+                names = try fm.contentsOfDirectory(atPath: actualSource.path).sorted()
             } catch {
                 DevTypeLog.store.error(
-                    "[Store] Could not migrate image \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    "[Store] Could not list image directory \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                report = ImageMigrationReport(
+                    copiedCount: 0,
+                    failedNames: [],
+                    evictedNames: [],
+                    errorMessage: "Could not read image attachments: \(error.localizedDescription)"
+                )
+                return
+            }
+            guard !names.isEmpty else {
+                report = .empty
+                return
+            }
+
+            do {
+                try fm.createDirectory(at: target, withIntermediateDirectories: true)
+            } catch {
+                DevTypeLog.store.error(
+                    "[Store] Could not create image directory \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                report = ImageMigrationReport(
+                    copiedCount: 0,
+                    failedNames: [],
+                    evictedNames: [],
+                    errorMessage: "Could not create destination Images folder: \(error.localizedDescription)"
+                )
+                return
+            }
+
+            var copied = 0
+            var failedNames: [String] = []
+            var evictedNames: [String] = []
+            var lastErrorDescription: String?
+
+            for name in names {
+                if let originalName = SnippetLibraryPackage.evictedOriginalName(forPlaceholder: name) {
+                    let originalURL = actualSource.appendingPathComponent(originalName)
+                    try? self.startDownloadingUbiquitousItem(originalURL)
+                    evictedNames.append(originalName)
+                    continue
+                }
+                guard !name.hasPrefix(".") else { continue }
+                let destination = target.appendingPathComponent(name)
+                guard !fm.fileExists(atPath: destination.path) else { continue }
+                do {
+                    try fm.copyItem(at: actualSource.appendingPathComponent(name), to: destination)
+                    copied += 1
+                } catch {
+                    failedNames.append(name)
+                    lastErrorDescription = error.localizedDescription
+                    DevTypeLog.store.error(
+                        "[Store] Could not migrate image \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    )
+                }
+            }
+
+            var messages: [String] = []
+            if !evictedNames.isEmpty {
+                messages.append(
+                    "Evicted iCloud image(s) were not downloaded yet (\(evictedNames.joined(separator: ", "))). Download has been requested."
                 )
             }
+            if !failedNames.isEmpty {
+                let detail = lastErrorDescription ?? "copy failed"
+                messages.append("Could not copy \(failedNames.count) image attachment(s): \(detail)")
+            }
+            let errorMessage = messages.isEmpty ? nil : messages.joined(separator: " ")
+
+            DevTypeLog.store.notice(
+                "[Store] Migrated \(copied, privacy: .public) image attachment(s) \(DevTypeLog.publicPathMetadata(target.path), privacy: .public)"
+            )
+            report = ImageMigrationReport(
+                copiedCount: copied,
+                failedNames: failedNames,
+                evictedNames: evictedNames,
+                errorMessage: errorMessage
+            )
         }
-        DevTypeLog.store.notice(
-            "[Store] Migrated \(copied, privacy: .public) image attachment(s) \(DevTypeLog.publicPathMetadata(target.path), privacy: .public)"
-        )
+
+        if let coordinationError {
+            DevTypeLog.store.error(
+                "[Store] File coordination failed while migrating images \(DevTypeLog.errorMetadata(coordinationError), privacy: .public)"
+            )
+            return ImageMigrationReport(
+                copiedCount: 0,
+                failedNames: [],
+                evictedNames: [],
+                errorMessage: "Could not coordinate image migration: \(coordinationError.localizedDescription)"
+            )
+        }
+        return report
     }
 
     /// Copies an image file into the store. Returns the stored file name.
@@ -468,7 +621,49 @@ public final class ImageAttachmentStore {
 
     public func loadImage(path: String) -> NSImage? {
         guard !path.isEmpty, let url = resolvedURL(forImagePath: path) else { return nil }
-        return Self.loadBoundedImage(at: url)
+        if let image = Self.loadBoundedImage(at: url) {
+            return image
+        }
+        requestDownloadIfEvicted(at: url)
+        return nil
+    }
+
+    /// Returns the iCloud evicted placeholder URL (`.<name>.icloud`) for an image URL.
+    internal static func evictedPlaceholderURL(for url: URL) -> URL {
+        url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).icloud")
+    }
+
+    /// Returns `true` when `url` does not exist locally but has a regular-file
+    /// `.icloud` placeholder or lives in a ubiquitous iCloud container.
+    internal static func isEvictedUbiquitousImage(at url: URL) -> Bool {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: url.path) else { return false }
+        let placeholder = evictedPlaceholderURL(for: url)
+        var info = stat()
+        if lstat(placeholder.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG {
+            return true
+        }
+        return SnippetStore.isUbiquitousLocation(url)
+    }
+
+    /// Requests asynchronous iCloud materialization for an evicted image attachment
+    /// so subsequent expansions can load it without blocking the current expansion.
+    private func requestDownloadIfEvicted(at url: URL) {
+        guard Self.isEvictedUbiquitousImage(at: url) else { return }
+        let downloader = startDownloadingUbiquitousItem
+        Self.ubiquitousDownloadQueue.async {
+            do {
+                try downloader(url)
+                DevTypeLog.store.notice(
+                    "[Store] Requested iCloud download for evicted image \(url.lastPathComponent, privacy: .public)"
+                )
+            } catch {
+                DevTypeLog.store.error(
+                    "[Store] startDownloadingUbiquitousItem failed for image \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+            }
+        }
     }
 
     /// Opens `url` without following symlinks or blocking on special files,

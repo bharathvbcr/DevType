@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import UniformTypeIdentifiers
 
 // MARK: - Snippets (§4.5 / §0.4 / §1.9)
 
@@ -9,6 +10,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
     private let repetitionSwitch = NSSwitch()
+    private let usePackageFormatSwitch = NSSwitch()
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
@@ -97,7 +99,26 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         locationButtons.spacing = 8
         locationButtons.translatesAutoresizingMaskIntoConstraints = false
 
-        stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, locationNote, locationButtons])
+        usePackageFormatSwitch.state = UserDefaults.standard.bool(
+            forKey: SnippetStore.DeviceStateKey.usePackageLibraryFormat
+        ) ? .on : .off
+        let packageRow = makeToggleRow(
+            title: loc.s("prefs.snippets.library.package.toggle"),
+            toggle: usePackageFormatSwitch,
+            action: #selector(packageFormatChanged)
+        )
+        let packageNote = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.library.package.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        packageNote.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(
+            libraryCard,
+            views: [libraryPathLabel, ioButtons, locationNote, packageRow, packageNote, locationButtons]
+        )
 
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
@@ -158,6 +179,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
+        usePackageFormatSwitch.state = UserDefaults.standard.bool(
+            forKey: SnippetStore.DeviceStateKey.usePackageLibraryFormat
+        ) ? .on : .off
         refreshLibraryLocation()
         rescanConflicts()
     }
@@ -228,11 +252,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// "Stop Syncing" is enabled only when there is something to stop — while the library is
     /// already at the default local path the button would be a no-op that still moves files.
     private func refreshLibraryLocation() {
-        libraryPathLabel.stringValue = loc.s("prefs.snippets.libraryPath", store.activeLocationURL.path)
+        let displayURL = store.activePackageURL ?? store.activeLocationURL
+        libraryPathLabel.stringValue = loc.s("prefs.snippets.libraryPath", displayURL.path)
         let isCustom = UserDefaults.standard
             .string(forKey: SnippetStore.DeviceStateKey.storeLocationPath)?
             .isEmpty == false
         libraryStopSyncButton?.isEnabled = isCustom
+    }
+
+    @objc private func packageFormatChanged() {
+        UserDefaults.standard.set(
+            usePackageFormatSwitch.state == .on,
+            forKey: SnippetStore.DeviceStateKey.usePackageLibraryFormat
+        )
     }
 
     /// Copies the library into a folder the user picks (an iCloud/Dropbox folder, typically)
@@ -246,19 +278,28 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.move")
         panel.message = loc.s("prefs.snippets.library.move.message")
         panel.prompt = loc.s("prefs.snippets.library.move")
+        let usePackage = usePackageFormatSwitch.state == .on
         presentLibraryPanel(panel) { url in
-            SnippetStore.shared.saveSnippetsAs(toDirectory: url)
+            SnippetStore.shared.saveSnippetsAs(toDirectory: url, asPackage: usePackage)
         }
     }
 
-    /// Adopts a library that already exists at the chosen file, backing up the local one first.
-    /// This *replaces* what is on screen, so the confirmation says so before anything moves.
+    /// Adopts a library that already exists at the chosen `.snippetslibrary` package or legacy
+    /// `.json` file, backing up the local one first.
     @objc private func libraryLinkClicked() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.json]
+        panel.treatsFilePackagesAsDirectories = false
+        var contentTypes: [UTType] = [.json]
+        if let packageType = UTType(
+            filenameExtension: SnippetLibraryPackage.fileExtension,
+            conformingTo: .package
+        ) {
+            contentTypes.insert(packageType, at: 0)
+        }
+        panel.allowedContentTypes = contentTypes
         panel.title = loc.s("prefs.snippets.library.link")
         panel.message = loc.s("prefs.snippets.library.link.message")
         panel.prompt = loc.s("prefs.snippets.library.link")
@@ -301,28 +342,52 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
+    /// Refreshes `LibraryHealthMonitor.shared` so post-relocation health is accurately reflected.
     private func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
+        LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         if result.success {
-            var message = loc.s("prefs.snippets.library.done.body", result.activeLocation.path)
+            let displayLocation = SnippetLibraryPackage.packageURL(containing: result.activeLocation)
+                ?? result.activeLocation
+            var message = loc.s("prefs.snippets.library.done.body", displayLocation.path)
+            if result.preservedNewerSchema {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.newerSchema")
+            }
             if let backup = result.backupURL {
                 message += "\n\n" + loc.s("prefs.snippets.library.done.backup", backup.path)
+            }
+            if let imageError = result.imageError {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.imageError", imageError)
             }
             // A success can still carry something the user must hear — a link that went ahead
             // with no local backup, for one.
             if let note = result.message {
                 message += "\n\n" + note
             }
-            DevTypeAlert.info(
-                title: loc.s("prefs.snippets.library.done.title"),
-                message: message,
-                window: view.window
-            )
+            if result.imageError != nil || result.preservedNewerSchema {
+                DevTypeAlert.warn(
+                    title: loc.s("prefs.snippets.library.done.warning.title"),
+                    message: message,
+                    window: view.window
+                )
+            } else {
+                DevTypeAlert.info(
+                    title: loc.s("prefs.snippets.library.done.title"),
+                    message: message,
+                    window: view.window
+                )
+            }
         } else {
+            let message: String
+            if let imageError = result.imageError {
+                message = loc.s("prefs.snippets.library.done.imageError", imageError)
+            } else {
+                message = result.message ?? loc.s("prefs.snippets.library.failed.blocked")
+            }
             DevTypeAlert.warn(
                 title: loc.s("prefs.snippets.library.failed.title"),
-                message: result.message ?? loc.s("prefs.snippets.library.failed.title"),
+                message: message,
                 window: view.window
             )
         }

@@ -1158,4 +1158,84 @@ final class ImageAttachmentStoreLimitTests: XCTestCase {
         // Direct regular file via legacy absolute path still loads normally.
         XCTAssertNotNil(store.loadImage(path: validURL.path))
     }
+
+    func testLoadImageTriggersAsyncDownloadForEvictedICloudPlaceholderWithoutBlocking() throws {
+        let storeDir = try makeTempDir("evicted-img-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+
+        let placeholder = storeDir.appendingPathComponent(".evicted.png.icloud")
+        try Data("icloud-placeholder".utf8).write(to: placeholder)
+
+        let downloadRequested = expectation(description: "startDownloadingUbiquitousItem called asynchronously")
+        let requestedPaths = LockedStrings()
+        let store = ImageAttachmentStore.makeForTesting(directory: storeDir) { url in
+            requestedPaths.append(url.path)
+            downloadRequested.fulfill()
+        }
+
+        let targetURL = storeDir.appendingPathComponent("evicted.png")
+        XCTAssertTrue(ImageAttachmentStore.isEvictedUbiquitousImage(at: targetURL))
+        XCTAssertNil(store.loadImage(path: "evicted.png"))
+
+        wait(for: [downloadRequested], timeout: 2.0)
+        XCTAssertEqual(requestedPaths.snapshot(), [targetURL.resolvingSymlinksInPath().standardizedFileURL.path])
+    }
+
+    func testLoadImageDoesNotTriggerDownloadForSymlinkOrNonEvictedMissingImage() throws {
+        let storeDir = try makeTempDir("non-evicted-img-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let externalDir = try makeTempDir("non-evicted-img-ext")
+        defer { try? FileManager.default.removeItem(at: externalDir) }
+
+        let requestedPaths = LockedStrings()
+        let store = ImageAttachmentStore.makeForTesting(directory: storeDir) { url in
+            requestedPaths.append(url.path)
+        }
+
+        // Plain missing file with no `.icloud` placeholder must not request a download.
+        XCTAssertNil(store.loadImage(path: "missing.png"))
+
+        // Symlinked placeholder must not bypass symlink protections.
+        let externalFile = externalDir.appendingPathComponent("outside.icloud")
+        try Data("outside".utf8).write(to: externalFile)
+        try FileManager.default.createSymbolicLink(
+            at: storeDir.appendingPathComponent(".sym.png.icloud"),
+            withDestinationURL: externalFile
+        )
+        XCTAssertNil(store.loadImage(path: "sym.png"))
+
+        // Drain utility queue briefly to ensure no unexpected async download fired.
+        let settled = expectation(description: "queue settled")
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+            settled.fulfill()
+        }
+        wait(for: [settled], timeout: 1.0)
+        XCTAssertTrue(requestedPaths.snapshot().isEmpty)
+    }
+
+    func testMigrateImagesReportsEvictedPlaceholdersAndCopiesPresentImages() throws {
+        let sourceDir = try makeTempDir("migrate-src")
+        defer { try? FileManager.default.removeItem(at: sourceDir) }
+        let targetDir = try makeTempDir("migrate-dst")
+        defer { try? FileManager.default.removeItem(at: targetDir) }
+
+        let png = try TestPNG.makePNGData()
+        try png.write(to: sourceDir.appendingPathComponent("present.png"))
+        try Data("icloud-placeholder".utf8).write(
+            to: sourceDir.appendingPathComponent(".evicted.png.icloud")
+        )
+
+        let requestedDownloads = LockedStrings()
+        let store = ImageAttachmentStore.makeForTesting(directory: targetDir) { url in
+            requestedDownloads.append(url.lastPathComponent)
+        }
+
+        let report = store.migrateImages(from: sourceDir, to: targetDir)
+        XCTAssertFalse(report.succeeded)
+        XCTAssertEqual(report.copiedCount, 1)
+        XCTAssertEqual(report.evictedNames, ["evicted.png"])
+        XCTAssertNotNil(report.errorMessage)
+        XCTAssertEqual(requestedDownloads.snapshot(), ["evicted.png"])
+        XCTAssertEqual(try Data(contentsOf: targetDir.appendingPathComponent("present.png")), png)
+    }
 }
