@@ -26,14 +26,267 @@ extension EventTapEngine {
         // `AppMuteStore`'s own lock) — no AppKit, so the tap thread never has to repeat them.
         let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
         let terminal = bundleID.map { AXContextChecker.shared.isTerminalBundleID($0) } ?? false
+        let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
         contextLock.lock()
-        _frontmostContext = FrontmostContext(
+        let sameApp = _frontmostContext.bundleID == bundleID && _frontmostContext.processID == processID
+        let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
+        let retainedURL = sameApp ? _frontmostContext.browserURL : nil
+        let updated = FrontmostContext(
             bundleID: bundleID,
+            canonicalBundleID: canonical,
             processID: processID,
+            windowTitle: retainedTitle,
+            browserURL: retainedURL,
             isMuted: muted,
             isTerminal: terminal
         )
+        _frontmostContext = updated
         contextLock.unlock()
+
+        installAXWindowObserver(for: processID)
+        scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+    }
+
+    /// Test seam for seeding cached frontmost context without live `NSWorkspace` / `AXObserver`.
+    func setFrontmostContextForTesting(_ context: FrontmostContext) {
+        contextLock.lock()
+        _frontmostContext = context
+        contextLock.unlock()
+    }
+
+    // MARK: - AXObserver window-title cache + conditional browser URL refresh
+
+    /// Updates cached `windowTitle` for `pid`, checks the in-memory `(processID, windowTitle)`
+    /// browser URL cache, and triggers an asynchronous Apple Events refresh only when the active
+    /// snippet snapshot has an enabled URL-scoped rule for the frontmost browser.
+    func handleWindowTitleUpdate(pid: pid_t, title: String?) {
+        let normalizedTitle: String?
+        if let title {
+            normalizedTitle = title.isEmpty ? nil : title
+        } else {
+            normalizedTitle = nil
+        }
+
+        contextLock.lock()
+        guard _frontmostContext.processID == pid else {
+            contextLock.unlock()
+            return
+        }
+        let titleChanged = _frontmostContext.windowTitle != normalizedTitle
+        _frontmostContext.windowTitle = normalizedTitle
+        let key = _frontmostContext.urlCacheKey
+        contextLock.unlock()
+
+        let cachedURL = browserURLBridge.cachedURL(for: key)
+
+        contextLock.lock()
+        guard _frontmostContext.processID == pid, _frontmostContext.windowTitle == normalizedTitle else {
+            contextLock.unlock()
+            return
+        }
+        if let cachedURL {
+            _frontmostContext.browserURL = cachedURL
+        } else if titleChanged {
+            _frontmostContext.browserURL = nil
+        }
+        let updated = _frontmostContext
+        contextLock.unlock()
+
+        if updated.browserURL == nil {
+            scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        }
+    }
+
+    /// Refreshes the active browser tab URL asynchronously on `BrowserURLBridge`'s background queue
+    /// if and only if `snapshot` contains at least one enabled URL-scoped snippet applicable to
+    /// `context.bundleID` and the browser is supported & not denied.
+    func scheduleBrowserURLRefreshIfNeeded(
+        for context: FrontmostContext,
+        snapshot: SnippetMatchSnapshot
+    ) {
+        guard let key = context.urlCacheKey,
+              let bundleID = context.bundleID,
+              snapshot.requiresBrowserURLResolution(for: bundleID),
+              browserURLBridge.canResolveURL(for: bundleID)
+        else {
+            return
+        }
+
+        if let cached = browserURLBridge.cachedURL(for: key) {
+            contextLock.lock()
+            if _frontmostContext.urlCacheKey == key {
+                _frontmostContext.browserURL = cached
+            }
+            contextLock.unlock()
+            return
+        }
+
+        browserURLBridge.refreshAsync(key: key, bundleID: bundleID) { [weak self] result in
+            guard let self else { return }
+            let resolvedURL = result.resolvedURL
+            self.contextLock.lock()
+            if self._frontmostContext.urlCacheKey == key {
+                self._frontmostContext.browserURL = resolvedURL
+            }
+            self.contextLock.unlock()
+        }
+    }
+
+    private static let axWindowObserverCallback: AXObserverCallback = { _, element, notification, refcon in
+        guard let refcon else { return }
+        let engine = Unmanaged<EventTapEngine>.fromOpaque(refcon).takeUnretainedValue()
+        let name = notification as String
+        engine.handleAXWindowNotification(element: element, notification: name)
+    }
+
+    private func handleAXWindowNotification(element: AXUIElement, notification: String) {
+        guard let pid = axObservedPID else { return }
+        if notification == kAXFocusedWindowChangedNotification as String
+            || notification == kAXMainWindowChangedNotification as String {
+            attachTitleNotificationToFocusedWindow(pid: pid)
+            return
+        }
+        if notification == kAXTitleChangedNotification as String {
+            let title = Self.readAXTitle(of: element)
+                ?? Self.readFocusedWindowTitle(pid: pid)
+            handleWindowTitleUpdate(pid: pid, title: title)
+        }
+    }
+
+    private func installAXWindowObserver(for pid: pid_t?) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.installAXWindowObserver(for: pid)
+            }
+            return
+        }
+
+        guard let pid, pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
+            removeAXWindowObserverOnMain()
+            return
+        }
+
+        if axObservedPID == pid, axWindowObserver != nil {
+            attachTitleNotificationToFocusedWindow(pid: pid)
+            return
+        }
+
+        removeAXWindowObserverOnMain()
+
+        guard AXIsProcessTrusted() else { return }
+
+        var observer: AXObserver?
+        let createStatus = AXObserverCreate(pid, Self.axWindowObserverCallback, &observer)
+        guard createStatus == .success, let observer else { return }
+
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, AXContextChecker.messagingTimeoutSeconds)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        _ = AXObserverAddNotification(observer, appElement, kAXFocusedWindowChangedNotification as CFString, refcon)
+        _ = AXObserverAddNotification(observer, appElement, kAXMainWindowChangedNotification as CFString, refcon)
+
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        axWindowObserver = observer
+        axObservedPID = pid
+        attachTitleNotificationToFocusedWindow(pid: pid)
+    }
+
+    private func attachTitleNotificationToFocusedWindow(pid: pid_t) {
+        guard let observer = axWindowObserver, axObservedPID == pid else { return }
+        if let previousWindow = axObservedWindow {
+            _ = AXObserverRemoveNotification(observer, previousWindow, kAXTitleChangedNotification as CFString)
+            axObservedWindow = nil
+        }
+
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, AXContextChecker.messagingTimeoutSeconds)
+        var focusedWindowRef: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(
+            appElement,
+            kAXFocusedWindowAttribute as CFString,
+            &focusedWindowRef
+        )
+        guard status == .success,
+              let focusedWindowRef,
+              CFGetTypeID(focusedWindowRef) == AXUIElementGetTypeID()
+        else {
+            handleWindowTitleUpdate(pid: pid, title: nil)
+            return
+        }
+
+        // swiftlint:disable:next force_cast
+        let windowElement = focusedWindowRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(windowElement, AXContextChecker.messagingTimeoutSeconds)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        _ = AXObserverAddNotification(observer, windowElement, kAXTitleChangedNotification as CFString, refcon)
+        axObservedWindow = windowElement
+
+        let title = Self.readAXTitle(of: windowElement)
+        handleWindowTitleUpdate(pid: pid, title: title)
+    }
+
+    private static func readAXTitle(of element: AXUIElement) -> String? {
+        AXUIElementSetMessagingTimeout(element, AXContextChecker.messagingTimeoutSeconds)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &value)
+        guard status == .success else { return nil }
+        return value as? String
+    }
+
+    private static func readFocusedWindowTitle(pid: pid_t) -> String? {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, AXContextChecker.messagingTimeoutSeconds)
+        var focusedWindowRef: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(
+            appElement,
+            kAXFocusedWindowAttribute as CFString,
+            &focusedWindowRef
+        )
+        guard status == .success,
+              let focusedWindowRef,
+              CFGetTypeID(focusedWindowRef) == AXUIElementGetTypeID()
+        else {
+            return nil
+        }
+        // swiftlint:disable:next force_cast
+        let windowElement = focusedWindowRef as! AXUIElement
+        return readAXTitle(of: windowElement)
+    }
+
+    func removeAXWindowObserver() {
+        if Thread.isMainThread {
+            removeAXWindowObserverOnMain()
+            return
+        }
+        let observer = axWindowObserver
+        axWindowObserver = nil
+        axObservedPID = nil
+        axObservedWindow = nil
+        if let observer {
+            DispatchQueue.main.async {
+                CFRunLoopRemoveSource(
+                    CFRunLoopGetMain(),
+                    AXObserverGetRunLoopSource(observer),
+                    .commonModes
+                )
+            }
+        }
+    }
+
+    private func removeAXWindowObserverOnMain() {
+        if let observer = axWindowObserver {
+            if let window = axObservedWindow {
+                _ = AXObserverRemoveNotification(observer, window, kAXTitleChangedNotification as CFString)
+            }
+            CFRunLoopRemoveSource(
+                CFRunLoopGetMain(),
+                AXObserverGetRunLoopSource(observer),
+                .commonModes
+            )
+        }
+        axWindowObserver = nil
+        axObservedPID = nil
+        axObservedWindow = nil
     }
 
     /// §2.3: copies the owner's snapshot into the tap's own flag once per input-source change

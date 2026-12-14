@@ -23,6 +23,10 @@ extension SnippetManagerViewController {
                     colorHex: draft.colorHex,
                     includeApps: draft.scope.includeApps,
                     excludeApps: draft.scope.excludeApps,
+                    includeWindowTitles: draft.scope.includeWindowTitles,
+                    excludeWindowTitles: draft.scope.excludeWindowTitles,
+                    includeURLs: draft.scope.includeURLs,
+                    excludeURLs: draft.scope.excludeURLs,
                     expansionPolicy: draft.expansionPolicy,
                     snippets: []
                 )
@@ -69,6 +73,10 @@ extension SnippetManagerViewController {
                     groups[index].enabled = draft.enabled
                     groups[index].includeApps = draft.scope.includeApps
                     groups[index].excludeApps = draft.scope.excludeApps
+                    groups[index].includeWindowTitles = draft.scope.includeWindowTitles
+                    groups[index].excludeWindowTitles = draft.scope.excludeWindowTitles
+                    groups[index].includeURLs = draft.scope.includeURLs
+                    groups[index].excludeURLs = draft.scope.excludeURLs
                     groups[index].expansionPolicy = draft.expansionPolicy
                     return true
                 }

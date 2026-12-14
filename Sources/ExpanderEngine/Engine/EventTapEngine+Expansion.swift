@@ -23,9 +23,42 @@ extension EventTapEngine {
         /// Enhancement plan 1.4: the case of the trigger as typed, for both render passes.
         caseShape: TriggerCaseShape = .asWritten,
         /// Named and positional captures extracted from a regex trigger match.
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        /// Non-nil when a URL-scoped candidate matched on a cold browser URL cache miss and must be
+        /// verified on `processingQueue` before erasing any text.
+        pendingURLContext: FrontmostContext? = nil
     ) {
         let quiescence = inputClock.arm()
+
+        if let pendingURLContext {
+            let result = browserURLBridge.resolveBlocking(
+                key: pendingURLContext.urlCacheKey,
+                bundleID: pendingURLContext.bundleID
+            )
+            let resolvedURL = result.resolvedURL
+            if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
+                contextLock.lock()
+                if _frontmostContext.urlCacheKey == cacheKey {
+                    _frontmostContext.browserURL = resolvedURL
+                }
+                contextLock.unlock()
+            }
+            let verified = snippet.appliesTo(
+                bundleID: pendingURLContext.bundleID,
+                windowTitle: pendingURLContext.windowTitle,
+                browserURL: resolvedURL,
+                allowPendingURL: false
+            )
+            if !verified {
+                refuseAfterSwallow(
+                    reason: "URL scope mismatch — expand aborted",
+                    drop: .urlScopeMismatch,
+                    erasePlan: erasePlan,
+                    swallowed: swallowed
+                )
+                return
+            }
+        }
 
         // AX / AppKit / Secure Input must run on main (avoid off-main IPC flake + nested main.sync).
         // §8.3: this caller is off main, so it owns the focus-query retry — each attempt hops to
@@ -206,56 +239,57 @@ extension EventTapEngine {
                     Self.reactivateFillInTarget(
                         targetPID: armedFocusPID,
                         isTerminated: { targetApp?.isTerminated ?? true },
-                        activate: { targetApp?.activate() }
-                    ) {
-                        self.processingQueue.async {
-                            // Double-arm quiescence on panel close (panel Return must not abort).
-                            let postPanel = self.inputClock.arm()
-                            if !scriptCommands.isEmpty {
-                                self.executeScriptMacrosAndInject(
-                                    snippet: snippet,
-                                    commands: scriptCommands,
+                        activate: { targetApp?.activate() },
+                        completion: {
+                            self.processingQueue.async {
+                                // Double-arm quiescence on panel close (panel Return must not abort).
+                                let postPanel = self.inputClock.arm()
+                                if !scriptCommands.isEmpty {
+                                    self.executeScriptMacrosAndInject(
+                                        snippet: snippet,
+                                        commands: scriptCommands,
+                                        fillValues: values,
+                                        lookup: lookup,
+                                        clipboardSnapshot: clipboardSnapshot,
+                                        renderContext: renderContext,
+                                        caseShape: caseShape,
+                                        triggerUTF16Length: triggerUTF16Length,
+                                        lastEventUTF16Count: lastEventUTF16Count,
+                                        swallowed: swallowed,
+                                        terminator: terminator,
+                                        eraseCountOverride: eraseCountOverride,
+                                        erasePlan: erasePlan,
+                                        quiescence: postPanel,
+                                        armedFocusPID: armedFocusPID,
+                                        textSuffix: textSuffix
+                                    )
+                                    return
+                                }
+                                let resolved = MacroRenderer.expand(
+                                    content: snippet.replacementText,
                                     fillValues: values,
                                     lookup: lookup,
-                                    clipboardSnapshot: clipboardSnapshot,
-                                    renderContext: renderContext,
-                                    caseShape: caseShape,
+                                    clipboardText: clipboardSnapshot,
+                                    context: renderContext,
+                                    caseShape: caseShape
+                                )
+                                self.finishDeferredInject(
+                                    snippet: snippet,
                                     triggerUTF16Length: triggerUTF16Length,
                                     lastEventUTF16Count: lastEventUTF16Count,
                                     swallowed: swallowed,
                                     terminator: terminator,
                                     eraseCountOverride: eraseCountOverride,
                                     erasePlan: erasePlan,
+                                    resolved: resolved,
+                                    clipboardSnapshot: clipboardSnapshot,
                                     quiescence: postPanel,
                                     armedFocusPID: armedFocusPID,
                                     textSuffix: textSuffix
                                 )
-                                return
                             }
-                            let resolved = MacroRenderer.expand(
-                                content: snippet.replacementText,
-                                fillValues: values,
-                                lookup: lookup,
-                                clipboardText: clipboardSnapshot,
-                                context: renderContext,
-                                caseShape: caseShape
-                            )
-                            self.finishDeferredInject(
-                                snippet: snippet,
-                                triggerUTF16Length: triggerUTF16Length,
-                                lastEventUTF16Count: lastEventUTF16Count,
-                                swallowed: swallowed,
-                                terminator: terminator,
-                                eraseCountOverride: eraseCountOverride,
-                                erasePlan: erasePlan,
-                                resolved: resolved,
-                                clipboardSnapshot: clipboardSnapshot,
-                                quiescence: postPanel,
-                                armedFocusPID: armedFocusPID,
-                                textSuffix: textSuffix
-                            )
                         }
-                    }
+                    )
                 }
             }
             return

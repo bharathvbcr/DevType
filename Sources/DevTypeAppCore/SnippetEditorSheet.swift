@@ -580,12 +580,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         for chip in existingTagChips { chipsRow.addArrangedSubview(chip) }
         appScope = SnippetAppScope(
             includeApps: seed?.includeApps ?? [],
-            excludeApps: seed?.excludeApps ?? []
+            excludeApps: seed?.excludeApps ?? [],
+            includeWindowTitles: seed?.includeWindowTitles ?? [],
+            excludeWindowTitles: seed?.excludeWindowTitles ?? [],
+            includeURLs: seed?.includeURLs ?? [],
+            excludeURLs: seed?.excludeURLs ?? []
         )
         let scopeChip = ActionChip(
-            title: SnippetAppScopeSummary.chipTitle(
-                include: appScope.includeApps, exclude: appScope.excludeApps, loc: loc
-            ),
+            title: SnippetAppScopeSummary.chipTitle(scope: appScope, loc: loc),
             symbol: "macwindow.on.rectangle",
             isActive: appScope.isScoped,
             help: loc.s("appscope.chip.help"),

@@ -494,12 +494,14 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         enabledLabel.translatesAutoresizingMaskIntoConstraints = false
         groupScope = SnippetAppScope(
             includeApps: existing?.includeApps ?? [],
-            excludeApps: existing?.excludeApps ?? []
+            excludeApps: existing?.excludeApps ?? [],
+            includeWindowTitles: existing?.includeWindowTitles ?? [],
+            excludeWindowTitles: existing?.excludeWindowTitles ?? [],
+            includeURLs: existing?.includeURLs ?? [],
+            excludeURLs: existing?.excludeURLs ?? []
         )
         let scope = NSButton(
-            title: SnippetAppScopeSummary.chipTitle(
-                include: groupScope.includeApps, exclude: groupScope.excludeApps, loc: loc
-            ),
+            title: SnippetAppScopeSummary.chipTitle(scope: groupScope, loc: loc),
             target: self,
             action: #selector(editScope)
         )
@@ -772,7 +774,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             guard let self, let result else { return }
             self.groupScope = result
             self.scopeButton?.title = SnippetAppScopeSummary.chipTitle(
-                include: result.includeApps, exclude: result.excludeApps, loc: self.loc
+                scope: result, loc: self.loc
             )
         }
     }

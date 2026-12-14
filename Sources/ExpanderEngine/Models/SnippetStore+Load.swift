@@ -125,26 +125,56 @@ extension SnippetStore {
     /// is empty, and an empty `includeApps` means "everywhere" — so writing it back would turn
     /// two contradictory limits into no limit at all, which is the exact inversion of what the
     /// user asked for. Such a snippet can never fire anywhere, so it is disabled instead.
-    private static func foldGroupScope(of group: SnippetGroup, into snippet: inout SnippetModel) {
-        guard !group.includeApps.isEmpty || !group.excludeApps.isEmpty else { return }
+    static func foldGroupScope(of group: SnippetGroup, into snippet: inout SnippetModel) {
+        guard group.hasAnyScope else { return }
 
         for blocked in group.excludeApps
         where !snippet.excludeApps.contains(where: { $0.caseInsensitiveCompare(blocked) == .orderedSame }) {
             snippet.excludeApps.append(blocked)
         }
 
-        guard !group.includeApps.isEmpty else { return }
-        if snippet.includeApps.isEmpty {
-            snippet.includeApps = group.includeApps
-            return
+        if !group.includeApps.isEmpty {
+            if snippet.includeApps.isEmpty {
+                snippet.includeApps = group.includeApps
+            } else {
+                let shared = snippet.includeApps.filter { candidate in
+                    group.includeApps.contains { groupRule in
+                        ScopePatternMatcher.matchesBundleID(candidate, rule: groupRule)
+                            || ScopePatternMatcher.matchesBundleID(groupRule, rule: candidate)
+                    }
+                }
+                if shared.isEmpty {
+                    snippet.enabled = false
+                } else {
+                    snippet.includeApps = shared
+                }
+            }
         }
-        let shared = snippet.includeApps.filter { candidate in
-            group.includeApps.contains { $0.caseInsensitiveCompare(candidate) == .orderedSame }
+
+        for blockedTitle in group.excludeWindowTitles
+        where !snippet.excludeWindowTitles.contains(where: { $0.caseInsensitiveCompare(blockedTitle) == .orderedSame }) {
+            snippet.excludeWindowTitles.append(blockedTitle)
         }
-        if shared.isEmpty {
-            snippet.enabled = false
-        } else {
-            snippet.includeApps = shared
+
+        if !group.includeWindowTitles.isEmpty {
+            if snippet.includeWindowTitles.isEmpty {
+                snippet.includeWindowTitles = group.includeWindowTitles
+            } else {
+                snippet.foldedGroupIncludeWindowTitles = group.includeWindowTitles
+            }
+        }
+
+        for blockedURL in group.excludeURLs
+        where !snippet.excludeURLs.contains(where: { $0.caseInsensitiveCompare(blockedURL) == .orderedSame }) {
+            snippet.excludeURLs.append(blockedURL)
+        }
+
+        if !group.includeURLs.isEmpty {
+            if snippet.includeURLs.isEmpty {
+                snippet.includeURLs = group.includeURLs
+            } else {
+                snippet.foldedGroupIncludeURLs = group.includeURLs
+            }
         }
     }
 
