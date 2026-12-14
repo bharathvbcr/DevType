@@ -527,3 +527,37 @@
 "editor.listen" = "聴く";
 "editor.listen.stop" = "停止";
 "editor.listen.help" = "スニペットのテキストを音声でプレビュー";
+
+/* Vault Health Monitor & Guided Recovery Sheet */
+"menu.vaultRecovery" = "ボールトの回復…";
+"menu.vaultRecovery.attention" = "ボールトの回復が必要…";
+"vault.banner.masterKeyACL" = "封印されたシークレットを読み取るには、ボールト鍵のキーチェーン許可が必要です。";
+"vault.banner.unreadableArchive" = "シークレットボールトのアーカイブを読み取れませんでした。ボールトの回復を開いて確認・修復してください。";
+"vault.banner.quarantined" = "隔離されたシークレットアーカイブのコピーが %@ 件あります。ボールトの回復で確認できます。";
+"vault.banner.pendingLegacy" = "%@ 件の旧形式シークレットに 1 回限りのキーチェーンアップグレードが必要です。";
+"vault.banner.recover" = "ボールトを回復…";
+"vault.recovery.title" = "ボールトの回復";
+"vault.recovery.subtitle" = "シークレットボールトの状態を確認し、キーチェーンアクセスを修復し、隔離された読み取り不能アーカイブを管理します。";
+"vault.recovery.open" = "ボールトの回復…";
+"vault.recovery.issues.title" = "ボールトの状態";
+"vault.recovery.repairKeychain" = "キーチェーンアクセスを修復";
+"vault.recovery.refresh" = "更新";
+"vault.recovery.copyDiagnostics" = "サニタイズ済み診断をコピー";
+"vault.recovery.diagnostics.copied" = "サニタイズ済みのボールト診断をクリップボードにコピーしました。";
+"vault.recovery.quarantined.title" = "隔離されたアーカイブのコピー";
+"vault.recovery.quarantined.subtitle" = "読み取り不能なボールトファイルは調査用に退避され、確認なしに自動復号や削除が行われることはありません。";
+"vault.recovery.quarantined.empty" = "隔離されたアーカイブのコピーはありません。";
+"vault.recovery.quarantined.remove" = "コピーを削除…";
+"vault.recovery.quarantined.remove.confirm.title" = "隔離されたアーカイブのコピーを削除しますか？";
+"vault.recovery.quarantined.remove.confirm.message" = "「%@」を完全に削除しますか？この操作は取り消せません。バックアップが必要な場合は先に Finder で表示してください。";
+"vault.recovery.quarantined.removed" = "隔離されたアーカイブのコピーを削除しました。";
+"vault.recovery.quarantined.removeFailed" = "隔離されたアーカイブのコピーを削除できませんでした。";
+"vault.status.healthy" = "正常";
+"vault.status.warning" = "要注意";
+"vault.status.needsAttention" = "修復が必要";
+"vault.issue.masterKeyACL" = "マスター鍵の ACL 不一致: 封印されたシークレットを開くにはキーチェーン許可が必要です。";
+"vault.issue.unreadableArchive" = "現在のシークレットアーカイブが読み取り不能または利用できません。";
+"vault.issue.quarantinedCount" = "隔離された読み取り不能アーカイブのコピー %@ 件がディスクに保持されています。";
+"vault.issue.pendingLegacy" = "%@ 件の旧キーチェーンシークレットが 1 回限りのアップグレード待ちです。";
+"vault.issue.keychainLocked" = "ログインキーチェーンが現在ロックされています。";
+"vault.issues.none" = "ボールトに問題は検出されていません。";

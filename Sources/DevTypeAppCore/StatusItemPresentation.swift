@@ -104,6 +104,8 @@ struct StatusItemPresentation {
         isSpeaking: Bool = false,
         urgentInject: Bool,
         libraryUnhealthy: Bool,
+        vaultUnhealthy: Bool = false,
+        vaultWarningText: String? = nil,
         differentiateWithoutColor: Bool,
         highlighted: Bool,
         injectIssueIsSafeRefusal: Bool = false,
@@ -135,7 +137,11 @@ struct StatusItemPresentation {
                 ?? DevTypeTheme.statusItemImage(badge: nil, highlighted: highlighted, accessibilityLabel: action)
             let help = loc.s("status.secure.copyHelp", action)
             let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
-            toolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
+            var fullToolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
+            if vaultUnhealthy, let vaultWarningText, !vaultWarningText.isEmpty {
+                fullToolTip += "\n\(vaultWarningText)"
+            }
+            toolTip = fullToolTip
             accessibilityValue = action
             accessibilityHelp = showsSeparateDiagnosis
                 ? "\(help) \(statusName). \(enginePresentation.toolTip)"
@@ -154,17 +160,30 @@ struct StatusItemPresentation {
                 : help
         } else {
             let kind = Self.statusKind(for: display)
-            let quiet = display == .active && !urgent
+            let quiet = display == .active && !urgent && !vaultUnhealthy
+            let badge: (EngineDisplayStatusKind, NSColor)?
+            if quiet {
+                badge = nil
+            } else if display == .active && !urgent && vaultUnhealthy {
+                badge = (.needsPermissions, DevTypeTheme.statusOrange)
+            } else {
+                badge = (kind, statusColor)
+            }
             image = DevTypeTheme.statusItemImage(
-                badge: quiet ? nil : (kind, statusColor),
+                badge: badge,
                 highlighted: highlighted,
                 accessibilityLabel: statusName
             )
-            let showsText = differentiateWithoutColor || needsAttention || libraryUnhealthy
+            let showsText = differentiateWithoutColor || needsAttention || libraryUnhealthy || vaultUnhealthy
             title = showsText ? " \(statusName)" : ""
-            toolTip = enginePresentation.toolTip
+            if vaultUnhealthy, let vaultWarningText, !vaultWarningText.isEmpty {
+                toolTip = "\(enginePresentation.toolTip)\n\(vaultWarningText)"
+                accessibilityHelp = "\(loc.s("ax.status.item.help", statusName)) \(vaultWarningText)"
+            } else {
+                toolTip = enginePresentation.toolTip
+                accessibilityHelp = loc.s("ax.status.item.help", statusName)
+            }
             accessibilityValue = statusName
-            accessibilityHelp = loc.s("ax.status.item.help", statusName)
         }
     }
 

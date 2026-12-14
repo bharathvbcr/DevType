@@ -12,6 +12,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var menuRebuildPending = false
     var secretsSubmenu: NSMenu?
     var secretWindowController: NSWindowController?
+    var vaultRecoveryWindowController: NSWindowController?
     var secretClipboard: SecretClipboard = .shared
     var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
@@ -30,6 +31,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
+    /// Shown only while `VaultHealthMonitor.shared.condition` is non-nil. See `refreshStatusItemUI`.
+    var vaultRecoveryMenuItem: NSMenuItem?
     var troubleshootingMenuItem: NSMenuItem?
     /// Shown only while `AIUndoStore.hasUndo` is true.
     var undoAIMenuItem: NSMenuItem?
@@ -96,6 +99,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
+    /// Continuous vault health observer token (master key ACL, quarantined archives, legacy items).
+    var vaultHealthToken: UUID?
     /// One launch-time escalation per run, not one per observer callback.
     var libraryAlertShown = false
     var activityTransitionTracker = ActivityTransitionTracker()
@@ -128,6 +133,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             // every launch after consolidation; failures remain aggregate-only in diagnostics
             // and can be retried from Advanced > Maintenance.
             self.requestOrphanSecretCleanupRetryRefreshingPreferences()
+            VaultHealthMonitor.shared.refresh()
         }
 
         let identity = ProcessIdentity.shared
@@ -150,6 +156,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotkeys()
         wireSecureClipboardPasteHint()
         presentLibraryHealthIfNeeded()
+        presentVaultHealthIfNeeded()
         startSecureInputMonitoring()
         LastExternalAppTracker.shared.start()
         syncSelectionMonitorWithAIPreferences()

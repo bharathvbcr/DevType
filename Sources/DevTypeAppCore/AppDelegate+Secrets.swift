@@ -20,6 +20,16 @@ extension AppDelegate {
         manage.target = self
         manage.image = DevTypeTheme.menuIcon("key.fill")
         secretsSubmenu.addItem(manage)
+        if VaultHealthMonitor.shared.condition != nil {
+            let recovery = NSMenuItem(
+                title: loc.s("menu.vaultRecovery.attention"),
+                action: #selector(openVaultRecovery(_:)),
+                keyEquivalent: ""
+            )
+            recovery.target = self
+            recovery.image = DevTypeTheme.menuIcon("exclamationmark.shield.fill")
+            secretsSubmenu.addItem(recovery)
+        }
         if secretClipboard.hasOutstandingSecret {
             let clearClipboard = NSMenuItem(
                 title: loc.s("secrets.clearClipboard"),
@@ -241,6 +251,25 @@ extension AppDelegate {
         WindowOrdering.makeKeyAndOrderFront(secretWindowController?.window, context: "Secrets")
     }
 
+    @objc func openVaultRecovery(_ sender: Any?) {
+        if let existing = vaultRecoveryWindowController?.window, existing.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            WindowOrdering.makeKeyAndOrderFront(existing, context: "VaultRecovery")
+            return
+        }
+        let host: NSWindow?
+        if let secretWindow = secretWindowController?.window, secretWindow.isVisible, secretWindow.attachedSheet == nil {
+            host = secretWindow
+        } else if let prefsWindow = PreferencesWindowController.shared.window, prefsWindow.isVisible, prefsWindow.attachedSheet == nil {
+            host = prefsWindow
+        } else {
+            host = nil
+        }
+        if let standalone = VaultRecoverySheet.present(from: host, monitor: .shared, store: .shared, loc: loc) {
+            vaultRecoveryWindowController = standalone
+        }
+    }
+
     /// Copy palette narrowed to secrets, for libraries with more of them than a submenu can hold.
     @objc func openSecretSearch(_ sender: Any?) {
         InlineSearchPanel.open(mode: .copySecrets) { [weak self] pick, _, _ in
@@ -351,14 +380,18 @@ extension AppDelegate {
         ) { [weak self] index in
             guard let self, index == 0 else { return }
             let summary = SecretStore.shared.migrateLegacy(allowInteraction: true)
+            VaultHealthMonitor.shared.refresh()
             let stillPending = SecretStore.shared.snippetIDsPendingMigration()
+            let remainingAuth = SecretStore.shared.accountsNeedingAuthorizationCount()
+            let snippetBlocked = stillPending.contains(snippet.id)
+                || (remainingAuth > stillPending.count && (summary.needsUser > 0 || summary.failed > 0))
 
-            if !stillPending.contains(snippet.id) {
+            if !snippetBlocked {
                 // The one the user actually asked for is upgraded — finish their copy now,
                 // silently, and only mention any stragglers in passing.
                 if summary.needsUser > 0 || summary.failed > 0 {
                     ToastPanel.show(
-                        loc.s("secret.migrate.partial.toast", "\(stillPending.count)"),
+                        loc.s("secret.migrate.partial.toast", "\(max(stillPending.count, remainingAuth))"),
                         symbol: "exclamationmark.triangle.fill"
                     )
                 }
@@ -525,13 +558,19 @@ extension AppDelegate {
         case .failure(.selectionChanged):
             ToastPanel.show(loc.s("manager.action.stale.message"), symbol: "exclamationmark.triangle.fill", preempt: true)
         case .failure(.secretUnavailable):
+            VaultHealthMonitor.shared.refresh()
             DevTypeAlert.present(
                 title: loc.s("secret.missing.title"),
                 message: loc.s("secret.missing.message", snippet.displayTitle),
                 style: .warning,
-                buttons: [loc.s("secrets.manage"), loc.s("common.ok")]
-            ) { index in
-                if index == 0 { self.openSecretManager(nil) }
+                buttons: [loc.s("vault.recovery.open"), loc.s("secrets.manage"), loc.s("common.ok")]
+            ) { [weak self] index in
+                guard let self else { return }
+                if index == 0 {
+                    self.openVaultRecovery(nil)
+                } else if index == 1 {
+                    self.openSecretManager(nil)
+                }
             }
         case .failure(.imageSnippet(let path)):
             // Copy the picture itself. The clipboard is the one place an image snippet and a text

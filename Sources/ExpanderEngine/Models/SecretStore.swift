@@ -209,6 +209,33 @@ public final class SecretStore {
     /// One value-free line for the diagnostic report describing where secrets live.
     public func storageDescription() -> String { backing.storageDescription() }
 
+    /// Probes vault health without prompting the user. Call off the main thread so `securityd`
+    /// or filesystem stalls never block UI responsiveness.
+    public func probeVaultHealth() -> VaultHealthSnapshot {
+        backing.probeVaultHealth()
+    }
+
+    /// Value-free metadata for any quarantined `secrets.enc.unreadable*` archive copies on disk.
+    public func quarantinedArchives() -> [QuarantinedVaultArchive] {
+        backing.quarantinedArchives()
+    }
+
+    /// Removes a previously quarantined archive copy by basename after explicit user confirmation.
+    @discardableResult
+    public func deleteQuarantinedArchive(named fileName: String) -> Bool {
+        backing.deleteQuarantinedArchive(named: fileName)
+    }
+
+    /// Subscribes to newly quarantined unreadable archive events.
+    @discardableResult
+    public func addQuarantineListener(_ listener: @escaping (QuarantinedVaultArchive) -> Void) -> UUID {
+        backing.addQuarantineListener(listener)
+    }
+
+    public func removeQuarantineListener(_ token: UUID) {
+        backing.removeQuarantineListener(token)
+    }
+
     /// Protects a secret staged before its snippet-library write. Protection acquisition is
     /// serialized with purge candidate selection and deletion, closing both orderings of the
     /// race: a sweep either finishes before staging starts or observes the protected ID.
@@ -401,6 +428,15 @@ public protocol SecretBackingStore: AnyObject {
     func consolidateIntoFile() -> SecretConsolidationSummary
     /// One value-free line for the diagnostic report describing where secrets live.
     func storageDescription() -> String
+    /// Probes vault health silently (master key ACL, live archive, quarantined copies, legacy items).
+    func probeVaultHealth() -> VaultHealthSnapshot
+    /// Lists value-free metadata for quarantined `.unreadable` archive copies.
+    func quarantinedArchives() -> [QuarantinedVaultArchive]
+    /// Deletes a confirmed obsolete quarantined archive copy by basename.
+    func deleteQuarantinedArchive(named fileName: String) -> Bool
+    /// Registers a listener invoked whenever an unreadable archive is quarantined.
+    func addQuarantineListener(_ listener: @escaping (QuarantinedVaultArchive) -> Void) -> UUID
+    func removeQuarantineListener(_ token: UUID)
 }
 
 extension SecretBackingStore {
@@ -422,6 +458,87 @@ extension SecretBackingStore {
     /// Nothing to consolidate in a store without a keychain tier.
     public func consolidateIntoFile() -> SecretConsolidationSummary { SecretConsolidationSummary() }
     public func storageDescription() -> String { "in-memory" }
+    public func probeVaultHealth() -> VaultHealthSnapshot {
+        let legacy = legacyAccountsPendingMigration()
+        let needingAuth = accountsNeedingAuthorization()
+        return VaultHealthSnapshot(
+            masterKeyACLMismatch: needingAuth.contains(ConsolidatedSecretBackingStore.masterKeyAccount),
+            unreadableLiveArchive: false,
+            quarantinedArchives: quarantinedArchives(),
+            pendingLegacyAccountCount: legacy.filter { $0 != ConsolidatedSecretBackingStore.masterKeyAccount }.count,
+            totalAccountsNeedingAuthorization: needingAuth.count,
+            keychainLocked: keychainLocked()
+        )
+    }
+    public func quarantinedArchives() -> [QuarantinedVaultArchive] { [] }
+    public func deleteQuarantinedArchive(named fileName: String) -> Bool { false }
+    public func addQuarantineListener(_ listener: @escaping (QuarantinedVaultArchive) -> Void) -> UUID { UUID() }
+    public func removeQuarantineListener(_ token: UUID) {}
+}
+
+/// Value-free metadata describing a quarantined `secrets.enc.unreadable*` archive copy on disk.
+public struct QuarantinedVaultArchive: Equatable, Hashable {
+    public let url: URL
+    public let fileName: String
+    public let modificationDate: Date?
+    public let byteSize: Int64
+
+    public init(
+        url: URL,
+        fileName: String? = nil,
+        modificationDate: Date? = nil,
+        byteSize: Int64 = 0
+    ) {
+        self.url = url
+        self.fileName = fileName ?? url.lastPathComponent
+        self.modificationDate = modificationDate
+        self.byteSize = max(0, byteSize)
+    }
+}
+
+/// Point-in-time, value-free health state of the secret vault.
+public struct VaultHealthSnapshot: Equatable {
+    public let masterKeyACLMismatch: Bool
+    public let unreadableLiveArchive: Bool
+    public let quarantinedArchives: [QuarantinedVaultArchive]
+    public let pendingLegacyAccountCount: Int
+    public let totalAccountsNeedingAuthorization: Int
+    public let keychainLocked: Bool
+
+    public static let healthy = VaultHealthSnapshot()
+
+    public init(
+        masterKeyACLMismatch: Bool = false,
+        unreadableLiveArchive: Bool = false,
+        quarantinedArchives: [QuarantinedVaultArchive] = [],
+        pendingLegacyAccountCount: Int = 0,
+        totalAccountsNeedingAuthorization: Int = 0,
+        keychainLocked: Bool = false
+    ) {
+        self.masterKeyACLMismatch = masterKeyACLMismatch
+        self.unreadableLiveArchive = unreadableLiveArchive
+        self.quarantinedArchives = quarantinedArchives
+        self.pendingLegacyAccountCount = max(0, pendingLegacyAccountCount)
+        self.totalAccountsNeedingAuthorization = max(0, totalAccountsNeedingAuthorization)
+        self.keychainLocked = keychainLocked
+    }
+
+    public var hasIssues: Bool {
+        masterKeyACLMismatch
+            || unreadableLiveArchive
+            || !quarantinedArchives.isEmpty
+            || pendingLegacyAccountCount > 0
+    }
+
+    public var isBlocking: Bool {
+        masterKeyACLMismatch || unreadableLiveArchive
+    }
+
+    public var needsInteractiveRepair: Bool {
+        masterKeyACLMismatch
+            || pendingLegacyAccountCount > 0
+            || totalAccountsNeedingAuthorization > 0
+    }
 }
 
 /// What one consolidation pass achieved. `remaining` counts keychain-resident secrets that
@@ -1147,6 +1264,8 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     private var cachedKey: SymmetricKey?
     private let automaticConsolidationClock: () -> TimeInterval
     private var lastAutomaticConsolidationFailure: TimeInterval?
+    private let quarantineListenersLock = NSLock()
+    private var quarantineListeners: [UUID: (QuarantinedVaultArchive) -> Void] = [:]
     private static let automaticConsolidationRetrySeconds: TimeInterval = 5
     /// Same bound the synchronous archive lease used to wait. Deadline is
     /// `automaticConsolidationClock() + archiveLockWaitSeconds`, not wall `Date`.
@@ -1537,12 +1656,146 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         do {
             try FileManager.default.moveItem(at: fileURL, to: aside)
             diagnostics.note("archive quarantined as unreadable")
+            notifyQuarantineListeners(for: aside)
             return true
         } catch {
             // Error metadata is type/code/fingerprinted domain only: no path, account or value.
             diagnostics.note("archive quarantine move failed (\(DevTypeLog.errorMetadata(error)))")
             return false
         }
+    }
+
+    private func quarantinedArchiveMetadata(for url: URL) -> QuarantinedVaultArchive {
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        return QuarantinedVaultArchive(
+            url: url,
+            fileName: url.lastPathComponent,
+            modificationDate: values?.contentModificationDate,
+            byteSize: Int64(values?.fileSize ?? 0)
+        )
+    }
+
+    private func notifyQuarantineListeners(for url: URL) {
+        let record = quarantinedArchiveMetadata(for: url)
+        quarantineListenersLock.lock()
+        let listeners = Array(quarantineListeners.values)
+        quarantineListenersLock.unlock()
+        for listener in listeners {
+            listener(record)
+        }
+    }
+
+    public func addQuarantineListener(_ listener: @escaping (QuarantinedVaultArchive) -> Void) -> UUID {
+        let token = UUID()
+        quarantineListenersLock.lock()
+        quarantineListeners[token] = listener
+        quarantineListenersLock.unlock()
+        return token
+    }
+
+    public func removeQuarantineListener(_ token: UUID) {
+        quarantineListenersLock.lock()
+        quarantineListeners.removeValue(forKey: token)
+        quarantineListenersLock.unlock()
+    }
+
+    public func quarantinedArchives() -> [QuarantinedVaultArchive] {
+        let parent = fileURL.deletingLastPathComponent()
+        let prefix = fileURL.lastPathComponent + ".unreadable"
+        guard let enumerator = FileManager.default.enumerator(
+            at: parent,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
+            options: [.skipsSubdirectoryDescendants]
+        ) else {
+            return []
+        }
+        var found: [QuarantinedVaultArchive] = []
+        for case let url as URL in enumerator where url.lastPathComponent.hasPrefix(prefix) {
+            let values = try? url.resourceValues(
+                forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
+            )
+            guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
+            found.append(
+                QuarantinedVaultArchive(
+                    url: url,
+                    fileName: url.lastPathComponent,
+                    modificationDate: values?.contentModificationDate,
+                    byteSize: Int64(values?.fileSize ?? 0)
+                )
+            )
+        }
+        return found.sorted { lhs, rhs in
+            let lhsDate = lhs.modificationDate ?? .distantPast
+            let rhsDate = rhs.modificationDate ?? .distantPast
+            if lhsDate != rhsDate { return lhsDate > rhsDate }
+            return lhs.fileName < rhs.fileName
+        }
+    }
+
+    public func deleteQuarantinedArchive(named fileName: String) -> Bool {
+        let prefix = fileURL.lastPathComponent + ".unreadable"
+        guard fileName.hasPrefix(prefix),
+              !fileName.contains("/"),
+              !fileName.contains("..") else {
+            return false
+        }
+        let parent = fileURL.deletingLastPathComponent()
+        let target = parent.appendingPathComponent(fileName, isDirectory: false)
+        var info = stat()
+        guard lstat(target.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            return false
+        }
+        do {
+            try FileManager.default.removeItem(at: target)
+            diagnostics.note("quarantined archive deleted")
+            return true
+        } catch {
+            diagnostics.note("quarantined archive delete failed (\(DevTypeLog.errorMetadata(error)))")
+            return false
+        }
+    }
+
+    public func probeVaultHealth() -> VaultHealthSnapshot {
+        let locked = tier.keychainLocked()
+        let quarantined = quarantinedArchives()
+
+        let unreadableLiveArchive: Bool
+        let masterKeyUnreadable: Bool
+        lock.lock()
+        switch loadArchive() {
+        case .unreadable, .unavailable:
+            unreadableLiveArchive = true
+        case .entries, .missing:
+            unreadableLiveArchive = false
+        }
+        if cachedKey != nil {
+            masterKeyUnreadable = false
+        } else if locked {
+            masterKeyUnreadable = false
+        } else if let stored = tier.value(account: masterAccount) {
+            if let decoded = Self.decodeMasterKey(stored) {
+                cachedKey = decoded
+                masterKeyUnreadable = false
+            } else {
+                masterKeyUnreadable = true
+            }
+        } else {
+            masterKeyUnreadable = tier.contains(account: masterAccount)
+        }
+        lock.unlock()
+
+        let needingAuth = tier.accountsNeedingAuthorization()
+        let legacyCount = tier.legacyAccountsPendingMigration().filter { $0 != masterAccount }.count
+        let masterNeedsAuth = masterKeyUnreadable || needingAuth.contains(masterAccount)
+
+        return VaultHealthSnapshot(
+            masterKeyACLMismatch: masterNeedsAuth,
+            unreadableLiveArchive: unreadableLiveArchive,
+            quarantinedArchives: quarantined,
+            pendingLegacyAccountCount: legacyCount,
+            totalAccountsNeedingAuthorization: needingAuth.count,
+            keychainLocked: locked
+        )
     }
 
     // MARK: Master key (always under the instance and archive locks)

@@ -285,14 +285,17 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let secretClipboard: SecretClipboard
     private let secretAccessCoordinator: SecretAccessCoordinator
     let listErgonomics: ManagerListErgonomics
+    private let vaultMonitor: VaultHealthMonitor
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
     private let onOpenPreferences: (() -> Void)?
     private let onBiometryPreferenceChanged: (() -> Void)?
     private let onClearClipboard: (() -> Void)?
+    private let onOpenVaultRecovery: (() -> Void)?
     private let loc: LocalizationManager
     private var highlightSetup: Bool
+    private let vaultBanner = VaultHealthBannerView()
     private let search = NSSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let table = SecretTableView()
@@ -316,6 +319,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var preferencesObserver: NSObjectProtocol?
     private var checklistObserver: NSObjectProtocol?
     private var windowCloseObserver: NSObjectProtocol?
+    private var vaultHealthObserver: UUID?
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var hasCompletedInitialLoad = false
@@ -340,6 +344,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var lockStatusButtonForTesting: NSButton { lockStatusButton }
     var enableProtectionButtonForTesting: NSButton { enableProtectionButton }
     var bannerAddSecretButtonForTesting: NSButton { bannerAddSecretButton }
+    var isVaultBannerVisibleForTesting: Bool { !vaultBanner.isHidden }
+    var vaultBannerTextForTesting: String { vaultBanner.messageTextForTesting }
 
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
          checklistStore: OnboardingChecklistStore = .shared,
@@ -349,12 +355,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          secretClipboard: SecretClipboard = .shared,
          secretAccessCoordinator: SecretAccessCoordinator = .shared,
          listErgonomics: ManagerListErgonomics = ManagerListErgonomics(),
+         vaultMonitor: VaultHealthMonitor = .shared,
          clock: @escaping () -> Date = Date.init,
          highlightSetup: Bool = false,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
          onOpenPreferences: (() -> Void)? = nil,
          onBiometryPreferenceChanged: (() -> Void)? = nil,
-         onClearClipboard: (() -> Void)? = nil) {
+         onClearClipboard: (() -> Void)? = nil,
+         onOpenVaultRecovery: (() -> Void)? = nil) {
         self.store = store
         self.loc = loc
         self.checklistStore = checklistStore
@@ -364,6 +372,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         self.secretClipboard = secretClipboard
         self.secretAccessCoordinator = secretAccessCoordinator
         self.listErgonomics = listErgonomics
+        self.vaultMonitor = vaultMonitor
         self.clock = clock
         self.highlightSetup = highlightSetup
         self.onCopy = onCopy
@@ -371,6 +380,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         self.onOpenPreferences = onOpenPreferences
         self.onBiometryPreferenceChanged = onBiometryPreferenceChanged
         self.onClearClipboard = onClearClipboard
+        self.onOpenVaultRecovery = onOpenVaultRecovery
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -503,7 +513,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         footer.alignment = .centerY
         footer.spacing = 12
 
-        let stack = NSStackView(views: [header, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
+        // One banner slot above the search field: vault health / recovery outranks the setup banner.
+        let stack = NSStackView(views: [header, vaultBanner, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -518,6 +529,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
             setupBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            vaultBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             search.widthAnchor.constraint(equalTo: stack.widthAnchor),
             card.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -566,6 +578,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         ) { [weak self] _ in
             self?.refreshSetupBanner()
         }
+        vaultHealthObserver = vaultMonitor.addObserver { [weak self] condition in
+            self?.applyVaultHealthBanner(condition)
+        }
         reload()
         hasCompletedInitialLoad = true
         refreshLockStatus()
@@ -602,6 +617,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let preferencesObserver { notificationCenter.removeObserver(preferencesObserver) }
         if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
         if let windowCloseObserver { notificationCenter.removeObserver(windowCloseObserver) }
+        if let vaultHealthObserver { vaultMonitor.removeObserver(vaultHealthObserver) }
     }
 
     func setHighlightSetup(_ highlight: Bool) {
@@ -711,7 +727,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     func refreshSetupBanner(hasSecrets overrideHasSecrets: Bool? = nil) {
-        let shouldShow = !checklistStore.isSecretVaultConfigured || highlightSetup
+        // One banner slot above the search field: vault health / recovery outranks setup.
+        let shouldShow = (!checklistStore.isSecretVaultConfigured || highlightSetup) && vaultBanner.isHidden
         setupBanner.isHidden = !shouldShow
         guard shouldShow else {
             enableProtectionButton.isHidden = true
@@ -876,6 +893,19 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
     }
 
+    private func applyVaultHealthBanner(_ condition: VaultCondition?) {
+        vaultBanner.apply(condition, loc: loc) { [weak self] in
+            guard let self else { return }
+            if let onOpenVaultRecovery = self.onOpenVaultRecovery {
+                onOpenVaultRecovery()
+            } else {
+                VaultRecoverySheet.present(from: self.view.window, monitor: self.vaultMonitor, loc: self.loc)
+            }
+        }
+        // The banner slot holds one banner: a vault-health banner hides the setup banner.
+        refreshSetupBanner()
+    }
+
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
         let state = overrideState ?? biometricGate.lockState()
         switch state {
@@ -1011,6 +1041,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             status.stringValue = ""
         }
         status.isHidden = status.stringValue.isEmpty
+        applyVaultHealthBanner(vaultMonitor.condition)
     }
 
     /// Two different empty lists. "You have none yet" invites adding one; "none match" invites

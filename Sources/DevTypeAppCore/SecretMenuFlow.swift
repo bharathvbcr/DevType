@@ -82,10 +82,19 @@ enum SecretMenuFlow {
         // into the migration flow instead, which explains itself before any dialog appears.
         // Checked before Touch ID so the user is not authenticated into a dead end.
         if snippet.isSecret {
-            let pending = pendingMigration?() ?? secretStore.snippetIDsPendingMigration()
-            if pending.contains(snippet.id) {
-                completion(.failure(.migrationRequired(pendingCount: pending.count)))
-                return
+            if let pendingMigration {
+                let pending = pendingMigration()
+                if pending.contains(snippet.id) {
+                    completion(.failure(.migrationRequired(pendingCount: pending.count)))
+                    return
+                }
+            } else {
+                let pending = secretStore.snippetIDsPendingMigration()
+                let totalNeedingAuth = secretStore.accountsNeedingAuthorizationCount()
+                if pending.contains(snippet.id) || totalNeedingAuth > pending.count {
+                    completion(.failure(.migrationRequired(pendingCount: max(pending.count, totalNeedingAuth))))
+                    return
+                }
             }
         }
 
@@ -166,6 +175,10 @@ enum SecretMenuFlow {
         guard let value, !value.isEmpty else {
             if secretStore.isKeychainLocked() {
                 return .failure(.keychainLocked)
+            }
+            let needingAuth = secretStore.accountsNeedingAuthorizationCount()
+            if needingAuth > 0 {
+                return .failure(.migrationRequired(pendingCount: needingAuth))
             }
             return .failure(.secretUnavailable)
         }
