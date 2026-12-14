@@ -1,14 +1,136 @@
 import Foundation
 
-/// Adapts single-braced competitor placeholders (`{cursor}`, `{clipboard}`) used by
-/// Raycast and Alfred into DevType mustache macros (`{{cursor}}`, `{{clipboard}}`)
-/// while detecting remaining unadapted dynamic placeholders without false-positiving
-/// on ordinary code braces.
-internal enum DynamicPlaceholderAdapter {
+/// Dialect-aware lexer and AST mapper that translates Alfred and Raycast dynamic
+/// placeholders into native DevType macros while recording source spans and
+/// translation confidence for interactive import remediation.
+public enum DynamicPlaceholderAdapter {
 
-    struct Result: Equatable {
-        let text: String
-        let hasUnadaptedDynamicPlaceholder: Bool
+    public enum PlaceholderDialect: String, Equatable, Sendable {
+        case alfred
+        case raycast
+        case generic
+    }
+
+    public enum TranslationConfidence: String, Equatable, Sendable {
+        case exact
+        case approximate
+        case unsupported
+    }
+
+    public struct SourceSpan: Equatable, Sendable {
+        /// UTF-16 start offset in the original input string.
+        public let start: Int
+        /// UTF-16 end offset (exclusive) in the original input string.
+        public let end: Int
+
+        public init(start: Int, end: Int) {
+            self.start = start
+            self.end = end
+        }
+
+        public var length: Int { max(0, end - start) }
+
+        public var nsRange: NSRange {
+            NSRange(location: start, length: length)
+        }
+    }
+
+    public enum ClipboardModifier: String, Equatable, Sendable {
+        case uppercase
+        case lowercase
+        case titlecase
+        case sentencecase
+        case camelcase
+        case snakecase
+        case kebabcase
+        case pascalcase
+        case raw
+    }
+
+    public enum PlaceholderNodeKind: Equatable, Sendable {
+        case cursor
+        case clipboard(modifier: ClipboardModifier?)
+        case date(format: String?, offset: String?)
+        case time(format: String?, offset: String?)
+        case datetime(format: String?, offset: String?)
+        case isodate(offset: String?)
+        case dateComponent(String)
+        case uuid(lowercase: Bool)
+        case randomChoice([String])
+        case snippet(trigger: String)
+        case textArgument(name: String, defaultValue: String?)
+        case popupArgument(name: String, options: [String], defaultValue: String?)
+        case unsupported(keyword: String)
+    }
+
+    public struct PlaceholderNode: Equatable, Sendable {
+        public let rawToken: String
+        public let span: SourceSpan
+        public let kind: PlaceholderNodeKind
+        public let replacement: String
+        public let confidence: TranslationConfidence
+
+        public init(
+            rawToken: String,
+            span: SourceSpan,
+            kind: PlaceholderNodeKind,
+            replacement: String,
+            confidence: TranslationConfidence
+        ) {
+            self.rawToken = rawToken
+            self.span = span
+            self.kind = kind
+            self.replacement = replacement
+            self.confidence = confidence
+        }
+    }
+
+    public struct Result: Equatable, Sendable {
+        public let originalText: String
+        public let text: String
+        public let dialect: PlaceholderDialect
+        public let nodes: [PlaceholderNode]
+
+        public init(
+            originalText: String,
+            text: String,
+            dialect: PlaceholderDialect,
+            nodes: [PlaceholderNode]
+        ) {
+            self.originalText = originalText
+            self.text = text
+            self.dialect = dialect
+            self.nodes = nodes
+        }
+
+        public var hasUnadaptedDynamicPlaceholder: Bool {
+            nodes.contains { $0.confidence == .unsupported }
+        }
+
+        public var hasApproximatePlaceholder: Bool {
+            nodes.contains { $0.confidence == .approximate }
+        }
+
+        public var hasTranslatedPlaceholders: Bool {
+            nodes.contains { $0.confidence == .exact || $0.confidence == .approximate }
+        }
+
+        public var unsupportedNodes: [PlaceholderNode] {
+            nodes.filter { $0.confidence == .unsupported }
+        }
+
+        public var approximateNodes: [PlaceholderNode] {
+            nodes.filter { $0.confidence == .approximate }
+        }
+
+        public var referencedSnippetTriggers: [String] {
+            nodes.compactMap { node in
+                if case .snippet(let trigger) = node.kind {
+                    return trigger
+                }
+                return nil
+            }
+        }
     }
 
     /// Known dynamic placeholder prefixes used by Raycast and Alfred.
@@ -16,18 +138,25 @@ internal enum DynamicPlaceholderAdapter {
         "date", "time", "datetime", "isodate", "uuid",
         "clipboard", "cursor", "snippet", "argument",
         "selection", "random", "day", "month", "year",
-        "hour", "minute", "second", "weekday"
+        "hour", "minute", "second", "weekday",
+        "applescript", "shell", "script", "key"
     ]
 
-    static func adapt(_ input: String) -> Result {
+    /// Adapts single-braced competitor placeholders into DevType macros using the given dialect.
+    public static func adapt(_ input: String, dialect: PlaceholderDialect = .generic) -> Result {
         guard input.contains("{") else {
-            return Result(text: input, hasUnadaptedDynamicPlaceholder: false)
+            return Result(originalText: input, text: input, dialect: dialect, nodes: [])
         }
 
         let chars = Array(input)
+        var utf16Offsets = Array(repeating: 0, count: chars.count + 1)
+        for i in 0..<chars.count {
+            utf16Offsets[i + 1] = utf16Offsets[i] + String(chars[i]).utf16.count
+        }
+
         var output = ""
         output.reserveCapacity(input.count)
-        var hasUnadapted = false
+        var nodes: [PlaceholderNode] = []
         var index = 0
 
         while index < chars.count {
@@ -40,38 +169,25 @@ internal enum DynamicPlaceholderAdapter {
                     continue
                 }
 
-                // Look for a matching closing `}` on the same line without nested braces.
-                var end = index + 1
-                var foundClose = false
-                while end < chars.count {
-                    let c = chars[end]
-                    if c == "}" {
-                        foundClose = true
-                        break
-                    }
-                    if c == "{" || c == "\n" || c == "\r" {
-                        break
-                    }
-                    end += 1
-                }
-
-                if foundClose && end > index + 1 {
-                    let isDoubleClose = (end + 1 < chars.count && chars[end + 1] == "}")
-                    if !isDoubleClose {
-                        let inner = String(chars[(index + 1)..<end])
-                        let normalized = inner.trimmingCharacters(in: .whitespaces).lowercased()
-                        if normalized == "cursor" {
-                            output.append("{{cursor}}")
-                            index = end + 1
+                if let closeIndex = scanTokenClose(in: chars, from: index + 1) {
+                    let isDoubleClose = (closeIndex + 1 < chars.count && chars[closeIndex + 1] == "}")
+                    if !isDoubleClose && closeIndex > index + 1 {
+                        let inner = String(chars[(index + 1)..<closeIndex])
+                        let rawToken = "{\(inner)}"
+                        let span = SourceSpan(
+                            start: utf16Offsets[index],
+                            end: utf16Offsets[closeIndex + 1]
+                        )
+                        if let node = parseToken(
+                            inner: inner,
+                            rawToken: rawToken,
+                            span: span,
+                            dialect: dialect
+                        ) {
+                            nodes.append(node)
+                            output.append(node.replacement)
+                            index = closeIndex + 1
                             continue
-                        }
-                        if normalized == "clipboard" {
-                            output.append("{{clipboard}}")
-                            index = end + 1
-                            continue
-                        }
-                        if isKnownDynamicPlaceholder(normalized) {
-                            hasUnadapted = true
                         }
                     }
                 }
@@ -81,30 +197,995 @@ internal enum DynamicPlaceholderAdapter {
             index += 1
         }
 
-        return Result(text: output, hasUnadaptedDynamicPlaceholder: hasUnadapted)
+        return Result(originalText: input, text: output, dialect: dialect, nodes: nodes)
     }
 
-    private static func isKnownDynamicPlaceholder(_ normalizedInner: String) -> Bool {
-        guard !normalizedInner.isEmpty else { return false }
-        // Extract the leading ASCII word before whitespace, `:`, `+`, `-`, `=`, or `,`.
+    /// Scans from the character immediately after `{` to the matching `}` on the same line,
+    /// respecting quoted attribute values (`"..."` / `'...'`) with backslash escapes.
+    private static func scanTokenClose(in chars: [Character], from start: Int) -> Int? {
+        var index = start
+        var activeQuote: Character?
+        while index < chars.count {
+            let c = chars[index]
+            if c == "\n" || c == "\r" {
+                return nil
+            }
+            if let quote = activeQuote {
+                if c == "\\" && index + 1 < chars.count {
+                    index += 2
+                    continue
+                }
+                if c == quote {
+                    activeQuote = nil
+                }
+                index += 1
+                continue
+            }
+            if c == "\"" || c == "'" {
+                activeQuote = c
+                index += 1
+                continue
+            }
+            if c == "{" {
+                return nil
+            }
+            if c == "}" {
+                return index
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    // MARK: - Token Parsing
+
+    private static func parseToken(
+        inner: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode? {
+        let trimmed = inner.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+
+        guard let (keyword, remainder) = extractLeadingKeyword(trimmed) else {
+            return nil
+        }
+
+        switch keyword {
+        case "cursor":
+            guard remainder.isEmpty else {
+                return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+            }
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .cursor,
+                replacement: "{{cursor}}",
+                confidence: .exact
+            )
+
+        case "clipboard":
+            return parseClipboard(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "date":
+            return parseTemporal(
+                kind: .date,
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "time":
+            return parseTemporal(
+                kind: .time,
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "datetime":
+            return parseTemporal(
+                kind: .datetime,
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "isodate":
+            return parseTemporal(
+                kind: .isodate,
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "year", "month", "day", "weekday", "hour", "minute", "second":
+            return parseDateComponent(
+                keyword: keyword,
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "uuid":
+            return parseUUID(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span
+            )
+
+        case "random":
+            return parseRandom(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span
+            )
+
+        case "snippet":
+            return parseSnippetReference(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "argument":
+            return parseArgument(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span
+            )
+
+        default:
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+    }
+
+    /// Extracts a known leading ASCII keyword followed by either end-of-string or a valid
+    /// placeholder delimiter (` `, `:`, `+`, `-`, `=`, `|`).
+    private static func extractLeadingKeyword(_ text: String) -> (keyword: String, remainder: String)? {
         var keyword = ""
-        for scalar in normalizedInner.unicodeScalars {
-            if (scalar.value >= 97 && scalar.value <= 122) {
-                keyword.unicodeScalars.append(scalar)
+        var index = text.startIndex
+        while index < text.endIndex {
+            let scalar = text[index].unicodeScalars.first
+            if let value = scalar?.value,
+               (value >= 65 && value <= 90) || (value >= 97 && value <= 122),
+               text[index].unicodeScalars.count == 1 {
+                keyword.append(text[index])
+                index = text.index(after: index)
             } else {
                 break
             }
         }
-        guard !keyword.isEmpty, knownDynamicPrefixes.contains(keyword) else {
-            return false
+        let lowerKeyword = keyword.lowercased()
+        guard !lowerKeyword.isEmpty, knownDynamicPrefixes.contains(lowerKeyword) else {
+            return nil
         }
-        // Ensure the character immediately after the keyword (if any) is a placeholder delimiter,
-        // not part of an unrelated identifier.
-        if keyword.count == normalizedInner.count {
-            return true
+        if index == text.endIndex {
+            return (lowerKeyword, "")
         }
-        let nextIndex = normalizedInner.index(normalizedInner.startIndex, offsetBy: keyword.count)
-        let delimiter = normalizedInner[nextIndex]
-        return delimiter == " " || delimiter == ":" || delimiter == "+" || delimiter == "-" || delimiter == "="
+        let delimiter = text[index]
+        guard delimiter == " " || delimiter == ":" || delimiter == "+" || delimiter == "-"
+            || delimiter == "=" || delimiter == "|" else {
+            return nil
+        }
+        return (lowerKeyword, String(text[index...]))
+    }
+
+    private static func unsupportedNode(
+        keyword: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .unsupported(keyword: keyword),
+            replacement: rawToken,
+            confidence: .unsupported
+        )
+    }
+
+    // MARK: - Clipboard
+
+    private static func parseClipboard(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .clipboard(modifier: nil),
+                replacement: "{{clipboard}}",
+                confidence: .exact
+            )
+        }
+
+        // Alfred `:modifier` or `:index` syntax (e.g. `{clipboard:uppercase}`, `{clipboard:0}`, `{clipboard:1}`)
+        if trimmed.hasPrefix(":") {
+            let spec = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces).lowercased()
+            if spec == "0" {
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .clipboard(modifier: nil),
+                    replacement: "{{clipboard}}",
+                    confidence: .exact
+                )
+            }
+            if let modifier = clipboardModifier(named: spec) {
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .clipboard(modifier: modifier),
+                    replacement: clipboardReplacement(for: modifier),
+                    confidence: .exact
+                )
+            }
+            return unsupportedNode(keyword: "clipboard", rawToken: rawToken, span: span)
+        }
+
+        // Raycast pipe modifiers (`{clipboard | uppercase}`) and optional attributes (`offset=0`)
+        let (attrPart, pipeModifiers) = splitPipeModifiers(trimmed)
+        let attrs = parseAttributes(attrPart)
+
+        if let offsetValue = attrs["offset"] {
+            let normalizedOffset = offsetValue.trimmingCharacters(in: .whitespaces)
+            guard normalizedOffset == "0" else {
+                return unsupportedNode(keyword: "clipboard", rawToken: rawToken, span: span)
+            }
+        } else if !attrPart.isEmpty && attrs.isEmpty {
+            return unsupportedNode(keyword: "clipboard", rawToken: rawToken, span: span)
+        }
+
+        // Reject unsupported Raycast attributes (e.g. anything other than offset=0)
+        for key in attrs.keys where key != "offset" {
+            return unsupportedNode(keyword: "clipboard", rawToken: rawToken, span: span)
+        }
+
+        if pipeModifiers.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .clipboard(modifier: nil),
+                replacement: "{{clipboard}}",
+                confidence: .exact
+            )
+        }
+
+        // Support single recognized case/raw modifier (chained unknown modifiers stay unsupported)
+        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .clipboard(modifier: modifier),
+                replacement: clipboardReplacement(for: modifier),
+                confidence: .exact
+            )
+        }
+
+        // Handle dialect-specific fallback cleanly
+        _ = dialect
+        return unsupportedNode(keyword: "clipboard", rawToken: rawToken, span: span)
+    }
+
+    private static func clipboardModifier(named raw: String) -> ClipboardModifier? {
+        switch raw.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "upper", "uppercase", "uc":
+            return .uppercase
+        case "lower", "lowercase", "lc":
+            return .lowercase
+        case "title", "titlecase", "capitalize", "capitals":
+            return .titlecase
+        case "sentence", "sentencecase":
+            return .sentencecase
+        case "camel", "camelcase":
+            return .camelcase
+        case "snake", "snakecase", "snake_case":
+            return .snakecase
+        case "kebab", "kebabcase", "kebab-case":
+            return .kebabcase
+        case "pascal", "pascalcase":
+            return .pascalcase
+        case "raw":
+            return .raw
+        default:
+            return nil
+        }
+    }
+
+    private static func clipboardReplacement(for modifier: ClipboardModifier) -> String {
+        switch modifier {
+        case .uppercase: return "{{upper:{{clipboard}}}}"
+        case .lowercase: return "{{lower:{{clipboard}}}}"
+        case .titlecase: return "{{title:{{clipboard}}}}"
+        case .sentencecase: return "{{sentence:{{clipboard}}}}"
+        case .camelcase: return "{{camel:{{clipboard}}}}"
+        case .snakecase: return "{{snake:{{clipboard}}}}"
+        case .kebabcase: return "{{kebab:{{clipboard}}}}"
+        case .pascalcase: return "{{pascal:{{clipboard}}}}"
+        case .raw: return "{{clipboard}}"
+        }
+    }
+
+    // MARK: - Date / Time / Datetime / Relative Offsets
+
+    private enum TemporalKind {
+        case date
+        case time
+        case datetime
+        case isodate
+    }
+
+    private static func parseTemporal(
+        kind: TemporalKind,
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return buildTemporalNode(
+                kind: kind,
+                format: nil,
+                offset: nil,
+                hasTimezone: false,
+                rawToken: rawToken,
+                span: span
+            )
+        }
+
+        let (bodyPart, pipeModifiers) = splitPipeModifiers(trimmed)
+        if !pipeModifiers.isEmpty {
+            return unsupportedNode(keyword: temporalKeyword(kind), rawToken: rawToken, span: span)
+        }
+
+        // Check for Raycast-style key="value" attributes (e.g. `format="yyyy-MM-dd" offset="+1d"`)
+        let attrs = parseAttributes(bodyPart)
+        if !attrs.isEmpty {
+            let allowedKeys: Set<String> = ["format", "offset", "timezone"]
+            guard attrs.keys.allSatisfy({ allowedKeys.contains($0) }) else {
+                return unsupportedNode(keyword: temporalKeyword(kind), rawToken: rawToken, span: span)
+            }
+            let formatSpec = attrs["format"]?.trimmingCharacters(in: .whitespaces)
+            var normalizedOffset: String?
+            if let rawOffset = attrs["offset"] {
+                guard let parsed = normalizeDateOffset(rawOffset) else {
+                    return unsupportedNode(keyword: temporalKeyword(kind), rawToken: rawToken, span: span)
+                }
+                normalizedOffset = parsed
+            }
+            let hasTimezone = attrs["timezone"] != nil
+            return buildTemporalNode(
+                kind: kind,
+                format: formatSpec?.isEmpty == true ? nil : formatSpec,
+                offset: normalizedOffset,
+                hasTimezone: hasTimezone,
+                rawToken: rawToken,
+                span: span
+            )
+        }
+
+        // Alfred & Raycast shorthand syntax:
+        // `{date:short}`, `{date:yyyy-MM-dd}`, `{date +1d}`, `{date +1d:short}`, `{date +1y -3M:yyyy-MM-dd}`
+        let colonSplit = splitOffsetAndFormat(bodyPart)
+        let offsetPart = colonSplit.offsetPart.trimmingCharacters(in: .whitespaces)
+        let formatPart = colonSplit.formatPart?.trimmingCharacters(in: .whitespaces)
+
+        var normalizedOffset: String?
+        if !offsetPart.isEmpty {
+            guard let parsed = normalizeDateOffset(offsetPart) else {
+                return unsupportedNode(keyword: temporalKeyword(kind), rawToken: rawToken, span: span)
+            }
+            normalizedOffset = parsed
+        }
+
+        _ = dialect
+        return buildTemporalNode(
+            kind: kind,
+            format: formatPart?.isEmpty == true ? nil : formatPart,
+            offset: normalizedOffset,
+            hasTimezone: false,
+            rawToken: rawToken,
+            span: span
+        )
+    }
+
+    private static func temporalKeyword(_ kind: TemporalKind) -> String {
+        switch kind {
+        case .date: return "date"
+        case .time: return "time"
+        case .datetime: return "datetime"
+        case .isodate: return "isodate"
+        }
+    }
+
+    /// Splits a shorthand temporal body like `+1d:yyyy-MM-dd` or `:HH:mm` into offset and format parts.
+    /// Notice that formats like `HH:mm` contain colons, so we split on the FIRST colon.
+    private static func splitOffsetAndFormat(_ body: String) -> (offsetPart: String, formatPart: String?) {
+        if let firstColon = body.firstIndex(of: ":") {
+            let before = String(body[..<firstColon])
+            let after = String(body[body.index(after: firstColon)...])
+            return (before, after)
+        }
+        return (body, nil)
+    }
+
+    private static func buildTemporalNode(
+        kind: TemporalKind,
+        format: String?,
+        offset: String?,
+        hasTimezone: Bool,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        var confidence: TranslationConfidence = hasTimezone ? .approximate : .exact
+
+        let mappedFormat: String?
+        switch kind {
+        case .date:
+            if let format {
+                let lower = format.lowercased()
+                switch lower {
+                case "short", "medium", "long", "full", "iso", "us", "eu", "uslong":
+                    mappedFormat = lower
+                default:
+                    mappedFormat = format
+                }
+            } else {
+                mappedFormat = nil
+            }
+
+        case .time:
+            if let format {
+                switch format.lowercased() {
+                case "short":
+                    mappedFormat = "timeshort"
+                case "medium":
+                    mappedFormat = "time"
+                case "long":
+                    mappedFormat = "h:mm:ss a z"
+                    confidence = .approximate
+                case "full":
+                    mappedFormat = "h:mm:ss a zzzz"
+                    confidence = .approximate
+                default:
+                    mappedFormat = format
+                }
+            } else {
+                mappedFormat = offset != nil ? "time" : nil
+            }
+
+        case .datetime:
+            if let format {
+                switch format.lowercased() {
+                case "medium":
+                    mappedFormat = "datetime"
+                case "short":
+                    mappedFormat = "M/d/yy, h:mm a"
+                    confidence = .approximate
+                case "long":
+                    mappedFormat = "MMMM d, yyyy 'at' h:mm:ss a"
+                    confidence = .approximate
+                case "full":
+                    mappedFormat = "EEEE, MMMM d, yyyy 'at' h:mm:ss a z"
+                    confidence = .approximate
+                default:
+                    mappedFormat = format
+                }
+            } else {
+                mappedFormat = "datetime"
+            }
+
+        case .isodate:
+            mappedFormat = format ?? "iso"
+        }
+
+        let replacement: String
+        if kind == .time && mappedFormat == nil && offset == nil {
+            replacement = "{{time}}"
+        } else if let fmt = mappedFormat, let off = offset {
+            replacement = "{{date:\(fmt):\(off)}}"
+        } else if let fmt = mappedFormat {
+            replacement = "{{date:\(fmt)}}"
+        } else if let off = offset {
+            replacement = "{{date:\(off)}}"
+        } else {
+            replacement = "{{date}}"
+        }
+
+        let nodeKind: PlaceholderNodeKind
+        switch kind {
+        case .date: nodeKind = .date(format: mappedFormat, offset: offset)
+        case .time: nodeKind = .time(format: mappedFormat, offset: offset)
+        case .datetime: nodeKind = .datetime(format: mappedFormat, offset: offset)
+        case .isodate: nodeKind = .isodate(offset: offset)
+        }
+
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: nodeKind,
+            replacement: replacement,
+            confidence: confidence
+        )
+    }
+
+    /// Normalizes Alfred/Raycast relative date offsets (e.g. `+1d`, `-2w`, `+1y -3M`, `+2 days`, `-1 month`)
+    /// into DevType's `DateOffset` format (`+1d`, `-2w`, `+1y-3M`, `+2d`, `-1M`).
+    public static func normalizeDateOffset(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Fast path: already valid DevType DateOffset syntax.
+        if DateOffset.parse(trimmed) != nil {
+            return trimmed
+        }
+
+        var normalized = ""
+        let chars = Array(trimmed)
+        var index = 0
+
+        while index < chars.count {
+            while index < chars.count && chars[index].isWhitespace {
+                index += 1
+            }
+            if index >= chars.count { break }
+
+            let sign = chars[index]
+            guard sign == "+" || sign == "-" else { return nil }
+            index += 1
+
+            while index < chars.count && chars[index].isWhitespace {
+                index += 1
+            }
+
+            var digits = ""
+            while index < chars.count, chars[index].isNumber, chars[index].isASCII {
+                digits.append(chars[index])
+                index += 1
+            }
+            guard !digits.isEmpty, digits.count <= 6 else { return nil }
+
+            while index < chars.count && chars[index].isWhitespace {
+                index += 1
+            }
+
+            var unitWord = ""
+            while index < chars.count, chars[index].isLetter {
+                unitWord.append(chars[index])
+                index += 1
+            }
+            guard let unitChar = mapOffsetUnit(unitWord) else { return nil }
+            normalized.append(sign)
+            normalized.append(digits)
+            normalized.append(unitChar)
+        }
+
+        guard !normalized.isEmpty, DateOffset.parse(normalized) != nil else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func mapOffsetUnit(_ raw: String) -> Character? {
+        // Exact single-character case-sensitive units first (`M` = month, `m` = minute)
+        if raw.count == 1, let single = raw.first {
+            switch single {
+            case "y", "Y": return "y"
+            case "M": return "M"
+            case "w", "W": return "w"
+            case "d", "D": return "d"
+            case "h", "H": return "h"
+            case "m": return "m"
+            case "s", "S": return "s"
+            default: return nil
+            }
+        }
+        switch raw.lowercased() {
+        case "year", "years", "yr", "yrs": return "y"
+        case "month", "months", "mo", "mos": return "M"
+        case "week", "weeks", "wk", "wks": return "w"
+        case "day", "days": return "d"
+        case "hour", "hours", "hr", "hrs": return "h"
+        case "minute", "minutes", "min", "mins": return "m"
+        case "second", "seconds", "sec", "secs": return "s"
+        default: return nil
+        }
+    }
+
+    // MARK: - Date Components
+
+    private static func parseDateComponent(
+        keyword: String,
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        var normalizedOffset: String?
+        if !trimmed.isEmpty {
+            let attrs = parseAttributes(trimmed)
+            if let rawOffset = attrs["offset"], attrs.count == 1 {
+                guard let parsed = normalizeDateOffset(rawOffset) else {
+                    return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+                }
+                normalizedOffset = parsed
+            } else if let parsed = normalizeDateOffset(trimmed) {
+                normalizedOffset = parsed
+            } else {
+                return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+            }
+        }
+
+        let preset: String
+        switch keyword {
+        case "year": preset = "year"
+        case "month": preset = "MM"
+        case "day": preset = (dialect == .raycast) ? "weekday" : "day"
+        case "weekday": preset = "weekday"
+        case "hour": preset = "HH"
+        case "minute": preset = "mm"
+        case "second": preset = "ss"
+        default:
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+
+        let replacement = normalizedOffset.map { "{{date:\(preset):\($0)}}" } ?? "{{date:\(preset)}}"
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .dateComponent(keyword),
+            replacement: replacement,
+            confidence: .exact
+        )
+    }
+
+    // MARK: - UUID & Random
+
+    private static func parseUUID(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .uuid(lowercase: false),
+                replacement: "{{uuid}}",
+                confidence: .exact
+            )
+        }
+
+        let (attrPart, pipeModifiers) = splitPipeModifiers(trimmed)
+        if attrPart.isEmpty && pipeModifiers.count == 1 {
+            switch pipeModifiers[0].lowercased() {
+            case "lowercase", "lower":
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .uuid(lowercase: true),
+                    replacement: "{{uuid:lower}}",
+                    confidence: .exact
+                )
+            case "uppercase", "upper":
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .uuid(lowercase: false),
+                    replacement: "{{uuid}}",
+                    confidence: .exact
+                )
+            default:
+                return unsupportedNode(keyword: "uuid", rawToken: rawToken, span: span)
+            }
+        }
+        return unsupportedNode(keyword: "uuid", rawToken: rawToken, span: span)
+    }
+
+    private static func parseRandom(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix(":") else {
+            return unsupportedNode(keyword: "random", rawToken: rawToken, span: span)
+        }
+        let spec = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+        guard !spec.isEmpty else {
+            return unsupportedNode(keyword: "random", rawToken: rawToken, span: span)
+        }
+
+        if spec.lowercased() == "uuid" {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .uuid(lowercase: false),
+                replacement: "{{uuid}}",
+                confidence: .exact
+            )
+        }
+
+        // Alfred `{random:red, green, blue}` choice list -> `{{random:red|green|blue}}`
+        if spec.contains(",") {
+            let choices = spec.components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if !choices.isEmpty {
+                let joined = choices.joined(separator: "|")
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .randomChoice(choices),
+                    replacement: "{{random:\(joined)}}",
+                    confidence: .exact
+                )
+            }
+        }
+
+        return unsupportedNode(keyword: "random", rawToken: rawToken, span: span)
+    }
+
+    // MARK: - Nested Snippet Reference
+
+    private static func parseSnippetReference(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        var target: String?
+
+        if trimmed.hasPrefix(":") {
+            let rawTarget = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if !rawTarget.isEmpty {
+                target = rawTarget
+            }
+        } else {
+            let attrs = parseAttributes(trimmed)
+            if let name = attrs["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+                target = name
+            }
+        }
+
+        _ = dialect
+        guard let trigger = target, !trigger.contains("{"), !trigger.contains("}") else {
+            return unsupportedNode(keyword: "snippet", rawToken: rawToken, span: span)
+        }
+
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .snippet(trigger: trigger),
+            replacement: "{{snippet:\(trigger)}}",
+            confidence: .exact
+        )
+    }
+
+    // MARK: - Raycast Arguments (Text & Popup Fill-Ins)
+
+    private static func parseArgument(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            let replacement = FillInBuilder.fillText(name: "Argument", defaultValue: "")
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .textArgument(name: "Argument", defaultValue: nil),
+                replacement: replacement,
+                confidence: .exact
+            )
+        }
+
+        let (attrPart, pipeModifiers) = splitPipeModifiers(trimmed)
+        let attrs = parseAttributes(attrPart)
+        guard !attrs.isEmpty || attrPart.isEmpty else {
+            return unsupportedNode(keyword: "argument", rawToken: rawToken, span: span)
+        }
+
+        let name = attrs["name"]?.trimmingCharacters(in: .whitespaces).nonEmptyOr("Argument") ?? "Argument"
+        let defaultValue = attrs["default"]?.trimmingCharacters(in: .whitespaces)
+
+        let baseReplacement: String
+        let nodeKind: PlaceholderNodeKind
+
+        if let rawOptions = attrs["options"] {
+            let options = rawOptions.components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            guard !options.isEmpty else {
+                return unsupportedNode(keyword: "argument", rawToken: rawToken, span: span)
+            }
+            baseReplacement = FillInBuilder.fillPopup(
+                name: name,
+                options: options,
+                defaultValue: defaultValue ?? ""
+            )
+            nodeKind = .popupArgument(name: name, options: options, defaultValue: defaultValue)
+        } else {
+            baseReplacement = FillInBuilder.fillText(
+                name: name,
+                defaultValue: defaultValue ?? ""
+            )
+            nodeKind = .textArgument(name: name, defaultValue: defaultValue)
+        }
+
+        // Apply supported case pipe modifier if present, otherwise flag approximate/unsupported.
+        if pipeModifiers.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: nodeKind,
+                replacement: baseReplacement,
+                confidence: .exact
+            )
+        }
+
+        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+            let wrapped: String
+            switch modifier {
+            case .uppercase: wrapped = "%case:upper%\(baseReplacement)%caseend%"
+            case .lowercase: wrapped = "%case:lower%\(baseReplacement)%caseend%"
+            case .titlecase: wrapped = "%case:title%\(baseReplacement)%caseend%"
+            case .sentencecase: wrapped = "%case:sentence%\(baseReplacement)%caseend%"
+            case .camelcase: wrapped = "%case:camel%\(baseReplacement)%caseend%"
+            case .snakecase: wrapped = "%case:snake%\(baseReplacement)%caseend%"
+            case .kebabcase: wrapped = "%case:kebab%\(baseReplacement)%caseend%"
+            case .pascalcase: wrapped = "%case:pascal%\(baseReplacement)%caseend%"
+            case .raw: wrapped = baseReplacement
+            }
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: nodeKind,
+                replacement: wrapped,
+                confidence: .exact
+            )
+        }
+
+        // Unknown pipe modifier (e.g. `percent-encode`): fill-in works, transform is approximate.
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: nodeKind,
+            replacement: baseReplacement,
+            confidence: .approximate
+        )
+    }
+
+    // MARK: - Attribute & Pipe Helpers
+
+    /// Splits `body | mod1 | mod2` outside quotes.
+    private static func splitPipeModifiers(_ text: String) -> (body: String, modifiers: [String]) {
+        var segments: [String] = []
+        var current = ""
+        var activeQuote: Character?
+        let chars = Array(text)
+        var index = 0
+
+        while index < chars.count {
+            let c = chars[index]
+            if let quote = activeQuote {
+                if c == "\\" && index + 1 < chars.count {
+                    current.append(c)
+                    current.append(chars[index + 1])
+                    index += 2
+                    continue
+                }
+                if c == quote {
+                    activeQuote = nil
+                }
+                current.append(c)
+                index += 1
+                continue
+            }
+            if c == "\"" || c == "'" {
+                activeQuote = c
+                current.append(c)
+                index += 1
+                continue
+            }
+            if c == "|" {
+                segments.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+                index += 1
+                continue
+            }
+            current.append(c)
+            index += 1
+        }
+        segments.append(current.trimmingCharacters(in: .whitespaces))
+
+        let body = segments.first ?? ""
+        let modifiers = Array(segments.dropFirst()).filter { !$0.isEmpty }
+        return (body, modifiers)
+    }
+
+    /// Parses `key="value"` / `key='value'` / `key=value` pairs.
+    private static func parseAttributes(_ text: String) -> [String: String] {
+        var result: [String: String] = [:]
+        let chars = Array(text)
+        var index = 0
+
+        while index < chars.count {
+            while index < chars.count && chars[index].isWhitespace {
+                index += 1
+            }
+            if index >= chars.count { break }
+
+            var key = ""
+            while index < chars.count, chars[index].isLetter || chars[index].isNumber || chars[index] == "_" || chars[index] == "-" {
+                key.append(chars[index])
+                index += 1
+            }
+            guard !key.isEmpty, index < chars.count, chars[index] == "=" else {
+                return [:]
+            }
+            index += 1 // consume '='
+
+            guard index < chars.count else { return [:] }
+            var value = ""
+            if chars[index] == "\"" || chars[index] == "'" {
+                let quote = chars[index]
+                index += 1
+                var closed = false
+                while index < chars.count {
+                    let c = chars[index]
+                    if c == "\\" && index + 1 < chars.count {
+                        value.append(chars[index + 1])
+                        index += 2
+                        continue
+                    }
+                    if c == quote {
+                        closed = true
+                        index += 1
+                        break
+                    }
+                    value.append(c)
+                    index += 1
+                }
+                guard closed else { return [:] }
+            } else {
+                while index < chars.count && !chars[index].isWhitespace {
+                    value.append(chars[index])
+                    index += 1
+                }
+            }
+
+            result[key.lowercased()] = value
+        }
+
+        return result
+    }
+}
+
+private extension String {
+    func nonEmptyOr(_ fallback: String) -> String {
+        isEmpty ? fallback : self
     }
 }

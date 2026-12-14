@@ -8,10 +8,11 @@ final class SnippetImportFlowPlanTests: XCTestCase {
     func testConfirmationCommitsThePreparedPlanWithoutReReadingTheSourceURL() throws {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
 
-        XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: url)"))
-        XCTAssertTrue(source.contains("SnippetImporter.prepareLiveMacOSTextReplacementImport()"))
+        XCTAssertTrue(source.contains("panel.allowsMultipleSelection = true"))
+        XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: urls"))
+        XCTAssertTrue(source.contains("SnippetImporter.prepareLiveMacOSTextReplacementImport("))
         XCTAssertTrue(source.contains("store.previewImportAllModes(plan)"))
-        XCTAssertTrue(source.contains("store.commitImport(preview.plan, mode: mode)"))
+        XCTAssertTrue(source.contains("store.commitImport(remediatedPlan, mode: mode)"))
         XCTAssertFalse(
             source.contains("store.importSnippets(from: url, mode: mode)"),
             "The confirmation callback must commit the already-previewed value plan, never re-read its URL."
@@ -329,7 +330,11 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .matchReferenceTranslated,
             .caseAdaptationPreserved,
             .regexTriggerTranslated,
-            .executableRequiresApproval
+            .executableRequiresApproval,
+            .placeholderTranslated,
+            .placeholderApproximate,
+            .unsupportedPlaceholder,
+            .brokenSnippetReference
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -405,6 +410,71 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         duplicated[0].snippets.append(target)
         XCTAssertEqual(merge.apply(to: &duplicated), .init(applied: 0, stale: 1))
         XCTAssertTrue(duplicated[0].snippets.allSatisfy(\.tags.isEmpty))
+    }
+
+    @MainActor
+    func testPreviewSheetRemediationsProduceFreshImmutablePlanSnapshotOnConfirm() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewRemediate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let payload = """
+        [
+          {
+            "name": "Selection Snippet",
+            "text": "Wrap {selection}",
+            "keyword": ":sel"
+          },
+          {
+            "name": "Second Snippet",
+            "text": "Plain text",
+            "keyword": ":plain"
+          }
+        ]
+        """
+        let source = directory.appendingPathComponent("Raycast.json")
+        try payload.write(to: source, atomically: true, encoding: .utf8)
+
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: [])
+
+        var committedMode: SnippetStore.ImportMode?
+        var committedPlan: SnippetImporter.ImportPlan?
+
+        let sheet = SnippetImportPreviewSheet(
+            previewSet: previewSet,
+            recomputePreviewSet: { updatedPlan in
+                SnippetStore.previewImportAllModes(updatedPlan, against: [])
+            },
+            onConfirmPlan: { mode, finalPlan in
+                committedMode = mode
+                committedPlan = finalPlan
+            },
+            onCancel: nil
+        )
+        _ = sheet.view
+
+        let snippets = plan.groups.flatMap(\.snippets)
+        let selSnippet = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":sel" })
+        let plainSnippet = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":plain" })
+
+        sheet.applyRemediation(.convertToFillText(fieldName: "selection"), for: selSnippet.id, token: "{selection}")
+        sheet.toggleExcludeSnippet(plainSnippet.id)
+
+        XCTAssertEqual(sheet.currentPlan.snippetCount, 1)
+        let updatedSel = try XCTUnwrap(sheet.currentPlan.groups.flatMap(\.snippets).first)
+        XCTAssertEqual(updatedSel.replacementText, "Wrap \(FillInBuilder.fillText(name: "selection", defaultValue: ""))")
+
+        sheet.restoreExcludedSnippets()
+        XCTAssertEqual(sheet.currentPlan.snippetCount, 2)
+
+        // Re-exclude before verifying derived snapshot stays independent of the original plan.
+        sheet.toggleExcludeSnippet(plainSnippet.id)
+        XCTAssertEqual(plan.snippetCount, 2, "Original ImportPlan must remain immutable")
+        XCTAssertEqual(sheet.currentPlan.snippetCount, 1)
+        XCTAssertNil(committedMode)
+        XCTAssertNil(committedPlan)
     }
 }
 

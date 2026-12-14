@@ -582,6 +582,20 @@
 "import.diagnostic.reason.matchReferenceTranslated" = "자동 변환: 중첩 스니펫";
 "import.diagnostic.reason.caseAdaptationPreserved" = "자동 변환: 대소문자 맞춤";
 "import.diagnostic.reason.regexTriggerTranslated" = "자동 변환: 매개변수 트리거";
+"import.diagnostic.reason.placeholderTranslated" = "자동 변환: 동적 플레이스홀더";
+"import.diagnostic.reason.placeholderApproximate" = "축소 변환: 플레이스홀더 근사 변환";
+"import.diagnostic.reason.unsupportedPlaceholder" = "축소 변환: 지원되지 않는 플레이스홀더 원문 유지";
+"import.diagnostic.reason.brokenSnippetReference" = "축소 변환: 참조된 스니펫을 찾을 수 없음";
+"import.preview.action.exclude" = "제외";
+"import.preview.action.exclude.accessibility" = "%@을(를) 가져오기에서 제외";
+"import.preview.action.restoreExcluded" = "제외 항목 복원 (%d)";
+"import.preview.remediation.convertToFillIn" = "입력 필드로 변환";
+"import.preview.remediation.convertToFillIn.accessibility" = "%@을(를) 입력 필드로 변환";
+"import.preview.remediation.stripToken" = "토큰 제거";
+"import.preview.remediation.stripToken.accessibility" = "스니펫에서 %@ 제거";
+"import.preview.remediation.keepLiteral" = "원문 유지";
+"import.preview.remediation.keepLiteral.accessibility" = "%@을(를) 원문 텍스트로 유지";
+"import.preview.remediation.beforeAfter" = "%@ → %@";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "기본";

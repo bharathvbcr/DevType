@@ -78,6 +78,7 @@ public enum SnippetImporter {
         case csv = "CSV"
         case alfred = "Alfred"
         case macOSTextReplacement = "macOS Text Replacements"
+        case batch = "Multiple Sources"
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -135,12 +136,16 @@ public enum SnippetImporter {
         case uppercaseStyleNotAdapted
         case inlineKeyMacro
         case unsupportedKeyMacro
+        case placeholderApproximate
+        case unsupportedPlaceholder
+        case brokenSnippetReference
         // Translated
         case formTranslated
         case variableTranslated
         case matchReferenceTranslated
         case caseAdaptationPreserved
         case regexTriggerTranslated
+        case placeholderTranslated
         // Needs Review
         case executableRequiresApproval
 
@@ -164,11 +169,15 @@ public enum SnippetImporter {
             case .uppercaseStyleNotAdapted: return "import.diagnostic.reason.uppercaseStyleNotAdapted"
             case .inlineKeyMacro: return "import.diagnostic.reason.inlineKeyMacro"
             case .unsupportedKeyMacro: return "import.diagnostic.reason.unsupportedKeyMacro"
+            case .placeholderApproximate: return "import.diagnostic.reason.placeholderApproximate"
+            case .unsupportedPlaceholder: return "import.diagnostic.reason.unsupportedPlaceholder"
+            case .brokenSnippetReference: return "import.diagnostic.reason.brokenSnippetReference"
             case .formTranslated: return "import.diagnostic.reason.formTranslated"
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
             case .caseAdaptationPreserved: return "import.diagnostic.reason.caseAdaptationPreserved"
             case .regexTriggerTranslated: return "import.diagnostic.reason.regexTriggerTranslated"
+            case .placeholderTranslated: return "import.diagnostic.reason.placeholderTranslated"
             case .executableRequiresApproval: return "import.diagnostic.reason.executableRequiresApproval"
             }
         }
@@ -176,6 +185,16 @@ public enum SnippetImporter {
         public func localizedDescription(using loc: LocalizationManager = .shared) -> String {
             loc.s(localizationKey)
         }
+    }
+
+    /// Quick-fix remediation action applied by the user to a flagged placeholder token in import preview.
+    public enum ImportRemediationAction: Equatable, Sendable {
+        /// Keep the flagged placeholder token verbatim as literal text.
+        case keepLiteral
+        /// Convert the flagged placeholder token into a native `%filltext:name=...%` fill-in macro.
+        case convertToFillText(fieldName: String)
+        /// Remove the flagged placeholder token from the snippet body.
+        case stripToken
     }
 
     /// Per-item diagnostic surfaced in the pre-commit preview workbench and migration report.
@@ -186,19 +205,31 @@ public enum SnippetImporter {
         public let groupName: String
         public let severity: ImportDiagnosticSeverity
         public let reason: ImportDiagnosticReason
+        public let snippetID: UUID?
+        public let sourceToken: String?
+        public let beforePreview: String?
+        public let afterPreview: String?
 
         public init(
             trigger: String,
             title: String = "",
             groupName: String,
             severity: ImportDiagnosticSeverity,
-            reason: ImportDiagnosticReason
+            reason: ImportDiagnosticReason,
+            snippetID: UUID? = nil,
+            sourceToken: String? = nil,
+            beforePreview: String? = nil,
+            afterPreview: String? = nil
         ) {
             self.trigger = trigger
             self.title = title
             self.groupName = groupName
             self.severity = severity
             self.reason = reason
+            self.snippetID = snippetID
+            self.sourceToken = sourceToken
+            self.beforePreview = beforePreview
+            self.afterPreview = afterPreview
         }
 
         public var displayTitle: String {
@@ -278,6 +309,103 @@ public enum SnippetImporter {
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
             lhs.result == rhs.result && lhs.stagedAttachments == rhs.stagedAttachments
+        }
+
+        /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions and
+        /// per-token quick-fix remediations from the import preview workbench.
+        public func applyingRemediations(
+            excludedSnippetIDs: Set<UUID> = [],
+            tokenRemediations: [UUID: [String: ImportRemediationAction]] = [:]
+        ) -> ImportPlan {
+            guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty else {
+                return self
+            }
+
+            var updatedBodyByID: [UUID: String] = [:]
+            var updatedGroups: [SnippetGroup] = []
+            for group in result.groups {
+                var keptSnippets: [SnippetModel] = []
+                for var snippet in group.snippets {
+                    if excludedSnippetIDs.contains(snippet.id) {
+                        continue
+                    }
+                    if let actions = tokenRemediations[snippet.id], !actions.isEmpty {
+                        var body = snippet.replacementText
+                        for (token, action) in actions.sorted(by: { $0.key < $1.key }) {
+                            switch action {
+                            case .keepLiteral:
+                                break
+                            case .convertToFillText(let fieldName):
+                                let fillIn = FillInBuilder.fillText(name: fieldName, defaultValue: "")
+                                body = body.replacingOccurrences(of: token, with: fillIn)
+                            case .stripToken:
+                                body = body.replacingOccurrences(of: token, with: "")
+                            }
+                        }
+                        snippet.replacementText = body
+                        updatedBodyByID[snippet.id] = body
+                    }
+                    keptSnippets.append(snippet)
+                }
+                if !keptSnippets.isEmpty {
+                    var copy = group
+                    copy.snippets = keptSnippets
+                    updatedGroups.append(copy)
+                }
+            }
+
+            let remainingTokens = Set(
+                updatedGroups.flatMap(\.snippets).map(\.imagePath).filter { !$0.isEmpty }
+            )
+            let keptAttachments = stagedAttachments.filter { remainingTokens.contains($0.token) }
+
+            var updatedDiagnostics: [ImportDiagnostic] = []
+            for diagnostic in result.diagnostics {
+                if let snippetID = diagnostic.snippetID, excludedSnippetIDs.contains(snippetID) {
+                    continue
+                }
+                if let snippetID = diagnostic.snippetID,
+                   let token = diagnostic.sourceToken,
+                   let action = tokenRemediations[snippetID]?[token] {
+                    switch action {
+                    case .keepLiteral, .stripToken:
+                        continue
+                    case .convertToFillText:
+                        let converted = ImportDiagnostic(
+                            trigger: diagnostic.trigger,
+                            title: diagnostic.title,
+                            groupName: diagnostic.groupName,
+                            severity: .translated,
+                            reason: .placeholderTranslated,
+                            snippetID: snippetID,
+                            sourceToken: token,
+                            beforePreview: diagnostic.beforePreview,
+                            afterPreview: updatedBodyByID[snippetID] ?? diagnostic.afterPreview
+                        )
+                        if !updatedDiagnostics.contains(converted) {
+                            updatedDiagnostics.append(converted)
+                        }
+                        continue
+                    }
+                }
+                updatedDiagnostics.append(diagnostic)
+            }
+
+            let updatedResult = ImportResult(
+                kind: result.kind,
+                groups: updatedGroups,
+                snippetCount: updatedGroups.reduce(0) { $0 + $1.snippets.count },
+                imageCount: updatedGroups.flatMap(\.snippets).filter { !$0.imagePath.isEmpty }.count,
+                sourcePath: result.sourcePath,
+                notes: result.notes,
+                diagnostics: updatedDiagnostics,
+                skippedOversized: result.skippedOversized
+            )
+            return ImportPlan(
+                result: updatedResult,
+                stagedAttachments: keptAttachments,
+                imageStore: imageStore
+            )
         }
 
         /// Promotes only after the user confirms. Every file written by this
@@ -688,6 +816,7 @@ public enum SnippetImporter {
     /// looking confirmation sheet or replacing a same-named group with emptiness.
     public static func prepareImport(
         from url: URL,
+        existingGroups: [SnippetGroup] = [],
         imageStore: ImageAttachmentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportPlan {
@@ -698,15 +827,297 @@ public enum SnippetImporter {
             budget: budget,
             stageAttachments: true
         )
+        let validated = validateNestedSnippetReferences(
+            in: parsed.result,
+            existingGroups: existingGroups
+        )
         let plan = ImportPlan(
-            result: parsed.result,
+            result: validated,
             stagedAttachments: parsed.stagedAttachments,
             imageStore: imageStore
         )
         guard plan.snippetCount > 0 else {
-            throw ImportError.noImportableSnippets(parsed.result.sourcePath)
+            throw ImportError.noImportableSnippets(validated.sourcePath)
         }
         return plan
+    }
+
+    /// Parses multiple import sources in a single batch sharing one `ResourceBudget`.
+    /// Per-file parse failures emit file-level `.skipped` diagnostics (without exposing raw
+    /// filesystem paths) so valid files in the same batch still succeed. Exceeding
+    /// `ResourceLimits` aborts the entire batch immediately.
+    public static func prepareImport(
+        from urls: [URL],
+        existingGroups: [SnippetGroup] = [],
+        imageStore: ImageAttachmentStore = .shared,
+        limits: ResourceLimits = .production
+    ) throws -> ImportPlan {
+        guard !urls.isEmpty else {
+            throw ImportError.noImportableSnippets("")
+        }
+        if urls.count == 1, let single = urls.first {
+            return try prepareImport(
+                from: single,
+                existingGroups: existingGroups,
+                imageStore: imageStore,
+                limits: limits
+            )
+        }
+
+        let budget = ResourceBudget(limits: limits)
+        var combinedGroups: [SnippetGroup] = []
+        var combinedNotes: [ImportNote] = []
+        var combinedDiagnostics: [ImportDiagnostic] = []
+        var combinedAttachments: [StagedAttachment] = []
+        var combinedImageCount = 0
+        var combinedSkippedOversized = 0
+        var detectedKinds: [SourceKind] = []
+        var firstValidSourcePath = ""
+
+        for url in urls {
+            do {
+                let parsed = try parseImport(
+                    from: url,
+                    imageStore: imageStore,
+                    budget: budget,
+                    stageAttachments: true
+                )
+                if firstValidSourcePath.isEmpty {
+                    firstValidSourcePath = parsed.result.sourcePath
+                }
+                detectedKinds.append(parsed.result.kind)
+                combinedGroups.append(contentsOf: parsed.result.groups)
+                combinedNotes.append(contentsOf: parsed.result.notes)
+                combinedDiagnostics.append(contentsOf: parsed.result.diagnostics)
+                combinedAttachments.append(contentsOf: parsed.stagedAttachments)
+                combinedImageCount += parsed.result.imageCount
+                combinedSkippedOversized += parsed.result.skippedOversized
+            } catch let importError as ImportError {
+                if case .resourceLimitExceeded = importError {
+                    throw importError
+                }
+                combinedDiagnostics.append(
+                    fileLevelSkippedDiagnostic(for: url, error: importError)
+                )
+            } catch {
+                combinedDiagnostics.append(
+                    fileLevelSkippedDiagnostic(for: url, error: error)
+                )
+            }
+        }
+
+        let uniqueKinds = Set(detectedKinds.map(\.rawValue))
+        let batchKind: SourceKind = (uniqueKinds.count == 1 ? detectedKinds.first : nil) ?? .batch
+
+        let rawCombined = ImportResult(
+            kind: batchKind,
+            groups: combinedGroups,
+            snippetCount: combinedGroups.reduce(0) { $0 + $1.snippets.count },
+            imageCount: combinedImageCount,
+            sourcePath: firstValidSourcePath,
+            notes: aggregateNotes(combinedNotes),
+            diagnostics: combinedDiagnostics,
+            skippedOversized: combinedSkippedOversized
+        )
+        let validated = validateNestedSnippetReferences(
+            in: rawCombined,
+            existingGroups: existingGroups
+        )
+        let plan = ImportPlan(
+            result: validated,
+            stagedAttachments: combinedAttachments,
+            imageStore: imageStore
+        )
+        guard plan.snippetCount > 0 else {
+            throw ImportError.noImportableSnippets("")
+        }
+        return plan
+    }
+
+    /// Post-parse validation pass over the combined batch and existing library that flags
+    /// missing `{{snippet:...}}` and `%snippet:...%` targets as `.downgraded` diagnostics.
+    public static func validateNestedSnippetReferences(
+        in result: ImportResult,
+        existingGroups: [SnippetGroup] = []
+    ) -> ImportResult {
+        var exactTriggers: Set<String> = []
+        var foldedTriggers: Set<String> = []
+        for group in existingGroups + result.groups {
+            for snippet in group.snippets {
+                exactTriggers.insert(snippet.triggerKeyword)
+                if !snippet.isCaseSensitive {
+                    foldedTriggers.insert(snippet.triggerKeyword.lowercased())
+                }
+            }
+        }
+
+        var diagnostics = result.diagnostics
+        for group in result.groups {
+            for snippet in group.snippets where !snippet.isSecret {
+                let references = extractNestedSnippetReferences(from: snippet.replacementText)
+                for ref in references {
+                    let exists = exactTriggers.contains(ref.trigger)
+                        || foldedTriggers.contains(ref.trigger.lowercased())
+                    guard !exists else { continue }
+                    let diagnostic = ImportDiagnostic(
+                        trigger: snippet.triggerKeyword,
+                        title: snippet.title,
+                        groupName: group.name,
+                        severity: .downgraded,
+                        reason: .brokenSnippetReference,
+                        snippetID: snippet.id,
+                        sourceToken: ref.rawToken,
+                        beforePreview: snippet.replacementText,
+                        afterPreview: snippet.replacementText
+                    )
+                    if !diagnostics.contains(diagnostic) {
+                        diagnostics.append(diagnostic)
+                    }
+                }
+            }
+        }
+
+        guard diagnostics.count != result.diagnostics.count else { return result }
+        return ImportResult(
+            kind: result.kind,
+            groups: result.groups,
+            snippetCount: result.snippetCount,
+            imageCount: result.imageCount,
+            sourcePath: result.sourcePath,
+            notes: result.notes,
+            diagnostics: diagnostics,
+            skippedOversized: result.skippedOversized
+        )
+    }
+
+    private static func extractNestedSnippetReferences(
+        from text: String
+    ) -> [(rawToken: String, trigger: String)] {
+        var references: [(rawToken: String, trigger: String)] = []
+
+        if text.contains("{{snippet:") {
+            let ns = text as NSString
+            if let regex = try? NSRegularExpression(pattern: "\\{\\{snippet:([^}]+)\\}\\}", options: []) {
+                let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+                for match in matches where match.numberOfRanges >= 2 {
+                    let rawToken = ns.substring(with: match.range)
+                    let trigger = ns.substring(with: match.range(at: 1))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trigger.isEmpty {
+                        references.append((rawToken, trigger))
+                    }
+                }
+            }
+        }
+
+        if text.contains("%snippet:") {
+            let ns = text as NSString
+            if let regex = try? NSRegularExpression(pattern: "%snippet:([^%]+)%", options: []) {
+                let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+                for match in matches where match.numberOfRanges >= 2 {
+                    let rawToken = ns.substring(with: match.range)
+                    let trigger = ns.substring(with: match.range(at: 1))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trigger.isEmpty {
+                        references.append((rawToken, trigger))
+                    }
+                }
+            }
+        }
+
+        return references
+    }
+
+    private static func fileLevelSkippedDiagnostic(
+        for url: URL,
+        error: Error
+    ) -> ImportDiagnostic {
+        let fileName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = url.deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeGroupName = stem.isEmpty ? (fileName.isEmpty ? "Import" : fileName) : stem
+        let safeTitle = fileName.isEmpty ? safeGroupName : fileName
+
+        let reason: ImportDiagnosticReason
+        if let importError = error as? ImportError {
+            switch importError {
+            case .unsafeArchiveEntry:
+                reason = .unsafeImportPath
+            case .unrecognizedSource, .noImportableSnippets:
+                reason = .unsupportedMatch
+            default:
+                reason = .malformedImportFile
+            }
+        } else {
+            reason = .malformedImportFile
+        }
+
+        return ImportDiagnostic(
+            trigger: "",
+            title: safeTitle,
+            groupName: safeGroupName,
+            severity: .skipped,
+            reason: reason
+        )
+    }
+
+    private static func aggregateNotes(_ notes: [ImportNote]) -> [ImportNote] {
+        var richText = 0
+        var scriptLiteral = 0
+        var missingAbbrev = 0
+        var disabledGroup = 0
+        var wordBoundary = 0
+        var oversized = 0
+        var imageImported = 0
+        var imageSkipped = 0
+        var markdownLiteral = 0
+        var appScope = 0
+        var uppercaseStyle = 0
+        var unsupportedMatch = 0
+        var secretSkipped = 0
+        var externalImageCleared = 0
+        var dynamicPlaceholder = 0
+        var executableReview = 0
+
+        for note in notes {
+            switch note {
+            case .richTextDowngraded(let n): richText += n
+            case .scriptImportedLiterally(let n): scriptLiteral += n
+            case .missingAbbreviationSkipped(let n): missingAbbrev += n
+            case .disabledGroupPreserved(let n): disabledGroup += n
+            case .wordBoundaryPreserved(let n): wordBoundary += n
+            case .oversizedItemSkipped(let n): oversized += n
+            case .imageMatchImported(let n): imageImported += n
+            case .imageMatchSkipped(let n): imageSkipped += n
+            case .markdownImportedLiterally(let n): markdownLiteral += n
+            case .appScopePreserved(let n): appScope += n
+            case .uppercaseStyleNotAdapted(let n): uppercaseStyle += n
+            case .unsupportedMatchSkipped(let n): unsupportedMatch += n
+            case .secretSnippetSkipped(let n): secretSkipped += n
+            case .externalImageCleared(let n): externalImageCleared += n
+            case .dynamicPlaceholderNotAdapted(let n): dynamicPlaceholder += n
+            case .executableSnippetsRequireApproval(let n): executableReview += n
+            }
+        }
+
+        var aggregated: [ImportNote] = []
+        if richText > 0 { aggregated.append(.richTextDowngraded(richText)) }
+        if scriptLiteral > 0 { aggregated.append(.scriptImportedLiterally(scriptLiteral)) }
+        if missingAbbrev > 0 { aggregated.append(.missingAbbreviationSkipped(missingAbbrev)) }
+        if disabledGroup > 0 { aggregated.append(.disabledGroupPreserved(disabledGroup)) }
+        if wordBoundary > 0 { aggregated.append(.wordBoundaryPreserved(wordBoundary)) }
+        if oversized > 0 { aggregated.append(.oversizedItemSkipped(oversized)) }
+        if imageImported > 0 { aggregated.append(.imageMatchImported(imageImported)) }
+        if imageSkipped > 0 { aggregated.append(.imageMatchSkipped(imageSkipped)) }
+        if markdownLiteral > 0 { aggregated.append(.markdownImportedLiterally(markdownLiteral)) }
+        if appScope > 0 { aggregated.append(.appScopePreserved(appScope)) }
+        if uppercaseStyle > 0 { aggregated.append(.uppercaseStyleNotAdapted(uppercaseStyle)) }
+        if unsupportedMatch > 0 { aggregated.append(.unsupportedMatchSkipped(unsupportedMatch)) }
+        if secretSkipped > 0 { aggregated.append(.secretSnippetSkipped(secretSkipped)) }
+        if externalImageCleared > 0 { aggregated.append(.externalImageCleared(externalImageCleared)) }
+        if dynamicPlaceholder > 0 { aggregated.append(.dynamicPlaceholderNotAdapted(dynamicPlaceholder)) }
+        if executableReview > 0 { aggregated.append(.executableSnippetsRequireApproval(executableReview)) }
+        return aggregated
     }
 
     /// Imports snippets from `url`, auto-detecting TextExpander vs Espanso.
@@ -974,7 +1385,7 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
-                diagnostics: [],
+                diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
             ), [])
 
@@ -1023,13 +1434,15 @@ public enum SnippetImporter {
                 imageCount: 0,
                 sourcePath: result.sourcePath,
                 notes: notes,
-                diagnostics: [],
+                diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
             ), [])
 
         case .macOSTextReplacement:
             let result = try MacOSTextReplacementImporter.importFile(url, budget: budget)
             return (makeMacOSTextReplacementImportResult(from: result), [])
+        case .batch:
+            throw ImportError.unrecognizedSource(url.path)
         }
     }
 
