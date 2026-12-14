@@ -109,5 +109,23 @@ final class CrashReporterTests: XCTestCase {
         XCTAssertTrue(body.contains("deferredCrashIncident = incident"))
         XCTAssertTrue(body.contains("UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)"))
         XCTAssertTrue(windowsSource.contains("permissionRecoveryCloseObserver"))
+        XCTAssertTrue(body.contains("CrashReporterWindowController.shouldAutoPresent("))
+    }
+
+    func testLaunchAutoPresentsOnlyWhenAValidatedIPSExists() throws {
+        XCTAssertTrue(CrashReporterWindowController.shouldAutoPresent(ipsStatus: .available(filename: "DevType-2026-10-11-120000.ips", byteCount: 10)))
+        XCTAssertTrue(CrashReporterWindowController.shouldAutoPresent(ipsStatus: .excluded(filename: "DevType-2026-10-11-120000.ips", byteCount: 10)))
+        XCTAssertFalse(CrashReporterWindowController.shouldAutoPresent(ipsStatus: .unavailable))
+
+        // An unclean exit with no crash report (Force Quit, kill, power loss) has no ipsFilename.
+        let forceQuit = CrashIncidentRecord(appVersion: "1.4.0", ipsFilename: nil)
+        XCTAssertFalse(CrashReporterWindowController.shouldAutoPresent(
+            ipsStatus: CrashBundleExporter.inspectIPSAttachment(for: forceQuit, diagnosticReportsDirectory: tempRoot)
+        ))
+        // A filename whose file is gone or fails validation does not present either.
+        let missing = CrashIncidentRecord(appVersion: "1.4.0", ipsFilename: "DevType-2026-10-11-120000.ips")
+        XCTAssertFalse(CrashReporterWindowController.shouldAutoPresent(
+            ipsStatus: CrashBundleExporter.inspectIPSAttachment(for: missing, diagnosticReportsDirectory: tempRoot)
+        ))
     }
 }

@@ -230,6 +230,18 @@ extension AppDelegate {
         guard let incident = deferredCrashIncident ?? UncleanExitSentinel.pendingCrashIncident() else {
             return
         }
+        // An unclean exit with no validated .ips (Force Quit, kill, power loss, a debugger stop)
+        // is not a crash worth interrupting launch for. It stays in Diagnostics > Crash History.
+        guard CrashReporterWindowController.shouldAutoPresent(
+            ipsStatus: CrashBundleExporter.inspectIPSAttachment(for: incident)
+        ) else {
+            deferredCrashIncident = nil
+            UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)
+            DevTypeLog.app.info(
+                "[Diagnostics] unclean exit without a crash report; not presenting Crash Reporter"
+            )
+            return
+        }
         if isOnboardingVisible || onboardingPresentationInFlight || isPermissionRecoveryVisible {
             deferredCrashIncident = incident
             DevTypeLog.app.info(

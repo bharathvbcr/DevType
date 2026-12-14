@@ -161,6 +161,16 @@ final class CrashReporterWindowController: NSWindowController {
         NotificationCenter.default.removeObserver(self)
     }
 
+    /// Launch presents the Crash Reporter only for a real crash: one with a validated `.ips`.
+    nonisolated static func shouldAutoPresent(ipsStatus: CrashBundleIPSStatus) -> Bool {
+        switch ipsStatus {
+        case .available, .excluded:
+            return true
+        case .unavailable:
+            return false
+        }
+    }
+
     // MARK: - Layout
 
     private func buildContentView() -> NSView {
