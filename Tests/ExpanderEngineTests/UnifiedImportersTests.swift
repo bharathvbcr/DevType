@@ -368,19 +368,27 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
         XCTAssertTrue(plan.diagnostics.contains { $0.trigger == ":sel" && $0.reason == .unsupportedPlaceholder })
 
+        // #282's AST adapter owns placeholder diagnostics: translated placeholders report
+        // .placeholderTranslated, and only tokens it cannot map ({selection}) are downgraded.
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger == ":standup"
                 && $0.title == "Daily Standup"
                 && $0.groupName == "Raycast"
                 && $0.severity == .translated
-                && $0.reason == .variableTranslated
+                && $0.reason == .placeholderTranslated
         })
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger == ":due"
                 && $0.title == "Tomorrow Note"
                 && $0.groupName == "Raycast"
+                && $0.severity == .translated
+                && $0.reason == .placeholderTranslated
+        })
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.trigger == ":sel"
+                && $0.groupName == "Raycast"
                 && $0.severity == .downgraded
-                && $0.reason == .dynamicPlaceholderNotAdapted
+                && $0.sourceToken == "{selection}"
         })
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger.isEmpty
@@ -549,19 +557,21 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(1)))
         XCTAssertTrue(plan.diagnostics.contains { $0.trigger == "!today;" && $0.reason == .unsupportedPlaceholder })
 
+        // #282's AST adapter owns placeholder diagnostics (see the Raycast test above).
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger == "!hi;"
                 && $0.title == "Greeting"
                 && $0.groupName == "WorkSnippets"
                 && $0.severity == .translated
-                && $0.reason == .variableTranslated
+                && $0.reason == .placeholderTranslated
         })
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger == "!today;"
                 && $0.title == "Date Note"
                 && $0.groupName == "WorkSnippets"
                 && $0.severity == .downgraded
-                && $0.reason == .dynamicPlaceholderNotAdapted
+                && $0.reason == .unsupportedPlaceholder
+                && $0.sourceToken == "{selection}"
         })
         XCTAssertEqual(
             SnippetImporter.warningNoteItemCount(in: plan.notes),
@@ -641,14 +651,16 @@ final class UnifiedImportersTests: XCTestCase {
         let dir = try makeTempDir("csv-diagnostics")
         defer { removeTempDir(dir) }
 
-        let oversizedBody = String(repeating: "a", count: SnippetImportLimits.maxReplacementLength + 10)
+        let oversizedBody = String(repeating: "a", count: SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 10)
+        // DevType's own CSV is recognised only by its exact export header
+        // (SnippetExporter.csvColumns); any other header is read as a generic CSV.
         let devTypeCSV = [
-            "group,title,label,trigger,replacement,case_sensitive,word_boundary,plain_text,enabled,tags,include_apps,exclude_apps,image_path",
-            "Ops,Valid,,;ok,Hello,false,true,true,true,,,,",
-            "Ops,NoTrigger,,,Missing trigger body,false,true,true,true,,,,",
-            "Ops,TooBig,,;big,\(oversizedBody),false,true,true,true,,,,",
-            "Ops,MixedImage,,;mixed,Keep text,false,true,true,true,,,,/private/var/secret.png",
-            "Ops,ImageOnly,,;img,,false,true,true,true,,,,/private/var/only.png"
+            SnippetExporter.csvColumns.joined(separator: ","),
+            "Ops,;ok,Valid,,Hello,false,true,true,true,,,,",
+            "Ops,,NoTrigger,,Missing trigger body,false,true,true,true,,,,",
+            "Ops,;big,TooBig,,\(oversizedBody),false,true,true,true,,,,",
+            "Ops,;mixed,MixedImage,,Keep text,false,true,true,true,/private/var/secret.png,,,",
+            "Ops,;img,ImageOnly,,,false,true,true,true,/private/var/only.png,,,"
         ].joined(separator: "\n") + "\n"
         let devTypeURL = dir.appendingPathComponent("devtype.csv")
         try devTypeCSV.write(to: devTypeURL, atomically: true, encoding: .utf8)
