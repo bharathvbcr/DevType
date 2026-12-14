@@ -69,14 +69,32 @@ public enum LibraryDirectoryFormat {
         let compositeDigest: SnippetStore.FileDigest
     }
 
-    /// Returns true when `url` is an existing per-group library directory, or a non-`.json`
-    /// directory URL explicitly configured for directory-backed storage.
+    /// Returns true only when `url` is an existing directory laid out as a per-group library:
+    /// it holds `manifest.json` (or its iCloud placeholder) or a `groups/` directory, or it is
+    /// a freshly created empty folder chosen for directory storage.
+    ///
+    /// A path that does not exist is never a directory library: an evicted or missing configured
+    /// location must surface as a missing library, not be seeded as an empty directory. A
+    /// `.devtype` package is its own storage format and is never treated as this layout.
     public static func isDirectoryLibrary(at url: URL) -> Bool {
+        guard url.pathExtension.lowercased() != "devtype" else { return false }
+        let fm = FileManager.default
         var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            return isDirectory.boolValue
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return false
         }
-        return url.hasDirectoryPath || url.pathExtension.lowercased() != "json"
+        if fm.fileExists(atPath: manifestURL(in: url).path)
+            || fm.fileExists(atPath: url.appendingPathComponent(".\(manifestFileName).icloud").path) {
+            return true
+        }
+        var groupsIsDirectory: ObjCBool = false
+        if fm.fileExists(atPath: groupsDirectoryURL(in: url).path, isDirectory: &groupsIsDirectory),
+           groupsIsDirectory.boolValue {
+            return true
+        }
+        let visibleEntries = (try? fm.contentsOfDirectory(atPath: url.path))?
+            .filter { !$0.hasPrefix(".") } ?? []
+        return visibleEntries.isEmpty
     }
 
     public static func manifestURL(in root: URL) -> URL {
@@ -405,14 +423,23 @@ public enum LibraryDirectoryFormat {
             written.append(relPath)
         }
 
-        // Remove stale group files that are no longer part of the library (never touch conflict copies).
+        // Remove stale group files that are no longer part of the library (never touch conflict
+        // copies). Only a file DevType itself last wrote or read, still byte-identical to that
+        // version, is removed: a group file another Mac synced in since then is not in
+        // `previousDigests` (or no longer matches it) and is kept, so the next read picks it up
+        // instead of a concurrent add being deleted.
         if let existingGroupFiles = try? fm.contentsOfDirectory(atPath: groupsDir.path) {
             for name in existingGroupFiles.sorted() {
                 guard name.hasSuffix(".json"), !isProviderConflictCopyName(name) else { continue }
                 guard !usedGroupFiles.contains(name) else { continue }
+                let relPath = "\(groupsDirectoryName)/\(name)"
                 let staleURL = groupsDir.appendingPathComponent(name)
+                guard let known = previousDigests[relPath], case .sha = known,
+                      SnippetStore.currentFileDigest(at: staleURL) == known else {
+                    continue
+                }
                 try fm.removeItem(at: staleURL)
-                removed.append("\(groupsDirectoryName)/\(name)")
+                removed.append(relPath)
             }
         }
 

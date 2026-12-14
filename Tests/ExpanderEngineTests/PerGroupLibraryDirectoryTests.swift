@@ -328,4 +328,69 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         XCTAssertFalse(change?.beforeSummary?.contains("should-never-appear") ?? false)
         XCTAssertFalse(change?.afterSummary?.contains("should-never-appear") ?? false)
     }
+
+    // MARK: - Layout detection and concurrent sync safety
+
+    func testIsDirectoryLibraryRequiresAnExistingDirectoryLayout() throws {
+        let fm = FileManager.default
+        let missing = root.appendingPathComponent("NotThereYet", isDirectory: false)
+        XCTAssertFalse(LibraryDirectoryFormat.isDirectoryLibrary(at: missing),
+                       "A missing or evicted location is not a directory library")
+
+        let laidOut = root.appendingPathComponent("Laid Out", isDirectory: true)
+        try fm.createDirectory(at: laidOut, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: LibraryDirectoryFormat.manifestURL(in: laidOut))
+        XCTAssertTrue(LibraryDirectoryFormat.isDirectoryLibrary(at: laidOut))
+
+        let package = root.appendingPathComponent("Library.devtype", isDirectory: true)
+        try fm.createDirectory(at: package, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: LibraryDirectoryFormat.manifestURL(in: package))
+        XCTAssertFalse(LibraryDirectoryFormat.isDirectoryLibrary(at: package),
+                       "A .devtype package is never the per-group layout")
+
+        let unrelated = root.appendingPathComponent("Unrelated", isDirectory: true)
+        try fm.createDirectory(at: unrelated, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: unrelated.appendingPathComponent("notes.txt"))
+        XCTAssertFalse(LibraryDirectoryFormat.isDirectoryLibrary(at: unrelated))
+
+        let empty = root.appendingPathComponent("Empty", isDirectory: true)
+        try fm.createDirectory(at: empty, withIntermediateDirectories: true)
+        XCTAssertTrue(LibraryDirectoryFormat.isDirectoryLibrary(at: empty),
+                      "A fresh empty folder chosen for directory storage is adopted")
+    }
+
+    func testDifferentialWriteKeepsAGroupFileAnotherMacAddedConcurrently() throws {
+        let dir = root.appendingPathComponent("Concurrent", isDirectory: true)
+        let groups = sampleGroups()
+        let first = try LibraryDirectoryFormat.writeDirectory(
+            at: dir,
+            document: SnippetDocument(groups: groups)
+        )
+
+        // Another Mac syncs in a brand-new group file DevType has never seen.
+        let foreign = SnippetGroup(name: "From Laptop", snippets: [
+            SnippetModel(title: "Remote", triggerKeyword: ":lap", replacementText: "added elsewhere")
+        ])
+        let foreignName = LibraryDirectoryFormat.fileName(for: foreign)
+        let foreignURL = LibraryDirectoryFormat.groupsDirectoryURL(in: dir).appendingPathComponent(foreignName)
+        try LibraryDirectoryFormat.deterministicEncoder().encode(foreign).write(to: foreignURL)
+
+        // This Mac deletes one of its own groups and saves.
+        let removedGroup = groups[1]
+        let second = try LibraryDirectoryFormat.writeDirectory(
+            at: dir,
+            document: SnippetDocument(groups: [groups[0]]),
+            previousDigests: first.fileDigests
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreignURL.path),
+                      "A group file DevType did not write must survive a differential save")
+        let removedName = "\(LibraryDirectoryFormat.groupsDirectoryName)/\(LibraryDirectoryFormat.fileName(for: removedGroup))"
+        XCTAssertEqual(second.removedRelativePaths, [removedName],
+                       "The group this Mac deleted, unchanged on disk, is still removed")
+
+        let reread = LibraryDirectoryFormat.readDirectory(at: dir)
+        XCTAssertTrue(reread.document?.groups.contains { $0.id == foreign.id } ?? false,
+                      "The concurrently added group is read back on the next load")
+    }
 }
