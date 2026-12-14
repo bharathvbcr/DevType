@@ -33,6 +33,10 @@ final class PermissionRecoveryController: NSViewController {
         case diagnostics = 1
     }
 
+    private let permissionSnapshotProvider: () -> PermissionSnapshot
+    private let requestHandler: ((PermissionKind) -> Void)?
+    private let workspaceNotificationCenter: NotificationCenter
+    private let requestSettleInterval: TimeInterval
     private let onStatusChanged: () -> Void
 
     private let livePreflightLabel = NSTextField(wrappingLabelWithString: "")
@@ -84,11 +88,31 @@ final class PermissionRecoveryController: NSViewController {
     private var permissionCopy: PermissionCopy.Localized {
         PermissionCopy.localized(using: loc)
     }
-    private let dragCompanion = PermissionDragCompanionController()
+    private let dragCompanion: PermissionDragCompanionController
+    private var systemSettingsActivationObserver: NSObjectProtocol?
+    private var activeDragCompanionKind: PermissionKind?
 
-    init(onStatusChanged: @escaping () -> Void = {}) {
+    init(
+        permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        requestHandler: ((PermissionKind) -> Void)? = nil,
+        dragCompanion: PermissionDragCompanionController? = nil,
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        requestSettleInterval: TimeInterval = PermissionRecoveryController.requestSettleInterval,
+        onStatusChanged: @escaping () -> Void = {}
+    ) {
+        self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.requestHandler = requestHandler
+        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController()
+        self.workspaceNotificationCenter = workspaceNotificationCenter
+        self.requestSettleInterval = requestSettleInterval
         self.onStatusChanged = onStatusChanged
         super.init(nibName: nil, bundle: nil)
+    }
+
+    deinit {
+        if let systemSettingsActivationObserver {
+            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
+        }
     }
 
     @available(*, unavailable)
@@ -366,7 +390,7 @@ final class PermissionRecoveryController: NSViewController {
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        dragCompanion.dismiss()
+        clearDragCompanionTracking()
         SettingsDeepLinker.shared.cancelPendingOpen()
         requestGeneration &+= 1
         pendingRequestSettle?.cancel()
@@ -554,11 +578,15 @@ final class PermissionRecoveryController: NSViewController {
         }
 
         // Force observer + tap lifecycle; alert only when Listen looks granted but tapCreate fails.
-        let snapshotBefore = PermissionProbe().snapshot()
+        let snapshotBefore = permissionSnapshotProvider()
         let shouldAlertTap =
             snapshotBefore.canListenTap && !EventTapEngine.shared.isTapRunning
         PermissionCoordinator.shared.refresh(presentTapFailureAlert: shouldAlertTap)
-        let snapshot = PermissionProbe().snapshot()
+        let snapshot = permissionSnapshotProvider()
+        if let activeKind = activeDragCompanionKind,
+           PermissionDragCompanionController.isGranted(kind: activeKind, snapshot: snapshot) {
+            clearDragCompanionTracking()
+        }
         livePreflightLabel.stringValue = permissionCopy.livePreflightSummary(snapshot: snapshot)
         livePreflightLabel.textColor = snapshot.isFullyCapable
             ? DevTypeTheme.statusGreen : DevTypeTheme.accentBright
@@ -980,6 +1008,57 @@ final class PermissionRecoveryController: NSViewController {
         openSettings(for: .postEvent)
     }
 
+    private static func isDragCompanionEligibleKind(_ kind: PermissionKind) -> Bool {
+        switch kind {
+        case .accessibility, .inputMonitoring:
+            return true
+        case .postEvent, .microphone, .speechRecognition:
+            return false
+        }
+    }
+
+    private func startObservingSystemSettingsActivation(for kind: PermissionKind) {
+        stopObservingSystemSettingsActivation()
+        guard Self.isDragCompanionEligibleKind(kind) else { return }
+        activeDragCompanionKind = kind
+        systemSettingsActivationObserver = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            self?.handleWorkspaceApplicationActivation(notification)
+        }
+    }
+
+    private func stopObservingSystemSettingsActivation() {
+        if let systemSettingsActivationObserver {
+            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
+            self.systemSettingsActivationObserver = nil
+        }
+        activeDragCompanionKind = nil
+    }
+
+    private func clearDragCompanionTracking() {
+        stopObservingSystemSettingsActivation()
+        dragCompanion.dismiss()
+    }
+
+    private func handleWorkspaceApplicationActivation(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bundleIdentifier = app.bundleIdentifier else {
+            return
+        }
+        handleActivatedApplication(bundleIdentifier: bundleIdentifier)
+    }
+
+    func handleActivatedApplication(bundleIdentifier: String) {
+        guard SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier),
+              let kind = activeDragCompanionKind else {
+            return
+        }
+        dragCompanion.show(for: kind)
+    }
+
     /// Shared shape for all three Request buttons: show the "not listed?" hint up
     /// front, fire the real request, then re-check exactly once once TCC has had
     /// time to settle.
@@ -1006,6 +1085,7 @@ final class PermissionRecoveryController: NSViewController {
         requestGeneration &+= 1
         let generation = requestGeneration
         pendingRequestSettle?.cancel()
+        startObservingSystemSettingsActivation(for: kind)
 
         let identity = ProcessIdentity.shared
         settingsFallbackLabel.stringValue = permissionCopy.notListedInSettingsGuidance(
@@ -1025,14 +1105,19 @@ final class PermissionRecoveryController: NSViewController {
             self.requestInFlight = false
             if stillMissing() {
                 DevTypeLog.permission.notice(
-                    "[Permission] UI Recovery \(logLabel, privacy: .public) still denied \(Self.requestSettleInterval, privacy: .public)s after request"
+                    "[Permission] UI Recovery \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
                 )
                 self.settingsFallbackLabel.stringValue += "\n" + stillMissingHint
+                if Self.isDragCompanionEligibleKind(kind) {
+                    self.dragCompanion.show(for: kind)
+                }
+            } else {
+                self.clearDragCompanionTracking()
             }
             self.refreshPermissions()
         }
         pendingRequestSettle = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.requestSettleInterval, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + requestSettleInterval, execute: work)
 
         perform()
         refreshPermissions()
@@ -1047,12 +1132,16 @@ final class PermissionRecoveryController: NSViewController {
             kind: .accessibility,
             logLabel: "Accessibility",
             perform: {
-                let result = PermissionRequester.shared.requestAccessibility()
-                PermissionCoordinator.shared.noteAccessibilityRequestResult(
-                    preflightGranted: result.preflightGranted
-                )
+                if let requestHandler {
+                    requestHandler(.accessibility)
+                } else {
+                    let result = PermissionRequester.shared.requestAccessibility()
+                    PermissionCoordinator.shared.noteAccessibilityRequestResult(
+                        preflightGranted: result.preflightGranted
+                    )
+                }
             },
-            stillMissing: { !PermissionProbe().snapshot().canUseAX },
+            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
             stillMissingHint: Self.openSettingsThenRelaunchHint
         )
     }
@@ -1062,12 +1151,16 @@ final class PermissionRecoveryController: NSViewController {
             kind: .inputMonitoring,
             logLabel: "Input Monitoring",
             perform: {
-                let result = PermissionRequester.shared.requestInputMonitoring()
-                PermissionCoordinator.shared.noteListenRequestResult(
-                    preflightGranted: result.preflightGranted
-                )
+                if let requestHandler {
+                    requestHandler(.inputMonitoring)
+                } else {
+                    let result = PermissionRequester.shared.requestInputMonitoring()
+                    PermissionCoordinator.shared.noteListenRequestResult(
+                        preflightGranted: result.preflightGranted
+                    )
+                }
             },
-            stillMissing: { !PermissionProbe().snapshot().canListenTap },
+            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
             stillMissingHint: Self.openSettingsThenRelaunchHint
         )
     }
@@ -1076,8 +1169,14 @@ final class PermissionRecoveryController: NSViewController {
         request(
             kind: .postEvent,
             logLabel: "Post Events",
-            perform: { _ = PermissionRequester.shared.requestPostEvent() },
-            stillMissing: { !PermissionProbe().snapshot().canPostEvents },
+            perform: {
+                if let requestHandler {
+                    requestHandler(.postEvent)
+                } else {
+                    _ = PermissionRequester.shared.requestPostEvent()
+                }
+            },
+            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canPostEvents ?? false) },
             stillMissingHint: loc.s("recovery.stillMissingPost")
         )
     }
@@ -1095,5 +1194,17 @@ final class PermissionRecoveryController: NSViewController {
     /// In-app Test Expansion — real inject into a controlled NSTextView lab (not Notes).
     @objc private func runTestExpansion() {
         TestExpansionLab.run(from: view.window)
+    }
+
+    // MARK: - Testing hooks
+
+    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
+    var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
+    var accessibilityRequestButtonForTesting: CapsuleButton? { accessibilityRequestButton }
+    var inputMonitoringRequestButtonForTesting: CapsuleButton? { inputMonitoringRequestButton }
+    var postEventRequestButtonForTesting: CapsuleButton? { postEventRequestButton }
+
+    func refreshPermissionsForTesting() {
+        refreshPermissions()
     }
 }
