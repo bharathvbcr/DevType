@@ -244,6 +244,7 @@ extension EventTapEngine {
 
         let snippet = hold.payload.match.snippet
         let focusPID = hold.focusPID
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: snippet,
@@ -255,7 +256,8 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 armedFocusPID: focusPID,
                 textSuffix: suffix,
-                caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger)
+                caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger),
+                tapMatchedAt: tapMatchedAt
             )
         }
     }
