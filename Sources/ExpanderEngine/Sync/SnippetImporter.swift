@@ -1602,23 +1602,14 @@ public enum SnippetImporter {
     private static func makeMacOSTextReplacementImportResult(
         from result: MacOSTextReplacementImporter.ImportResult
     ) -> ImportResult {
-        var notes: [ImportNote] = []
-        if result.skippedEmptyTrigger > 0 {
-            notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
-        }
-        if result.skippedMalformedEntries > 0 {
-            notes.append(.unsupportedMatchSkipped(result.skippedMalformedEntries))
-        }
-        if result.skippedOversized > 0 {
-            notes.append(.oversizedItemSkipped(result.skippedOversized))
-        }
-        return ImportResult(
+        ImportResult(
             kind: .macOSTextReplacement,
             groups: result.groups,
             snippetCount: result.snippetCount,
             imageCount: 0,
             sourcePath: result.sourcePath,
-            notes: notes,
+            // Single derivation: the aggregate notes come from the per-item diagnostics.
+            notes: warningNotes(from: result.diagnostics),
             diagnostics: result.diagnostics,
             skippedOversized: result.skippedOversized
         )

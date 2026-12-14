@@ -308,6 +308,46 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
         XCTAssertEqual(broken.first?.sourceToken, "{{snippet:;sig}}")
     }
 
+    func testNotesAreDerivedFromDiagnostics() throws {
+        let domain: [String: Any] = [
+            "NSUserDictionaryReplacementItems": [
+                ["replace": "", "with": "no trigger"],
+                ["replace": ";nophrase"],
+                "not a dictionary",
+                ["replace": ";ok", "with": "fine"]
+            ] as [Any]
+        ]
+        let plan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(domainProvider: { domain })
+        XCTAssertEqual(plan.snippetCount, 1)
+        XCTAssertEqual(plan.notes, SnippetImporter.warningNotes(from: plan.diagnostics))
+        XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
+        XCTAssertTrue(plan.notes.contains(.unsupportedMatchSkipped(2)))
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+    }
+
+    func testLiveImportWithNoReplacementsReportsTheLiveEmptyState() throws {
+        let dir = try makeTempDir("live-empty")
+        defer { removeTempDir(dir) }
+        // A global-preferences file that exists but carries no replacements array.
+        let prefsURL = dir.appendingPathComponent(".GlobalPreferences.plist")
+        try writePlist(["AppleLanguages": ["en"]], format: .binary, to: prefsURL)
+
+        for provider in [{ nil }, { [:] }] as [() -> [String: Any]?] {
+            XCTAssertThrowsError(try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+                domainProvider: provider,
+                globalPreferencesURL: prefsURL
+            )) { error in
+                XCTAssertEqual(
+                    error as? SnippetImporter.ImportError,
+                    .noImportableSnippets(MacOSTextReplacementImporter.liveSourceIdentifier)
+                )
+            }
+        }
+    }
+
     func testPreparedPlanCommitsCleanlyInAllThreeImportModes() throws {
         let dir = try makeTempDir("commit-modes")
         defer { removeTempDir(dir) }

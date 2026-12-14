@@ -190,7 +190,14 @@ public enum MacOSTextReplacementImporter {
             throw SnippetImporter.ImportError.noImportableSnippets(liveSourceIdentifier)
         }
 
-        let fileResult = try importFile(prefsURL, budget: budget)
+        // A global-preferences file without a replacements array is "nothing to import" for
+        // the live path, not an unsupported file the user picked.
+        let fileResult: ImportResult
+        do {
+            fileResult = try importFile(prefsURL, budget: budget)
+        } catch SnippetImporter.ImportError.unrecognizedSource {
+            throw SnippetImporter.ImportError.noImportableSnippets(liveSourceIdentifier)
+        }
         return ImportResult(
             groups: fileResult.groups,
             snippetCount: fileResult.snippetCount,

@@ -75,6 +75,7 @@
 "alert.import.failed.unavailable" = "選択した項目は利用できなくなりました。もう一度選択して再試行してください。";
 "alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ、Espanso のフォルダ・YAML ファイル、DevType・Raycast の JSON ファイル、CSV ファイル、Alfred の .alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください。";
 "alert.import.failed.empty" = "インポートできるスニペットが見つかりませんでした。選択したソースに対応形式の有効なスニペットが含まれているか確認してください。";
+"alert.import.failed.liveMacOSEmpty" = "この Mac の環境設定に macOS のテキスト置換が見つかりませんでした。最近の macOS では DevType が直接読み取れない場所に保存されています。読み込むには、システム設定 > キーボード > テキスト置換 で項目を選択してデスクトップにドラッグし、保存された .plist ファイルをインポートしてください。";
 "alert.import.failed.schema" = "このスニペットファイルは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";
 "alert.import.failed.malformed" = "選択したスニペットデータを解析できませんでした。ソースファイルを修復するか別のコピーを選択して、再試行してください。";
 "alert.import.failed.access" = "選択した項目を読み込めませんでした。アクセス権を確認するか、読み込み可能なコピーを選択して再試行してください。";

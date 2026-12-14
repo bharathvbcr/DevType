@@ -565,6 +565,11 @@ enum SnippetImportFlow {
             switch importError {
             case .pathNotFound: return loc.s("alert.import.failed.unavailable")
             case .unrecognizedSource: return loc.s("alert.import.failed.unsupported")
+            case .noImportableSnippets(let source)
+                where source == MacOSTextReplacementImporter.liveSourceIdentifier:
+                // Recent macOS keeps Text Replacements in a KeyboardServices database rather than
+                // the global preferences domain, so the live read can come back empty.
+                return loc.s("alert.import.failed.liveMacOSEmpty")
             case .noImportableSnippets: return loc.s("alert.import.failed.empty")
             case .resourceLimitExceeded(.fileCount):
                 return loc.s("alert.import.failed.limit.files")

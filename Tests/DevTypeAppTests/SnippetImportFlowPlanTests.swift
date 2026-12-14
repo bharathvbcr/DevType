@@ -688,6 +688,22 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
         XCTAssertFalse(presentation.isVisible)
     }
 
+    func testEmptyLiveMacOSImportPointsToExportingAPlist() {
+        let loc = LocalizationManager()
+        loc.language = .en
+        let live = SnippetImportFlow.failureMessage(
+            for: SnippetImporter.ImportError.noImportableSnippets(MacOSTextReplacementImporter.liveSourceIdentifier),
+            loc: loc
+        )
+        XCTAssertEqual(live, loc.s("alert.import.failed.liveMacOSEmpty"))
+        XCTAssertTrue(live.contains(".plist"))
+        let generic = SnippetImportFlow.failureMessage(
+            for: SnippetImporter.ImportError.noImportableSnippets("/tmp/whatever.json"),
+            loc: loc
+        )
+        XCTAssertEqual(generic, loc.s("alert.import.failed.empty"))
+    }
+
     @MainActor
     func testExportReportWritesTheRemediatedPlanNotTheParsedOne() throws {
         let directory = FileManager.default.temporaryDirectory
