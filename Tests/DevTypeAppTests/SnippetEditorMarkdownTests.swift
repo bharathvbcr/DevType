@@ -54,14 +54,9 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         let buttons = views.compactMap { $0 as? NSButton }
         let textViews = views.compactMap { $0 as? NSTextView }
 
-        let cancelButton = try XCTUnwrap(
-            buttons.first(where: { $0.action == NSSelectorFromString("cancelTapped") })
-        )
         defer {
-            if panel.isVisible {
-                cancelButton.performClick(nil)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            }
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
 
         let plainChip = try XCTUnwrap(

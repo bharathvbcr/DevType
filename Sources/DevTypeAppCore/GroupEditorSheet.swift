@@ -54,8 +54,14 @@ enum GroupEditorSheet {
             loc: loc,
             validate: validate,
             onFinish: { result in
-                presenter.dismiss {
-                    completion(result)
+                if let result {
+                    presenter.dismiss {
+                        completion(result)
+                    }
+                } else {
+                    presenter.requestCancel(loc: loc) {
+                        completion(nil)
+                    }
                 }
             }
         )
@@ -314,7 +320,7 @@ final class ColorSwatchButton: NSButton {
 
 // MARK: - Controller
 
-private final class GroupEditorController: NSViewController {
+final class GroupEditorController: NSViewController, ModalSheetDirtyStateChecking {
     private static let iconChoices: [String] = [
         "folder.fill", "tag.fill", "star.fill", "bolt.fill", "envelope.fill",
         "terminal.fill", "curlybraces", "doc.text.fill", "link", "person.fill",
@@ -353,6 +359,7 @@ private final class GroupEditorController: NSViewController {
     /// The policy the controls were seeded with. A group with no stored policy is shown
     /// `.default`, but that must not be written back unless the user changes the controls.
     private var shownExpansionPolicy: ExpansionPolicy = .default
+    private var initialDraft: GroupDraft?
 
     init(
         existing: SnippetGroup?,
@@ -699,6 +706,7 @@ private final class GroupEditorController: NSViewController {
         refreshPickers()
         view = glass
         rebuildKeyViewLoop()
+        initialDraft = currentDraft
     }
 
     @discardableResult
@@ -832,6 +840,30 @@ private final class GroupEditorController: NSViewController {
             }
         }
         rebuildKeyViewLoop()
+    }
+
+    var currentDraft: GroupDraft {
+        let policy = Self.expansionPolicyToSave(
+            selected: ExpansionPolicy(
+                delimiterMode: selectedDelimiterMode(),
+                delimiterSet: selectedDelimiterSet()
+            ),
+            shown: shownExpansionPolicy,
+            existing: existing?.expansionPolicy
+        )
+        return GroupDraft(
+            name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            symbol: selectedSymbol,
+            colorHex: selectedColorHex,
+            enabled: enabledSwitch.state == .on,
+            scope: groupScope,
+            expansionPolicy: policy
+        )
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded, let initialDraft else { return false }
+        return currentDraft != initialDraft
     }
 
     func cancelFromKeyboard() { cancelTapped() }

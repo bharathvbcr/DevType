@@ -156,6 +156,10 @@
 "editor.image.removeConfirm.title" = "この画像の添付を削除しますか？";
 "editor.image.removeConfirm.message" = "この下書きから画像を削除しますか？スニペットを保存するまで保存済み画像は削除されません。";
 "editor.image.removeConfirm.confirm" = "画像を削除";
+"editor.discardConfirm.title" = "未保存の変更を破棄しますか？";
+"editor.discardConfirm.message" = "編集内容が保存されていません。今閉じると変更は失われます。";
+"editor.discardConfirm.confirm" = "変更を破棄";
+"editor.discardConfirm.cancel" = "編集を続ける";
 "editor.preview" = "プレビュー";
 "editor.chars" = "%d 文字";
 "editor.fillins" = "%d 件の入力フィールド";

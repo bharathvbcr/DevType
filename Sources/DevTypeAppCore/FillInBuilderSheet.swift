@@ -46,7 +46,7 @@ enum FillInBuilderSheet {
                 }
             },
             onCancel: {
-                presenter.dismiss()
+                presenter.requestCancel(loc: loc)
             }
         )
         panel.contentView = controller.view
@@ -71,8 +71,9 @@ enum FillInBuilderSheet {
 
 // MARK: - Controller
 
-final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate, ModalSheetDirtyStateChecking {
     private let initialSpec: FillInSpec
+    private var initialSnapshot: FillInSpec?
     private let isEditing: Bool
     private let loc: LocalizationManager
     private let onSave: (String) -> Void
@@ -296,6 +297,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         view = glass
         applyKindVisibility()
         refreshState()
+        initialSnapshot = currentSpec
     }
 
     func focusNameField() {
@@ -306,6 +308,11 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         if saveButton?.isEnabled == true {
             saveTapped()
         }
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded else { return false }
+        return currentSpec != (initialSnapshot ?? initialSpec)
     }
 
     /// Current `FillInSpec` constructed from the form controls.

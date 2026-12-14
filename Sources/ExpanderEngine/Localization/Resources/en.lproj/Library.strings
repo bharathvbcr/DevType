@@ -157,6 +157,10 @@
 "editor.image.removeConfirm.title" = "Remove this image attachment?";
 "editor.image.removeConfirm.message" = "Remove the image from this draft? The saved image is not deleted unless you save the snippet.";
 "editor.image.removeConfirm.confirm" = "Remove Image";
+"editor.discardConfirm.title" = "Discard unsaved changes?";
+"editor.discardConfirm.message" = "Your edits have not been saved. If you close now, your changes will be lost.";
+"editor.discardConfirm.confirm" = "Discard Changes";
+"editor.discardConfirm.cancel" = "Keep Editing";
 "editor.preview" = "Preview";
 "editor.chars" = "%d characters";
 "editor.fillins" = "%d fill-ins";
