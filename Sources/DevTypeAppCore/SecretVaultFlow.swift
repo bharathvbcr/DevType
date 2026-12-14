@@ -17,7 +17,9 @@ enum SecretVaultFlow {
 
     /// Gates encrypted vault export behind `BiometricGate` before any secret value is read.
     /// Invalidates any standing reuse window so a full-vault export always asks for a fresh
-    /// Touch ID or login password confirmation whenever the Mac can evaluate one.
+    /// Touch ID or login password confirmation. A Mac that can evaluate neither (no login
+    /// password, or the policy cannot run) cannot export: every plaintext secret leaving the
+    /// vault needs the device owner's confirmation, so this fails closed.
     static func authorizeExport(
         gate: BiometricGate = .shared,
         loc: LocalizationManager = .shared,
@@ -25,7 +27,7 @@ enum SecretVaultFlow {
     ) {
         let availability = gate.availability()
         guard availability.canGate else {
-            completion(.authorized)
+            completion(.failed(loc.s("secrets.vault.export.authUnavailable")))
             return
         }
         gate.invalidate()

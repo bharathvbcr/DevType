@@ -1392,4 +1392,25 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertEqual(stub.invalidateCount, 2)
         XCTAssertEqual(stub.evaluateCount, 2)
     }
+
+    /// A Mac that can evaluate neither Touch ID nor the login password must not export every
+    /// plaintext secret unauthenticated: authorization fails closed and never evaluates.
+    func testVaultExportAuthorizationFailsClosedWhenTheMacCannotAuthenticate() {
+        final class UnavailableAuth: BiometricAuthenticating {
+            var evaluateCount = 0
+            func availability() -> BiometricGate.Availability { .unavailable }
+            func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
+                evaluateCount += 1
+                completion(.authorized)
+            }
+            func invalidate() {}
+        }
+        let stub = UnavailableAuth()
+        var result: SecretVaultFlow.AuthorizationResult?
+        SecretVaultFlow.authorizeExport(gate: BiometricGate(authenticator: stub)) { result = $0 }
+        XCTAssertEqual(result, .failed(LocalizationManager.shared.s("secrets.vault.export.authUnavailable")))
+        XCTAssertNotEqual(result, .authorized)
+        XCTAssertEqual(stub.evaluateCount, 0)
+    }
+
 }

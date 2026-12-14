@@ -74,6 +74,7 @@
 "secrets.vault.banner.malformedKey" = "マスターキーの形式が不正です。暗号化ボールトのバックアップから復元するか、ボールトをリセットしてください。";
 "secrets.vault.banner.archiveUnavailable" = "暗号化シークレットアーカイブを読み取れないか利用できません。バックアップから復元するか、ボールトをリセットしてください。";
 "secrets.vault.export.authReason" = "暗号化されたシークレットボールトを書き出す";
+"secrets.vault.export.authUnavailable" = "すべてのシークレットを書き出すには Mac のログインパスワードまたは Touch ID による確認が必要ですが、この Mac ではどちらも要求できません。システム設定でログインパスワードを設定してから、もう一度お試しください。";
 "secrets.vault.export.title" = "暗号化ボールトを書き出す";
 "secrets.vault.export.empty" = "書き出すシークレットがありません。";
 "secrets.vault.export.savePrompt" = "ボールトを書き出す";

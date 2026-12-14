@@ -74,6 +74,7 @@
 "secrets.vault.banner.malformedKey" = "Master key is malformed. Restore an encrypted vault backup or reset the vault.";
 "secrets.vault.banner.archiveUnavailable" = "Encrypted secrets archive is unreadable or unavailable. Restore from backup or reset the vault.";
 "secrets.vault.export.authReason" = "export your encrypted secrets vault";
+"secrets.vault.export.authUnavailable" = "Exporting every secret needs your Mac's login password or Touch ID, and this Mac cannot ask for either. Set a login password in System Settings, then try again.";
 "secrets.vault.export.title" = "Export Encrypted Vault";
 "secrets.vault.export.empty" = "There are no secrets to export.";
 "secrets.vault.export.savePrompt" = "Export Vault";

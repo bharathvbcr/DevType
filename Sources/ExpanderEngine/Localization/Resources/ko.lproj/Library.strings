@@ -74,6 +74,7 @@
 "secrets.vault.banner.malformedKey" = "마스터 키 형식이 잘못되었습니다. 암호화된 보관함 백업에서 복원하거나 보관함을 재설정하세요.";
 "secrets.vault.banner.archiveUnavailable" = "암호화된 비밀 아카이브를 읽거나 사용할 수 없습니다. 백업에서 복원하거나 보관함을 재설정하세요.";
 "secrets.vault.export.authReason" = "암호화된 비밀 보관함 내보내기";
+"secrets.vault.export.authUnavailable" = "모든 비밀을 내보내려면 Mac 로그인 암호 또는 Touch ID 확인이 필요하지만 이 Mac에서는 둘 다 요청할 수 없습니다. 시스템 설정에서 로그인 암호를 설정한 다음 다시 시도하세요.";
 "secrets.vault.export.title" = "암호화된 보관함 내보내기";
 "secrets.vault.export.empty" = "내보낼 비밀이 없습니다.";
 "secrets.vault.export.savePrompt" = "보관함 내보내기";
