@@ -44,10 +44,10 @@ public enum WhisperServerSetup {
     /// on Apple Silicon, and noticeably better than Apple Speech on technical vocabulary.
     public static let defaultModel = "base.en"
 
-    /// Immutable repository revision whose default model bytes match the digest enforced by
+    /// Immutable repository revision whose catalog model bytes match the digests enforced by
     /// `WhisperModelDownloadPolicy`. A moving `main` URL would make a legitimate upstream update
     /// indistinguishable from a corrupted or substituted download.
-    static let verifiedModelRevision = "80da2d8bfee42b0e836fc3a9890373e5defc00a6"
+    static let verifiedModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
 
     /// Where the model is suggested to live. Kept out of the app container so it survives
     /// reinstalling DevType and can be shared with other whisper.cpp tools.

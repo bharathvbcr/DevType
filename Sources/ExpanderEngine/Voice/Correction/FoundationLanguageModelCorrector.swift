@@ -230,7 +230,8 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
         let instructions = CorrectionPromptBuilder.systemPrompt(
             policy: request.policy,
             protectedSpans: request.protectedSpans,
-            locale: request.locale
+            locale: request.locale,
+            dictationLanguage: request.dictationLanguage
         )
         let budget = Self.inputTokenBudget(instructions: instructions)
         let chunks = Self.chunk(request.rawTranscript, budgetTokens: budget)
@@ -267,7 +268,8 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
             instructions: CorrectionPromptBuilder.systemPrompt(
                 policy: request.policy,
                 protectedSpans: request.protectedSpans,
-                locale: request.locale
+                locale: request.locale,
+                dictationLanguage: request.dictationLanguage
             ),
             transcript: request.rawTranscript,
             deadline: request.deadline
