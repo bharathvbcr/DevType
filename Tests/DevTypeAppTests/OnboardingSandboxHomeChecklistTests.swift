@@ -538,4 +538,169 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
+
+    func testHomeRefreshesVisibleStatusChecklistAndScratchpadOnLiveStatusNotification() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-live-status-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeLiveStatus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+        let engine = try makeListeningEngine()
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        var tapRunning = false
+        var requireBiometry = false
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            biometricAvailabilityProvider: { .biometry("Touch ID") },
+            requireBiometryProvider: { _ in requireBiometry },
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            openPermissionRecovery: {},
+            notificationCenter: liveStatusCenter
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.orderFront(nil)
+        defer { window.close() }
+        XCTAssertTrue(window.isVisible)
+
+        let loc = LocalizationManager.shared
+        let initialViews = descendants(of: controller.view)
+        let initialLabels = initialViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+        let scratchField = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertTrue(initialLabels.contains(loc.s("home.status.needsPermissions")))
+        XCTAssertTrue(initialLabels.contains(loc.s("home.checklist.vault.status.biometryDisabled", "Touch ID")))
+        XCTAssertFalse(scratchField.isEnabled)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        tapRunning = true
+        requireBiometry = true
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+
+        let updatedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(updatedLabels.contains(loc.s("home.status.active")))
+        XCTAssertTrue(updatedLabels.contains(loc.s("home.checklist.vault.status.biometryEnabled", "Touch ID")))
+        XCTAssertTrue(scratchField.isEnabled)
+    }
+
+    func testHomeCoalescesRapidLiveStatusNotificationsAndPreservesScratchpadFocusAndText() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-coalesce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeCoalesce.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+        let engine = try makeListeningEngine()
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {},
+            notificationCenter: liveStatusCenter
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        XCTAssertTrue(window.isVisible)
+
+        let scratchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertTrue(scratchField.isEnabled)
+        scratchField.stringValue = "draft text"
+        XCTAssertTrue(window.makeFirstResponder(scratchField))
+
+        let beforeRefreshCount = controller.refreshCount
+        for _ in 0..<5 {
+            liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        }
+        drainMainQueue()
+
+        XCTAssertEqual(
+            controller.refreshCount,
+            beforeRefreshCount + 1,
+            "rapid live-status notifications must coalesce into a single refresh"
+        )
+        XCTAssertEqual(scratchField.stringValue, "draft text")
+        let keepsFocus = window.firstResponder === scratchField ||
+            (scratchField.currentEditor() != nil && window.firstResponder === scratchField.currentEditor())
+        XCTAssertTrue(keepsFocus, "passive refresh must preserve scratchField focus")
+    }
+
+    func testHomeSkipsLiveStatusRefreshWhenDetachedOrHidden() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-hidden-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeHidden.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            notificationCenter: liveStatusCenter
+        )
+        _ = controller.view
+
+        let detachedBefore = controller.refreshCount
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, detachedBefore, "detached Home must skip live-status refreshes")
+
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.orderFront(nil)
+        defer { window.close() }
+        controller.view.isHidden = true
+
+        let hiddenBefore = controller.refreshCount
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, hiddenBefore, "hidden Home must skip live-status refreshes")
+    }
+
+    private func drainMainQueue() {
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+    }
 }

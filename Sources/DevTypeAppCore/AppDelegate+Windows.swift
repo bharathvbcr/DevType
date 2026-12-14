@@ -90,7 +90,15 @@ extension AppDelegate {
         DevTypeLog.permission.info("[Permission] UI → open Permission Recovery")
         if permissionWindowController == nil || permissionWindowController?.window == nil {
             let viewController = PermissionRecoveryController { [weak self] in
-                self?.refreshStatusItemUI()
+                let notify = {
+                    self?.refreshStatusItemUI()
+                    NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
+                }
+                if Thread.isMainThread {
+                    notify()
+                } else {
+                    DispatchQueue.main.async(execute: notify)
+                }
             }
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

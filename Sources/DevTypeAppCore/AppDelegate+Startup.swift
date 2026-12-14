@@ -162,6 +162,7 @@ extension AppDelegate {
             )
         }
         refreshStatusItemUI()
+        NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {
