@@ -815,6 +815,14 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     @objc private func exportReportTapped() {
+        Self.presentExportReportPanel(for: preview.plan.result, from: view.window, loc: loc)
+    }
+
+    static func presentExportReportPanel(
+        for result: SnippetImporter.ImportResult,
+        from hostWindow: NSWindow?,
+        loc: LocalizationManager = .shared
+    ) {
         let panel = NSSavePanel()
         panel.title = loc.s("import.preview.exportReport.title")
         panel.prompt = loc.s("import.preview.exportReport.prompt")
@@ -823,17 +831,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
 
-        let reportText = SnippetImporter.formatMigrationReport(for: currentPlan, loc: loc)
-        let hostWindow = view.window
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        let reportText = SnippetImporter.formatMigrationReport(for: result, loc: loc)
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
             do {
                 try reportText.write(to: url, atomically: true, encoding: .utf8)
             } catch {
-                guard let self else { return }
                 DevTypeAlert.warn(
-                    title: self.loc.s("import.preview.exportReport.failed.title"),
-                    message: self.loc.s("import.preview.exportReport.failed.message"),
+                    title: loc.s("import.preview.exportReport.failed.title"),
+                    message: loc.s("import.preview.exportReport.failed.message"),
                     window: hostWindow
                 )
             }

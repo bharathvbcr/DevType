@@ -420,4 +420,37 @@ final class MigrationWorkbenchTests: XCTestCase {
         let imageFiles = (try? FileManager.default.contentsOfDirectory(atPath: imageStore.imagesDirectory.path)) ?? []
         XCTAssertTrue(imageFiles.isEmpty)
     }
+
+    func testFormatMigrationReportAppendsLocalizedNotesWhenDiagnosticsAreEmpty() {
+        let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
+        defer {
+            if let savedLanguage {
+                UserDefaults.standard.set(savedLanguage, forKey: LocalizationManager.deviceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: LocalizationManager.deviceKey)
+            }
+        }
+
+        let loc = LocalizationManager()
+        loc.language = .en
+        let result = SnippetImporter.ImportResult(
+            kind: .espanso,
+            groups: [SnippetGroup(name: "Work", snippets: [
+                SnippetModel(title: "Hello", triggerKeyword: ":hi", replacementText: "Hello")
+            ])],
+            snippetCount: 1,
+            imageCount: 1,
+            sourcePath: "/Users/private/secret-folder/espanso",
+            notes: [.imageMatchImported(1), .appScopePreserved(2)],
+            diagnostics: [],
+            skippedOversized: 0
+        )
+
+        let report = SnippetImporter.formatMigrationReport(for: result, loc: loc)
+        XCTAssertTrue(report.contains(SnippetImporter.ImportNote.imageMatchImported(1).localizedDescription(using: loc)))
+        XCTAssertTrue(report.contains(SnippetImporter.ImportNote.appScopePreserved(2).localizedDescription(using: loc)))
+        XCTAssertFalse(report.contains(loc.s("import.report.empty")))
+        XCTAssertFalse(report.contains("/Users/private"))
+        XCTAssertFalse(report.contains("secret-folder"))
+    }
 }

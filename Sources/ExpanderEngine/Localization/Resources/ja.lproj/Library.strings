@@ -571,12 +571,15 @@
 "import.diagnostic.reason.unsafeImportPath" = "スキップ: 安全でないインポートパス";
 "import.diagnostic.reason.malformedImportFile" = "スキップ: 不正なインポートファイル";
 "import.diagnostic.reason.unsupportedMatch" = "スキップ: 未対応のマッチ";
+"import.diagnostic.reason.secretSnippetSkipped" = "スキップ: シークレットスニペット";
 "import.diagnostic.reason.richTextDowngraded" = "ダウングレード: リッチテキストをプレーンテキストへ";
 "import.diagnostic.reason.scriptImportedLiterally" = "ダウングレード: スクリプトを文字列として取り込み";
 "import.diagnostic.reason.markdownImportedLiterally" = "ダウングレード: Markdown をプレーンテキストへ";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "ダウングレード: デフォルトの大文字・小文字形式";
 "import.diagnostic.reason.inlineKeyMacro" = "ダウングレード: 本文中のキーマクロ（末尾のみ対応）";
 "import.diagnostic.reason.unsupportedKeyMacro" = "ダウングレード: 未対応のキーマクロ";
+"import.diagnostic.reason.externalImageCleared" = "ダウングレード: 外部画像参照を削除";
+"import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "ダウングレード: 動的プレースホルダを文字列として取り込み";
 "import.diagnostic.reason.formTranslated" = "変換済み: フォーム入力";
 "import.diagnostic.reason.variableTranslated" = "変換済み: 組み込み変数";
 "import.diagnostic.reason.matchReferenceTranslated" = "変換済み: ネストされたスニペット";

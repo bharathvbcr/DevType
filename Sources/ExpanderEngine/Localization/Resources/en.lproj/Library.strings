@@ -598,12 +598,15 @@
 "import.diagnostic.reason.unsafeImportPath" = "Skipped: Unsafe import path";
 "import.diagnostic.reason.malformedImportFile" = "Skipped: Malformed import file";
 "import.diagnostic.reason.unsupportedMatch" = "Skipped: Unsupported match";
+"import.diagnostic.reason.secretSnippetSkipped" = "Skipped: Secret snippet";
 "import.diagnostic.reason.richTextDowngraded" = "Downgraded: Rich text to plain text";
 "import.diagnostic.reason.scriptImportedLiterally" = "Downgraded: Script as literal text";
 "import.diagnostic.reason.markdownImportedLiterally" = "Downgraded: Markdown as plain text";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "Downgraded: Default case shape";
 "import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (trailing keys only)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "Downgraded: Unsupported key macro";
+"import.diagnostic.reason.externalImageCleared" = "Downgraded: External image reference cleared";
+"import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "Downgraded: Dynamic placeholder imported literally";
 "import.diagnostic.reason.formTranslated" = "Translated: Form fill-in";
 "import.diagnostic.reason.variableTranslated" = "Translated: Built-in variable";
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";

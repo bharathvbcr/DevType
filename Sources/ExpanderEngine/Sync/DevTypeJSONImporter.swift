@@ -13,6 +13,7 @@ public enum DevTypeJSONImporter {
         public var clearedImagePaths: Int
         public var skippedEmptyTrigger: Int
         public var skippedOversized: Int
+        public var diagnostics: [SnippetImporter.ImportDiagnostic]
     }
 
     public static func importFile(
@@ -55,6 +56,15 @@ public enum DevTypeJSONImporter {
         var skippedEmptyTrigger = 0
         var skippedOversized = 0
         var importedGroups: [SnippetGroup] = []
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = document.secrets.map { secret in
+            SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: secret.displayTitle,
+                groupName: "Secrets",
+                severity: .skipped,
+                reason: .secretSnippetSkipped
+            )
+        }
         var totalSnippets = 0
 
         for group in document.groups {
@@ -62,10 +72,24 @@ public enum DevTypeJSONImporter {
             for snippet in group.snippets {
                 if snippet.isSecret {
                     skippedSecrets += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .secretSnippetSkipped
+                    ))
                     continue
                 }
                 if snippet.triggerKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
                     continue
                 }
                 if SnippetImporter.SnippetImportLimits.isOversized(
@@ -73,6 +97,13 @@ public enum DevTypeJSONImporter {
                     replacement: snippet.replacementText
                 ) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: snippet.triggerKeyword,
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
 
@@ -80,8 +111,16 @@ public enum DevTypeJSONImporter {
                 if !sanitized.imagePath.isEmpty {
                     clearedImagePaths += 1
                     sanitized.imagePath = ""
+                    let isImageOnly = sanitized.replacementText.isEmpty
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: sanitized.triggerKeyword,
+                        title: sanitized.displayTitle,
+                        groupName: group.name,
+                        severity: isImageOnly ? .skipped : .downgraded,
+                        reason: .externalImageCleared
+                    ))
                     // An image-only snippet has no text payload once its external image path is cleared.
-                    if sanitized.replacementText.isEmpty {
+                    if isImageOnly {
                         continue
                     }
                 }
@@ -105,7 +144,8 @@ public enum DevTypeJSONImporter {
             skippedSecrets: skippedSecrets,
             clearedImagePaths: clearedImagePaths,
             skippedEmptyTrigger: skippedEmptyTrigger,
-            skippedOversized: skippedOversized
+            skippedOversized: skippedOversized,
+            diagnostics: diagnostics
         )
     }
 

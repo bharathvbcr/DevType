@@ -571,12 +571,15 @@
 "import.diagnostic.reason.unsafeImportPath" = "건너뜀: 안전하지 않은 가져오기 경로";
 "import.diagnostic.reason.malformedImportFile" = "건너뜀: 잘못된 가져오기 파일";
 "import.diagnostic.reason.unsupportedMatch" = "건너뜀: 지원되지 않는 매치";
+"import.diagnostic.reason.secretSnippetSkipped" = "건너뜀: 비밀 스니펫";
 "import.diagnostic.reason.richTextDowngraded" = "축소 변환: 서식 있는 텍스트를 일반 텍스트로";
 "import.diagnostic.reason.scriptImportedLiterally" = "축소 변환: 스크립트를 일반 텍스트로";
 "import.diagnostic.reason.markdownImportedLiterally" = "축소 변환: Markdown을 일반 텍스트로";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "축소 변환: 기본 대소문자 형식";
 "import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(끝 위치만 지원)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "축소 변환: 지원되지 않는 키 매크로";
+"import.diagnostic.reason.externalImageCleared" = "축소 변환: 외부 이미지 참조 제거됨";
+"import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "축소 변환: 동적 자리 표시자를 일반 텍스트로 가져옴";
 "import.diagnostic.reason.formTranslated" = "자동 변환: 폼 입력 필드";
 "import.diagnostic.reason.variableTranslated" = "자동 변환: 내장 변수";
 "import.diagnostic.reason.matchReferenceTranslated" = "자동 변환: 중첩 스니펫";
