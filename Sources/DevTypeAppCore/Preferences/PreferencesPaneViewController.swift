@@ -75,6 +75,49 @@ class PreferencesPaneViewController: NSViewController,
     /// builds the pane, which has just been populated.
     var refreshesOnSelect: Bool { false }
 
+    /// Ordered interactive controls in this pane for keyboard Tab traversal.
+    ///
+    /// Subclasses may override this to supply a custom order; by default it walks the loaded
+    /// pane view hierarchy in reading order and returns visible, enabled focusable controls.
+    func keyViewChain() -> [NSView] {
+        guard isViewLoaded else { return [] }
+        return Self.collectFocusableViews(in: view)
+    }
+
+    /// Walks `root` in view-tree order and collects visible, enabled interactive controls
+    /// eligible to participate in a closed `KeyViewLoop`.
+    static func collectFocusableViews(in root: NSView) -> [NSView] {
+        var views: [NSView] = []
+        func walk(_ candidate: NSView) {
+            guard !candidate.isHidden else { return }
+            if isFocusableControl(candidate) {
+                views.append(candidate)
+                return
+            }
+            for subview in candidate.subviews {
+                walk(subview)
+            }
+        }
+        walk(root)
+        return views
+    }
+
+    private static func isFocusableControl(_ view: NSView) -> Bool {
+        if let textField = view as? NSTextField {
+            return textField.isEditable && textField.isEnabled
+        }
+        if let control = view as? NSControl {
+            return control.isEnabled && !control.refusesFirstResponder
+        }
+        if let textView = view as? NSTextView {
+            return textView.isEditable
+        }
+        if view is ShortcutRecorderView {
+            return true
+        }
+        return false
+    }
+
     // MARK: Table data source / delegate
 
     /// Tabs that own lists override this and `tableView(_:viewFor:row:)` for their own tables.

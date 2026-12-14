@@ -11,6 +11,14 @@ extension SnippetStore {
         return _lastSaveFailure
     }
 
+    /// Advisory warning when the last save landed without a rolling backup (`.savedWithoutBackup`).
+    /// Cleared on the next `.saved` write or when acknowledged by the UI.
+    public var lastBackupWarning: String? {
+        saveBlockLock.lock()
+        defer { saveBlockLock.unlock() }
+        return _lastBackupWarning
+    }
+
     /// Aggregate cleanup debt suitable for diagnostics. No keychain account identifiers or
     /// secret values are retained here.
     public var pendingSecretCleanupCount: Int {
@@ -114,6 +122,11 @@ extension SnippetStore {
         publishSaveFailure(nil)
     }
 
+    /// Clears the advisory rolling-backup warning after the user dismisses it.
+    public func acknowledgeBackupWarning() {
+        publishBackupWarning(nil)
+    }
+
     /// §0.3: true while the library on disk could not be read; every save is refused.
     public var isLibraryReadFailed: Bool {
         saveBlockLock.lock()
@@ -196,6 +209,27 @@ extension SnippetStore {
 
     func publishSaveFailure(_ outcome: SaveOutcome?) {
         guard let notify = recordSaveFailureNotification(outcome) else { return }
+        deliverListenersOnMain(notify)
+    }
+
+    func recordBackupWarningNotification(_ reason: String?) -> (() -> Void)? {
+        saveBlockLock.lock()
+        let changed = _lastBackupWarning != reason
+        _lastBackupWarning = reason
+        saveBlockLock.unlock()
+        guard changed else { return nil }
+
+        lock.lock()
+        let observers = backupWarningListeners
+        lock.unlock()
+        guard !observers.isEmpty else { return nil }
+        return {
+            for observer in observers.values { observer(reason) }
+        }
+    }
+
+    func publishBackupWarning(_ reason: String?) {
+        guard let notify = recordBackupWarningNotification(reason) else { return }
         deliverListenersOnMain(notify)
     }
 }

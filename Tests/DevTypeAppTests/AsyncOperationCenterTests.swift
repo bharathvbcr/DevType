@@ -1,5 +1,5 @@
 import AppKit
-import ExpanderEngine
+@testable import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
@@ -413,6 +413,138 @@ final class AsyncOperationCenterTests: XCTestCase {
 
         center.finish(id: opID)
         XCTAssertFalse(voice.blocksLocalizationReplacement)
+    }
+
+    func testSnippetsBackupRestoreShowsInlineProgressDisablesButtonAndBlocksLocalization() async throws {
+        let center = AsyncOperationCenter()
+        let snippets = SnippetsPreferencesViewController(operationCenter: center)
+        let host = PreferencesViewController(hotkeyManager: nil, operationCenter: center)
+        _ = snippets.view
+
+        let restoreButton = try XCTUnwrap(snippets.restoreBackupButton)
+        XCTAssertTrue(snippets.restoreProgressRow.isHidden)
+        XCTAssertTrue(restoreButton.isEnabled)
+        XCTAssertFalse(host.blocksLocalizationReplacement)
+
+        // Phase 1: Backup enumeration.
+        let enumGate = DispatchSemaphore(value: 0)
+        let enumFinished = expectation(description: "backup enumeration finished")
+        var duplicateRan = false
+
+        snippets.enumerateBackupsForRestore(
+            enumerate: {
+                enumGate.wait()
+                return []
+            },
+            onLoaded: { _ in
+                enumFinished.fulfill()
+            }
+        )
+
+        XCTAssertTrue(center.isRunning(.libraryBackupRestore))
+        XCTAssertTrue(center.foregroundOperations.isEmpty, "Backup restore must not appear in floating HUD.")
+        XCTAssertTrue(host.blocksLocalizationReplacement)
+        XCTAssertFalse(snippets.restoreProgressRow.isHidden)
+        XCTAssertFalse(restoreButton.isEnabled)
+
+        // Single-flight rejects concurrent backup enumeration.
+        snippets.enumerateBackupsForRestore(
+            enumerate: {
+                duplicateRan = true
+                return []
+            },
+            onLoaded: { _ in }
+        )
+
+        enumGate.signal()
+        await fulfillment(of: [enumFinished], timeout: 5)
+
+        XCTAssertFalse(duplicateRan)
+        XCTAssertFalse(center.isRunning(.libraryBackupRestore))
+        XCTAssertTrue(snippets.restoreProgressRow.isHidden)
+        XCTAssertTrue(restoreButton.isEnabled)
+        XCTAssertFalse(host.blocksLocalizationReplacement)
+
+        // Phase 2: Library restoration.
+        let restoreGate = DispatchSemaphore(value: 0)
+        let restoreFinished = expectation(description: "backup restore finished")
+        let backup = SnippetStore.LibraryBackup(
+            url: URL(fileURLWithPath: "/tmp/test-backup.json"),
+            createdAt: Date(),
+            kind: .save,
+            snippetCount: 1
+        )
+
+        snippets.performBackupRestore(
+            backup,
+            presentAlerts: false,
+            runner: {
+                restoreGate.wait()
+                return SnippetStore.RestoreResult(outcome: .saved, preRestoreBackupURL: nil)
+            },
+            onFinished: { _ in
+                restoreFinished.fulfill()
+            }
+        )
+
+        XCTAssertTrue(center.isRunning(.libraryBackupRestore))
+        XCTAssertTrue(host.blocksLocalizationReplacement)
+        XCTAssertFalse(snippets.restoreProgressRow.isHidden)
+        XCTAssertFalse(restoreButton.isEnabled)
+
+        restoreGate.signal()
+        await fulfillment(of: [restoreFinished], timeout: 5)
+
+        XCTAssertFalse(center.isRunning(.libraryBackupRestore))
+        XCTAssertTrue(snippets.restoreProgressRow.isHidden)
+        XCTAssertTrue(restoreButton.isEnabled)
+        XCTAssertFalse(host.blocksLocalizationReplacement)
+    }
+
+    func testAdvancedSecretStorageRepairRunsOffMainThreadWithInlineProgressAndLocalizationBlock() async throws {
+        let center = AsyncOperationCenter()
+        let advanced = AdvancedPreferencesViewController(operationCenter: center)
+        let host = PreferencesViewController(hotkeyManager: nil, operationCenter: center)
+        _ = advanced.view
+
+        let repairButton = try XCTUnwrap(advanced.repairSecretStorageButton)
+        XCTAssertTrue(advanced.repairProgressRow.isHidden)
+        XCTAssertTrue(repairButton.isEnabled)
+        XCTAssertFalse(host.blocksLocalizationReplacement)
+
+        let gate = DispatchSemaphore(value: 0)
+        let finished = expectation(description: "secret storage repair finished")
+        var ranOnMainThread = true
+
+        advanced.performSecretStorageRepair(
+            runner: {
+                ranOnMainThread = Thread.isMainThread
+                gate.wait()
+                return SecretMigrationSummary(migrated: 2, needsUser: 0, failed: 0)
+            },
+            onFinished: { _ in
+                finished.fulfill()
+            }
+        )
+
+        XCTAssertTrue(center.isRunning(.secretStorageRepair))
+        XCTAssertTrue(center.foregroundOperations.isEmpty, "Secret storage repair must not appear in floating HUD.")
+        XCTAssertTrue(host.blocksLocalizationReplacement)
+        XCTAssertFalse(advanced.repairProgressRow.isHidden)
+        XCTAssertFalse(repairButton.isEnabled)
+
+        gate.signal()
+        await fulfillment(of: [finished], timeout: 5)
+
+        XCTAssertFalse(ranOnMainThread, "Secret storage repair must execute off the main thread.")
+        XCTAssertFalse(center.isRunning(.secretStorageRepair))
+        XCTAssertTrue(advanced.repairProgressRow.isHidden)
+        XCTAssertTrue(repairButton.isEnabled)
+        XCTAssertFalse(host.blocksLocalizationReplacement)
+        XCTAssertEqual(
+            advanced.maintenanceStatus.stringValue,
+            LocalizationManager.shared.s("prefs.advanced.secretRepair.result", "2")
+        )
     }
 
     // MARK: - ActivityStatusHUDPanel non-activating contract
