@@ -100,12 +100,59 @@ extension SnippetStore {
         return result
     }
 
+    /// §3.7: deletes stored images no live snippet references, but only when the
+    /// store has verified authority over the current on-disk library.
+    ///
+    /// Unreadable, corrupt, evicted, blank, or conflicted libraries return
+    /// `.refusedUnhealthy` without touching the image store. A changed disk
+    /// digest returns `.deferredRemoteChange` and schedules an external reload
+    /// after releasing `rmwLock`.
+    @discardableResult
+    public func collectOrphanedImagesChecked(
+        dryRun: Bool = false,
+        imageStore: ImageAttachmentStore = .shared
+    ) -> OrphanImageCleanupResult {
+        rmwLock.lock()
+        let groups = loadGroups()
+        let knownDigest = lastKnownDigest()
+        let result: OrphanImageCleanupResult
+        var shouldNotifyExternalChange = false
+
+        if hardFailure() != nil || !pendingConflicts().isEmpty || isSecretCleanupHeld {
+            result = .refusedUnhealthy
+        } else if let blocked = blockedReason() {
+            if blocked == .blockedByRemoteChange {
+                result = .deferredRemoteChange
+                shouldNotifyExternalChange = true
+            } else {
+                result = .refusedUnhealthy
+            }
+        } else if case .sha = knownDigest {
+            if Self.currentDigest(at: fileURL) != knownDigest {
+                result = .deferredRemoteChange
+                shouldNotifyExternalChange = true
+            } else {
+                result = .completed(imageStore.collectOrphans(for: groups, dryRun: dryRun))
+            }
+        } else {
+            result = .refusedUnhealthy
+        }
+        rmwLock.unlock()
+
+        if shouldNotifyExternalChange {
+            externalChangeDetected()
+        }
+        return result
+    }
+
     /// §3.7: deletes stored images no live snippet references. Returns the file
-    /// names removed (or that would be removed when `dryRun` is true).
+    /// names removed (or that would be removed when `dryRun` is true), or `[]`
+    /// when cleanup was refused or deferred.
     @discardableResult
     public func collectOrphanedImages(dryRun: Bool = false) -> [String] {
-        rmwLock.lock()
-        defer { rmwLock.unlock() }
-        return ImageAttachmentStore.shared.collectOrphans(for: loadGroups(), dryRun: dryRun)
+        switch collectOrphanedImagesChecked(dryRun: dryRun) {
+        case .completed(let removed): return removed
+        case .deferredRemoteChange, .refusedUnhealthy: return []
+        }
     }
 }

@@ -40,6 +40,56 @@ struct AdvancedDiagnosticsCopyPresentation: Equatable {
     }
 }
 
+/// Maps a checked orphan-image cleanup result to its localized status message and semantic tint.
+struct OrphanImageCleanupPresentation: Equatable {
+    enum TintRole: Equatable { case success, warning }
+
+    let statusKey: String
+    let count: Int?
+    let tintRole: TintRole
+    let refreshesLibraryHealth: Bool
+
+    static func resolve(_ result: SnippetStore.OrphanImageCleanupResult) -> Self {
+        switch result {
+        case .completed(let removed) where removed.isEmpty:
+            return Self(
+                statusKey: "prefs.advanced.orphans.none",
+                count: nil,
+                tintRole: .success,
+                refreshesLibraryHealth: false
+            )
+        case .completed(let removed):
+            return Self(
+                statusKey: "prefs.advanced.orphans.result",
+                count: removed.count,
+                tintRole: .success,
+                refreshesLibraryHealth: false
+            )
+        case .deferredRemoteChange:
+            return Self(
+                statusKey: "manager.action.stale.message",
+                count: nil,
+                tintRole: .warning,
+                refreshesLibraryHealth: false
+            )
+        case .refusedUnhealthy:
+            return Self(
+                statusKey: "prefs.advanced.orphans.blocked",
+                count: nil,
+                tintRole: .warning,
+                refreshesLibraryHealth: true
+            )
+        }
+    }
+
+    func formattedText(localization: LocalizationManager = .shared) -> String {
+        if let count {
+            return localization.s(statusKey, count)
+        }
+        return localization.s(statusKey)
+    }
+}
+
 // MARK: - Advanced (§2.10 / §3.9 / §3.2 / §3.7 readouts)
 
 /// Engine diagnostics and library / Keychain maintenance.
@@ -180,11 +230,34 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func collectOrphans() {
-        let removed = store.collectOrphanedImages(dryRun: false)
-        maintenanceStatus.stringValue = removed.isEmpty
-            ? loc.s("prefs.advanced.orphans.none")
-            : loc.s("prefs.advanced.orphans.result", removed.count)
-        maintenanceStatus.textColor = DevTypeTheme.statusGreen
+        let preview = store.collectOrphanedImagesChecked(dryRun: true)
+        switch preview {
+        case .completed(let candidates) where !candidates.isEmpty:
+            DevTypeAlert.confirm(
+                title: loc.s("prefs.advanced.orphans.confirm.title"),
+                message: loc.s("prefs.advanced.orphans.confirm.message", candidates.count),
+                confirmTitle: loc.s("prefs.advanced.orphans.confirm.action"),
+                destructive: true,
+                window: view.window
+            ) { [weak self] in
+                guard let self else { return }
+                let result = self.store.collectOrphanedImagesChecked(dryRun: false)
+                self.applyOrphanCleanupResult(result)
+            }
+        case .completed, .deferredRemoteChange, .refusedUnhealthy:
+            applyOrphanCleanupResult(preview)
+        }
+    }
+
+    private func applyOrphanCleanupResult(_ result: SnippetStore.OrphanImageCleanupResult) {
+        let presentation = OrphanImageCleanupPresentation.resolve(result)
+        if presentation.refreshesLibraryHealth {
+            LibraryHealthMonitor.shared.refresh()
+        }
+        maintenanceStatus.stringValue = presentation.formattedText(localization: loc)
+        maintenanceStatus.textColor = presentation.tintRole == .success
+            ? DevTypeTheme.statusGreen
+            : DevTypeTheme.accentBright
     }
 
     /// Offers the one-time system password dialogs, then runs the only interactive keychain pass

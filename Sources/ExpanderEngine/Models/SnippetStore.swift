@@ -224,6 +224,13 @@ public final class SnippetStore {
         case failed
     }
 
+    /// Result of an orphan-image sweep gated on verified library authority.
+    public enum OrphanImageCleanupResult: Equatable {
+        case completed([String])
+        case deferredRemoteChange
+        case refusedUnhealthy
+    }
+
     /// Deterministic synchronization points for concurrency regression tests. Production leaves
     /// this unset, so the persistence path pays only a lock-and-nil-check at each boundary.
     struct ConcurrencyProbe {

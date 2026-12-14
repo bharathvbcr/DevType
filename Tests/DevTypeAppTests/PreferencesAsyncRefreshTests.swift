@@ -480,5 +480,56 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
             source.contains("Self(statusKey: \"prefs.advanced.copyFailed\", tintRole: .failure)"),
             "A refused pasteboard write must surface a localized failure instead of success."
         )
+
+        let repairStart = try XCTUnwrap(
+            source.range(of: "@objc private func repairSecretStorage()", range: collectStart.upperBound..<source.endIndex)
+        )
+        let collectBody = source[collectStart.lowerBound..<repairStart.lowerBound]
+        XCTAssertTrue(
+            collectBody.contains("store.collectOrphanedImagesChecked(dryRun: true)"),
+            "Orphan cleanup must preview candidates with a checked dry run first."
+        )
+        XCTAssertTrue(
+            collectBody.contains("DevTypeAlert.confirm(") && collectBody.contains("destructive: true"),
+            "Orphan cleanup must require destructive confirmation before deleting image files."
+        )
+        XCTAssertTrue(
+            collectBody.contains("self.store.collectOrphanedImagesChecked(dryRun: false)"),
+            "Confirmed orphan cleanup must re-verify store health and digest before deleting."
+        )
+        XCTAssertTrue(
+            collectBody.contains("OrphanImageCleanupPresentation.resolve(result)"),
+            "Orphan cleanup must project typed outcomes through OrphanImageCleanupPresentation."
+        )
+        XCTAssertTrue(
+            collectBody.contains("LibraryHealthMonitor.shared.refresh()"),
+            "Refused orphan cleanup must refresh library health surfacing."
+        )
+    }
+
+    func testOrphanImageCleanupPresentationMapsAllCheckedOutcomes() {
+        let none = OrphanImageCleanupPresentation.resolve(.completed([]))
+        XCTAssertEqual(none.statusKey, "prefs.advanced.orphans.none")
+        XCTAssertNil(none.count)
+        XCTAssertEqual(none.tintRole, .success)
+        XCTAssertFalse(none.refreshesLibraryHealth)
+
+        let removed = OrphanImageCleanupPresentation.resolve(.completed(["a.png", "b.png"]))
+        XCTAssertEqual(removed.statusKey, "prefs.advanced.orphans.result")
+        XCTAssertEqual(removed.count, 2)
+        XCTAssertEqual(removed.tintRole, .success)
+        XCTAssertFalse(removed.refreshesLibraryHealth)
+
+        let deferred = OrphanImageCleanupPresentation.resolve(.deferredRemoteChange)
+        XCTAssertEqual(deferred.statusKey, "manager.action.stale.message")
+        XCTAssertNil(deferred.count)
+        XCTAssertEqual(deferred.tintRole, .warning)
+        XCTAssertFalse(deferred.refreshesLibraryHealth)
+
+        let refused = OrphanImageCleanupPresentation.resolve(.refusedUnhealthy)
+        XCTAssertEqual(refused.statusKey, "prefs.advanced.orphans.blocked")
+        XCTAssertNil(refused.count)
+        XCTAssertEqual(refused.tintRole, .warning)
+        XCTAssertTrue(refused.refreshesLibraryHealth)
     }
 }

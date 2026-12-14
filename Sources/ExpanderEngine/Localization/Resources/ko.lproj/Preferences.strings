@@ -107,6 +107,10 @@
 "prefs.advanced.orphans" = "사용하지 않는 이미지 정리";
 "prefs.advanced.orphans.none" = "사용하지 않는 이미지가 없습니다.";
 "prefs.advanced.orphans.result" = "사용하지 않는 이미지 파일 %d개를 삭제했습니다.";
+"prefs.advanced.orphans.confirm.title" = "사용하지 않는 이미지를 삭제할까요?";
+"prefs.advanced.orphans.confirm.message" = "사용하지 않는 이미지 파일 %d개를 영구적으로 삭제할까요? 이미지 첨부 파일은 라이브러리 백업에 포함되지 않으므로 이 작업은 되돌릴 수 없습니다.";
+"prefs.advanced.orphans.confirm.action" = "이미지 삭제";
+"prefs.advanced.orphans.blocked" = "라이브러리가 정상이고 최신 상태가 될 때까지 이미지 정리가 일시 중지됩니다.";
 "prefs.advanced.secretCleanup.retry" = "비밀 정보 정리 다시 시도";
 "prefs.advanced.secretRepair" = "보안 저장소 복구";
 "prefs.advanced.secretRepair.none" = "보안 저장소가 정상입니다 — 복구할 항목이 없습니다";

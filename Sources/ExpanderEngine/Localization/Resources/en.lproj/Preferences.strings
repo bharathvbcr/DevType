@@ -109,6 +109,10 @@
 "prefs.advanced.orphans" = "Clean Unused Images";
 "prefs.advanced.orphans.none" = "No orphaned images.";
 "prefs.advanced.orphans.result" = "Removed %d unused image file(s).";
+"prefs.advanced.orphans.confirm.title" = "Remove Unused Images?";
+"prefs.advanced.orphans.confirm.message" = "Permanently delete %d unused image file(s)? Image attachments are not included in library backups, so this cannot be undone.";
+"prefs.advanced.orphans.confirm.action" = "Remove Images";
+"prefs.advanced.orphans.blocked" = "Image cleanup is paused until the library is healthy and up to date.";
 "prefs.advanced.secretCleanup.retry" = "Retry Secret Cleanup";
 "prefs.advanced.secretRepair" = "Repair Secret Storage";
 "prefs.advanced.secretRepair.none" = "Secret storage is healthy — nothing to repair";
