@@ -196,7 +196,7 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         )
         XCTAssertTrue(fullArchive.ipsIncluded)
 
-        let budget = SnippetImporter.ResourceBudget()
+        let budget = SnippetImporter.ResourceBudget(limits: .production)
         let fullEntries = try InMemoryZipReader.readEntries(
             from: fullArchive.data,
             sourcePath: "bundle.zip",
@@ -224,7 +224,7 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         let logsOnlyEntries = try InMemoryZipReader.readEntries(
             from: logsOnlyArchive.data,
             sourcePath: "logs-only.zip",
-            budget: SnippetImporter.ResourceBudget()
+            budget: SnippetImporter.ResourceBudget(limits: .production)
         )
         let logsOnlyNames = Set(logsOnlyEntries.map { URL(fileURLWithPath: $0.name).lastPathComponent })
         XCTAssertEqual(logsOnlyNames, ["crash-summary.json", "crash-summary.txt", "diagnostic-report.txt"])
@@ -247,7 +247,7 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         let minimalEntries = try InMemoryZipReader.readEntries(
             from: minimalArchive.data,
             sourcePath: "minimal.zip",
-            budget: SnippetImporter.ResourceBudget()
+            budget: SnippetImporter.ResourceBudget(limits: .production)
         )
         let minimalNames = Set(minimalEntries.map { URL(fileURLWithPath: $0.name).lastPathComponent })
         XCTAssertEqual(minimalNames, ["crash-summary.json", "crash-summary.txt"])
@@ -315,7 +315,7 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         let entries = try InMemoryZipReader.readEntries(
             from: data,
             sourcePath: destination.path,
-            budget: SnippetImporter.ResourceBudget()
+            budget: SnippetImporter.ResourceBudget(limits: .production)
         )
         XCTAssertFalse(entries.isEmpty)
     }
