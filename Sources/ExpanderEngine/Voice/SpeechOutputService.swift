@@ -62,13 +62,15 @@ public protocol SpeechSynthesizing: AnyObject {
 }
 
 public extension SpeechSynthesizing {
-    /// Returns `identifier` if it is present in `voices`; otherwise returns `nil` (System Default).
+    /// Returns `identifier` if it is permitted by `OnDeviceVoiceFilter` and present in `voices`;
+    /// otherwise returns `nil` (System Default).
     func resolveVoiceIdentifier(
         _ identifier: String?,
         in voices: [SpeechVoiceDescriptor]
     ) -> String? {
         guard let raw = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,
+              OnDeviceVoiceFilter.isPermittedIdentifier(raw, privacyRoute: .onDeviceOnly),
               voices.contains(where: { $0.identifier == raw }) else {
             return nil
         }

@@ -869,5 +869,209 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertFalse(outputActiveAfterPreempt)
 
         await arbitrator.releaseCaptureLease(captureLease)
+    // MARK: - AVSpeechOutputService OnDeviceVoiceFilter Enforcement
+
+    func testAVSpeechOutputServiceAvailableVoicesFiltersThirdPartyAndSortsAdmitted() {
+        let candidates = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.voice.alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.spoofed.audiounit.voice",
+                name: "Aaron Spoofed",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.",
+                name: "Malformed",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                name: "Kyoko",
+                language: "ja-JP",
+                isThirdPartyAudioUnitExtension: false
+            )
+        ]
+
+        // #150 made AVSpeechOutputService coordinator-backed; its voice list still flows through
+        // OnDeviceVoiceFilter, so the #155 filtering contract is asserted on that service.
+        let (service, _) = makeCoordinatorBackedOutputService(candidates: candidates)
+        let voices = service.availableVoices()
+
+        XCTAssertEqual(
+            voices,
+            [
+                SpeechVoiceDescriptor(
+                    identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                    name: "Kyoko",
+                    language: "ja-JP"
+                ),
+                SpeechVoiceDescriptor(
+                    identifier: "com.apple.voice.compact.en-US.Samantha",
+                    name: "Samantha",
+                    language: "en-US"
+                )
+            ]
+        )
+    }
+
+    func testAVSpeechOutputServiceSpeakRefusesThirdPartyAndMalformedIdentifiersFailClosed() async throws {
+        let candidates = [
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.voice.alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.spoofed.audiounit.voice",
+                name: "Spoofed AU",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            )
+        ]
+
+        // The coordinator-backed service (#150) resolves the voice inside SpeechSynthesisCoordinator
+        // through OnDeviceVoiceFilter.resolveVoice, so a refused identifier must never reach the backend
+        // and the preview must settle back to not speaking.
+        let (service, backend) = makeCoordinatorBackedOutputService(candidates: candidates)
+
+        let disallowedIdentifiers = [
+            "com.example.neuraltts.voice.alice",
+            "com.apple.spoofed.audiounit.voice",
+            "com.apple.",
+            "com.apple.voice/traversal"
+        ]
+
+        for identifier in disallowedIdentifiers {
+            _ = service.speak(
+                "Preview phrase",
+                configuration: SpeechOutputConfiguration(voiceIdentifier: identifier)
+            )
+            try await waitForOutputServiceToSettle(service)
+            XCTAssertFalse(service.isSpeaking, "Expected fail-closed refusal for \(identifier)")
+        }
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    func testAVSpeechOutputServiceSpeakResolvesSystemDefaultToAdmittedAppleVoice() async throws {
+        let candidates = [
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.voice.alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+                name: "Kyoko",
+                language: "ja-JP",
+                isThirdPartyAudioUnitExtension: false
+            ),
+            SynthesisVoiceCandidate(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: false
+            )
+        ]
+
+        let (service, backend) = makeCoordinatorBackedOutputService(candidates: candidates)
+
+        let started = service.speak(
+            "Preview phrase",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: nil)
+        )
+        XCTAssertTrue(started)
+        let deadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(service.isSpeaking)
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls.first?.voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        service.stop()
+
+        // When only third-party voices exist, System Default must fail closed.
+        let (thirdPartyOnlyService, thirdPartyOnlyBackend) = makeCoordinatorBackedOutputService(candidates: [
+            SynthesisVoiceCandidate(
+                identifier: "com.example.neuraltts.voice.alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                isThirdPartyAudioUnitExtension: true
+            )
+        ])
+
+        _ = thirdPartyOnlyService.speak(
+            "Preview phrase",
+            configuration: SpeechOutputConfiguration(voiceIdentifier: nil)
+        )
+        try await waitForOutputServiceToSettle(thirdPartyOnlyService)
+        XCTAssertFalse(thirdPartyOnlyService.isSpeaking)
+        XCTAssertTrue(thirdPartyOnlyBackend.spokenCalls.isEmpty)
+    }
+
+    private func makeCoordinatorBackedOutputService(
+        candidates: [SynthesisVoiceCandidate]
+    ) -> (AVSpeechOutputService, FakeSpeechSynthesizerBackend) {
+        let backend = FakeSpeechSynthesizerBackend(voices: candidates)
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { candidates }
+        )
+        return (service, backend)
+    }
+
+    private func waitForOutputServiceToSettle(_ service: AVSpeechOutputService) async throws {
+        let deadline = Date().addingTimeInterval(2)
+        while service.isSpeaking && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func testCoordinatorSpeaksWithDefaultAppleVoiceAfterLegacyThirdPartyPreferenceSanitization() async throws {
+        UserDefaults.standard.set(
+            "com.example.legacy.audiounit.Alice",
+            forKey: VoicePreferences.ttsVoiceIdentifierKey
+        )
+
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        _ = try await coordinator.speak("Hello after upgrade")
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 }

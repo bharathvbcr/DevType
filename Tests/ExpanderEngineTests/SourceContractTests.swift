@@ -1937,7 +1937,7 @@ final class SourceContractTests: XCTestCase {
         )
         let voicePrefsSpeechOutput = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+SpeechOutput.swift")
         XCTAssertTrue(
-            voicePrefsSpeechOutput.contains("OnDeviceVoiceFilter.isPermitted("),
+            voicePrefsSpeechOutput.contains("OnDeviceVoiceFilter.isPermittedIdentifier("),
             "Voice Preferences must filter its voice picker through OnDeviceVoiceFilter"
         )
 

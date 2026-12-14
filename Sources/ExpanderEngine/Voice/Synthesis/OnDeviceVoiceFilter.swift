@@ -87,6 +87,22 @@ public enum OnDeviceVoiceFilter {
         return true
     }
 
+    /// Returns true only when `identifier` satisfies the built-in `com.apple.` voice
+    /// admission policy under `privacyRoute`.
+    public static func isPermittedIdentifier(
+        _ identifier: String,
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        descriptor: SynthesisProviderDescriptor = providerDescriptor
+    ) -> Bool {
+        let candidate = SynthesisVoiceCandidate(
+            identifier: identifier,
+            name: "",
+            language: "",
+            isThirdPartyAudioUnitExtension: !identifier.hasPrefix(appleVoicePrefix)
+        )
+        return isPermitted(candidate, privacyRoute: privacyRoute, descriptor: descriptor)
+    }
+
     /// Filters a list of candidate voices down to admitted built-in Apple voices.
     public static func admittedVoices(
         from candidates: [SynthesisVoiceCandidate],

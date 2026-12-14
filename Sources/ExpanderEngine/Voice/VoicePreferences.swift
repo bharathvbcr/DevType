@@ -541,24 +541,34 @@ public enum VoicePreferences {
 
     public static var speechSynthesisVoiceIdentifier: String? {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: ttsVoiceIdentifierKey) else {
-                return nil
-            }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            validatedStoredSpeechVoiceIdentifier(forKey: ttsVoiceIdentifierKey)
         }
         set {
-            if let newValue {
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
-                } else {
-                    UserDefaults.standard.set(trimmed, forKey: ttsVoiceIdentifierKey)
-                }
-            } else {
-                UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
-            }
+            storeValidatedSpeechVoiceIdentifier(newValue, forKey: ttsVoiceIdentifierKey)
         }
+    }
+
+    private static func validatedStoredSpeechVoiceIdentifier(forKey key: String) -> String? {
+        guard let raw = UserDefaults.standard.string(forKey: key) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func storeValidatedSpeechVoiceIdentifier(_ identifier: String?, forKey key: String) {
+        guard let trimmed = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        UserDefaults.standard.set(trimmed, forKey: key)
     }
 
     public static var speechSynthesisRate: Float {
@@ -638,19 +648,10 @@ public enum VoicePreferences {
     /// Preferred macOS speech synthesis voice identifier, or `nil` for System Default.
     public static var speechVoiceIdentifier: String? {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: speechVoiceIdentifierKey) else {
-                return nil
-            }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            validatedStoredSpeechVoiceIdentifier(forKey: speechVoiceIdentifierKey)
         }
         set {
-            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if trimmed.isEmpty {
-                UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
-            } else {
-                UserDefaults.standard.set(trimmed, forKey: speechVoiceIdentifierKey)
-            }
+            storeValidatedSpeechVoiceIdentifier(newValue, forKey: speechVoiceIdentifierKey)
         }
     }
 
