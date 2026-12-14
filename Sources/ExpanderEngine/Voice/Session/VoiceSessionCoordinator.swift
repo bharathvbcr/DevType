@@ -12,7 +12,25 @@ public actor VoiceSessionCoordinator {
     /// follows the ordinary stop/finalize path so the captured audio is preserved.
     public static let defaultMaximumCaptureSeconds: Double = 30 * 60
 
-    private var activeState: VoiceSessionState?
+    private var activeState: VoiceSessionState? {
+        didSet { Self.syncLiveSessionRegistry(old: oldValue, new: activeState) }
+    }
+
+    /// Keeps `VoiceLiveSessionRegistry` in step with the session this coordinator is running, so
+    /// History and retention skip its directory until it reaches a terminal phase or is replaced.
+    private static func syncLiveSessionRegistry(old: VoiceSessionState?, new: VoiceSessionState?) {
+        let registry = VoiceLiveSessionRegistry.shared
+        if let old, old.snapshot.sessionID != new?.snapshot.sessionID {
+            registry.end(old.snapshot.sessionID)
+        }
+        guard let new else { return }
+        switch new.phase {
+        case .completed, .failed, .cancelled, .recoverable:
+            registry.end(new.snapshot.sessionID)
+        default:
+            registry.begin(new.snapshot.sessionID)
+        }
+    }
 
     /// Whether a phase notification carries new information.
     ///

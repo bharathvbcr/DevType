@@ -275,6 +275,54 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         XCTAssertEqual(newest.finalTranscript?.text, "Newest session.")
     }
 
+    func testHistoryAndPruneLeaveTheLiveSessionAlone() throws {
+        let base = try makeTempDir(named: "live-session")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = VoiceSessionStore(baseDirectory: base)
+        let now = Date()
+        let finishedID = try writePersistedSession(
+            store: store,
+            createdAt: now.addingTimeInterval(-200),
+            rawText: "finished",
+            finalText: "Finished.",
+            bundleID: "com.example.app",
+            delivered: true,
+            audioByteCount: 40_000
+        )
+        // The coordinator's in-flight session: a manifest and a capture.caf still being written.
+        let liveID = try writePersistedSession(
+            store: store,
+            createdAt: now.addingTimeInterval(-10),
+            rawText: "still delivering",
+            finalText: "Still delivering.",
+            bundleID: "com.example.app",
+            delivered: false,
+            audioByteCount: 40_000
+        )
+        let registry = VoiceLiveSessionRegistry()
+        registry.begin(liveID)
+        let service = VoiceRecoveryService(sessionStore: store, liveSessions: registry)
+
+        XCTAssertEqual(service.recentHistory(baseDirectory: base).map(\.id), [finishedID])
+        // #137's Recent Dictations menu goes through the same query (one owner for history).
+        XCTAssertEqual(service.recentHistorySessions(baseDirectory: base).map(\.id), [finishedID])
+
+        // A disk cap that would otherwise take the newest audio must not touch the live capture.
+        _ = service.pruneReport(
+            olderThan: 7 * 24 * 3_600,
+            audioOlderThan: 0,
+            keepingAtMost: 1,
+            maxDiskBytes: 0,
+            baseDirectory: base,
+            now: now
+        )
+        let live = try XCTUnwrap(service.session(id: liveID, baseDirectory: base))
+        XCTAssertNotNil(live.audioFileURL, "prune must not delete the live session's capture.caf")
+
+        registry.end(liveID)
+        XCTAssertTrue(service.recentHistory(baseDirectory: base).map(\.id).contains(liveID))
+    }
+
     // MARK: - Isolated Offline Re-transcription
 
     func testRetranscribeSavesUpdatedTranscriptsAndPreservesManifestAndReceipt() async throws {

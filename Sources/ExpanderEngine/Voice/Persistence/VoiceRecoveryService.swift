@@ -97,17 +97,23 @@ public final class VoiceRecoveryService: Sendable {
 
     private let sessionStore: VoiceSessionStore
     private let scanLimits: ScanLimits
+    private let liveSessions: VoiceLiveSessionRegistry
 
-    public convenience init(sessionStore: VoiceSessionStore = VoiceSessionStore.shared) {
-        self.init(sessionStore: sessionStore, scanLimits: .standard)
+    public convenience init(
+        sessionStore: VoiceSessionStore = VoiceSessionStore.shared,
+        liveSessions: VoiceLiveSessionRegistry = .shared
+    ) {
+        self.init(sessionStore: sessionStore, scanLimits: .standard, liveSessions: liveSessions)
     }
 
     internal init(
         sessionStore: VoiceSessionStore = VoiceSessionStore.shared,
-        scanLimits: ScanLimits
+        scanLimits: ScanLimits,
+        liveSessions: VoiceLiveSessionRegistry = .shared
     ) {
         self.sessionStore = sessionStore
         self.scanLimits = scanLimits
+        self.liveSessions = liveSessions
     }
 
     public func scanRecoverableSessions(baseDirectory: URL? = nil) -> [RecoverableVoiceSession] {
@@ -180,6 +186,9 @@ public final class VoiceRecoveryService: Sendable {
 
         let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sessions = scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
+            // The in-flight session (manifest plus a capture.caf still being written) is not
+            // history yet: it must not be played, deleted or re-transcribed from the browser.
+            guard !liveSessions.isLive(session.id) else { return false }
             let hasTranscript = !Self.recoveredText(session).isEmpty
             let hasAudio = session.audioFileURL != nil
             guard hasTranscript || hasAudio else { return false }
@@ -237,7 +246,8 @@ public final class VoiceRecoveryService: Sendable {
         baseDirectory: URL? = nil
     ) -> [RecoverableVoiceSession] {
         guard limit > 0 else { return [] }
-        let nonEmpty = scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
+        // One query owns history (recentHistory); the menu shows only sessions with text.
+        let nonEmpty = recentHistory(limit: Int.max, baseDirectory: baseDirectory).lazy.filter { session in
             !Self.recoveredText(session).isEmpty
         }
         return Array(nonEmpty.prefix(limit))
@@ -348,6 +358,8 @@ public final class VoiceRecoveryService: Sendable {
         // set contains metadata only; decoded transcript objects are released after each visit.
         let enumeration = enumerateCandidateDirectories(at: baseDir) { candidate in
             guard let session = readSession(at: candidate.url, issues: &issues) else { return }
+            // Never prune the session the coordinator is still writing (its capture.caf is open).
+            guard !liveSessions.isLive(session.id) else { return }
             let age = now.timeIntervalSince(session.snapshot.createdAt)
             let expired = session.isDelivered && age > maxAge
             let sizes = directoryByteUsage(at: session.directoryURL, audioFileURL: session.audioFileURL)
