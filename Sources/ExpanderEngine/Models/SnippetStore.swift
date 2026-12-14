@@ -477,6 +477,8 @@ public final class SnippetStore {
     var groupListeners: [UUID: ([SnippetGroup]) -> Void] = [:]
     /// §1.4: lets the UI surface a save that never landed.
     var saveFailureListeners: [UUID: (SaveOutcome?) -> Void] = [:]
+    /// Advisory listener for rolling backup failures on saves that did land (`.savedWithoutBackup`).
+    var backupWarningListeners: [UUID: (String?) -> Void] = [:]
     /// §1.13: lets the UI surface an iCloud conflict instead of losing a side.
     var conflictListeners: [UUID: ([ConflictVersion]) -> Void] = [:]
     /// Bumps `_libraryRevision` on every assignment, including the ones a future caller
@@ -496,6 +498,7 @@ public final class SnippetStore {
     /// `clearLibraryReadFailure()` / `forceOverwriteLibrary(...)`.
     var _hardFailure: SaveOutcome?
     var _lastSaveFailure: SaveOutcome?
+    var _lastBackupWarning: String?
     var _pendingConflicts: [ConflictVersion] = []
     /// Count only: account identifiers and values never cross the SecretStore boundary.
     var _pendingSecretCleanupCount = 0
@@ -750,6 +753,9 @@ public final class SnippetStore {
         self.watcher = watcherFactory(fileURL)
         startWatching()
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
+        backups.onDidPrune = { [weak self] _ in
+            _ = self?.collectOrphanedImagesReport(dryRun: false)
+        }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it
         // up and announce it when it lands instead of having blocked init for it.

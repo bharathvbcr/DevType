@@ -44,6 +44,18 @@ extension SnippetStore {
         return token
     }
 
+    /// Fires with the current advisory rolling-backup warning (or `nil` when clear) on
+    /// registration and on every subsequent change.
+    @discardableResult
+    public func addBackupWarningListener(_ listener: @escaping (String?) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        backupWarningListeners[token] = listener
+        lock.unlock()
+        listener(lastBackupWarning)
+        return token
+    }
+
     /// §1.13: fires with the current unresolved iCloud conflict versions.
     @discardableResult
     public func addConflictListener(_ listener: @escaping ([ConflictVersion]) -> Void) -> UUID {
@@ -60,6 +72,7 @@ extension SnippetStore {
         listeners.removeValue(forKey: token)
         groupListeners.removeValue(forKey: token)
         saveFailureListeners.removeValue(forKey: token)
+        backupWarningListeners.removeValue(forKey: token)
         conflictListeners.removeValue(forKey: token)
         lock.unlock()
     }

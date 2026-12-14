@@ -69,6 +69,9 @@
 "prefs.snippets.restore.kind.save" = "편집 전";
 "prefs.snippets.restore.kind.pre-overwrite" = "기본값으로 대체 전";
 "prefs.snippets.restore.kind.pre-restore" = "복원 전";
+"prefs.snippets.restore.kind.pre-reset" = "기본값으로 재설정 전";
+"prefs.snippets.restore.kind.pre-replace-import" = "그룹 대체 가져오기 전";
+"prefs.snippets.restore.kind.pre-bulk-delete" = "일괄 삭제 전";
 "prefs.snippets.restore.kind.pre-save-as" = "라이브러리 이동 전";
 "prefs.snippets.restore.kind.pre-stop-sync" = "동기화 중지 전";
 "prefs.snippets.restore.kind.local-before-link" = "기존 라이브러리에 연결 전";
@@ -107,6 +110,9 @@
 "prefs.advanced.orphans" = "사용하지 않는 이미지 정리";
 "prefs.advanced.orphans.none" = "사용하지 않는 이미지가 없습니다.";
 "prefs.advanced.orphans.result" = "사용하지 않는 이미지 파일 %d개를 삭제했습니다.";
+"prefs.advanced.orphans.protectedOnly" = "삭제할 미사용 이미지가 없습니다. 이미지 파일 %d개는 백업에 의해 보호되고 있습니다.";
+"prefs.advanced.orphans.resultWithProtected" = "사용하지 않는 이미지 파일 %d개를 삭제했습니다. 이미지 파일 %d개는 백업에 의해 보호되고 있습니다.";
+"prefs.advanced.orphans.skippedUnreadable" = "보관된 백업을 읽을 수 없어 이미지 정리를 건너뛰었습니다.";
 "prefs.advanced.secretCleanup.retry" = "비밀 정보 정리 다시 시도";
 "prefs.advanced.secretRepair" = "보안 저장소 복구";
 "prefs.advanced.secretRepair.none" = "보안 저장소가 정상입니다 — 복구할 항목이 없습니다";

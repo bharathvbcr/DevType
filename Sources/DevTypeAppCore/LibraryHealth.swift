@@ -31,6 +31,8 @@ enum LibraryCondition {
     case emptyFile(path: String)
     /// A save was refused or failed.
     case saveFailed(SnippetStore.SaveOutcome)
+    /// A non-destructive save landed on disk, but its rolling backup could not be written.
+    case backupFailed(reason: String)
     /// iCloud has unresolved conflict versions.
     case conflicts([SnippetStore.ConflictVersion])
 
@@ -45,6 +47,8 @@ enum LibraryCondition {
             return loc.s("library.empty.title")
         case .saveFailed:
             return loc.s("library.save.banner")
+        case .backupFailed:
+            return loc.s("library.backup.banner")
         case .conflicts(let versions):
             return loc.s("library.conflict.banner", versions.count)
         }
@@ -54,7 +58,7 @@ enum LibraryCondition {
     var isBlocking: Bool {
         switch self {
         case .readBlocked, .saveFailed, .conflicts: return true
-        case .corrupted, .emptyFile: return false
+        case .corrupted, .emptyFile, .backupFailed: return false
         }
     }
 }
@@ -69,6 +73,7 @@ final class LibraryHealthMonitor {
     private let store: SnippetStore
     private var observers: [UUID: (LibraryCondition?) -> Void] = [:]
     private var saveToken: UUID?
+    private var backupWarningToken: UUID?
     private var conflictToken: UUID?
     private var started = false
 
@@ -116,6 +121,21 @@ final class LibraryHealthMonitor {
             }
         }
 
+        // Advisory: non-destructive saves that landed without a rolling backup
+        // (`.savedWithoutBackup`) surface as a non-blocking orange banner.
+        backupWarningToken = store.addBackupWarningListener { [weak self] reason in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let reason {
+                    if !self.isShowingBlockingCondition {
+                        self.publish(.backupFailed(reason: reason))
+                    }
+                } else if self.isShowing(.backupFailedKind) {
+                    self.publish(nil)
+                }
+            }
+        }
+
         // §1.13: iCloud conflict versions are now surfaced instead of clobbered.
         conflictToken = store.addConflictListener { [weak self] versions in
             DispatchQueue.main.async {
@@ -147,12 +167,19 @@ final class LibraryHealthMonitor {
             publish(.saveFailed(failure))
             return
         }
+        if let reason = store.lastBackupWarning {
+            publish(.backupFailed(reason: reason))
+            return
+        }
         // Corrupted / empty stay sticky until the user dismisses them.
         if isShowing(.corruptedKind) || isShowing(.emptyFileKind) { return }
         publish(nil)
     }
 
     func dismiss() {
+        if isShowing(.backupFailedKind) {
+            store.acknowledgeBackupWarning()
+        }
         publish(nil)
     }
 
@@ -163,7 +190,12 @@ final class LibraryHealthMonitor {
         case corruptedKind
         case emptyFileKind
         case saveFailedKind
+        case backupFailedKind
         case conflictsKind
+    }
+
+    private var isShowingBlockingCondition: Bool {
+        condition?.isBlocking ?? false
     }
 
     private func isShowing(_ kind: Kind) -> Bool {
@@ -173,6 +205,7 @@ final class LibraryHealthMonitor {
         case .corrupted: return kind == .corruptedKind
         case .emptyFile: return kind == .emptyFileKind
         case .saveFailed: return kind == .saveFailedKind
+        case .backupFailed: return kind == .backupFailedKind
         case .conflicts: return kind == .conflictsKind
         }
     }
@@ -353,6 +386,8 @@ enum LibraryHealthPresenter {
             presentEmptyFile(path: path, window: window, store: store)
         case .saveFailed(let outcome):
             presentSaveFailure(outcome, window: window, store: store)
+        case .backupFailed(let reason):
+            presentBackupFailure(reason: reason, window: window, store: store)
         case .conflicts(let versions):
             presentConflicts(versions, window: window, store: store)
         }
@@ -460,6 +495,25 @@ enum LibraryHealthPresenter {
             store.clearLibraryReadFailure()
             _ = store.loadGroups()
             LibraryHealthMonitor.shared.refresh()
+        }
+    }
+
+    private static func presentBackupFailure(
+        reason: String,
+        window: NSWindow?,
+        store: SnippetStore
+    ) {
+        let loc = LocalizationManager.shared
+        DevTypeAlert.present(
+            title: loc.s("library.backup.title"),
+            message: loc.s("library.backup.body", reason),
+            style: .warning,
+            buttons: [loc.s("common.ok"), loc.s("prefs.snippets.restore.reveal")],
+            window: window
+        ) { index in
+            if index == 1 {
+                NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
+            }
         }
     }
 

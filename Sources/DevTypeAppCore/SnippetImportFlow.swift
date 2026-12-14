@@ -333,6 +333,10 @@ enum SnippetImportFlow {
                 summary.snippetsUpdated,
                 summary.snippetsUnchanged
             )
+            if case .savedWithoutBackup = summary.outcome {
+                LibraryHealthMonitor.shared.refresh()
+                body += "\n\n" + loc.s("alert.import.backupWarning")
+            }
             if !result.notes.isEmpty {
                 body += "\n\n" + result.notes
                     .map { localizedNote($0, loc: loc) }

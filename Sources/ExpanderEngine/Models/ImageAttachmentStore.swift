@@ -554,6 +554,28 @@ public final class ImageAttachmentStore {
 
     // MARK: - Orphan collection (§3.7)
 
+    /// Result of a backup-aware orphan image collection pass.
+    public struct OrphanCollectionReport: Equatable {
+        /// File names removed (or that would be removed when `dryRun` is true), sorted.
+        public let removed: [String]
+        /// File names not referenced by the live library but still referenced by at least one
+        /// retained backup, sorted.
+        public let protectedByBackups: [String]
+        /// True when any retained backup was unreadable or undecodable and deletion was skipped
+        /// to fail closed.
+        public let skippedDueToUnreadableBackup: Bool
+
+        public init(
+            removed: [String] = [],
+            protectedByBackups: [String] = [],
+            skippedDueToUnreadableBackup: Bool = false
+        ) {
+            self.removed = removed
+            self.protectedByBackups = protectedByBackups
+            self.skippedDueToUnreadableBackup = skippedDueToUnreadableBackup
+        }
+    }
+
     /// §3.7: removes stored images no snippet references any more. Nothing in the
     /// app did this before — `SnippetEditorSheet` only deleted on *replace*, so
     /// deleting a snippet leaked its attachment forever.
@@ -564,22 +586,49 @@ public final class ImageAttachmentStore {
     /// - Returns: the file names removed (or that would be), sorted.
     @discardableResult
     public func collectOrphans(referencedPaths: Set<String>, dryRun: Bool = false) -> [String] {
+        collectOrphans(
+            liveReferencedPaths: referencedPaths,
+            backupReferencedPaths: [],
+            dryRun: dryRun
+        ).removed
+    }
+
+    /// Removes stored images referenced by neither the live library nor any retained backup.
+    /// Files referenced only by retained backups are preserved and reported in `protectedByBackups`.
+    @discardableResult
+    public func collectOrphans(
+        liveReferencedPaths: Set<String>,
+        backupReferencedPaths: Set<String>,
+        dryRun: Bool = false
+    ) -> OrphanCollectionReport {
         let directory = resolvedDirectory()
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return [] }
+        guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else {
+            return OrphanCollectionReport()
+        }
 
-        var referencedNames = Set<String>()
-        for path in referencedPaths where !path.isEmpty && !path.hasPrefix("/") {
-            referencedNames.insert((path as NSString).lastPathComponent)
+        var liveNames = Set<String>()
+        for path in liveReferencedPaths where !path.isEmpty && !path.hasPrefix("/") {
+            liveNames.insert((path as NSString).lastPathComponent)
+        }
+        var backupNames = Set<String>()
+        for path in backupReferencedPaths where !path.isEmpty && !path.hasPrefix("/") {
+            backupNames.insert((path as NSString).lastPathComponent)
         }
 
         var removed: [String] = []
+        var protectedByBackups: [String] = []
         var failedRemovals = 0
         var lastFailure: Error?
         for name in names {
-            guard !name.hasPrefix("."), !referencedNames.contains(name) else { continue }
+            guard !name.hasPrefix(".") else { continue }
             // Only ever touch files we could have written ourselves.
             guard Self.supportedExtensions.contains((name as NSString).pathExtension.lowercased()) else { continue }
+            if liveNames.contains(name) { continue }
+            if backupNames.contains(name) {
+                protectedByBackups.append(name)
+                continue
+            }
             if dryRun {
                 removed.append(name)
                 continue
@@ -602,7 +651,11 @@ public final class ImageAttachmentStore {
                 "[Store] Collected \(removed.count, privacy: .public) orphaned image attachment(s)"
             )
         }
-        return removed.sorted()
+        return OrphanCollectionReport(
+            removed: removed.sorted(),
+            protectedByBackups: protectedByBackups.sorted(),
+            skippedDueToUnreadableBackup: false
+        )
     }
 
     @discardableResult

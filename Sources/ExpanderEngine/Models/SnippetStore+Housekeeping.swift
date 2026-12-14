@@ -16,7 +16,7 @@ extension SnippetStore {
     /// before/after pair and must not present success unless this result is `.saved`.
     @discardableResult
     public func resetToDefaults() -> GroupMutationResult {
-        mutateGroups { groups in
+        mutateGroups(safetyKind: .preReset) { groups in
             let secrets = SnippetDocument(groups: groups).secrets
             groups = SnippetDocument(groups: [SnippetGroup(
                 name: SnippetDocument.defaultGroupName,
@@ -32,6 +32,7 @@ extension SnippetStore {
         completion: ((GroupMutationResult) -> Void)? = nil
     ) {
         mutateGroupsAsync(
+            safetyKind: .preReset,
             { [weak self] groups in
                 guard let self else { return false }
                 let secrets = SnippetDocument(groups: groups).secrets
@@ -100,12 +101,80 @@ extension SnippetStore {
         return result
     }
 
-    /// §3.7: deletes stored images no live snippet references. Returns the file
-    /// names removed (or that would be removed when `dryRun` is true).
+    /// §3.7: deletes stored images referenced by neither the live library nor any retained backup.
+    /// Returns the file names removed (or that would be removed when `dryRun` is true).
     @discardableResult
     public func collectOrphanedImages(dryRun: Bool = false) -> [String] {
+        collectOrphanedImagesReport(dryRun: dryRun).removed
+    }
+
+    /// Computes the union of image paths referenced by the live library and all retained backups,
+    /// deleting only files unreferenced by both. Fails closed and deletes nothing when the live
+    /// library state is untrusted or any retained backup is unreadable.
+    @discardableResult
+    public func collectOrphanedImagesReport(
+        dryRun: Bool = false
+    ) -> ImageAttachmentStore.OrphanCollectionReport {
+        collectOrphanedImagesReport(dryRun: dryRun, imageStore: nil)
+    }
+
+    @discardableResult
+    func collectOrphanedImagesReport(
+        dryRun: Bool = false,
+        imageStore: ImageAttachmentStore?
+    ) -> ImageAttachmentStore.OrphanCollectionReport {
         rmwLock.lock()
         defer { rmwLock.unlock() }
-        return ImageAttachmentStore.shared.collectOrphans(for: loadGroups(), dryRun: dryRun)
+
+        guard blockedReason() == nil,
+              hardFailure() == nil,
+              Self.currentDigest(at: fileURL) == lastKnownDigest() else {
+            return ImageAttachmentStore.OrphanCollectionReport(skippedDueToUnreadableBackup: true)
+        }
+
+        lock.lock()
+        let liveGroups = _cachedGroups
+        lock.unlock()
+        guard let liveGroups else {
+            return ImageAttachmentStore.OrphanCollectionReport(skippedDueToUnreadableBackup: true)
+        }
+
+        let backupPaths: Set<String>
+        switch backups.referencedImagePaths() {
+        case .scanned(let paths):
+            backupPaths = paths
+        case .failedUnreadableBackup:
+            return ImageAttachmentStore.OrphanCollectionReport(skippedDueToUnreadableBackup: true)
+        }
+
+        let livePaths = Set(
+            liveGroups
+                .flatMap(\.snippets)
+                .map(\.imagePath)
+                .filter { !$0.isEmpty }
+        )
+        let targetImageStore = imageStore ?? ImageAttachmentStore(
+            directory: fileURL.deletingLastPathComponent().appendingPathComponent("Images", isDirectory: true)
+        )
+        return targetImageStore.collectOrphans(
+            liveReferencedPaths: livePaths,
+            backupReferencedPaths: backupPaths,
+            dryRun: dryRun
+        )
+    }
+
+    /// Runs backup-aware orphan image collection off the main thread on `LibraryBackupStore`'s
+    /// `pruneQueue` and delivers the report on the main thread.
+    public func collectOrphanedImagesAsync(
+        dryRun: Bool = false,
+        completion: @escaping (ImageAttachmentStore.OrphanCollectionReport) -> Void
+    ) {
+        backups.runOnPruneQueue { [weak self] in
+            guard let self else { return }
+            let report = self.collectOrphanedImagesReport(dryRun: dryRun)
+            DispatchQueue.main.async {
+                completion(report)
+            }
+        }
     }
 }

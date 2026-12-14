@@ -180,11 +180,36 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func collectOrphans() {
-        let removed = store.collectOrphanedImages(dryRun: false)
-        maintenanceStatus.stringValue = removed.isEmpty
-            ? loc.s("prefs.advanced.orphans.none")
-            : loc.s("prefs.advanced.orphans.result", removed.count)
-        maintenanceStatus.textColor = DevTypeTheme.statusGreen
+        store.collectOrphanedImagesAsync(dryRun: false) { [weak self] report in
+            guard let self else { return }
+            if report.skippedDueToUnreadableBackup {
+                self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.orphans.skippedUnreadable")
+                self.maintenanceStatus.textColor = DevTypeTheme.statusOrange
+            } else if report.removed.isEmpty {
+                if report.protectedByBackups.isEmpty {
+                    self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.orphans.none")
+                } else {
+                    self.maintenanceStatus.stringValue = self.loc.s(
+                        "prefs.advanced.orphans.protectedOnly",
+                        report.protectedByBackups.count
+                    )
+                }
+                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+            } else if !report.protectedByBackups.isEmpty {
+                self.maintenanceStatus.stringValue = self.loc.s(
+                    "prefs.advanced.orphans.resultWithProtected",
+                    report.removed.count,
+                    report.protectedByBackups.count
+                )
+                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+            } else {
+                self.maintenanceStatus.stringValue = self.loc.s(
+                    "prefs.advanced.orphans.result",
+                    report.removed.count
+                )
+                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+            }
+        }
     }
 
     /// Offers the one-time system password dialogs, then runs the only interactive keychain pass

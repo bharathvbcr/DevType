@@ -320,6 +320,9 @@
 "library.save.failed" = "ライブラリの書き込みに失敗しました: %@";
 "library.save.banner" = "直前の変更は保存されていません。";
 "library.save.reload" = "ディスクから再読み込み";
+"library.backup.banner" = "保存されましたが、自動バックアップを作成できませんでした。";
+"library.backup.title" = "バックアップを作成できませんでした";
+"library.backup.body" = "ライブラリの変更は保存されましたが、ローリングバックアップを書き込めませんでした: %@";
 "library.conflict.title" = "iCloud 同期の競合";
 "library.conflict.body" = "iCloud にスニペットライブラリの未解決バージョンが %d 件あります。どちらを採用するか選んでください。";
 "library.conflict.banner" = "iCloud の競合 — 未解決バージョン %d 件。";

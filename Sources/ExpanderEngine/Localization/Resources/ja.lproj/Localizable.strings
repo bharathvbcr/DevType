@@ -49,6 +49,7 @@
 "alert.import.prompt" = "インポート";
 "alert.import.message" = "TextExpander の設定フォルダ、Espanso のフォルダ・.yml ファイル、DevType・Raycast の .json ファイル、.csv ファイル、または Alfred の .alfredsnippets アーカイブを選択してください";
 "alert.import.summary" = "追加 %d · 更新 %d · 変更なし %d";
+"alert.import.backupWarning" = "インポートは保存されましたが、事前の安全バックアップを作成できませんでした。";
 "alert.import.inprogress.title" = "インポート実行中";
 "alert.import.inprogress.message" = "別のインポートがすでに実行中です。完了までお待ちください。";
 "alert.import.progress.parsing.title" = "インポートを準備中";
