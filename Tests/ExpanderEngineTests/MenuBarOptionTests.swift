@@ -24,6 +24,24 @@ final class MenuBarOptionTests: XCTestCase {
 
     /// The failure slot must be clearable: the restart action acknowledges the failure, and the
     /// status item keeps flagging urgent until the slot empties or a success overwrites it.
+    /// #250 and #162 both add launch steps. confirmCleanLaunch must clear the pending-update
+    /// flag before recordLaunchedVersion classifies the launch, and both must run before
+    /// the first update check and the scheduler, so a just-installed build never checks
+    /// against stale state.
+    func testLaunchConfirmsUpdateAndRecordsVersionBeforeAnyUpdateCheck() throws {
+        let source = try appSource("Sources/DevTypeAppCore/AppDelegate.swift")
+        let steps = [
+            "UpdateInstaller.confirmCleanLaunch()",
+            "UpdatePreferences.recordLaunchedVersion(",
+            "UpdateFlow.checkAutomaticallyIfDue()",
+            "updateScheduler = UpdateScheduler"
+        ]
+        let positions = try steps.map { step in
+            try XCTUnwrap(source.range(of: step)?.lowerBound, "missing launch step \(step)")
+        }
+        XCTAssertEqual(positions, positions.sorted(), "launch steps out of order: \(steps)")
+    }
+
     func testClearingTheLastInjectOutcomeEmptiesOnlyTheOutcomeSlot() {
         let coordinator = PermissionCoordinator()
         coordinator.recordInjectOutcome(
