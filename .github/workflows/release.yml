@@ -22,9 +22,17 @@ jobs:
     permissions:
       contents: read
 
+  ai-eval:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ai-eval.yml
+    with:
+      trials: 3
+    permissions:
+      contents: read
+
   release:
     name: Build & Publish Release
-    needs: [ci]
+    needs: [ci, ai-eval]
     permissions:
       contents: write
     # Every step below assumes a strict tag ref (release name, notes file,

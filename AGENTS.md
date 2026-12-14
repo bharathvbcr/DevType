@@ -23,6 +23,17 @@ brew install shellcheck actionlint ruff
   ./ci:local
   ```
 
+- **AI evaluation unit tests (headless, runs on macOS 14 and macOS 26):**
+  ```bash
+  ./Scripts/test.sh --filter AIEvalCoreTests
+  ```
+
+- **Live 23-kind Apple Intelligence evaluation harness (Apple Silicon macOS 26+ with Apple Intelligence enabled):**
+  ```bash
+  swift run AIEvalHarness --trials 3 --baseline Eval/baseline.json \
+    --json-out /tmp/ai-eval-scorecard.json --markdown-out /tmp/ai-eval-scorecard.md
+  ```
+
 ## Individual Static Analysis Checks
 
 - **Shell syntax and ShellCheck (`Scripts/*.sh`, `Scripts/devtype`, `./ci:local`):**

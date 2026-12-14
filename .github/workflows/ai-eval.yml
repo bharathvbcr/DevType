@@ -1,0 +1,128 @@
+name: AI Eval (Self-Hosted)
+
+on:
+  pull_request:
+    paths:
+      - 'Sources/ExpanderEngine/AI/**'
+      - 'Sources/AIEvalCore/**'
+      - 'Sources/AIEvalHarness/**'
+      - 'Eval/**'
+      - '.github/workflows/ai-eval.yml'
+  # Release tags (`v*.*.*`) are owned by `.github/workflows/release.yml`, which calls
+  # this workflow via `workflow_call` so every tagged release runs once without racing
+  # a duplicate tag-push run on the self-hosted Mac.
+  schedule:
+    # Nightly macOS / Apple Intelligence drift monitoring (08:00 UTC).
+    - cron: '0 8 * * *'
+  workflow_call:
+    inputs:
+      trials:
+        description: 'Number of trials per corpus case'
+        required: false
+        type: number
+        default: 3
+      kind:
+        description: 'Optional single AITransformKind rawValue filter (blank runs all 23 kinds)'
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: 'Number of trials per corpus case'
+        required: false
+        type: number
+        default: 3
+      kind:
+        description: 'Optional single AITransformKind rawValue filter (blank runs all 23 kinds)'
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  # Serialize live evaluations on the self-hosted Apple Silicon runner so concurrent
+  # runs never compete for Apple Intelligence memory and trigger deferredBySystem.
+  group: ai-eval-self-hosted
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live-ai-eval:
+    name: Live Apple Intelligence Eval (23 kinds)
+    # Security guardrail: never execute untrusted code from external fork pull requests
+    # automatically on the self-hosted Mac. Fork PRs require maintainer review and an
+    # explicit workflow_dispatch or merge to a trusted branch.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, macos-26]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify Apple Silicon macOS 26 runner environment
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          major="$(sw_vers -productVersion | cut -d. -f1)"
+          echo "Runner architecture: ${arch}"
+          echo "Runner macOS version: $(sw_vers -productVersion)"
+          if [[ "${arch}" != "arm64" ]]; then
+            echo "::error::Self-hosted AI eval runner must be Apple Silicon (arm64), found ${arch}"
+            exit 1
+          fi
+          if (( major < 26 )); then
+            echo "::error::Self-hosted AI eval runner must run macOS 26+, found $(sw_vers -productVersion)"
+            exit 1
+          fi
+          swift --version
+
+      - name: Build AIEvalHarness
+        run: swift build -c debug --product AIEvalHarness
+
+      - name: Run 23-kind hybrid AI evaluation
+        env:
+          EVAL_TRIALS: ${{ inputs.trials || 3 }}
+          EVAL_KIND: ${{ inputs.kind || '' }}
+          JSON_OUT: ${{ runner.temp }}/ai-eval-scorecard.json
+          MD_OUT: ${{ runner.temp }}/ai-eval-scorecard.md
+        run: |
+          set -euo pipefail
+          BIN="$(swift build -c debug --show-bin-path)/AIEvalHarness"
+          ARGS=(
+            --trials "${EVAL_TRIALS}"
+            --baseline Eval/baseline.json
+            --deferral-retries 3
+            --deferral-backoff-ms 1500
+            --json-out "${JSON_OUT}"
+            --markdown-out "${MD_OUT}"
+          )
+          if [[ -n "${EVAL_KIND}" ]]; then
+            ARGS+=(--kind "${EVAL_KIND}")
+          fi
+          "${BIN}" "${ARGS[@]}"
+
+      - name: Publish Markdown scorecard to job summary
+        if: always()
+        env:
+          MD_OUT: ${{ runner.temp }}/ai-eval-scorecard.md
+        run: |
+          if [[ -f "${MD_OUT}" ]]; then
+            cat "${MD_OUT}" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload evaluation scorecards
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-eval-scorecard-${{ github.event_name }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/ai-eval-scorecard.json
+            ${{ runner.temp }}/ai-eval-scorecard.md
+          if-no-files-found: warn
+          retention-days: 30
