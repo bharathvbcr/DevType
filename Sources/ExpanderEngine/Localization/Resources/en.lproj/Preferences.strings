@@ -117,7 +117,7 @@
 "prefs.advanced.orphans.skippedUnreadable" = "Skipped image cleanup because a retained backup could not be read.";
 "prefs.advanced.orphans.skippedUnsupported" = "Skipped image cleanup because a retained backup was made by a newer version of DevType or is too large to check.";
 "prefs.advanced.orphans.confirm.title" = "Remove Unused Images?";
-"prefs.advanced.orphans.confirm.message" = "Permanently delete %d unused image file(s)? Image attachments are not included in library backups, so this cannot be undone.";
+"prefs.advanced.orphans.confirm.message" = "Permanently delete %d unused image file(s)? Images that a retained library backup still uses are kept. These files are used by neither the library nor any backup, so deleting them cannot be undone.";
 "prefs.advanced.orphans.confirm.action" = "Remove Images";
 "prefs.advanced.orphans.blocked" = "Image cleanup is paused until the library is healthy and up to date.";
 "prefs.advanced.secretCleanup.retry" = "Retry Secret Cleanup";

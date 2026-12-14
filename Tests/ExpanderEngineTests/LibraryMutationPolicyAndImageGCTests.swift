@@ -360,6 +360,24 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(orphanName).path))
     }
 
+    func testOrphanCleanupConfirmationNoLongerClaimsImagesAreOutsideBackups() throws {
+        // Since backup-aware GC, files a retained backup references are kept, so the destructive
+        // confirmation must not tell the user images are excluded from backups.
+        let retired: [AppLanguage: String] = [
+            .en: "Image attachments are not included in library backups",
+            .ja: "画像添付ファイルはライブラリのバックアップに含まれない",
+            .ko: "이미지 첨부 파일은 라이브러리 백업에 포함되지 않으므로",
+        ]
+        for (language, retiredClaim) in retired {
+            let message = try XCTUnwrap(
+                LocalizationTables.shared.tables[language]?["prefs.advanced.orphans.confirm.message"],
+                "\(language) is missing the orphan cleanup confirmation"
+            )
+            XCTAssertFalse(message.contains(retiredClaim), "\(language): \(message)")
+            XCTAssertTrue(message.contains("%d"), "\(language) must still show the file count")
+        }
+    }
+
     func testCollectOrphanedImagesAsyncRunsOffMainAndDeliversReportOnMain() throws {
         let store = makeStore()
         let imageStore = makeImageStore()

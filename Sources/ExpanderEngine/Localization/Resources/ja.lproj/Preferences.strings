@@ -115,7 +115,7 @@
 "prefs.advanced.orphans.skippedUnreadable" = "保持されているバックアップを読み込めなかったため、画像の整理をスキップしました。";
 "prefs.advanced.orphans.skippedUnsupported" = "保持されているバックアップが新しいバージョンの DevType で作成されたか、大きすぎて確認できないため、画像の整理をスキップしました。";
 "prefs.advanced.orphans.confirm.title" = "未使用の画像を削除しますか？";
-"prefs.advanced.orphans.confirm.message" = "未使用の画像ファイルを %d 件完全に削除しますか？画像添付ファイルはライブラリのバックアップに含まれないため、この操作は取り消せません。";
+"prefs.advanced.orphans.confirm.message" = "未使用の画像ファイルを %d 件完全に削除しますか？保持されているライブラリのバックアップがまだ使っている画像は残ります。これらのファイルはライブラリにもどのバックアップにも使われていないため、削除は取り消せません。";
 "prefs.advanced.orphans.confirm.action" = "画像を削除";
 "prefs.advanced.orphans.blocked" = "ライブラリが正常かつ最新の状態になるまで、画像の整理は一時停止されます。";
 "prefs.advanced.secretCleanup.retry" = "シークレット整理を再試行";
