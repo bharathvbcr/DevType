@@ -424,8 +424,10 @@ final class PreferencesViewController: NSViewController {
         } else {
             panes[tab]?.alphaValue = 1
         }
+        // A pane populated since the last pass is only fresh for the selection that built
+        // it: leaving and coming back must reload it again.
         if wasBuilt,
-           !reloadedSinceLastPass.contains(tab),
+           previousTab != tab || !reloadedSinceLastPass.contains(tab),
            tab == .home || paneController(for: tab)?.refreshesOnSelect == true {
             reload(tab)
         }
