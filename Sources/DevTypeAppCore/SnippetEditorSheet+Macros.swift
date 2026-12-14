@@ -11,7 +11,7 @@ extension SnippetEditorController {
     /// engine gained since it was written (date arithmetic, case transforms,
     /// `%uuid%`, `%random:…%`, `%counter:…%`, the whole mustache syntax).
     @objc func showMacroMenu(_ sender: NSButton) {
-        guard !hasImage else { return }
+        guard !hasImage, !isBuiltInAITransform else { return }
         let presented = MacroPalettePanel.present(
             from: view.window,
             loc: loc,
@@ -71,7 +71,7 @@ extension SnippetEditorController {
     /// `%fill...%` token, pre-populates the builder with that token's parsed properties
     /// and replaces that exact token on save.
     @objc func showFillInBuilder(_ sender: Any?) {
-        guard !hasImage else { return }
+        guard !hasImage, !isBuiltInAITransform else { return }
         let selected = replacementView.selectedRange()
         if let located = FillInBuilder.locateToken(in: replacementView.string, caretUTF16: selected.location) {
             presentFillInBuilder(initial: located.spec, replacing: located.range, isEditing: true)

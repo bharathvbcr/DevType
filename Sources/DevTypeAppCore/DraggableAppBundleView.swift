@@ -16,6 +16,7 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
 
     var onDragStarted: ((URL) -> Void)?
     var onActivate: ((URL) -> Void)?
+    var onCopyPath: ((URL) -> Void)?
 
     private let focusRing = DevTypeFocusRing()
     private let tileSurface: ThemedSurfaceView
@@ -23,8 +24,12 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
     private let gripBadge: DragGripBadgeView
     private let nameLabel: NSTextField
 
+    private var revealActionTitle = "Reveal in Finder"
+    private var copyPathActionTitle = "Copy App Path"
     private var mouseDownPoint: NSPoint?
     private var didStartDragForCurrentPress = false
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(
         bundleURL: URL = Bundle.main.bundleURL,
@@ -60,8 +65,9 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override var acceptsFirstResponder: Bool { isDraggingEnabled }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -70,7 +76,13 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         focusRing.attach(to: self)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func becomeFirstResponder() -> Bool {
+        guard acceptsFirstResponder else { return false }
         let accepted = super.becomeFirstResponder()
         if accepted {
             focusRing.didBecomeFirstResponder(in: self)
@@ -91,19 +103,6 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         DevTypeTheme.drawFocusRing(for: self, cornerRadius: 12, policy: focusRing)
     }
 
-    override func keyDown(with event: NSEvent) {
-        if KeyboardNavigation.isConfirmKey(event) || KeyboardNavigation.isSpaceKey(event) {
-            onActivate?(bundleURL)
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onActivate?(bundleURL)
-        return true
-    }
-
     override func resetCursorRects() {
         super.resetCursorRects()
         if isDraggingEnabled {
@@ -111,13 +110,65 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         }
     }
 
-    func updateAccessibility(label: String, help: String) {
+    override func keyDown(with event: NSEvent) {
+        if ModalSheetKeyboardPolicy.isActivationKey(event), performNonDragActivation() {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    func updateAccessibility(
+        label: String,
+        help: String,
+        revealActionTitle: String? = nil,
+        copyPathActionTitle: String? = nil
+    ) {
+        if let revealActionTitle {
+            self.revealActionTitle = revealActionTitle
+        }
+        if let copyPathActionTitle {
+            self.copyPathActionTitle = copyPathActionTitle
+        }
         dtApplyAccessibility(
             role: .button,
             label: label,
             value: nameLabel.stringValue,
             help: help
         )
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        performNonDragActivation()
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        var actions: [NSAccessibilityCustomAction] = []
+        if let onActivate {
+            actions.append(
+                NSAccessibilityCustomAction(name: revealActionTitle) { [weak self] in
+                    guard let self else { return false }
+                    onActivate(self.bundleURL)
+                    return true
+                }
+            )
+        }
+        if let onCopyPath {
+            actions.append(
+                NSAccessibilityCustomAction(name: copyPathActionTitle) { [weak self] in
+                    guard let self else { return false }
+                    onCopyPath(self.bundleURL)
+                    return true
+                }
+            )
+        }
+        return actions.isEmpty ? nil : actions
+    }
+
+    @discardableResult
+    private func performNonDragActivation() -> Bool {
+        guard let onActivate else { return false }
+        onActivate(bundleURL)
+        return true
     }
 
     /// Builds the `NSDraggingItem` carrying `bundleURL` as a file URL pasteboard writer.
@@ -193,6 +244,7 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
 
     private func setupView() {
         translatesAutoresizingMaskIntoConstraints = false
+        focusRingType = .none
         tileSurface.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tileSurface)
 

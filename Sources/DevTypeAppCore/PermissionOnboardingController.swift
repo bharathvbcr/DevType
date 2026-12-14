@@ -2,7 +2,7 @@ import AppKit
 import ExpanderEngine
 
 /// First-run guided wizard: Welcome → Input Monitoring → Accessibility+Post → Done.
-final class PermissionOnboardingController: NSViewController {
+final class PermissionOnboardingController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
     enum Step: Int, CaseIterable {
         case welcome
         case inputMonitoring
@@ -54,7 +54,7 @@ final class PermissionOnboardingController: NSViewController {
     /// Cadence for re-rendering while the window is open. Grants can land without the app ever
     /// deactivating (a TCC prompt answered in place, `tccutil`, another window flipping a
     /// toggle), and `applicationDidBecomeActive` never fires for those.
-    static let liveRefreshInterval: TimeInterval = 1.5
+    static let liveRefreshInterval: TimeInterval = PermissionLiveRefreshController.defaultInterval
 
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
@@ -67,7 +67,15 @@ final class PermissionOnboardingController: NSViewController {
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let relaunchHandler: (() -> Bool)?
+    private let requestPermissionHandler: ((PermissionKind) -> Void)?
+    private let requestSettleInterval: TimeInterval
+    private let isTerminatingProvider: () -> Bool
+    private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
+    private let workspaceNotificationCenter: NotificationCenter
     private let defaults: UserDefaults
+    private var allowProgrammaticWindowClose = false
+    private var isPresentingCloseSheet = false
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
     /// Set when the user navigates backwards with `backAction()` so live refresh / app activation
@@ -95,6 +103,7 @@ final class PermissionOnboardingController: NSViewController {
         observesDisplayOptions: true
     )
     private let limitedModeLabel = NSTextField(wrappingLabelWithString: "")
+    private let limitedModeActionButton = CapsuleButton(title: "", style: .secondary)
     private let anomalyBanner = ThemedSurfaceView(
         background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
         border: { DevTypeTheme.statusOrange.withAlphaComponent(0.35) },
@@ -133,8 +142,8 @@ final class PermissionOnboardingController: NSViewController {
     private let sandboxVerifiedBadge = NSStackView()
     private let sandboxVerifiedLabel = NSTextField(labelWithString: "")
     private let sandboxActionsStack = NSStackView()
+    private let permissionActionBar = PermissionActionBar()
     private let sandboxTestExpansionButton = CapsuleButton(title: "", style: .secondary)
-    private let sandboxOpenSettingsButton = CapsuleButton(title: "", style: .secondary)
     private var sandboxStarterSnippets: [SnippetModel] = []
     private var selectedSandboxTrigger: String?
     private var hasPreparedDoneSandbox = false
@@ -176,8 +185,8 @@ final class PermissionOnboardingController: NSViewController {
     /// Live re-render while visible, plus the state fingerprint that decides whether a tick is
     /// worth acting on. Re-rendering unconditionally would wipe the transient "still missing…"
     /// hints a moment after they appear.
-    private var liveRefreshTimer: Timer?
-    private var lastRenderedSignature: String?
+    private var liveRefresh: PermissionLiveRefreshController?
+    private var lastLiveRefreshDidAutoAdvance = false
 
     /// Advice that outlives a single `render()`.
     ///
@@ -191,6 +200,8 @@ final class PermissionOnboardingController: NSViewController {
     private var lastAnnouncedStatus: String?
     private let dragCompanion: PermissionDragCompanionController
     let focusManager = WindowFocusManager()
+    private var systemSettingsActivationObserver: NSObjectProtocol?
+    private var activeDragCompanionKind: PermissionKind?
 
     init(
         store: SnippetStore = .shared,
@@ -200,16 +211,30 @@ final class PermissionOnboardingController: NSViewController {
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        relaunchHandler: (() -> Bool)? = nil,
+        requestPermissionHandler: ((PermissionKind) -> Void)? = nil,
+        dragCompanion: PermissionDragCompanionController? = nil,
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        requestSettleInterval: TimeInterval = PermissionOnboardingController.requestSettleInterval,
+        isTerminatingProvider: @escaping () -> Bool = { (NSApp.delegate as? AppDelegate)?.isTerminating ?? false },
+        closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
         self.store = store
         self.checklistStore = checklistStore
         self.permissionSnapshotProvider = permissionSnapshotProvider
-        self.dragCompanion = PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.relaunchHandler = relaunchHandler
+        self.requestPermissionHandler = requestPermissionHandler
+        self.requestSettleInterval = requestSettleInterval
+        self.isTerminatingProvider = isTerminatingProvider
+        self.closeSheetPresenter = closeSheetPresenter
+        // The default helper reads the same snapshot seam as the wizard, not live TCC.
+        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
+        self.workspaceNotificationCenter = workspaceNotificationCenter
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
@@ -217,14 +242,30 @@ final class PermissionOnboardingController: NSViewController {
         self.onDeferred = onDeferred
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
+        liveRefresh = PermissionLiveRefreshController(
+            interval: Self.liveRefreshInterval,
+            isVisible: { [weak self] in
+                self?.view.window?.isVisible == true
+            },
+            signatureProvider: { [weak self] in
+                self?.currentRenderSignature() ?? ""
+            },
+            onSignatureChanged: { [weak self] in
+                self?.applyLiveRefreshChange()
+            }
+        )
     }
 
     deinit {
+        liveRefresh?.stop()
         if let checklistObserver {
             NotificationCenter.default.removeObserver(checklistObserver)
         }
         if let sandboxTextObserver {
             NotificationCenter.default.removeObserver(sandboxTextObserver)
+        }
+        if let systemSettingsActivationObserver {
+            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
         }
     }
 
@@ -313,18 +354,37 @@ final class PermissionOnboardingController: NSViewController {
         limitedModeLabel.preferredMaxLayoutWidth = 450
         limitedModeLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
+        limitedModeActionButton.target = self
+        limitedModeActionButton.action = #selector(openHomeLimitedModeAction)
+        limitedModeActionButton.controlSize = .small
+        limitedModeActionButton.keyEquivalent = ""
+        limitedModeActionButton.isHidden = true
+
+        // Label and action share a vertical stack that detaches the hidden button, so the banner
+        // sizes to the label alone whenever the action is not offered.
+        let limitedModeContentStack = NSStackView(views: [limitedModeLabel, limitedModeActionButton])
+        limitedModeContentStack.orientation = .vertical
+        limitedModeContentStack.alignment = .leading
+        limitedModeContentStack.spacing = 8
+        limitedModeContentStack.detachesHiddenViews = true
+        limitedModeContentStack.translatesAutoresizingMaskIntoConstraints = false
+
         limitedModeBanner.addSubview(limitedModeIcon)
-        limitedModeBanner.addSubview(limitedModeLabel)
+        limitedModeBanner.addSubview(limitedModeContentStack)
         NSLayoutConstraint.activate([
             limitedModeIcon.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 10),
             limitedModeIcon.leadingAnchor.constraint(equalTo: limitedModeBanner.leadingAnchor, constant: 12),
             limitedModeIcon.widthAnchor.constraint(equalToConstant: 16),
             limitedModeIcon.heightAnchor.constraint(equalToConstant: 16),
 
-            limitedModeLabel.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 9),
-            limitedModeLabel.leadingAnchor.constraint(equalTo: limitedModeIcon.trailingAnchor, constant: 8),
-            limitedModeLabel.trailingAnchor.constraint(equalTo: limitedModeBanner.trailingAnchor, constant: -12),
-            limitedModeLabel.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -9)
+            limitedModeContentStack.topAnchor.constraint(equalTo: limitedModeBanner.topAnchor, constant: 9),
+            limitedModeContentStack.leadingAnchor.constraint(equalTo: limitedModeIcon.trailingAnchor, constant: 8),
+            limitedModeContentStack.trailingAnchor.constraint(equalTo: limitedModeBanner.trailingAnchor, constant: -12),
+            limitedModeContentStack.bottomAnchor.constraint(equalTo: limitedModeBanner.bottomAnchor, constant: -10),
+
+            limitedModeLabel.widthAnchor.constraint(equalTo: limitedModeContentStack.widthAnchor),
+            limitedModeActionButton.trailingAnchor.constraint(lessThanOrEqualTo: limitedModeContentStack.trailingAnchor)
         ])
 
         // Calm inline anomaly banner — only shown when an actual install anomaly is detected
@@ -546,6 +606,21 @@ final class PermissionOnboardingController: NSViewController {
         render()
     }
 
+    /// Restarts a retained Setup window (`isReleasedWhenClosed = false`) when it is re-opened from
+    /// the menu bar or the Home banner: the wizard begins again at the first actionable step for
+    /// the current permissions instead of the step it was on when it was last closed, with no
+    /// leftover hint or Back-navigation pause.
+    func prepareForPresentation() {
+        autoAdvancePausedStep = nil
+        transientHint = nil
+        let snapshot = permissionSnapshotProvider()
+        lastObservedSnapshot = snapshot
+        step = Self.nextActionableStep(after: nil, snapshot: snapshot)
+        if isViewLoaded {
+            render()
+        }
+    }
+
     override func viewDidAppear() {
         super.viewDidAppear()
         if let window = view.window {
@@ -560,7 +635,7 @@ final class PermissionOnboardingController: NSViewController {
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        dragCompanion.dismiss()
+        clearDragCompanionTracking()
         SettingsDeepLinker.shared.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
@@ -587,39 +662,21 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     private func startLiveRefresh() {
-        stopLiveRefresh()
-        let timer = Timer.scheduledTimer(
-            withTimeInterval: Self.liveRefreshInterval,
-            repeats: true
-        ) { [weak self] _ in
-            guard let self, self.view.window?.isVisible == true else { return }
-            self.handleLiveRefreshTick()
-        }
-        // The wizard is modal-feeling but not modal; keep ticking during menu tracking / drags.
-        RunLoop.main.add(timer, forMode: .common)
-        liveRefreshTimer = timer
+        liveRefresh?.start()
     }
 
-    @discardableResult
-    private func handleLiveRefreshTick() -> Bool {
+    private func applyLiveRefreshChange() {
         let snapshot = permissionSnapshotProvider()
-        // Only when something actually moved — an unconditional render would erase the
-        // transient hints ("Still missing Input Monitoring…") a second after they appear.
-        guard currentRenderSignature(snapshot: snapshot) != lastRenderedSignature else {
-            return false
-        }
         DevTypeLog.permission.debug("[Permission] onboarding live refresh — state changed")
         // The hint described the state we just left; keeping it would contradict the
         // freshly rendered status line.
         transientHint = nil
-        let didAutoAdvance = autoAdvanceIfGranted(using: snapshot)
+        lastLiveRefreshDidAutoAdvance = autoAdvanceIfGranted(using: snapshot)
         render()
-        return didAutoAdvance
     }
 
     private func stopLiveRefresh() {
-        liveRefreshTimer?.invalidate()
-        liveRefreshTimer = nil
+        liveRefresh?.stop()
     }
 
     /// Advances to the next unsatisfied step when the active step's permission transitions from
@@ -646,6 +703,7 @@ final class PermissionOnboardingController: NSViewController {
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
         requestInFlight = false
+        clearDragCompanionTracking()
         transientHint = nil
         if step == .inputMonitoring && next == .accessibilityAndPost {
             skippedInputMonitoringAutomatically = false
@@ -731,7 +789,11 @@ final class PermissionOnboardingController: NSViewController {
     private func render() {
         assertMainThread()
         let snapshot = permissionSnapshotProvider()
-        lastRenderedSignature = currentRenderSignature(snapshot: snapshot)
+        if let activeKind = activeDragCompanionKind,
+           PermissionDragCompanionController.isGranted(kind: activeKind, snapshot: snapshot) {
+            clearDragCompanionTracking()
+        }
+        liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot))
         updateStepIndicator()
         updateTroubleshootingDisclosure()
 
@@ -814,10 +876,12 @@ final class PermissionOnboardingController: NSViewController {
         cancelButton.keyEquivalent = "\u{1b}"
         backButton?.title = loc.s("onboarding.back")
         primaryButton.isEnabled = true
-        // Welcome is the first step, and Done is past the point where re-answering an earlier
-        // step means anything — everything between them is revisitable.
-        backButton?.isHidden = (step == .welcome || step == .done)
+        // Welcome is the first step; `.done` refines visibility below once live listening is known.
+        backButton?.isHidden = (step == .welcome)
         limitedModeBanner.isHidden = true
+        limitedModeActionButton.isHidden = true
+        limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
+        limitedModeActionButton.keyEquivalent = ""
         statusLabel.isHidden = false
 
         switch step {
@@ -911,10 +975,10 @@ final class PermissionOnboardingController: NSViewController {
             if isLimitedModeOfferAvailable(snapshot: snapshot) {
                 limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
                 limitedModeBanner.isHidden = false
-                utilityButton.title = loc.s("onboarding.openHomeLimitedMode")
-                utilityButton.isEnabled = true
-                utilityButton.isHidden = false
-            } else if !snapshot.canUseAX || !snapshot.canPostEvents {
+                limitedModeActionButton.isHidden = false
+                limitedModeActionButton.isEnabled = true
+            }
+            if !snapshot.canUseAX || !snapshot.canPostEvents {
                 utilityButton.title = loc.s("onboarding.relaunch")
                 utilityButton.isHidden = false
             }
@@ -932,16 +996,20 @@ final class PermissionOnboardingController: NSViewController {
                 cdHashLoadFinished: cdHashLoadFinished
             )
             let liveListeningActive = snapshot.canListenTap && tap
+            let sandboxLiveActive = liveListeningActive && snapshot.canUseAX
             let listenTapIncomplete = !liveListeningActive
+            // Keep Back visible on `.done` whenever required/recommended permissions or live
+            // listening are incomplete so users always have a secondary escape hatch.
+            backButton?.isHidden = snapshot.canUseAX && liveListeningActive
             if !snapshot.canUseAX {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.blocked")
             } else {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.ready")
             }
-            prepareDoneSandboxIfNeeded(liveListeningActive: liveListeningActive)
+            prepareDoneSandboxIfNeeded(liveListeningActive: sandboxLiveActive)
             refreshSandboxState(
-                liveListeningActive: liveListeningActive,
-                canOpenInputMonitoringSettings: !snapshot.canListenTap
+                snapshot: snapshot,
+                liveListeningActive: sandboxLiveActive
             )
             let summaryLine: String
             if snapshot.isFullyCapable && !listenTapIncomplete {
@@ -975,7 +1043,17 @@ final class PermissionOnboardingController: NSViewController {
             primaryButton.title = loc.s("onboarding.finish")
             primaryButton.isEnabled = canFinish
             secondaryButton.title = loc.s("onboarding.testExpansion")
-            secondaryButton.isHidden = false
+            // Single Test Expansion owner on Step 4: hide Test Expansion whenever Accessibility is
+            // missing, and hide the footer button whenever the sandbox card already shows it.
+            secondaryButton.isHidden = !snapshot.canUseAX || !sandboxTestExpansionButton.isHidden
+            // Limited Mode lives inside its banner (as on Step 3) so it never takes the footer
+            // utility slot away from Relaunch / Request Post Events.
+            if isLimitedModeOfferAvailable(snapshot: snapshot) {
+                limitedModeLabel.stringValue = loc.s("onboarding.ax.limitedModeNote")
+                limitedModeBanner.isHidden = false
+                limitedModeActionButton.isHidden = false
+                limitedModeActionButton.isEnabled = true
+            }
             if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
                 utilityButton.title = loc.s("onboarding.requestPostEvents")
                 utilityButton.isEnabled = !requestInFlight
@@ -1039,11 +1117,63 @@ final class PermissionOnboardingController: NSViewController {
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
         requestInFlight = false
+        clearDragCompanionTracking()
         transientHint = nil
         autoAdvancePausedStep = previous
         lastObservedSnapshot = permissionSnapshotProvider()
         step = previous
         render()
+    }
+
+    private static func isDragCompanionEligibleKind(_ kind: PermissionKind) -> Bool {
+        switch kind {
+        case .accessibility, .inputMonitoring:
+            return true
+        case .postEvent, .microphone, .speechRecognition:
+            return false
+        }
+    }
+
+    private func startObservingSystemSettingsActivation(for kind: PermissionKind) {
+        stopObservingSystemSettingsActivation()
+        guard Self.isDragCompanionEligibleKind(kind) else { return }
+        activeDragCompanionKind = kind
+        systemSettingsActivationObserver = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            self?.handleWorkspaceApplicationActivation(notification)
+        }
+    }
+
+    private func stopObservingSystemSettingsActivation() {
+        if let systemSettingsActivationObserver {
+            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
+            self.systemSettingsActivationObserver = nil
+        }
+        activeDragCompanionKind = nil
+    }
+
+    private func clearDragCompanionTracking() {
+        stopObservingSystemSettingsActivation()
+        dragCompanion.dismiss()
+    }
+
+    private func handleWorkspaceApplicationActivation(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bundleIdentifier = app.bundleIdentifier else {
+            return
+        }
+        handleActivatedApplication(bundleIdentifier: bundleIdentifier)
+    }
+
+    func handleActivatedApplication(bundleIdentifier: String) {
+        guard SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier),
+              let kind = activeDragCompanionKind else {
+            return
+        }
+        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
     }
 
     /// Runs a TCC request and schedules exactly one settle pass.
@@ -1052,6 +1182,7 @@ final class PermissionOnboardingController: NSViewController {
     /// `refresh(presentTapFailureAlert: true)`, so N stacked settles meant N modal Tap Failed
     /// alerts queued in front of the wizard from nothing worse than an impatient double-click.
     private func performRequest(
+        kind: PermissionKind,
         logLabel: String,
         request: () -> Void,
         stillMissing: @escaping () -> Bool,
@@ -1067,6 +1198,7 @@ final class PermissionOnboardingController: NSViewController {
         requestInFlight = true
         pendingRequestSettle?.cancel()
         transientHint = nil
+        startObservingSystemSettingsActivation(for: kind)
         request()
         render()
 
@@ -1076,28 +1208,93 @@ final class PermissionOnboardingController: NSViewController {
             self.requestInFlight = false
             if stillMissing() {
                 DevTypeLog.permission.notice(
-                    "[Permission] onboarding \(logLabel, privacy: .public) still denied \(Self.requestSettleInterval, privacy: .public)s after request"
+                    "[Permission] onboarding \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
                 )
                 self.setTransientHint(stillMissingHint(), color: DevTypeTheme.statusOrange)
+                if Self.isDragCompanionEligibleKind(kind) {
+                    self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
+                }
             } else {
+                self.clearDragCompanionTracking()
                 self.autoAdvanceIfGranted(using: self.permissionSnapshotProvider())
                 self.render()
             }
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
         }
         pendingRequestSettle = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.requestSettleInterval, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + requestSettleInterval, execute: work)
+    }
+
+    private func requestInputMonitoring() {
+        performRequest(
+            kind: .inputMonitoring,
+            logLabel: "Input Monitoring",
+            request: {
+                didAttemptInputMonitoringRequest = true
+                if let requestPermissionHandler {
+                    requestPermissionHandler(.inputMonitoring)
+                } else {
+                    let result = PermissionRequester.shared.requestInputMonitoring()
+                    PermissionCoordinator.shared.noteListenRequestResult(
+                        preflightGranted: result.preflightGranted
+                    )
+                }
+            },
+            // Offer Open after settle if still denied — do not auto-open.
+            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
+            stillMissingHint: { [loc] in loc.s("onboarding.im.stillMissing") }
+        )
+    }
+
+    private func requestAccessibility() {
+        performRequest(
+            kind: .accessibility,
+            logLabel: "Accessibility",
+            request: {
+                didAttemptAccessibilityRequest = true
+                if let requestPermissionHandler {
+                    requestPermissionHandler(.accessibility)
+                } else {
+                    let result = PermissionRequester.shared.requestAccessibility()
+                    PermissionCoordinator.shared.noteAccessibilityRequestResult(
+                        preflightGranted: result.preflightGranted
+                    )
+                }
+            },
+            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
+            stillMissingHint: { [loc] in loc.s("onboarding.ax.stillMissing") }
+        )
     }
 
     /// Post Events is the one optional capability and has no Settings list of its own, so the
     /// only remedy is re-Requesting — which makes it the easiest button to hammer.
     private func requestPostEvents() {
         performRequest(
+            kind: .postEvent,
             logLabel: "Post Events",
-            request: { _ = PermissionRequester.shared.requestPostEvent() },
+            request: {
+                if let requestPermissionHandler {
+                    requestPermissionHandler(.postEvent)
+                } else {
+                    _ = PermissionRequester.shared.requestPostEvent()
+                }
+            },
             stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canPostEvents ?? false) },
             stillMissingHint: { [loc] in loc.s("onboarding.post.stillMissing") }
         )
+    }
+
+    private func requestPermission(for kind: PermissionKind) {
+        switch kind {
+        case .accessibility:
+            requestAccessibility()
+        case .inputMonitoring:
+            requestInputMonitoring()
+        case .postEvent:
+            requestPostEvents()
+        case .microphone, .speechRecognition:
+            break
+        }
     }
 
     @objc private func primaryAction() {
@@ -1127,35 +1324,12 @@ final class PermissionOnboardingController: NSViewController {
                 step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
                 lastObservedSnapshot = snapshot
             } else {
-                didAttemptInputMonitoringRequest = true
-                performRequest(
-                    logLabel: "Input Monitoring",
-                    request: {
-                        let result = PermissionRequester.shared.requestInputMonitoring()
-                        PermissionCoordinator.shared.noteListenRequestResult(
-                            preflightGranted: result.preflightGranted
-                        )
-                    },
-                    // Offer Open after settle if still denied — do not auto-open.
-                    stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
-                    stillMissingHint: { [loc] in loc.s("onboarding.im.stillMissing") }
-                )
+                requestInputMonitoring()
                 return
             }
         case .accessibilityAndPost:
             if !snapshot.canUseAX {
-                didAttemptAccessibilityRequest = true
-                performRequest(
-                    logLabel: "Accessibility",
-                    request: {
-                        let result = PermissionRequester.shared.requestAccessibility()
-                        PermissionCoordinator.shared.noteAccessibilityRequestResult(
-                            preflightGranted: result.preflightGranted
-                        )
-                    },
-                    stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
-                    stillMissingHint: { [loc] in loc.s("onboarding.ax.stillMissing") }
-                )
+                requestAccessibility()
                 return
             }
             // AX granted — advance even without Post (degraded AX-only).
@@ -1195,11 +1369,12 @@ final class PermissionOnboardingController: NSViewController {
                 path: ProcessIdentity.shared.bundlePath
             )
             onFinished(true)
-            view.window?.close()
+            closeWindowProgrammatically()
             return
         }
         // Only reached on a successful step transition — the previous step's advice no longer
         // describes what is on screen.
+        clearDragCompanionTracking()
         transientHint = nil
         render()
         PermissionCoordinator.shared.refresh()
@@ -1232,7 +1407,11 @@ final class PermissionOnboardingController: NSViewController {
         if let runTestExpansionHandler {
             runTestExpansionHandler(view.window)
         } else {
-            TestExpansionLab.run(from: view.window)
+            TestExpansionLab.run(
+                from: view.window,
+                checklistStore: checklistStore,
+                inSetup: true
+            )
         }
     }
 
@@ -1240,11 +1419,11 @@ final class PermissionOnboardingController: NSViewController {
         runTestExpansion()
     }
 
-    @objc private func sandboxOpenSettingsTapped() {
+    private func openSettings(for kind: PermissionKind) {
         if let openSettingsHandler {
-            openSettingsHandler(.inputMonitoring)
+            openSettingsHandler(kind)
         } else {
-            presentOpenSettings(for: .inputMonitoring)
+            presentOpenSettings(for: kind)
         }
     }
 
@@ -1260,6 +1439,10 @@ final class PermissionOnboardingController: NSViewController {
         deferOnboardingToHome(source: "skip")
     }
 
+    @objc private func openHomeLimitedModeAction() {
+        deferOnboardingToHome(source: "limitedModeButton")
+    }
+
     private func deferOnboardingToHome(source: String) {
         DevTypeLog.permission.info(
             "[Permission] onboarding deferred to Home (source=\(source, privacy: .public))"
@@ -1268,7 +1451,73 @@ final class PermissionOnboardingController: NSViewController {
         onDeferred?()
         // Explicit deferral never reports formal wizard completion (`canFinishOnboarding`).
         onFinished(false)
+        closeWindowProgrammatically()
+    }
+
+    private func closeOnboardingToMenuBar() {
+        DevTypeLog.permission.info(
+            "[Permission] onboarding closed to menu bar (source=windowCloseSheet)"
+        )
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        onFinished(false)
+        closeWindowProgrammatically()
+    }
+
+    private func closeWindowProgrammatically() {
+        allowProgrammaticWindowClose = true
+        defer { allowProgrammaticWindowClose = false }
         view.window?.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowProgrammaticWindowClose
+            || isTerminatingProvider()
+            || ProcessIdentity.isOnboardingCompleted(defaults: defaults)
+            || ProcessIdentity.isOnboardingDeferred(defaults: defaults) {
+            return true
+        }
+        guard !isPresentingCloseSheet, sender.attachedSheet == nil else {
+            return false
+        }
+
+        isPresentingCloseSheet = true
+        let alert = makeCloseConfirmationAlert()
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            self.isPresentingCloseSheet = false
+            self.handleCloseSheetResponse(response)
+        }
+        if let closeSheetPresenter {
+            closeSheetPresenter(sender, alert, completion)
+        } else {
+            alert.beginSheetModal(for: sender, completionHandler: completion)
+        }
+        return false
+    }
+
+    private func makeCloseConfirmationAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = loc.s("onboarding.closeSheet.title")
+        alert.informativeText = loc.s("onboarding.closeSheet.message")
+        alert.addButton(withTitle: loc.s("onboarding.openHomeLimitedMode"))
+        let continueButton = alert.addButton(withTitle: loc.s("onboarding.closeSheet.continue"))
+        continueButton.keyEquivalent = "\u{1b}"
+        let closeToMenuBarButton = alert.addButton(withTitle: loc.s("onboarding.closeSheet.closeToMenuBar"))
+        closeToMenuBarButton.keyEquivalent = ""
+        return alert
+    }
+
+    private func handleCloseSheetResponse(_ response: NSApplication.ModalResponse) {
+        switch response {
+        case .alertFirstButtonReturn:
+            deferOnboardingToHome(source: "windowCloseSheet")
+        case .alertThirdButtonReturn:
+            closeOnboardingToMenuBar()
+        default:
+            // Continue Setup or Escape: dismiss the sheet and stay on the current step.
+            break
+        }
     }
 
     @objc private func utilityAction() {
@@ -1279,9 +1528,7 @@ final class PermissionOnboardingController: NSViewController {
                 relaunchApp()
             }
         case .accessibilityAndPost:
-            if isLimitedModeOfferAvailable(snapshot: snapshot) {
-                deferOnboardingToHome(source: "limitedModeButton")
-            } else if !snapshot.canUseAX || !snapshot.canPostEvents {
+            if !snapshot.canUseAX || !snapshot.canPostEvents {
                 relaunchApp()
             }
         case .done:
@@ -1354,7 +1601,15 @@ final class PermissionOnboardingController: NSViewController {
 
         sandboxField.dtBindFont(style: .callout, family: .monospaced)
         sandboxField.focusRingType = .exterior
+        sandboxField.delegate = self
         sandboxField.translatesAutoresizingMaskIntoConstraints = false
+
+        permissionActionBar.onRequest = { [weak self] kind in
+            self?.requestPermission(for: kind)
+        }
+        permissionActionBar.onOpenSettings = { [weak self] kind in
+            self?.openSettings(for: kind)
+        }
 
         sandboxTestExpansionButton.title = loc.s("onboarding.testExpansion")
         sandboxTestExpansionButton.target = self
@@ -1362,19 +1617,13 @@ final class PermissionOnboardingController: NSViewController {
         sandboxTestExpansionButton.controlSize = .small
         sandboxTestExpansionButton.keyEquivalent = ""
 
-        sandboxOpenSettingsButton.title = loc.s("onboarding.openSettings")
-        sandboxOpenSettingsButton.target = self
-        sandboxOpenSettingsButton.action = #selector(sandboxOpenSettingsTapped)
-        sandboxOpenSettingsButton.controlSize = .small
-        sandboxOpenSettingsButton.keyEquivalent = ""
-
         sandboxActionsStack.orientation = .horizontal
         sandboxActionsStack.alignment = .centerY
         sandboxActionsStack.spacing = 8
         sandboxActionsStack.detachesHiddenViews = true
         sandboxActionsStack.translatesAutoresizingMaskIntoConstraints = false
+        sandboxActionsStack.addArrangedSubview(permissionActionBar)
         sandboxActionsStack.addArrangedSubview(sandboxTestExpansionButton)
-        sandboxActionsStack.addArrangedSubview(sandboxOpenSettingsButton)
         sandboxActionsStack.isHidden = true
 
         let sandboxContentStack = NSStackView(views: [
@@ -1473,8 +1722,8 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     private func refreshSandboxState(
-        liveListeningActive: Bool,
-        canOpenInputMonitoringSettings: Bool
+        snapshot: PermissionSnapshot,
+        liveListeningActive: Bool
     ) {
         let becameActive = (lastSandboxLiveListeningActive == false) && liveListeningActive
         isSandboxLiveListeningActive = liveListeningActive
@@ -1487,7 +1736,13 @@ final class PermissionOnboardingController: NSViewController {
             tint: DevTypeTheme.statusOrange
         )
         sandboxTestExpansionButton.title = loc.s("onboarding.testExpansion")
-        sandboxOpenSettingsButton.title = loc.s("onboarding.openSettings")
+
+        let recoveryTargetKind = PermissionActionBar.targetKind(for: snapshot)
+        permissionActionBar.configure(
+            for: recoveryTargetKind,
+            isRequestInFlight: requestInFlight,
+            localization: loc
+        )
 
         sandboxField.isEnabled = liveListeningActive
         for case let chip as StarterTriggerChipButton in sandboxChipsStack.arrangedSubviews {
@@ -1503,9 +1758,10 @@ final class PermissionOnboardingController: NSViewController {
             sandboxContainer.borderColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.45) }
         }
 
+        let showSandboxTestExpansion = snapshot.canUseAX && !liveListeningActive
         sandboxInactiveBadge.isHidden = liveListeningActive || didVerifySandboxExpansion
-        sandboxActionsStack.isHidden = liveListeningActive
-        sandboxOpenSettingsButton.isHidden = liveListeningActive || !canOpenInputMonitoringSettings
+        sandboxTestExpansionButton.isHidden = !showSandboxTestExpansion
+        sandboxActionsStack.isHidden = (recoveryTargetKind == nil) && !showSandboxTestExpansion
 
         if liveListeningActive {
             sandboxHintLabel.stringValue = sandboxStarterSnippets.isEmpty
@@ -1517,7 +1773,9 @@ final class PermissionOnboardingController: NSViewController {
                 focusSandboxFieldIfActive()
             }
         } else {
-            sandboxHintLabel.stringValue = loc.s("onboarding.sandbox.inactiveHint")
+            sandboxHintLabel.stringValue = snapshot.canUseAX
+                ? loc.s("onboarding.sandbox.inactiveHint")
+                : loc.s("onboarding.sandbox.blockedAXHint")
             sandboxHintLabel.textColor = DevTypeTheme.statusOrange
             sandboxField.placeholderString = loc.s("onboarding.sandbox.inactivePlaceholder")
             if let editor = sandboxField.currentEditor(), view.window?.firstResponder === editor {
@@ -1573,32 +1831,60 @@ final class PermissionOnboardingController: NSViewController {
         DevTypeAccessibility.announce(loc.s("onboarding.sandbox.verified"))
     }
 
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        guard control === sandboxField, !textView.hasMarkedText() else {
+            return false
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            return true
+        }
+        return false
+    }
+
+    private func openSettingsHint(
+        for kind: PermissionKind,
+        didOpen: Bool,
+        snapshot: PermissionSnapshot,
+        step: Step
+    ) -> String {
+        guard didOpen else {
+            return permissionCopy.settingsOpenFailureMessage(for: kind)
+        }
+        var text = permissionCopy.openSettingsWithoutRequestHint(
+            for: kind,
+            bundleID: ProcessIdentity.shared.bundleIdentifier
+        )
+        if kind == .inputMonitoring, !snapshot.canUseAX, step != .done {
+            text += "\n" + loc.s("onboarding.hint.imThenAX")
+        } else if kind == .accessibility || kind == .postEvent {
+            text += "\n" + loc.s("onboarding.hint.postNoList")
+        }
+        return text
+    }
+
     private func presentOpenSettings(for kind: PermissionKind) {
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
         )
         SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
             guard let self else { return }
-            let hint: String
             if !result.didOpen {
                 DevTypeLog.permission.error(
                     "[Permission] onboarding Open Settings failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
                 )
-                hint = self.permissionCopy.settingsOpenFailureMessage(for: kind)
             } else {
-                var text = self.permissionCopy.openSettingsWithoutRequestHint(
-                    for: kind,
-                    bundleID: ProcessIdentity.shared.bundleIdentifier
-                )
-                let snapshot = self.permissionSnapshotProvider()
-                if kind == .inputMonitoring, !snapshot.canUseAX {
-                    text += "\n" + self.loc.s("onboarding.hint.imThenAX")
-                } else if kind == .accessibility || kind == .postEvent {
-                    text += "\n" + self.loc.s("onboarding.hint.postNoList")
-                }
-                hint = text
-                self.dragCompanion.show(for: kind)
+                self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
             }
+            let hint = self.openSettingsHint(
+                for: kind,
+                didOpen: result.didOpen,
+                snapshot: self.permissionSnapshotProvider(),
+                step: self.step
+            )
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             // Via `setTransientHint`, not `statusLabel` directly: the `render()` that follows
             // reassigns that label from the step branch and would erase this guidance outright.
@@ -1609,7 +1895,8 @@ final class PermissionOnboardingController: NSViewController {
     private func relaunchApp() {
         DevTypeLog.app.info("[App] relaunch from onboarding")
         // A failed spawn must not become an unrequested quit — say so and stay in the wizard.
-        guard AppRelauncher.relaunch() else {
+        let didRelaunch = relaunchHandler?() ?? AppRelauncher.relaunch()
+        guard didRelaunch else {
             setTransientHint(loc.s("onboarding.relaunchFailed"), color: DevTypeTheme.redBright)
             return
         }
@@ -1636,13 +1923,32 @@ final class PermissionOnboardingController: NSViewController {
         sandboxChipsStack.arrangedSubviews.compactMap { $0 as? StarterTriggerChipButton }
     }
     var sandboxTestExpansionButtonForTesting: NSButton { sandboxTestExpansionButton }
-    var sandboxOpenSettingsButtonForTesting: NSButton { sandboxOpenSettingsButton }
+    var sandboxOpenSettingsButtonForTesting: NSButton { permissionActionBar.openSettingsButton }
+    var sandboxRequestPermissionButtonForTesting: NSButton { permissionActionBar.requestButton }
+    var permissionActionBarForTesting: PermissionActionBar { permissionActionBar }
     var sandboxActionsStackForTesting: NSStackView { sandboxActionsStack }
+    var sandboxVerifiedBadgeForTesting: NSView { sandboxVerifiedBadge }
+    var sandboxInactiveBadgeForTesting: NSView { sandboxInactiveBadge }
+    var statusLabelTextForTesting: String { statusLabel.stringValue }
+    var requestInFlightForTesting: Bool { requestInFlight }
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
+    var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
+    var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
+
+    func openSettingsHintForTesting(
+        for kind: PermissionKind,
+        didOpen: Bool = true,
+        snapshot: PermissionSnapshot,
+        step: Step
+    ) -> String {
+        openSettingsHint(for: kind, didOpen: didOpen, snapshot: snapshot, step: step)
+    }
+    var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
 
     func setStepForTesting(_ newStep: Step) {
+        clearDragCompanionTracking()
         step = newStep
         autoAdvancePausedStep = nil
         lastObservedSnapshot = permissionSnapshotProvider()
@@ -1656,11 +1962,20 @@ final class PermissionOnboardingController: NSViewController {
 
     @discardableResult
     func handleLiveRefreshTickForTesting() -> Bool {
-        handleLiveRefreshTick()
+        lastLiveRefreshDidAutoAdvance = false
+        guard liveRefresh?.tick(requireVisible: false) == true else {
+            return false
+        }
+        return lastLiveRefreshDidAutoAdvance
     }
 
     func setDidAttemptAccessibilityRequestForTesting(_ attempted: Bool) {
         didAttemptAccessibilityRequest = attempted
+        render()
+    }
+
+    func setRequestInFlightForTesting(_ inFlight: Bool) {
+        requestInFlight = inFlight
         render()
     }
 }

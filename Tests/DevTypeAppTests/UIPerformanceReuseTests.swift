@@ -107,6 +107,44 @@ final class UIPerformanceReuseTests: XCTestCase {
         XCTAssertEqual(prefs.paneReloadCounts[.advanced], before + 1, "diagnostics tabs must stay live on select")
     }
 
+    func testHomeChildContainmentAndTabReselectionReload() throws {
+        let controller = freshPreferences()
+        controller.show(tab: .home, hotkeyManager: nil)
+        defer { controller.window?.close() }
+        let prefs = try viewController(of: controller)
+
+        XCTAssertEqual(prefs.reloadAllCount, 1)
+        XCTAssertEqual(prefs.paneReloadCounts[.home], 1)
+        XCTAssertTrue(
+            prefs.children.contains { $0 is HomeViewController },
+            "HomeViewController must be contained in PreferencesViewController.children once built"
+        )
+
+        prefs.select(.general)
+        let before = prefs.paneReloadCounts[.home] ?? 0
+        prefs.select(.home)
+        XCTAssertEqual(prefs.paneReloadCounts[.home], before + 1, "returning to Home must reload it once")
+    }
+
+    func testLiveDiagnosticsPaneBuiltAfterTheOpenPassReloadsWhenReselected() throws {
+        let controller = freshPreferences()
+        controller.show(tab: .general, hotkeyManager: nil)
+        defer { controller.window?.close() }
+        let prefs = try viewController(of: controller)
+
+        // Advanced is first built after the open's full pass, so it sits in the
+        // just-populated set until the next `reloadAll()`. Leaving and returning
+        // must still reload a refresh-on-select pane.
+        prefs.select(.advanced)
+        prefs.select(.general)
+        let before = prefs.paneReloadCounts[.advanced] ?? 0
+        prefs.select(.advanced)
+        XCTAssertEqual(
+            prefs.paneReloadCounts[.advanced], before + 1,
+            "returning to a live pane built after the open pass must reload it"
+        )
+    }
+
     // MARK: - Conflict scan cache
 
     private func makeStore(_ triggers: [String]) throws -> (SnippetStore, URL) {

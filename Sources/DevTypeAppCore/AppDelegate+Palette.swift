@@ -93,49 +93,93 @@ extension AppDelegate {
             sourceApp?.activate()
 
         case .navigate(let target):
-            switch target {
-            case .preferences:
-                openPreferences(nil)
-            case .manageSnippets:
-                openSnippetManager(nil)
-            case .permissionRecovery:
-                openPermissionRecovery(nil)
-            case .voicePreferences:
-                openPreferences(nil, tab: .voice)
-            case .createSnippet:
-                // `selection` was captured when the palette opened. Reading it again now
-                // would see this panel's own field and drop the user's text.
-                let draft = SnippetManagerViewController.SelectionSnippetDraft
-                    .make(fromCapturedText: selection.result?.text)
-                presentNewSnippet(draft: draft)
-            case .createSnippetFromClipboard:
-                let clipboardText = NSPasteboard.general.string(forType: .string)
-                guard let draft = SnippetManagerViewController.SelectionSnippetDraft
-                    .make(fromCapturedText: clipboardText) else {
-                    DevTypeAlert.info(
-                        title: loc.s("palette.command.createSnippetFromClipboard"),
-                        message: loc.s("palette.tool.clipboard.empty")
-                    ) {
-                        sourceApp?.activate()
-                    }
-                    return
-                }
-                presentNewSnippet(draft: draft)
-            case .toggleExpansion:
-                toggleEngine(NSMenuItem())
-            case .importLibrary:
-                openSnippetManager(nil)
-                SnippetImportFlow.present(from: snippetWindowController?.window)
-            case .exportLibrary:
-                openSnippetManager(nil)
-                LibraryExporter.present(from: snippetWindowController?.window)
-            case .testExpansionLab:
-                TestExpansionLab.run(from: snippetWindowController?.window)
-            case .keyboardShortcuts:
-                ShortcutReferenceWindowController.show()
-            case .recentActivity:
-                ActivityCenterViewController.show()
+            handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
+        }
+    }
+
+    /// Copy-mode palette command dispatch: text-producing commands copy to the clipboard without
+    /// touching `SourceAppDelivery`, navigation commands still open their target DevType screens,
+    /// and selection-only commands are ignored cleanly.
+    func handleCopyPaletteCommand(
+        _ command: PaletteCommand,
+        insertText: String,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
+        switch InlineSearchPanel.copyCommandDispatch(for: command, insertText: insertText) {
+        case .copyText(let text):
+            guard clipboardCopyRouter.copy(.userText(text)).didCopy else {
+                ToastPanel.show(
+                    loc.s("clipboard.write.failed"),
+                    symbol: "exclamationmark.triangle.fill",
+                    preempt: true
+                )
+                return
             }
+            // Counted only once the value is on the clipboard: a failed write is not a use.
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            ToastPanel.show(loc.s("snippet.copied.toast", loc.s(command.titleKey)))
+
+        case .navigate(let target):
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
+
+        case .ignore:
+            return
+        }
+    }
+
+    private func handlePaletteNavigation(
+        _ target: PaletteNavigateAction,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
+        switch target {
+        case .preferences:
+            openPreferences(nil)
+        case .manageSnippets:
+            openSnippetManager(nil)
+        case .permissionRecovery:
+            openPermissionRecovery(nil)
+        case .voicePreferences:
+            openPreferences(nil, tab: .voice)
+        case .createSnippet:
+            // `selection` was captured when the palette opened. Reading it again now
+            // would see this panel's own field and drop the user's text.
+            let draft = SnippetManagerViewController.SelectionSnippetDraft
+                .make(fromCapturedText: selection.result?.text)
+            presentNewSnippet(draft: draft)
+        case .createSnippetFromClipboard:
+            let clipboardText = NSPasteboard.general.string(forType: .string)
+            guard let draft = SnippetManagerViewController.SelectionSnippetDraft
+                .make(fromCapturedText: clipboardText) else {
+                DevTypeAlert.info(
+                    title: loc.s("palette.command.createSnippetFromClipboard"),
+                    message: loc.s("palette.tool.clipboard.empty")
+                ) {
+                    sourceApp?.activate()
+                }
+                return
+            }
+            presentNewSnippet(draft: draft)
+        case .toggleExpansion:
+            toggleEngine(NSMenuItem())
+        case .importLibrary:
+            openSnippetManager(nil)
+            SnippetImportFlow.present(from: snippetWindowController?.window)
+        case .exportLibrary:
+            openSnippetManager(nil)
+            LibraryExporter.present(from: snippetWindowController?.window)
+        case .testExpansionLab:
+            TestExpansionLab.run(from: snippetWindowController?.window)
+        case .keyboardShortcuts:
+            ShortcutReferenceWindowController.show()
+        case .recentActivity:
+            ActivityCenterViewController.show()
         }
     }
 
@@ -296,17 +340,18 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) {
         let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
-        AITransformFlow.run(
+        AITransformFlow.resolvePromptAndRun(
             input: resolved.text,
-            kind: picked.kind,
+            picked: picked,
             sourceApp: sourceApp,
-            customInstructions: picked.customInstructions,
             forcePreview: picked.requiresPreview,
             replacing: resolved.replacement,
-            loc: loc
-        ) { [weak self] text, app, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-        }
+            nestedSnippetLookup: nestedSnippetLookup(),
+            loc: loc,
+            onInject: { [weak self] text, app, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+            }
+        )
     }
 
     private func presentPaletteSelectionFailure(
@@ -464,8 +509,16 @@ extension AppDelegate {
     }
 
     func presentAIPalette() {
-        AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
-        }
+        AITransformFlow.presentFromHotkey(
+            nestedSnippetLookup: { [weak self] in
+                self?.nestedSnippetLookup() ?? { _ in nil }
+            },
+            onSnippetUsed: { [weak self] snippetID in
+                self?.recordAISnippetUsed(snippetID: snippetID, fallback: nil)
+            },
+            onInject: { [weak self] text, sourceApp, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+            }
+        )
     }
 }

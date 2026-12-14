@@ -4,6 +4,119 @@ import XCTest
 final class AIPreferencesCoverageTests: XCTestCase {
     // MARK: - AIPreferences
 
+    func testAIPreferencesMasterEnableDefaultsOnAndTypedTriggersDefaultsOff() {
+        let savedEnabled = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
+        let savedTypedTriggers = UserDefaults.standard.object(forKey: AIPreferences.typedTriggersEnabledKey)
+        defer {
+            if let savedEnabled {
+                UserDefaults.standard.set(savedEnabled, forKey: AIPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+            }
+            if let savedTypedTriggers {
+                UserDefaults.standard.set(savedTypedTriggers, forKey: AIPreferences.typedTriggersEnabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.typedTriggersEnabledKey)
+            }
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+
+        UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+        UserDefaults.standard.removeObject(forKey: AIPreferences.typedTriggersEnabledKey)
+
+        XCTAssertTrue(AIPreferences.isEnabled)
+        XCTAssertFalse(AIPreferences.isTypedTriggersEnabled)
+
+        AIPreferences.isEnabled = false
+        XCTAssertFalse(AIPreferences.isEnabled)
+        AIPreferences.isEnabled = true
+        XCTAssertTrue(AIPreferences.isEnabled)
+
+        AIPreferences.isTypedTriggersEnabled = true
+        XCTAssertTrue(AIPreferences.isTypedTriggersEnabled)
+        AIPreferences.isTypedTriggersEnabled = false
+        XCTAssertFalse(AIPreferences.isTypedTriggersEnabled)
+    }
+
+    func testSecondaryAIConsumersRemainInactiveOnFreshDefaults() async {
+        let savedEnabled = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
+        let savedTagSuggestions = UserDefaults.standard.object(forKey: SnippetTagSuggester.enabledKey)
+        let savedSemanticRouting = UserDefaults.standard.object(forKey: AIPreferences.semanticRoutingEnabledKey)
+        let savedProofread = UserDefaults.standard.object(forKey: VoicePreferences.proofreadBeforeInsertKey)
+        defer {
+            if let savedEnabled {
+                UserDefaults.standard.set(savedEnabled, forKey: AIPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+            }
+            if let savedTagSuggestions {
+                UserDefaults.standard.set(savedTagSuggestions, forKey: SnippetTagSuggester.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: SnippetTagSuggester.enabledKey)
+            }
+            if let savedSemanticRouting {
+                UserDefaults.standard.set(savedSemanticRouting, forKey: AIPreferences.semanticRoutingEnabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.semanticRoutingEnabledKey)
+            }
+            if let savedProofread {
+                UserDefaults.standard.set(savedProofread, forKey: VoicePreferences.proofreadBeforeInsertKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: VoicePreferences.proofreadBeforeInsertKey)
+            }
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+
+        UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+        UserDefaults.standard.removeObject(forKey: SnippetTagSuggester.enabledKey)
+        UserDefaults.standard.removeObject(forKey: AIPreferences.semanticRoutingEnabledKey)
+        UserDefaults.standard.removeObject(forKey: VoicePreferences.proofreadBeforeInsertKey)
+
+        XCTAssertTrue(AIPreferences.isEnabled)
+        XCTAssertFalse(SnippetTagSuggester.isActive)
+        XCTAssertFalse(PaletteToolRouter.shouldAttemptRouting(query: "valid query"))
+        let readiness = await AITransformCorrector(kind: .proofread).probe()
+        XCTAssertEqual(readiness, .requiresConfiguration(.disabledInSettings))
+
+        // The AI master switch off reports the same setting reason, not a missing download.
+        VoicePreferences.isProofreadBeforeInsertEnabled = true
+        AIPreferences.isEnabled = false
+        let disabledReadiness = await AITransformCorrector(kind: .proofread).probe()
+        XCTAssertEqual(disabledReadiness, .requiresConfiguration(.disabledInSettings))
+    }
+
+    func testTypedTriggersMigrationKeepsPassiveCachingForExplicitlyEnabledUpgrades() throws {
+        let suite = "AIPreferencesCoverageTests.typedTriggersMigration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Upgrade from a build where devtype.ai.enabled = true also ran passive caching.
+        defaults.set(true, forKey: AIPreferences.enabledKey)
+        XCTAssertTrue(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+        XCTAssertEqual(defaults.object(forKey: AIPreferences.typedTriggersEnabledKey) as? Bool, true)
+        XCTAssertTrue(SelectionMonitor(defaults: defaults).isFeatureEnabled)
+        // Runs once: a later explicit opt-out survives the next launch.
+        defaults.set(false, forKey: AIPreferences.typedTriggersEnabledKey)
+        XCTAssertFalse(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+        XCTAssertEqual(defaults.object(forKey: AIPreferences.typedTriggersEnabledKey) as? Bool, false)
+    }
+
+    func testTypedTriggersMigrationLeavesFreshAndDisabledInstallsOptedOut() throws {
+        for enabled in [nil, false] as [Bool?] {
+            let suite = "AIPreferencesCoverageTests.typedTriggersFresh.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            if let enabled { defaults.set(enabled, forKey: AIPreferences.enabledKey) }
+
+            XCTAssertTrue(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+            XCTAssertEqual(defaults.object(forKey: AIPreferences.typedTriggersEnabledKey) as? Bool, false)
+            // A later explicit AI toggle must not opt a fresh install into background monitoring.
+            defaults.set(true, forKey: AIPreferences.enabledKey)
+            XCTAssertFalse(AIPreferences.migrateTypedTriggersOptInIfNeeded(defaults: defaults))
+            XCTAssertFalse(SelectionMonitor(defaults: defaults).isFeatureEnabled)
+        }
+    }
+
     func testAIPreferencesOutputMode() {
         let original = AIPreferences.outputMode(for: .proofread)
         AIPreferences.setOutputMode(.direct, for: .proofread)

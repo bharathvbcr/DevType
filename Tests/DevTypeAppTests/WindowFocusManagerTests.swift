@@ -229,8 +229,16 @@ final class WindowFocusManagerTests: XCTestCase {
             canUseAX: false,
             canPostEvents: false
         )
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
         let onboarding = PermissionOnboardingController(
             permissionSnapshotProvider: { snapshot },
+            dragCompanion: companion,
             onFinished: { _ in }
         )
         let window = makeWindow(contentView: onboarding.view)

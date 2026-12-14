@@ -784,14 +784,22 @@ final class SourceContractTests: XCTestCase {
     /// The authoring boundary: the snippet editor refuses to save a Custom snippet with no
     /// instructions, so the failure surfaces while the user is writing it rather than at the
     /// moment they type the trigger.
+    ///
+    /// The save-time validation lives in the editor's form state (`SnippetEditorSheet+FormState`)
+    /// since the editor's AI mode was unified; `SnippetEditorFormStateTests` drives it.
     func testSnippetEditorRefusesACustomSnippetWithNoInstructions() throws {
-        let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        let formState = try source("Sources/DevTypeAppCore/SnippetEditorSheet+FormState.swift")
+        guard let customCase = formState.range(of: "case .some(.custom):") else {
+            return XCTFail("The editor must recognise a Custom AI snippet when validating the body.")
+        }
+        let afterCustomCase = formState[customCase.upperBound...].prefix(400)
         XCTAssertTrue(
-            editor.contains("AITransformKind.named(selectedAITransform) == .custom"),
-            "The editor must recognise a Custom AI snippet when validating the body."
+            afterCustomCase.contains("AIActionSelection.normalized(replacement) == nil")
+                && afterCustomCase.contains("bodyValidation = .missingCustomInstructions"),
+            "A Custom AI snippet with a blank body must be refused at save time."
         )
         XCTAssertTrue(
-            editor.contains("editor.error.customInstructions"),
+            formState.contains("editor.error.customInstructions"),
             "A refused save must say why, in the user's language."
         )
     }
@@ -1374,6 +1382,7 @@ final class SourceContractTests: XCTestCase {
         let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
         let applyBody = try SourceTree.functionBody("func applyCopyResult(", in: appDelegate)
         let paletteBody = try SourceTree.functionBody("func openCopyPalette(", in: appDelegate)
+        let copyCommandBody = try SourceTree.functionBody("func handleCopyPaletteCommand(", in: appDelegate)
 
         XCTAssertTrue(
             applyBody.contains("clipboardCopyRouter.copy(.secret("),
@@ -1388,7 +1397,11 @@ final class SourceContractTests: XCTestCase {
             "Image snippet copies must route through ClipboardCopyRouter as .userImage."
         )
         XCTAssertTrue(
-            paletteBody.contains("clipboardCopyRouter.copy(.userText("),
+            paletteBody.contains("handleCopyPaletteCommand("),
+            "Copy palette command picks must delegate to handleCopyPaletteCommand."
+        )
+        XCTAssertTrue(
+            copyCommandBody.contains("clipboardCopyRouter.copy(.userText("),
             "Copy palette command text must route through ClipboardCopyRouter as .userText."
         )
         let searchExpansion = try SourceTree.functionBody("func expandFromSearch(", in: appDelegate)
@@ -1430,8 +1443,8 @@ final class SourceContractTests: XCTestCase {
             (searchResidualArm.components(separatedBy: "case .").first ?? "").contains("applyCopyResult(result"),
             "Search expansion must surface an unrecovered keychain-locked / migration failure, not drop it."
         )
-        let paletteCopy = try XCTUnwrap(paletteBody.range(of: "clipboardCopyRouter.copy(.userText("))
-        let paletteUsage = try XCTUnwrap(paletteBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
+        let paletteCopy = try XCTUnwrap(copyCommandBody.range(of: "clipboardCopyRouter.copy(.userText("))
+        let paletteUsage = try XCTUnwrap(copyCommandBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
         XCTAssertLessThan(
             paletteCopy.lowerBound,
             paletteUsage.lowerBound,

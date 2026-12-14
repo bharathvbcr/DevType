@@ -14,6 +14,12 @@ final class PermissionDragCompanionController {
     static let defaultPollInterval: TimeInterval = 1.0
     static let defaultAutoDismissDelay: TimeInterval = 1.2
 
+    enum BundleState: Equatable {
+        case installedAtPreferredPath
+        case relocatedAppBundle
+        case unpackaged
+    }
+
     private let probe: () -> PermissionSnapshot
     private let isPackagedProvider: () -> Bool
     private let bundleURLProvider: () -> URL
@@ -22,6 +28,8 @@ final class PermissionDragCompanionController {
     private let pollInterval: TimeInterval
     private let autoDismissDelay: TimeInterval
     private let loc: LocalizationManager
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
 
     /// Anchored inline container view embedded by the host controller. Starts hidden.
     let drawerView: GlassCardView
@@ -36,24 +44,32 @@ final class PermissionDragCompanionController {
 
     private var targetKind: PermissionKind?
     private var isGranted = false
-    private var isPackaged = true
+    private var bundleState: BundleState = .installedAtPreferredPath
     private var pollTimer: Timer?
     private var autoDismissWorkItem: DispatchWorkItem?
     private var copyFeedbackWorkItem: DispatchWorkItem?
+
+    private var isDraggingAllowed: Bool {
+        bundleState == .installedAtPreferredPath && !isGranted
+    }
+
+    private static func defaultCopyPath(_ url: URL) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(url.path, forType: .string)
+    }
 
     init(
         probe: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         isPackagedProvider: @escaping () -> Bool = { ProcessIdentity.shared.isPackaged },
         bundleURLProvider: @escaping () -> URL = { Bundle.main.bundleURL },
         revealInFinder: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
-        copyAppPath: @escaping (URL) -> Void = { url in
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(url.path, forType: .string)
-        },
+        copyAppPath: @escaping (URL) -> Void = PermissionDragCompanionController.defaultCopyPath,
         pollInterval: TimeInterval = defaultPollInterval,
         autoDismissDelay: TimeInterval = defaultAutoDismissDelay,
-        loc: LocalizationManager = .shared
+        loc: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)? = nil
     ) {
         self.probe = probe
         self.isPackagedProvider = isPackagedProvider
@@ -63,6 +79,15 @@ final class PermissionDragCompanionController {
         self.pollInterval = pollInterval
         self.autoDismissDelay = autoDismissDelay
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
+        self.onPermissionGranted = onPermissionGranted
+
+        let initialBundleURL = bundleURLProvider()
+        let initialBundleState = Self.classifyBundleState(
+            isPackaged: isPackagedProvider(),
+            bundlePath: initialBundleURL.path
+        )
+        self.bundleState = initialBundleState
 
         self.drawerView = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.08))
         self.headerIconBadge = IconBadgeView(
@@ -80,8 +105,8 @@ final class PermissionDragCompanionController {
         )
         self.closeButton = NSButton()
         self.draggableView = DraggableAppBundleView(
-            bundleURL: bundleURLProvider(),
-            isDraggingEnabled: isPackagedProvider()
+            bundleURL: initialBundleURL,
+            isDraggingEnabled: initialBundleState == .installedAtPreferredPath
         )
         self.instructionLabel = DevTypeTheme.makeLabel(
             "",
@@ -118,6 +143,16 @@ final class PermissionDragCompanionController {
         copyFeedbackWorkItem?.cancel()
     }
 
+    /// Classifies the running bundle into canonical `/Applications/DevType.app`,
+    /// a packaged `.app` running from another path (DMG, Downloads, `.build`, etc.),
+    /// or an unpackaged binary.
+    static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleState {
+        guard isPackaged else { return .unpackaged }
+        return ProcessIdentity.isInstalledAtPreferredPath(bundlePath: bundlePath)
+            ? .installedAtPreferredPath
+            : .relocatedAppBundle
+    }
+
     /// True only for Accessibility or Input Monitoring when that permission is still missing.
     static func isEligible(kind: PermissionKind, snapshot: PermissionSnapshot) -> Bool {
         switch kind {
@@ -148,7 +183,8 @@ final class PermissionDragCompanionController {
     }
 
     /// Reveals (or updates) the anchored permission guide drawer for `kind` when eligible.
-    func show(for kind: PermissionKind) {
+    func show(for kind: PermissionKind, anchorScreen: NSScreen? = nil) {
+        _ = anchorScreen
         let snapshot = probe()
         guard Self.isEligible(kind: kind, snapshot: snapshot) else {
             dismiss()
@@ -160,14 +196,17 @@ final class PermissionDragCompanionController {
         copyFeedbackWorkItem = nil
         targetKind = kind
         isGranted = false
-        isPackaged = isPackagedProvider()
+        bundleState = Self.classifyBundleState(
+            isPackaged: isPackagedProvider(),
+            bundlePath: bundleURLProvider().path
+        )
 
         applyCopyAndState()
         drawerView.isHidden = false
         startPolling()
 
         if !titleLabel.stringValue.isEmpty {
-            DevTypeAccessibility.announce(titleLabel.stringValue)
+            announcementCoordinator.announceImmediate(titleLabel.stringValue)
         }
     }
 
@@ -177,6 +216,7 @@ final class PermissionDragCompanionController {
         cancelAutoDismiss()
         copyFeedbackWorkItem?.cancel()
         copyFeedbackWorkItem = nil
+        announcementCoordinator.reset(clearHistory: true)
         targetKind = nil
         isGranted = false
 
@@ -201,7 +241,8 @@ final class PermissionDragCompanionController {
         isGranted = true
         stopPolling()
         applyCopyAndState()
-        DevTypeAccessibility.announce(grantedStatusText(for: kind))
+        announcementCoordinator.announceImmediate(grantedStatusText(for: kind))
+        onPermissionGranted?(kind, snapshot)
         scheduleAutoDismiss()
     }
 
@@ -287,6 +328,9 @@ final class PermissionDragCompanionController {
         draggableView.onActivate = { [weak self] url in
             self?.revealInFinder(url)
         }
+        draggableView.onCopyPath = { [weak self] _ in
+            self?.copyAppPathClicked()
+        }
         dragWell.addSubview(draggableView)
 
         NSLayoutConstraint.activate([
@@ -336,30 +380,53 @@ final class PermissionDragCompanionController {
         closeButton.toolTip = closeTitle
         closeButton.setAccessibilityLabel(closeTitle)
 
-        revealButton.title = loc.s("permission.dragCompanion.revealInFinder")
-        copyPathButton.title = loc.s("permission.dragCompanion.copyAppPath")
+        let revealTitle = loc.s("permission.dragCompanion.revealInFinder")
+        let copyPathTitle = loc.s("permission.dragCompanion.copyAppPath")
+        revealButton.title = revealTitle
+        copyPathButton.title = copyPathTitle
 
-        let dragHelp = isPackaged
-            ? loc.s("permission.dragCompanion.dragHelp")
-            : loc.s("permission.dragCompanion.unpackaged.instruction")
-        draggableView.isDraggingEnabled = isPackaged && !isGranted
-        draggableView.updateAccessibility(label: titleText(for: kind), help: dragHelp)
+        let dragHelp: String
+        switch bundleState {
+        case .installedAtPreferredPath:
+            dragHelp = loc.s("permission.dragCompanion.dragHelp")
+        case .relocatedAppBundle:
+            dragHelp = loc.s("permission.dragCompanion.relocated.dragHelp")
+        case .unpackaged:
+            dragHelp = loc.s("permission.dragCompanion.unpackaged.instruction")
+        }
+        draggableView.isDraggingEnabled = isDraggingAllowed
+        draggableView.updateAccessibility(
+            label: titleText(for: kind),
+            help: dragHelp,
+            revealActionTitle: revealTitle,
+            copyPathActionTitle: copyPathTitle
+        )
 
         if isGranted {
             headerIconBadge.setSymbol("checkmark", tint: DevTypeTheme.statusGreen)
             instructionLabel.stringValue = loc.s("permission.dragCompanion.granted.instruction")
             statusPill.update(text: grantedStatusText(for: kind), tint: DevTypeTheme.statusGreen)
-        } else if !isPackaged {
-            headerIconBadge.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
-            instructionLabel.stringValue = loc.s("permission.dragCompanion.unpackaged.instruction")
-            statusPill.update(
-                text: loc.s("permission.dragCompanion.status.unpackaged"),
-                tint: DevTypeTheme.statusOrange
-            )
         } else {
-            headerIconBadge.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.accent)
-            instructionLabel.stringValue = instructionText(for: kind)
-            statusPill.update(text: waitingStatusText(for: kind), tint: DevTypeTheme.accent)
+            switch bundleState {
+            case .installedAtPreferredPath:
+                headerIconBadge.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.accent)
+                instructionLabel.stringValue = instructionText(for: kind)
+                statusPill.update(text: waitingStatusText(for: kind), tint: DevTypeTheme.accent)
+            case .relocatedAppBundle:
+                headerIconBadge.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+                instructionLabel.stringValue = loc.s("permission.dragCompanion.relocated.instruction")
+                statusPill.update(
+                    text: loc.s("permission.dragCompanion.status.relocated"),
+                    tint: DevTypeTheme.statusOrange
+                )
+            case .unpackaged:
+                headerIconBadge.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+                instructionLabel.stringValue = loc.s("permission.dragCompanion.unpackaged.instruction")
+                statusPill.update(
+                    text: loc.s("permission.dragCompanion.status.unpackaged"),
+                    tint: DevTypeTheme.statusOrange
+                )
+            }
         }
     }
 
@@ -464,7 +531,7 @@ final class PermissionDragCompanionController {
         copyAppPath(bundleURLProvider())
         let copiedMessage = loc.s("permission.dragCompanion.copiedAppPath")
         copyPathButton.title = copiedMessage
-        DevTypeAccessibility.announce(copiedMessage)
+        announcementCoordinator.announceImmediate(copiedMessage)
 
         copyFeedbackWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -487,5 +554,7 @@ final class PermissionDragCompanionController {
     var titleTextForTesting: String { titleLabel.stringValue }
     var instructionTextForTesting: String { instructionLabel.stringValue }
     var statusTextForTesting: String { statusPill.accessibilityValue() as? String ?? "" }
+    var dragHelpForTesting: String { draggableView.accessibilityHelp() ?? "" }
+    var bundleStateForTesting: BundleState { bundleState }
     var isGrantedForTesting: Bool { isGranted }
 }
