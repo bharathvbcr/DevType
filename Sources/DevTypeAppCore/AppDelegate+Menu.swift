@@ -508,13 +508,29 @@ extension AppDelegate {
     func refreshCheckForUpdatesMenuItem() {
         assertMainThread()
         guard let checkForUpdatesMenuItem else { return }
-        let isChecking = MainActor.assumeIsolated {
-            AsyncOperationCenter.shared.isRunning(.updateCheck)
+        let (isChecking, isInstalling) = MainActor.assumeIsolated {
+            (
+                AsyncOperationCenter.shared.isRunning(.updateCheck),
+                AsyncOperationCenter.shared.isRunning(.updateInstall)
+            )
         }
-        checkForUpdatesMenuItem.isEnabled = !isChecking
-        checkForUpdatesMenuItem.title = loc.s(
-            isChecking ? "menu.checkForUpdates.checking" : "menu.checkForUpdates"
-        )
+        if isInstalling {
+            checkForUpdatesMenuItem.isEnabled = false
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates.installing")
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle")
+        } else if isChecking {
+            checkForUpdatesMenuItem.isEnabled = false
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates.checking")
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle")
+        } else if let pending = UpdatePreferences.pendingUpdateVersion() {
+            checkForUpdatesMenuItem.isEnabled = true
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates.available", pending.releaseCore)
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle.fill")
+        } else {
+            checkForUpdatesMenuItem.isEnabled = true
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates")
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle")
+        }
     }
 
     func refreshActiveOperationsUI() {

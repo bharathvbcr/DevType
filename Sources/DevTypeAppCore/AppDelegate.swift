@@ -136,6 +136,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
+    private var updateScheduler: UpdateScheduler?
+    private var updateStatusObserver: NSObjectProtocol?
     /// Registration tokens for `ResourceGovernor.shared`, unregistered on termination.
     private var resourceGovernorTokens: [UUID] = []
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
@@ -208,10 +211,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         DevLogMirror.shared.start()
         startResourceGovernance()
 
+        // Confirm clean launch after an in-app update swap (keeps `.previous` available for rollback).
+        UpdateInstaller.confirmCleanLaunch()
+
         // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
+        // update — never a failure modal — so a launch without connectivity stays silent. Async
+        // and off the launch path: a slow DNS lookup must not delay the status item appearing.
         UpdateFlow.checkAutomaticallyIfDue()
+        MainActor.assumeIsolated {
+            updateScheduler = UpdateScheduler {
+                UpdateFlow.checkAutomaticallyIfDue()
+            }
+        }
+        updateStatusObserver = NotificationCenter.default.addObserver(
+            forName: UpdatePreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCheckForUpdatesMenuItem()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .devTypeLanguageChanged,
@@ -326,6 +344,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        MainActor.assumeIsolated {
+            updateScheduler?.invalidate()
+            updateScheduler = nil
+        }
+        if let updateStatusObserver {
+            NotificationCenter.default.removeObserver(updateStatusObserver)
+            self.updateStatusObserver = nil
+        }
         VoiceDictationController.shared.cancelForTermination()
         VoiceSpeechController.shared.stopForTermination()
         PreferencesWindowController.shared.stopSpeechPreview()

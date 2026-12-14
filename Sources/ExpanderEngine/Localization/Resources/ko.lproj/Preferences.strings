@@ -12,6 +12,16 @@
 "prefs.general.updates.auto" = "자동으로 업데이트 확인";
 "prefs.general.updates.note" = "기본적으로 꺼져 있습니다. 켜면 DevType이 하루에 한 번 GitHub에 새 릴리스가 있는지 확인합니다. 버전, 기기, 사용 데이터는 전송하지 않으며 무엇도 자동으로 다운로드하거나 설치하지 않습니다.";
 "prefs.general.updates.checkNow" = "지금 확인";
+"prefs.general.updates.retryCheck" = "다시 확인";
+"prefs.general.updates.installNow" = "업데이트 설치";
+"prefs.general.updates.installVersion" = "%@ 설치";
+"prefs.general.updates.installing" = "설치 중…";
+"prefs.general.updates.viewReleaseNotes" = "릴리스 노트 보기";
+"prefs.general.updates.rollback" = "이전 버전으로 되돌리기";
+"prefs.general.updates.rollbackVersion" = "%@ 버전으로 되돌리기";
+"prefs.general.updates.available" = "업데이트 사용 가능: DevType %@";
+"prefs.general.updates.lastFailure" = "마지막 자동 확인 실패: %@";
+"prefs.general.updates.lastFailureAt" = "마지막 자동 확인 실패 (%@): %@";
 "prefs.general.updates.never" = "확인한 적 없음";
 "prefs.general.updates.lastChecked" = "마지막 확인 %@";
 "prefs.general.updates.currentVersion" = "현재 버전 %@";
