@@ -111,6 +111,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
                 "cancelButton must never be relabeled on \(step)"
             )
             XCTAssertEqual(controller.utilityButtonForTesting?.keyEquivalent, "", "utilityButton must have empty keyEquivalent on \(step)")
+            XCTAssertEqual(controller.limitedModeActionButtonForTesting.keyEquivalent, "", "limitedModeActionButton must have empty keyEquivalent on \(step)")
             XCTAssertEqual(controller.secondaryButtonForTesting?.keyEquivalent, "", "secondaryButton must have empty keyEquivalent on \(step)")
             XCTAssertEqual(controller.backButtonForTesting?.keyEquivalent, "", "backButton must have empty keyEquivalent on \(step)")
             XCTAssertEqual(controller.primaryButtonForTesting?.keyEquivalent, "\r", "primaryButton must keep Return on \(step)")
@@ -358,6 +359,7 @@ final class PermissionOnboardingUXTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         var deferredCount = 0
+        var relaunchCount = 0
         var completedFlags: [Bool] = []
         let deniedSnapshot = PermissionSnapshot(
             canListenTap: false,
@@ -367,6 +369,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let controller = PermissionOnboardingController(
             defaults: defaults,
             permissionSnapshotProvider: { deniedSnapshot },
+            relaunchHandler: {
+                relaunchCount += 1
+                return true
+            },
             onDeferred: { deferredCount += 1 },
             onFinished: { completed in completedFlags.append(completed) }
         )
@@ -378,31 +384,88 @@ final class PermissionOnboardingUXTests: XCTestCase {
 
         controller.setStepForTesting(.accessibilityAndPost)
         let utility = try XCTUnwrap(controller.utilityButtonForTesting)
-        // PR #108 shows Relaunch DevType in the utility slot on Step 3 while Accessibility is
-        // missing, so before a request attempt the slot is not empty: it must just not be the
-        // limited-mode deferral.
-        XCTAssertNotEqual(
-            utility.title,
-            LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
-            "Open Home (Limited Mode) stays hidden before an Accessibility request attempt"
-        )
+        let limitedModeButton = controller.limitedModeActionButtonForTesting
+        // Before an Accessibility request attempt, Relaunch DevType is visible in the footer
+        // while the limited-mode banner and its inline action stay hidden.
+        XCTAssertFalse(utility.isHidden)
         XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
         XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(limitedModeButton.isHidden)
 
         controller.setDidAttemptAccessibilityRequestForTesting(true)
-        XCTAssertFalse(utility.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode)")
-        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertFalse(utility.isHidden, "Relaunch DevType must stay visible in the footer after declining Accessibility")
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
         XCTAssertTrue(utility.keyEquivalent.isEmpty, "utilityButton must keep an empty keyEquivalent")
         XCTAssertEqual(controller.primaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.requestAccessibility"))
         XCTAssertEqual(controller.secondaryButtonForTesting?.title, LocalizationManager.shared.s("onboarding.openAccessibility"))
         XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertEqual(controller.limitedModeTextForTesting, LocalizationManager.shared.s("onboarding.ax.limitedModeNote"))
+        XCTAssertFalse(limitedModeButton.isHidden, "Declining Accessibility on Step 3 reveals Open Home (Limited Mode) inside the banner")
+        XCTAssertTrue(limitedModeButton.isEnabled)
+        XCTAssertEqual(limitedModeButton.title, LocalizationManager.shared.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(limitedModeButton.keyEquivalent.isEmpty, "limitedModeActionButton must keep an empty keyEquivalent")
 
         utility.performClick(nil)
+        XCTAssertEqual(relaunchCount, 1, "Clicking utilityButton on Step 3 must invoke relaunchApp()")
+        XCTAssertEqual(deferredCount, 0)
+        XCTAssertTrue(completedFlags.isEmpty)
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+
+        limitedModeButton.performClick(nil)
         XCTAssertEqual(deferredCount, 1)
         XCTAssertEqual(completedFlags, [false])
         XCTAssertTrue(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
         XCTAssertFalse(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+    }
+
+    func testStep3LimitedModeBannerHidesWhenRequestInFlightOrGrantedAndRefreshesLocalization() throws {
+        var snapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+        controller.setStepForTesting(.accessibilityAndPost)
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
+
+        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
+        let limitedModeButton = controller.limitedModeActionButtonForTesting
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            controller.refreshLocalization()
+            XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            XCTAssertFalse(limitedModeButton.isHidden)
+            XCTAssertEqual(
+                limitedModeButton.title,
+                LocalizationManager.shared.s("onboarding.openHomeLimitedMode"),
+                "[\(language.rawValue)] refreshLocalization must update limitedModeActionButton title"
+            )
+            XCTAssertEqual(
+                utility.title,
+                LocalizationManager.shared.s("onboarding.relaunch"),
+                "[\(language.rawValue)] utilityButton must keep Relaunch DevType title"
+            )
+        }
+
+        // Hide immediately while a new Accessibility request is in flight.
+        controller.setRequestInFlightForTesting(true)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(limitedModeButton.isHidden)
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
+
+        controller.setRequestInFlightForTesting(false)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(limitedModeButton.isHidden)
+
+        // Hide immediately once Accessibility is granted, while keeping Relaunch if Post Events is still missing.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.renderForTesting()
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(limitedModeButton.isHidden)
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, LocalizationManager.shared.s("onboarding.relaunch"))
     }
 
     func testStep3LimitedModeCalloutFitsAtFixed620x640GeometryAcrossLanguages() {
@@ -427,6 +490,15 @@ final class PermissionOnboardingUXTests: XCTestCase {
             controller.view.layoutSubtreeIfNeeded()
 
             XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+            XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+            XCTAssertEqual(
+                controller.limitedModeActionButtonForTesting.title,
+                LocalizationManager.shared.s("onboarding.openHomeLimitedMode")
+            )
+            XCTAssertEqual(
+                controller.utilityButtonForTesting?.title,
+                LocalizationManager.shared.s("onboarding.relaunch")
+            )
             let visibleLabels = descendants(of: controller.view)
                 .compactMap { $0 as? NSTextField }
                 .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
