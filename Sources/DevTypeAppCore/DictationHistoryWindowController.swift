@@ -7,6 +7,13 @@ extension Notification.Name {
     static let devTypeVoiceLiveDictationWillStart = Notification.Name(
         "devtype.voice.liveDictation.willStart"
     )
+
+    /// Posted after sessions are deleted outside the History window (e.g. the Recent
+    /// Dictations menu's Clear), so an open History window reloads instead of showing
+    /// sessions that no longer exist.
+    static let devTypeDictationHistoryDidChange = Notification.Name(
+        "devtype.voice.dictationHistory.didChange"
+    )
 }
 
 /// Searchable master-detail browser for persisted dictation sessions (both delivered and
@@ -63,6 +70,7 @@ final class DictationHistoryWindowController: NSWindowController,
     private var isRetranscribing = false
     private var liveDictationObserver: NSObjectProtocol?
     private var windowCloseObserver: NSObjectProtocol?
+    private var historyChangeObserver: NSObjectProtocol?
 
     // MARK: - UI Controls
 
@@ -205,6 +213,9 @@ final class DictationHistoryWindowController: NSWindowController,
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
+        if let historyChangeObserver {
+            NotificationCenter.default.removeObserver(historyChangeObserver)
+        }
     }
 
     // MARK: - Observers
@@ -217,6 +228,16 @@ final class DictationHistoryWindowController: NSWindowController,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleLiveDictationWillStart()
+            }
+        }
+
+        historyChangeObserver = NotificationCenter.default.addObserver(
+            forName: .devTypeDictationHistoryDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reloadHistory()
             }
         }
 

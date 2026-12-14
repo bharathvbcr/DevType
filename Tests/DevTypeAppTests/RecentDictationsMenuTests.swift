@@ -276,7 +276,31 @@ final class RecentDictationsMenuTests: XCTestCase {
             $0.action == #selector(RecentDictationsMenuController.handleClearDelivered(_:))
         })
         XCTAssertTrue(clearItem.isEnabled)
+        var alertTitles: [String] = []
+        var confirmChoice = 1 // Cancel first: nothing may be deleted without confirmation.
+        DevTypeAlert.presenterOverride = { title, _, _, _, _, handler in
+            alertTitles.append(title)
+            handler?(confirmChoice)
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+        let toastsBeforeClear = toastMessages.count
         controller.handleClearDelivered(clearItem)
+        XCTAssertEqual(alertTitles, [LocalizationManager.shared.s("menu.recentDictations.clear.confirm.title")])
+        XCTAssertEqual(toastMessages.count, toastsBeforeClear, "Cancel must not clear anything")
+        controller.menuWillOpen(menu)
+        XCTAssertEqual(
+            menu.items.filter { !$0.isAlternate && $0.action == #selector(RecentDictationsMenuController.handlePrimaryClick(_:)) }.count,
+            2,
+            "Cancel must keep the delivered session"
+        )
+        let clearAgain = try XCTUnwrap(menu.items.first {
+            $0.action == #selector(RecentDictationsMenuController.handleClearDelivered(_:))
+        })
+
+        confirmChoice = 0
+        let historyChanged = expectation(forNotification: .devTypeDictationHistoryDidChange, object: nil)
+        controller.handleClearDelivered(clearAgain)
+        wait(for: [historyChanged], timeout: 1)
         XCTAssertEqual(toastMessages.last, LocalizationManager.shared.s("menu.recentDictations.cleared"))
 
         // Re-opening shows only the undelivered session and disables Clear.

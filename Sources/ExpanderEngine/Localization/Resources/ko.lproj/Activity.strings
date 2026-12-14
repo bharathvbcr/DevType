@@ -20,6 +20,9 @@
 "menu.recentDictations.empty" = "최근 받아쓰기 없음";
 "menu.recentDictations.clear" = "최근 받아쓰기 지우기";
 "menu.recentDictations.cleared" = "전달된 최근 받아쓰기를 지웠습니다";
+"menu.recentDictations.clear.confirm.title" = "전달된 받아쓰기를 지울까요?";
+"menu.recentDictations.clear.confirm.message" = "전달된 모든 받아쓰기의 오디오와 받아쓰기 내용이 영구적으로 삭제됩니다. 전달되지 않은 받아쓰기는 유지됩니다.";
+"menu.recentDictations.clear.confirm.action" = "지우기";
 "menu.recentDictations.copied" = "받아쓰기 복사됨";
 "menu.recentDictations.unavailable" = "해당 받아쓰기는 더 이상 사용할 수 없습니다.";
 "menu.recentDictations.review" = "검토";

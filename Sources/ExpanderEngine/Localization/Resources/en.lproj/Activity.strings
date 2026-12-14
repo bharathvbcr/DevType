@@ -20,6 +20,9 @@
 "menu.recentDictations.empty" = "No Recent Dictations";
 "menu.recentDictations.clear" = "Clear Recent Dictations";
 "menu.recentDictations.cleared" = "Recent delivered dictations cleared";
+"menu.recentDictations.clear.confirm.title" = "Clear Delivered Dictations?";
+"menu.recentDictations.clear.confirm.message" = "This permanently deletes the audio and transcripts of every delivered dictation. Undelivered dictations are kept.";
+"menu.recentDictations.clear.confirm.action" = "Clear";
 "menu.recentDictations.copied" = "Dictation copied";
 "menu.recentDictations.unavailable" = "That dictation is no longer available.";
 "menu.recentDictations.review" = "Review";

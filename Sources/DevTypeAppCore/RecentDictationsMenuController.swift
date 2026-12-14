@@ -253,9 +253,23 @@ final class RecentDictationsMenuController: NSObject, NSMenuDelegate {
     }
 
     @objc func handleClearDelivered(_ sender: NSMenuItem) {
+        // Deleting every delivered session (audio and transcripts) is irreversible: confirm, as
+        // the History browser does for its deletes.
+        DevTypeAlert.confirm(
+            title: localization.s("menu.recentDictations.clear.confirm.title"),
+            message: localization.s("menu.recentDictations.clear.confirm.message"),
+            confirmTitle: localization.s("menu.recentDictations.clear.confirm.action"),
+            destructive: true
+        ) { [weak self] in
+            self?.clearDeliveredSessions()
+        }
+    }
+
+    private func clearDeliveredSessions() {
         let removed = recoveryService.discardDeliveredSessions(baseDirectory: baseDirectory)
         cachedSessionsByID = cachedSessionsByID.filter { !$0.value.isDelivered }
         if removed > 0 {
+            NotificationCenter.default.post(name: .devTypeDictationHistoryDidChange, object: nil)
             showToast(localization.s("menu.recentDictations.cleared"), "trash", false)
         }
     }

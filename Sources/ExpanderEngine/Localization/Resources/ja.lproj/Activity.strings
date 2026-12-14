@@ -20,6 +20,9 @@
 "menu.recentDictations.empty" = "最近の音声入力なし";
 "menu.recentDictations.clear" = "最近の音声入力を消去";
 "menu.recentDictations.cleared" = "配信済みの音声入力を消去しました";
+"menu.recentDictations.clear.confirm.title" = "配信済みの音声入力を消去しますか？";
+"menu.recentDictations.clear.confirm.message" = "配信済みのすべての音声入力の音声と文字起こしが完全に削除されます。未配信の音声入力は保持されます。";
+"menu.recentDictations.clear.confirm.action" = "消去";
 "menu.recentDictations.copied" = "音声入力をコピーしました";
 "menu.recentDictations.unavailable" = "その音声入力は利用できなくなりました。";
 "menu.recentDictations.review" = "確認";
