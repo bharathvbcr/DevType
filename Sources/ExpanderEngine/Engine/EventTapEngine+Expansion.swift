@@ -868,7 +868,7 @@ extension EventTapEngine {
             replayKeptDelimiter = true
         }
 
-        pipeline.injectWithTrace(
+        pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
             swallowed: swallowed,

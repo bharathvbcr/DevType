@@ -117,7 +117,10 @@ public struct ExpansionTrace: Equatable, Sendable {
 ///
 /// Always constructed off the `CGEventTap` callback thread (in `performDeferredExpand` or
 /// `TextInjectionPipeline`) so the tap callback itself never allocates.
-final class ExpansionTraceRecorder {
+///
+/// Public only so `TextInjectionPipeline.inject(trace:)` can name it; every member stays
+/// internal, so nothing outside the engine can construct or drive one.
+public final class ExpansionTraceRecorder {
     private static let signposter = OSSignposter(logger: DevTypeLog.inject)
 
     private let lock = UnfairLock()

@@ -285,44 +285,8 @@ public final class TextInjectionPipeline {
         /// When true, the expansion succeeded under `.keepDelimiter` with a control delimiter
         /// (Return/Tab) or mid-text cursor offset, so `swallowed` must be replayed after delivery.
         replayKeptDelimiter: Bool = false,
-        completion: InjectionCompletion? = nil
-    ) {
-        enqueueInjection(
-            snippet: snippet, triggerLength: triggerLength, swallowed: swallowed,
-            clipboardOverride: clipboardOverride, lastEventCharacterCount: lastEventCharacterCount,
-            plan: plan, terminator: terminator, eraseCountOverride: eraseCountOverride,
-            erasePlan: erasePlan, preResolvedText: preResolvedText,
-            preResolvedCursorOffset: preResolvedCursorOffset,
-            preResolvedLiteralRanges: preResolvedLiteralRanges, trailingKeys: trailingKeys,
-            snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
-            eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
-            replacingSelection: replacingSelection,
-            replayKeptDelimiter: replayKeptDelimiter,
-            completion: completion
-        )
-    }
-
-    func injectWithTrace(
-        snippet: SnippetModel,
-        triggerLength: Int,
-        swallowed: SwallowedKey,
-        clipboardOverride: String? = nil,
-        lastEventCharacterCount: Int = 1,
-        plan: InjectionPlan? = nil,
-        terminator: String = "",
-        eraseCountOverride: Int? = nil,
-        erasePlan: ErasePlan? = nil,
-        preResolvedText: String? = nil,
-        preResolvedCursorOffset: Int? = nil,
-        preResolvedLiteralRanges: [NSRange] = [],
-        trailingKeys: [String] = [],
-        snippetLookup: ((String) -> String?)? = nil,
-        secureClipboardPaste: Bool = false,
-        eraseCaretVouched: Bool = true,
-        shouldContinue: @escaping @Sendable () -> Bool = { true },
-        targetFocus: FocusedElementSource = .live,
-        replacingSelection: SelectionReplacement? = nil,
-        replayKeptDelimiter: Bool = false,
+        /// Stage-latency recorder for a typed expansion (`EventTapEngine+Expansion`); `nil`
+        /// for every other caller.
         trace: ExpansionTraceRecorder? = nil,
         completion: InjectionCompletion? = nil
     ) {
