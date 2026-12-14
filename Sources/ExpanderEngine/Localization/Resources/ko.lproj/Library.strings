@@ -673,6 +673,7 @@
 "script.auth.reason" = "\"%@\"의 실행 가능한 스크립트 승인";
 "script.approval.biometricReason" = "DevType 확장을 위해 이 셸 또는 스크립트 명령 승인";
 "script.approval.failed" = "승인을 저장할 수 없습니다. Touch ID 또는 암호를 확인한 후 다시 시도하세요.";
+"script.approval.revokeFailed" = "승인을 취소할 수 없어 승인이 계속 유효합니다. DevType이 지원 폴더에 쓸 수 있는지 확인한 후 다시 시도하세요.";
 "import.diagnostic.reason.executableRequiresApproval" = "검토 필요: 실행 전 승인 필요";
 "import.preview.filter.needsReview" = "검토 필요";
 "import.preview.badge.unapprovedScript" = "미승인 스크립트";

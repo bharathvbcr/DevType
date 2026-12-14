@@ -235,7 +235,18 @@ extension SnippetEditorController {
 
         if currentlyApproved {
             if let existing {
-                ScriptTrustLedger.shared.revoke(snippetID: existing.id)
+                do {
+                    try ScriptTrustLedger.shared.revoke(snippetID: existing.id)
+                } catch {
+                    // The approval is still on disk: say so and leave the editor showing it.
+                    ToastPanel.show(
+                        loc.s("script.approval.revokeFailed"),
+                        symbol: "exclamationmark.triangle.fill",
+                        preempt: true
+                    )
+                    refreshScriptTrustState()
+                    return
+                }
             }
             pendingApprovedScriptHash = nil
             lastTestRunOutput = nil

@@ -700,6 +700,7 @@
 "script.auth.reason" = "Approve executable script in \"%@\"";
 "script.approval.biometricReason" = "Approve this shell or script command for DevType expansion";
 "script.approval.failed" = "Approval could not be saved. Verify Touch ID or password and try again.";
+"script.approval.revokeFailed" = "The approval could not be removed, so it is still in effect. Check that DevType can write to its support folder and try again.";
 "import.diagnostic.reason.executableRequiresApproval" = "Needs review: Requires approval before running";
 "import.preview.filter.needsReview" = "Needs Review";
 "import.preview.badge.unapprovedScript" = "Unapproved Script";

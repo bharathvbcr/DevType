@@ -673,6 +673,7 @@
 "script.auth.reason" = "「%@」内の実行可能スクリプトを承認";
 "script.approval.biometricReason" = "DevType の展開用にこのシェルまたはスクリプトコマンドを承認";
 "script.approval.failed" = "承認を保存できませんでした。Touch ID またはパスワードを確認してやり直してください。";
+"script.approval.revokeFailed" = "承認を取り消せなかったため、承認は有効なままです。DevType がサポートフォルダに書き込めることを確認してやり直してください。";
 "import.diagnostic.reason.executableRequiresApproval" = "要確認: 実行前に承認が必要";
 "import.preview.filter.needsReview" = "要確認";
 "import.preview.badge.unapprovedScript" = "未承認スクリプト";

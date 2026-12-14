@@ -236,15 +236,28 @@ public final class ScriptTrustLedger: @unchecked Sendable {
         }
     }
 
-    public func revoke(snippetID: UUID) {
+    /// Removes the snippet's approval, on disk first. Fails closed: when the ledger cannot be
+    /// written, the in-memory record is restored and the error thrown, because an approval that
+    /// looks revoked in the editor but survives on disk would come back on the next launch.
+    public func revoke(snippetID: UUID) throws {
         lock.lock()
-        guard records.removeValue(forKey: snippetID) != nil else {
+        guard let previous = records.removeValue(forKey: snippetID) else {
             lock.unlock()
             return
         }
         let snapshot = records
         lock.unlock()
-        try? Self.persist(records: snapshot, to: fileURL)
+
+        do {
+            try Self.persist(records: snapshot, to: fileURL)
+        } catch {
+            lock.lock()
+            if records[snippetID] == nil {
+                records[snippetID] = previous
+            }
+            lock.unlock()
+            throw ScriptApprovalError.persistenceFailed(error.localizedDescription)
+        }
     }
 
     public func reload() {

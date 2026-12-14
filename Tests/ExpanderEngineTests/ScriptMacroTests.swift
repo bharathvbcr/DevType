@@ -86,8 +86,34 @@ final class ScriptMacroTests: XCTestCase {
         let reloaded = ScriptTrustLedger(fileURL: ledgerURL)
         XCTAssertTrue(reloaded.isApproved(snippetID: snippetID, content: content))
 
-        reloaded.revoke(snippetID: snippetID)
+        XCTAssertNoThrow(try reloaded.revoke(snippetID: snippetID))
         XCTAssertFalse(reloaded.isApproved(snippetID: snippetID, content: content))
+        XCTAssertFalse(ScriptTrustLedger(fileURL: ledgerURL).isApproved(snippetID: snippetID, content: content))
+    }
+
+    /// A revoke the ledger cannot write must fail closed: it throws and the approval stays, in
+    /// memory and on disk, instead of looking revoked until the next launch brings it back.
+    func testRevokeThatCannotPersistThrowsAndKeepsTheApproval() throws {
+        let dir = try makeTempDir("script-trust-revoke")
+        let ledgerURL = dir.appendingPathComponent("script-trust-ledger.json")
+        let ledger = ScriptTrustLedger(fileURL: ledgerURL)
+        let snippetID = UUID()
+        let content = "Branch: {{shell:git branch --show-current}}"
+        XCTAssertNoThrow(try ledger.approve(snippetID: snippetID, content: content))
+
+        // A read-only directory refuses the temporary file the ledger writes before renaming.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        }
+
+        XCTAssertThrowsError(try ledger.revoke(snippetID: snippetID)) { error in
+            guard case ScriptApprovalError.persistenceFailed = error else {
+                return XCTFail("Expected persistenceFailed, got \(error)")
+            }
+        }
+        XCTAssertTrue(ledger.isApproved(snippetID: snippetID, content: content))
+        XCTAssertTrue(ScriptTrustLedger(fileURL: ledgerURL).isApproved(snippetID: snippetID, content: content))
     }
 
     // MARK: - Runner Environment, Invocation, Timeout, Byte Cap & Exit Handling
