@@ -23,6 +23,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
     var transcriptionStudioWindowController: TranscriptionStudioWindowController?
+    var crashReporterWindowController: CrashReporterWindowController?
+    /// Pending crash incident deferred while Setup or Permission Recovery is open.
+    var deferredCrashIncident: CrashIncidentRecord?
     var statusToggleMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var pauseResumeSpeakingMenuItem: NSMenuItem?
@@ -117,6 +120,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Token for the Setup window's close observer, so re-creating the window cannot register a
     /// second one against the same notification.
     var onboardingCloseObserver: NSObjectProtocol?
+    /// Token for the Permission Recovery window's close observer so deferred Crash Reporter
+    /// presentation can resume once Recovery closes.
+    var permissionRecoveryCloseObserver: NSObjectProtocol?
     let hotkeyManager = HotkeyManager()
     let loc = LocalizationManager.shared
     /// Strong owner of the weakly registered `ThemeEngine` subscription.
@@ -217,6 +223,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                onboarding.view.window?.isVisible == true {
                 onboarding.refreshLocalization()
             }
+            if let crashReporter = self?.crashReporterWindowController,
+               crashReporter.window?.isVisible == true {
+                crashReporter.refreshLocalization()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -266,6 +276,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         presentOnboardingOrRecoveryIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            self?.presentCrashReporterIfNeeded()
+        }
         warnIfCompetitorExpandersRunning()
         // Tap-failure alert is wired via coordinator `onTapStartFailed` (start + Finish refresh).
         refreshStatusItemUI()
