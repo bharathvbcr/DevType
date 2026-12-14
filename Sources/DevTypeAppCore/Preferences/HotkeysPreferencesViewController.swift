@@ -217,7 +217,10 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             [recorder, resetButton],
             [speakRecorder, resetSpeakButton],
             [pauseRecorder, clearPauseButton],
-            [macroTable, newRecorder, macroKindPopup, macroArgumentField, addMacroButton, removeMacroButton]
+            [
+                macroTable, newRecorder, macroKindPopup, macroArgumentField,
+                macroAITargetPopup, addMacroButton, removeMacroButton
+            ]
         ])
     }
 
@@ -252,6 +255,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let isAI = selectedMacroKind == .aiTransform
         macroArgumentField.isHidden = isAI
         macroAITargetPopup.isHidden = !isAI
+        keyViewLoopCoordinator.apply()
     }
 
     private var selectedMacroKind: HotkeyMacroAction.Kind {
