@@ -41,4 +41,29 @@ final class SnippetThumbnailCacheGovernorTests: XCTestCase {
         XCTAssertEqual(criticalOutcomes[0].evictedItems, 1)
         XCTAssertNil(cache.cachedThumbnail(for: "/Users/alice/private/photo-c.png"))
     }
+
+    func testMetricsFollowNSCacheLimitEvictionsAndReplacements() {
+        // NSCache evicts on its own count limit; the tracked map must not keep those entries.
+        let cache = SnippetThumbnailCache(countLimit: 2)
+        for index in 0..<6 {
+            cache.storeForTesting(
+                NSImage(size: NSSize(width: 32, height: 32)),
+                path: "/tmp/thumb-\(index).png",
+                edge: SnippetThumbnailCache.thumbnailEdge
+            )
+        }
+        let metrics = cache.resourceMetricsSnapshot()
+        XCTAssertLessThanOrEqual(metrics.itemCount, 2, "metrics must not over-report evicted thumbnails")
+
+        // Replacing an image under the same key keeps exactly one tracked entry for it.
+        let replaced = SnippetThumbnailCache(countLimit: 10)
+        let path = "/tmp/thumb-replaced.png"
+        replaced.storeForTesting(NSImage(size: NSSize(width: 32, height: 32)), path: path, edge: SnippetThumbnailCache.thumbnailEdge)
+        replaced.storeForTesting(NSImage(size: NSSize(width: 16, height: 16)), path: path, edge: SnippetThumbnailCache.thumbnailEdge)
+        XCTAssertNotNil(replaced.cachedThumbnail(for: path))
+        XCTAssertEqual(replaced.resourceMetricsSnapshot().itemCount, 1)
+
+        replaced.invalidate(path: path)
+        XCTAssertEqual(replaced.resourceMetricsSnapshot().itemCount, 0)
+    }
 }

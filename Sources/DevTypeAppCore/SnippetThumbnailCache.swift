@@ -31,9 +31,15 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     /// once per row that passes under the cursor.
     private var inFlight: Set<String> = []
     /// Approximate cost per cache key so diagnostics and eviction outcomes report aggregate counts
-    /// and byte estimates without ever exposing image paths.
-    private var trackedCosts: [String: Int] = [:]
+    /// and byte estimates without ever exposing image paths. Each entry remembers which image it
+    /// describes, so the eviction callback for a replaced image cannot drop its successor.
+    private var trackedEntries: [String: (object: ObjectIdentifier, cost: Int)] = [:]
+    /// Reverse map for `NSCacheDelegate`, which hands back only the evicted object.
+    private var keysByObject: [ObjectIdentifier: String] = [:]
     private let lock = NSLock()
+    /// `NSCache` evicts on its own count and cost limits as well as on explicit removal; this
+    /// keeps `trackedEntries` in step with every one of those, not only the ones we initiate.
+    private let evictionObserver = ThumbnailEvictionObserver()
 
     private var materializationObserver: NSObjectProtocol?
     private var directoryObserver: NSObjectProtocol?
@@ -46,6 +52,10 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
         // of thousands of image snippets should not hold unbounded decoded bitmaps in memory.
         cache.countLimit = max(1, countLimit)
         cache.totalCostLimit = max(1, totalCostLimit)
+        evictionObserver.onEvict = { [weak self] object in
+            self?.untrack(evicted: object)
+        }
+        cache.delegate = evictionObserver
         materializationObserver = NotificationCenter.default.addObserver(
             forName: ImageAttachmentStore.didMaterializeImageNotification,
             object: nil,
@@ -114,12 +124,7 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
             self.lock.unlock()
 
             guard let thumbnail else { return }
-            let cacheKey = self.key(path, edge: edge)
-            let cost = Self.estimatedBitmapBytes(for: thumbnail)
-            self.cache.setObject(thumbnail, forKey: cacheKey, cost: cost)
-            self.lock.lock()
-            self.trackedCosts[cacheKey as String] = cost
-            self.lock.unlock()
+            self.store(thumbnail, forKey: self.key(path, edge: edge))
             DispatchQueue.main.async { completion(thumbnail) }
         }
         return nil
@@ -129,17 +134,42 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     func invalidate(path: String) {
         guard !path.isEmpty else { return }
         // Only the sizes this app actually asks for; there is one.
-        let cacheKey = key(path, edge: Self.thumbnailEdge)
-        cache.removeObject(forKey: cacheKey)
-        lock.lock()
-        trackedCosts.removeValue(forKey: cacheKey as String)
-        lock.unlock()
+        // The delegate drops the tracked entry; the lock is not held across NSCache calls,
+        // which call back into `untrack(evicted:)` synchronously.
+        cache.removeObject(forKey: key(path, edge: Self.thumbnailEdge))
     }
 
     func removeAll() {
         cache.removeAllObjects()
+        clearTracking()
+    }
+
+    /// Records the entry before inserting it, so an insert that NSCache evicts at once (cost
+    /// over the limit) or one that replaces an older image under the same key stays accurate.
+    private func store(_ image: NSImage, forKey cacheKey: NSString) {
+        let cost = Self.estimatedBitmapBytes(for: image)
+        let identity = ObjectIdentifier(image)
         lock.lock()
-        trackedCosts.removeAll()
+        trackedEntries[cacheKey as String] = (identity, cost)
+        keysByObject[identity] = cacheKey as String
+        lock.unlock()
+        cache.setObject(image, forKey: cacheKey, cost: cost)
+    }
+
+    private func untrack(evicted object: AnyObject) {
+        let identity = ObjectIdentifier(object)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let cacheKey = keysByObject.removeValue(forKey: identity) else { return }
+        if trackedEntries[cacheKey]?.object == identity {
+            trackedEntries.removeValue(forKey: cacheKey)
+        }
+    }
+
+    private func clearTracking() {
+        lock.lock()
+        trackedEntries.removeAll()
+        keysByObject.removeAll()
         lock.unlock()
     }
 
@@ -165,11 +195,11 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
         }
         let (evictedCount, reclaimedBytes): (Int, Int) = {
             lock.lock()
-            let count = trackedCosts.count
-            let bytes = trackedCosts.values.reduce(0) { Saturating.adding($0, $1) }
-            trackedCosts.removeAll()
+            let count = trackedEntries.count
+            let bytes = trackedEntries.values.reduce(0) { Saturating.adding($0, $1.cost) }
             lock.unlock()
             cache.removeAllObjects()
+            clearTracking()
             return (count, bytes)
         }()
         return ResourceGovernor.EvictionOutcome(
@@ -182,8 +212,8 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
 
     func resourceMetricsSnapshot() -> ResourceGovernor.ParticipantMetrics {
         lock.lock()
-        let count = trackedCosts.count
-        let bytes = trackedCosts.values.reduce(0) { Saturating.adding($0, $1) }
+        let count = trackedEntries.count
+        let bytes = trackedEntries.values.reduce(0) { Saturating.adding($0, $1.cost) }
         let inFlightCount = inFlight.count
         lock.unlock()
         return ResourceGovernor.ParticipantMetrics(
@@ -201,12 +231,7 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
 
     /// Test seam: seeds the cache without decoding a file.
     func storeForTesting(_ image: NSImage, path: String, edge: CGFloat) {
-        let cacheKey = key(path, edge: edge)
-        let cost = Self.estimatedBitmapBytes(for: image)
-        cache.setObject(image, forKey: cacheKey, cost: cost)
-        lock.lock()
-        trackedCosts[cacheKey as String] = cost
-        lock.unlock()
+        store(image, forKey: key(path, edge: edge))
     }
 
     private static func estimatedBitmapBytes(for image: NSImage) -> Int {
@@ -236,5 +261,15 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
         )
         thumbnail.unlockFocus()
         return thumbnail
+    }
+}
+
+/// `NSCacheDelegate` needs an `NSObject`; `SnippetThumbnailCache` is a plain class, so this
+/// forwards each eviction (limit-driven or explicit) to it.
+private final class ThumbnailEvictionObserver: NSObject, NSCacheDelegate {
+    var onEvict: ((AnyObject) -> Void)?
+
+    func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
+        onEvict?(obj as AnyObject)
     }
 }
