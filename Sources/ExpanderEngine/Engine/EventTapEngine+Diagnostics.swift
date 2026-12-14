@@ -34,6 +34,9 @@ extension EventTapEngine {
         public var gateRefused = 0
         /// The snippet's macros could not be rendered.
         public var renderFailed = 0
+        /// The snippet rendered, but a `%key:` sat before its text or caret, which DevType
+        /// refuses rather than pressing the key at the end. Not a render failure.
+        public var inlineKeyRefused = 0
         /// A fill-in panel was cancelled or had no presenter.
         public var fillInAborted = 0
         /// A typed AI transform was refused before its trigger was erased, or the erase failed.
@@ -50,7 +53,7 @@ extension EventTapEngine {
 
         public var total: Int {
             plannerRefused + secureInputLive + expansionInFlight + userInputAfterArm + focusMoved
-                + gateRefused + renderFailed + fillInAborted + aiTransformRefused
+                + gateRefused + renderFailed + inlineKeyRefused + fillInAborted + aiTransformRefused
         }
 
         public var isEmpty: Bool { total == 0 && orphanedSuspensionsRecovered == 0 }
@@ -61,7 +64,8 @@ extension EventTapEngine {
     /// case added here that `recordMatchDrop` does not know is reported as `unknown`, never lost.
     enum MatchDropReason: String {
         case plannerRefused, secureInputLive, expansionInFlight
-        case userInputAfterArm, focusMoved, gateRefused, renderFailed, fillInAborted, aiTransformRefused
+        case userInputAfterArm, focusMoved, gateRefused, renderFailed, inlineKeyRefused, fillInAborted
+        case aiTransformRefused
     }
 
     public var matchDropCounters: MatchDropCounters {
@@ -74,7 +78,8 @@ extension EventTapEngine {
         let safeReason: String
         switch reason {
         case "plannerRefused", "secureInputLive", "expansionInFlight", "userInputAfterArm",
-             "focusMoved", "gateRefused", "renderFailed", "fillInAborted", "aiTransformRefused":
+             "focusMoved", "gateRefused", "renderFailed", "inlineKeyRefused", "fillInAborted",
+             "aiTransformRefused":
             safeReason = reason
         default: safeReason = "unknown"
         }
@@ -98,6 +103,7 @@ extension EventTapEngine {
         case "focusMoved": _matchDrops.focusMoved += 1
         case "gateRefused": _matchDrops.gateRefused += 1
         case "renderFailed": _matchDrops.renderFailed += 1
+        case "inlineKeyRefused": _matchDrops.inlineKeyRefused += 1
         case "fillInAborted": _matchDrops.fillInAborted += 1
         case "aiTransformRefused": _matchDrops.aiTransformRefused += 1
         default: break
@@ -128,6 +134,7 @@ extension EventTapEngine {
                 + " focus-moved=\(drops.focusMoved)"
                 + " gate-refused=\(drops.gateRefused)"
                 + " render-failed=\(drops.renderFailed)"
+                + " inline-key-refused=\(drops.inlineKeyRefused)"
                 + " fill-in-aborted=\(drops.fillInAborted)"
                 + " ai-refused=\(drops.aiTransformRefused))"
         ]

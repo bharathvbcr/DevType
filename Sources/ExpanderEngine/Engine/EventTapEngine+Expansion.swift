@@ -555,7 +555,7 @@ extension EventTapEngine {
         if resolved.hasInlineKey {
             refuseAfterSwallow(
                 reason: TextInjectionPipeline.inlineKeyRefusalMessage,
-                drop: .renderFailed,
+                drop: .inlineKeyRefused,
                 erasePlan: erasePlan,
                 swallowed: swallowed
             )
