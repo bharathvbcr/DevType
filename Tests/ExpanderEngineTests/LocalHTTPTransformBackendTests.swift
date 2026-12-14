@@ -429,10 +429,11 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
         defer { session.invalidateAndCancel() }
         let backend = try makeBackend(endpoint: "http://127.0.0.1:11434/api/chat", session: session)
 
-        let requestCount = ThreadSafeCounter()
-        LocalTransformStubURLProtocol.setHandler { _ in
-            let current = requestCount.increment()
-            if current == 1 {
+        // Hang the *first transform's* request, identified by its body. Counting requests
+        // raced: the first transform is discarded at once, often before its request reaches the
+        // stub, and then the second transform's request was the one that hung.
+        LocalTransformStubURLProtocol.setHandler { request in
+            if LocalTransformStubURLProtocol.bodyText(of: request).contains("First request input.") {
                 return .hanging
             }
             return .stream(
@@ -532,6 +533,25 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
         } else {
             XCTFail("Expected .localServerUnreachable on redirect, got \(String(describing: redirectResult))")
         }
+
+        // The session delegate refuses every redirect, so the 3xx above is all a caller sees.
+        let refusal = expectation(description: "delegate refuses redirect")
+        let redirectResponse = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat")),
+            statusCode: 302,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Location": "https://example.com/steal"]
+        ))
+        LocalEndpointURLSessionDelegate().urlSession(
+            session,
+            task: session.dataTask(with: try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))),
+            willPerformHTTPRedirection: redirectResponse,
+            newRequest: URLRequest(url: try XCTUnwrap(URL(string: "https://example.com/steal")))
+        ) { followed in
+            XCTAssertNil(followed, "a redirect away from loopback must never be followed")
+            refusal.fulfill()
+        }
+        wait(for: [refusal], timeout: 1)
 
         // 3. Oversized streaming response capped and reported as .localResponseTooLarge
         let cappedBackend = try makeBackend(
@@ -764,19 +784,6 @@ private final class ThreadSafeArray<Element>: @unchecked Sendable {
     }
 }
 
-private final class ThreadSafeCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func increment() -> Int {
-        lock.lock()
-        count += 1
-        let value = count
-        lock.unlock()
-        return value
-    }
-}
-
 private final class LocalTransformStubURLProtocol: URLProtocol {
     enum StubResponse: Sendable {
         case stream(statusCode: Int, chunks: [Data], chunkDelayNanoseconds: UInt64)
@@ -798,6 +805,24 @@ private final class LocalTransformStubURLProtocol: URLProtocol {
         lock.lock()
         handler = nil
         lock.unlock()
+    }
+
+    /// URLSession moves a request body into httpBodyStream before a URLProtocol sees it.
+    static func bodyText(of request: URLRequest) -> String {
+        if let body = request.httpBody {
+            return String(decoding: body, as: UTF8.self)
+        }
+        guard let stream = request.httpBodyStream else { return "" }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            guard read > 0 else { break }
+            data.append(buffer, count: read)
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -824,12 +849,14 @@ private final class LocalTransformStubURLProtocol: URLProtocol {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
             }
-            if let redirectURL = URL(string: location) {
-                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: redirectURL), redirectResponse: response)
-            } else {
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocolDidFinishLoading(self)
-            }
+            // What a real URLSession hands the caller once LocalEndpointURLSessionDelegate
+            // refuses the redirect: the original 3xx response and no body. (Calling
+            // wasRedirectedTo from a URLProtocol leaves the task waiting forever once the
+            // delegate refuses, so it modelled nothing.) The refusal itself is asserted on the
+            // delegate in testSecurityGuardrailsRejectNonLoopbackRedirectAndOversizedResponses.
+            _ = location
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
 
         case .hanging:
             // Intentionally do not respond until stopLoading() is called.
