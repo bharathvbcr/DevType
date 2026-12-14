@@ -152,9 +152,15 @@ jobs:
         run: ./Scripts/ci-swift-lint.sh
 
   benchmark:
-    name: Release benchmarks (macOS 26)
+    name: Release benchmarks (macOS 26, advisory)
     runs-on: macos-26
     timeout-minutes: 30
+    # Advisory until a hosted-runner baseline exists. docs/benchmarks/release-baseline.json
+    # holds local Apple Silicon numbers, and hosted runners share cores and throttle, so a
+    # 2x-over-baseline reading here is not evidence of a regression. The report and step
+    # summary still publish; the blocking gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh.
+    # release.yml calls this workflow, so a blocking job here would also hold releases.
+    continue-on-error: true
     if: >-
       github.event_name == 'workflow_call' ||
       github.event_name == 'workflow_dispatch' ||

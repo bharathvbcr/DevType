@@ -127,6 +127,16 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             self.assertIn("`audit.b1_save_to_snapshot_2000`", summary)
 
 
+class HostedBenchmarkJobTests(unittest.TestCase):
+    def test_hosted_job_is_advisory_against_a_local_baseline(self) -> None:
+        """The committed baseline is local Apple Silicon timings. A hosted macos-26 job that
+        compares against it must not block main or (through workflow_call) releases."""
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = ci.split("\n  benchmark:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertIn("runs-on: macos-26", job)
+        self.assertIn("continue-on-error: true", job)
+
+
 class BenchmarkRunnerTests(unittest.TestCase):
     REQUIRED_SUITES: tuple[str, ...] = (
         "AuditBenchmarkTests",
