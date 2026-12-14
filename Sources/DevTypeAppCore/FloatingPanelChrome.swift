@@ -26,6 +26,47 @@ enum FloatingPanelKeyRouter {
         (responder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
+    /// Returns `true` when `keyCode` + `modifierFlags` represent an unmodified Escape press
+    /// (ignoring transient flags like `.capsLock`, `.numericPad`, and `.function`) or `⌘.`.
+    static func isCancelKeyEquivalent(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        let flags = normalizedModifiers(modifierFlags)
+        if Int(keyCode) == kVK_Escape, flags.isEmpty {
+            return true
+        }
+        if flags == .command, charactersIgnoringModifiers == "." {
+            return true
+        }
+        return false
+    }
+
+    static func isCancelKeyEquivalent(_ event: NSEvent) -> Bool {
+        isCancelKeyEquivalent(
+            keyCode: event.keyCode,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            modifierFlags: event.modifierFlags
+        )
+    }
+
+    /// Returns `true` when `keyCode` + `modifierFlags` represent an unmodified Space, Return,
+    /// or Keypad Enter press (ignoring transient flags like `.capsLock`, `.numericPad`, and `.function`).
+    static func isActivationKey(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        let flags = normalizedModifiers(modifierFlags)
+        guard flags.isEmpty else { return false }
+        let code = Int(keyCode)
+        return code == kVK_Space || code == kVK_Return || code == kVK_ANSI_KeypadEnter
+    }
+
+    static func isActivationKey(_ event: NSEvent) -> Bool {
+        isActivationKey(keyCode: event.keyCode, modifierFlags: event.modifierFlags)
+    }
+
     enum PreviewKeyAction: Equatable {
         case retry
         case copyAll
@@ -244,6 +285,9 @@ final class KeyViewLoopCoordinator {
         if let textView = view as? NSTextView, !textView.isSelectable && !textView.isEditable {
             return false
         }
+        if !(view is NSControl), !(view is NSTextView), !view.acceptsFirstResponder {
+            return false
+        }
         return true
     }
 
@@ -251,7 +295,7 @@ final class KeyViewLoopCoordinator {
     @discardableResult
     func update(
         sections: [[NSView]],
-        in panel: FormKeyablePanel? = nil,
+        in panel: NSPanel? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         registeredSections = sections.map { section in
@@ -264,7 +308,7 @@ final class KeyViewLoopCoordinator {
     /// `nextKeyView` in reading order.
     @discardableResult
     func apply(
-        to panel: FormKeyablePanel? = nil,
+        to panel: NSPanel? = nil,
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         let allCandidates = registeredSections.flatMap { section in

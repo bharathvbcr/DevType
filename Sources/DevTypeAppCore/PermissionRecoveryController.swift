@@ -958,7 +958,7 @@ final class PermissionRecoveryController: NSViewController {
             )
         }
         settingsFallbackLabel.isHidden = false
-        dragCompanion.show(for: kind)
+        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
         refreshPermissions()
     }
 

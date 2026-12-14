@@ -1574,7 +1574,7 @@ final class PermissionOnboardingController: NSViewController {
                     text += "\n" + self.loc.s("onboarding.hint.postNoList")
                 }
                 hint = text
-                self.dragCompanion.show(for: kind)
+                self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
             }
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             // Via `setTransientHint`, not `statusLabel` directly: the `render()` that follows
