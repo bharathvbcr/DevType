@@ -189,7 +189,8 @@ final class PermissionOnboardingController: NSViewController {
     private var transientHint: (text: String, color: NSColor)?
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
-    private let dragCompanion = PermissionDragCompanionController()
+    private let dragCompanion: PermissionDragCompanionController
+    let focusManager = WindowFocusManager()
 
     init(
         store: SnippetStore = .shared,
@@ -205,6 +206,7 @@ final class PermissionOnboardingController: NSViewController {
         self.store = store
         self.checklistStore = checklistStore
         self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.dragCompanion = PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
@@ -387,6 +389,7 @@ final class PermissionOnboardingController: NSViewController {
             bodyLabel,
             sandboxContainer,
             statusLabel,
+            dragCompanion.drawerView,
             limitedModeBanner,
             anomalyBanner,
             troubleshootingSeparator,
@@ -504,7 +507,23 @@ final class PermissionOnboardingController: NSViewController {
             rightStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
         ])
 
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         self.view = mainView
+    }
+
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.primaryButton }
+        )
     }
 
     override func viewDidLoad() {
@@ -529,6 +548,9 @@ final class PermissionOnboardingController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         // Return should fire Continue the moment the window opens.
         view.window?.makeFirstResponder(primaryButton)
         PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
@@ -1447,6 +1469,7 @@ final class PermissionOnboardingController: NSViewController {
         }
         sandboxChipsStack.isHidden = sandboxStarterSnippets.isEmpty
         updateSandboxPlaceholder()
+        focusManager.syncObservers()
     }
 
     private func refreshSandboxState(
@@ -1598,6 +1621,8 @@ final class PermissionOnboardingController: NSViewController {
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }
+    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
     var backButtonForTesting: NSButton? { backButton }

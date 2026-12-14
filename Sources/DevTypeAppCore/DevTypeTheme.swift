@@ -783,12 +783,18 @@ class ThemedSurfaceView: NSView, ThemeReactive {
         didSet { applyThemeColors() }
     }
     var onPerformKeyEquivalent: ((NSEvent) -> Bool)?
+    var onDidMoveToWindow: ((NSWindow?) -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if onPerformKeyEquivalent?(event) == true {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onDidMoveToWindow?(window)
     }
 
     override init(frame frameRect: NSRect) {

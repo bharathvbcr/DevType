@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
@@ -52,30 +53,43 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertFalse(PermissionDragCompanionController.isEligible(kind: .inputMonitoring, snapshot: listenGrantedOnly))
     }
 
-    func testPanelUsesNonActivatingFloatingFlagsAndNeverTakesFocus() {
+    func testAnchoredDrawerStartsHiddenAndExposesFocusableKeyboardFirstActions() {
+        LocalizationManager.shared.language = .en
+        let bundleURL = URL(fileURLWithPath: "/Applications/DevType.app")
+        var revealedURLs: [URL] = []
+        var copiedURLs: [URL] = []
         let controller = PermissionDragCompanionController(
             probe: {
                 PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
             },
             isPackagedProvider: { true },
-            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
-            revealInFinder: { _ in },
+            bundleURLProvider: { bundleURL },
+            revealInFinder: { revealedURLs.append($0) },
+            copyAppPath: { copiedURLs.append($0) },
             pollInterval: 0,
             autoDismissDelay: 0
         )
         defer { controller.dismiss() }
 
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertTrue(controller.drawerView.isHidden)
+        XCTAssertEqual(controller.titleTextForTesting, "")
+        XCTAssertEqual(controller.instructionTextForTesting, "")
+
         controller.show(for: .accessibility)
         XCTAssertTrue(controller.isVisible)
+        XCTAssertFalse(controller.drawerView.isHidden)
+        XCTAssertTrue(controller.draggableViewForTesting.acceptsFirstResponder)
 
-        guard let panel = controller.panelForTesting else {
-            return XCTFail("Expected companion panel to be created when Accessibility is missing")
-        }
-        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
-        XCTAssertEqual(panel.level, .floating)
-        XCTAssertFalse(panel.canBecomeKey)
-        XCTAssertFalse(panel.canBecomeMain)
-        XCTAssertFalse(panel.hidesOnDeactivate)
+        controller.copyPathButtonForTesting.performClick(nil)
+        XCTAssertEqual(copiedURLs, [bundleURL])
+        XCTAssertEqual(
+            controller.copyPathButtonForTesting.title,
+            LocalizationManager.shared.s("permission.dragCompanion.copiedAppPath")
+        )
+
+        controller.revealButtonForTesting.performClick(nil)
+        XCTAssertEqual(revealedURLs, [bundleURL])
     }
 
     func testDoesNotShowWhenTargetPermissionAlreadyGrantedOrUnsupportedKind() {
@@ -148,9 +162,11 @@ final class PermissionDragCompanionTests: XCTestCase {
         controller.show(for: .accessibility)
         XCTAssertTrue(controller.isVisible)
 
-        controller.closeButtonForTesting?.performClick(nil)
+        controller.closeButtonForTesting.performClick(nil)
         XCTAssertFalse(controller.isVisible)
-        XCTAssertNil(controller.panelForTesting)
+        XCTAssertTrue(controller.drawerView.isHidden)
+        XCTAssertEqual(controller.titleTextForTesting, "")
+        XCTAssertEqual(controller.instructionTextForTesting, "")
     }
 
     func testUnpackagedStateDisablesDraggingShowsGuidanceAndRevealsInFinder() {
@@ -172,7 +188,7 @@ final class PermissionDragCompanionTests: XCTestCase {
 
         controller.show(for: .accessibility)
         XCTAssertTrue(controller.isVisible)
-        XCTAssertEqual(controller.draggableViewForTesting?.isDraggingEnabled, false)
+        XCTAssertFalse(controller.draggableViewForTesting.isDraggingEnabled)
         XCTAssertTrue(
             controller.instructionTextForTesting.contains("/Applications"),
             "Unpackaged guidance should tell the user to install in /Applications"
@@ -182,40 +198,64 @@ final class PermissionDragCompanionTests: XCTestCase {
             LocalizationManager.shared.s("permission.dragCompanion.status.unpackaged")
         )
 
-        controller.revealButtonForTesting?.performClick(nil)
+        controller.revealButtonForTesting.performClick(nil)
         XCTAssertEqual(revealedURLs, [fakeBinaryURL])
     }
 
-    func testDraggableAppBundleViewCarriesFileURLPasteboardItem() {
+    func testDraggableAppBundleViewCarriesFileURLPasteboardItemAndActivatesViaKeyboardAndVoiceOver() throws {
         let bundleURL = URL(fileURLWithPath: "/Applications/DevType.app")
-        let view = DraggableAppBundleView(bundleURL: bundleURL, isDraggingEnabled: true)
+        var activatedURLs: [URL] = []
+        let view = DraggableAppBundleView(
+            bundleURL: bundleURL,
+            isDraggingEnabled: true,
+            onActivate: { activatedURLs.append($0) }
+        )
 
         XCTAssertTrue(view.acceptsFirstMouse(for: nil))
+        XCTAssertTrue(view.acceptsFirstResponder)
         XCTAssertFalse(view.mouseDownCanMoveWindow)
+        XCTAssertEqual(view.accessibilityRole(), .button)
 
         let item = view.makeDraggingItem()
         let draggedURL = (item.item as? URL) ?? (item.item as? NSURL).map { $0 as URL }
         XCTAssertEqual(draggedURL, bundleURL)
-    }
 
-    func testFrameOriginClampsSafelyInsideVisibleFrame() {
-        let panelSize = NSSize(width: 300, height: 320)
-
-        let standardFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let standardOrigin = PermissionDragCompanionController.frameOrigin(
-            panelSize: panelSize,
-            visibleFrame: standardFrame
+        let returnEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Return)
+            )
         )
-        let standardRect = NSRect(origin: standardOrigin, size: panelSize)
-        XCTAssertTrue(standardFrame.contains(standardRect))
+        view.keyDown(with: returnEvent)
+        XCTAssertEqual(activatedURLs, [bundleURL])
 
-        let compactFrame = NSRect(x: 0, y: 0, width: 340, height: 360)
-        let compactOrigin = PermissionDragCompanionController.frameOrigin(
-            panelSize: panelSize,
-            visibleFrame: compactFrame
+        let spaceEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: " ",
+                charactersIgnoringModifiers: " ",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Space)
+            )
         )
-        let compactRect = NSRect(origin: compactOrigin, size: panelSize)
-        XCTAssertTrue(compactFrame.contains(compactRect))
+        view.keyDown(with: spaceEvent)
+        XCTAssertEqual(activatedURLs.count, 2)
+
+        XCTAssertTrue(view.accessibilityPerformPress())
+        XCTAssertEqual(activatedURLs.count, 3)
     }
 
     func testLocalizationKeysExistAndRefreshLiveAcrossLanguages() {
@@ -232,6 +272,8 @@ final class PermissionDragCompanionTests: XCTestCase {
             "permission.dragCompanion.status.unpackaged",
             "permission.dragCompanion.granted.instruction",
             "permission.dragCompanion.revealInFinder",
+            "permission.dragCompanion.copyAppPath",
+            "permission.dragCompanion.copiedAppPath",
             "permission.dragCompanion.close",
             "permission.dragCompanion.dragHelp",
             "permission.dragCompanion.ax.panel"
@@ -275,21 +317,22 @@ final class PermissionDragCompanionTests: XCTestCase {
         )
     }
 
-    func testCompanionSourceContractNeverStealsFocusAndIntegratesWithControllers() throws {
+    func testCompanionSourceContractUsesAnchoredDrawerAndIntegratesWithControllers() throws {
         let companion = try SourceTree.text("Sources/DevTypeAppCore/PermissionDragCompanionController.swift")
-        XCTAssertTrue(companion.contains("override var canBecomeKey: Bool { false }"))
-        XCTAssertTrue(companion.contains("override var canBecomeMain: Bool { false }"))
-        XCTAssertTrue(companion.contains("DTOrderFrontRegardlessCatchingException"))
-        XCTAssertTrue(companion.contains("WindowOrdering.logCaught"))
+        XCTAssertFalse(companion.contains("nonactivatingPanel"))
+        XCTAssertFalse(companion.contains("override var canBecomeKey: Bool { false }"))
+        XCTAssertFalse(companion.contains("CompanionPanel"))
         XCTAssertFalse(companion.contains("makeKeyAndOrderFront"))
         XCTAssertFalse(companion.contains("NSApp.activate"))
 
         let onboarding = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
+        XCTAssertTrue(onboarding.contains("dragCompanion.drawerView"))
         XCTAssertTrue(onboarding.contains("dragCompanion.show(for: kind)"))
         XCTAssertTrue(onboarding.contains("dragCompanion.dismiss()"))
         XCTAssertTrue(onboarding.contains("dragCompanion.refreshLocalization()"))
 
         let recovery = try SourceTree.text("Sources/DevTypeAppCore/PermissionRecoveryController.swift")
+        XCTAssertTrue(recovery.contains("dragCompanion.drawerView"))
         XCTAssertTrue(recovery.contains("dragCompanion.show(for: kind)"))
         XCTAssertTrue(recovery.contains("dragCompanion.dismiss()"))
         XCTAssertTrue(recovery.contains("dragCompanion.refreshLocalization()"))

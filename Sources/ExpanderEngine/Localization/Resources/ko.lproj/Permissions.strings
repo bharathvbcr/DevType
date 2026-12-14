@@ -338,6 +338,8 @@
 "permission.dragCompanion.status.unpackaged" = "/Applications에 설치";
 "permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
 "permission.dragCompanion.revealInFinder" = "Finder에서 보기";
+"permission.dragCompanion.copyAppPath" = "앱 경로 복사";
+"permission.dragCompanion.copiedAppPath" = "앱 경로를 복사했습니다";
 "permission.dragCompanion.close" = "닫기";
 "permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그";
 "permission.dragCompanion.ax.panel" = "DevType 권한 도우미";

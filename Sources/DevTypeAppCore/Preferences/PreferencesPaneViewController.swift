@@ -102,7 +102,10 @@ class PreferencesPaneViewController: NSViewController,
         return views
     }
 
-    private static func isFocusableControl(_ view: NSView) -> Bool {
+    static func isFocusableControl(_ view: NSView) -> Bool {
+        if view is NSScroller || view is NSTableHeaderView {
+            return false
+        }
         if let textField = view as? NSTextField {
             return textField.isEditable && textField.isEnabled
         }
@@ -110,10 +113,13 @@ class PreferencesPaneViewController: NSViewController,
             return control.isEnabled && !control.refusesFirstResponder
         }
         if let textView = view as? NSTextView {
-            return textView.isEditable
+            return textView.isEditable || textView.isSelectable
         }
         if view is ShortcutRecorderView {
             return true
+        }
+        if let draggable = view as? DraggableAppBundleView {
+            return draggable.acceptsFirstResponder
         }
         return false
     }

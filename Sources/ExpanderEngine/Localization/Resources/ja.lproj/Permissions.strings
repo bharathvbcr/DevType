@@ -338,6 +338,8 @@
 "permission.dragCompanion.status.unpackaged" = "/Applications にインストール";
 "permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
 "permission.dragCompanion.revealInFinder" = "Finder で表示";
+"permission.dragCompanion.copyAppPath" = "アプリのパスをコピー";
+"permission.dragCompanion.copiedAppPath" = "アプリのパスをコピーしました";
 "permission.dragCompanion.close" = "閉じる";
 "permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグ";
 "permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";

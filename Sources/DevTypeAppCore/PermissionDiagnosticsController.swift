@@ -75,6 +75,7 @@ final class PermissionDiagnosticsController: NSViewController {
 
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
+    let focusManager = WindowFocusManager()
 
     // MARK: - Layout
 
@@ -82,8 +83,20 @@ final class PermissionDiagnosticsController: NSViewController {
         // Full-bleed, not a hugging stack: the host pins this view to the window
         // edges and the logs card takes every spare point — identity stays a
         // compact header, the log preview expands to full width *and* height.
-        let root = NSView()
+        let root = ThemedSurfaceView()
         root.translatesAutoresizingMaskIntoConstraints = false
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window, self.parent == nil {
+                self.focusManager.attach(
+                    to: window,
+                    rootView: self.view,
+                    preferredInitialFirstResponder: { [weak self] in self?.logFilterField }
+                )
+            } else if window == nil {
+                self.focusManager.detach()
+            }
+        }
 
         let identityCard = makeIdentityCard()
         let logsCard = makeLogsCard()
@@ -457,4 +470,11 @@ final class PermissionDiagnosticsController: NSViewController {
             }
         }
     }
+
+    // MARK: - Testing Hooks
+
+    var logFilterFieldForTesting: NSSearchField? { logFilterField }
+    var copyLogsButtonForTesting: CapsuleButton? { copyLogsButton }
+    var refreshLogsButtonForTesting: CapsuleButton? { refreshLogsButton }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
 }

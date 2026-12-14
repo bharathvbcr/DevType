@@ -15,7 +15,9 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
     }
 
     var onDragStarted: ((URL) -> Void)?
+    var onActivate: ((URL) -> Void)?
 
+    private let focusRing = DevTypeFocusRing()
     private let tileSurface: ThemedSurfaceView
     private let iconImageView = NSImageView()
     private let gripBadge: DragGripBadgeView
@@ -58,9 +60,49 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 12, policy: focusRing)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if KeyboardNavigation.isConfirmKey(event) || KeyboardNavigation.isSpaceKey(event) {
+            onActivate?(bundleURL)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onActivate?(bundleURL)
+        return true
+    }
 
     override func resetCursorRects() {
         super.resetCursorRects()
@@ -71,7 +113,7 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
 
     func updateAccessibility(label: String, help: String) {
         dtApplyAccessibility(
-            role: .image,
+            role: .button,
             label: label,
             value: nameLabel.stringValue,
             help: help
