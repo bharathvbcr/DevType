@@ -411,7 +411,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let speakTask = speechController.speak("Cancel via Escape")
         await speakTask.value
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        await yieldMainActor(for: 0.05)
         XCTAssertTrue(speechController.isSpeaking)
         XCTAssertTrue(hud.isVisible)
 
@@ -428,7 +428,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
             "Rapid second Escape must pass through once cancellation is already in flight"
         )
 
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         let state = await coordinator.currentState
         XCTAssertEqual(state, .idle)
@@ -950,7 +950,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         let speakTask = speechController.speak("Long passage for pause and resume verification")
         await speakTask.value
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         XCTAssertTrue(hud.isVisible)
         XCTAssertFalse(hud.canBecomeKey, "Voice HUD must remain non-activating during speech playback")
@@ -966,7 +966,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         // Click pause button -> pauses playback without dismissing HUD.
         pauseBtn.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         XCTAssertEqual(backend.pauseCount, 1)
         XCTAssertTrue(speechController.isSpeaking)
@@ -979,7 +979,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         // Click pause button again -> resumes playback.
         pauseBtn.performClick(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         XCTAssertEqual(backend.resumeCount, 1)
         XCTAssertTrue(speechController.isSpeaking)
@@ -991,7 +991,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         // Stopping clears pause state and hides both HUD and pause button.
         speechController.stop()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        await yieldMainActor(for: 0.1)
 
         XCTAssertFalse(hud.isVisible)
         XCTAssertTrue(pauseBtn.isHidden)
