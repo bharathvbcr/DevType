@@ -6,10 +6,10 @@
 # `macos-26` runners (they lack interactive WindowServer sessions and TCC grants).
 name: Baseline Benchmark Gate
 
+# Tagged releases call this through workflow_call from release.yml. A separate
+# push:tags trigger ran it a second time per tag, and the two runs could not share a
+# concurrency group because github.workflow differs between them.
 on:
-  push:
-    tags:
-      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       rounds:

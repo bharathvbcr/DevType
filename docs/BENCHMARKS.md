@@ -18,7 +18,7 @@ Automated end-to-end HID benchmark comparing **DevType** against macOS built-in 
 
 ## Regression-Gate Ceilings
 
-Every tagged release (`v*.*.*`) runs `./Scripts/baseline-bench.sh --live` via `.github/workflows/baseline-benchmark.yml` before `.github/workflows/release.yml` publishes assets:
+When the repository variable `BASELINE_BENCH_RUNNER` is `true`, every tagged release (`v*.*.*`) runs `./Scripts/baseline-bench.sh --live` via `.github/workflows/baseline-benchmark.yml` (called from `.github/workflows/release.yml`) before release publishes assets. Without that variable the job is skipped and the release ships without the baseline JSON; a failed run still blocks publication:
 
 | Gate Metric | Ceiling | Enforcement |
 |---|---|---|
@@ -28,7 +28,7 @@ Every tagged release (`v*.*.*`) runs `./Scripts/baseline-bench.sh --live` via `.
 
 ## Published Artifact Schema (`macos-text-replacement-baseline.json`)
 
-Each passing release attaches `macos-text-replacement-baseline.json` alongside `DevType-<version>.dmg` and `DevType-<version>.dmg.sha256` and commits an updated summary to this file. The JSON artifact includes:
+Each passing release attaches `macos-text-replacement-baseline.json` alongside `DevType-<version>.dmg` and `DevType-<version>.dmg.sha256`. The rendered summary is uploaded as the `macos-text-replacement-baseline` workflow artifact (`BENCHMARKS.md`); copy it into this file through a reviewed pull request. The JSON artifact includes:
 
 - `schemaVersion` (`1`), `status` (`"verified"`), `generatedAt`, `commitSha`, `releaseTag`
 - `environment`: `macOSVersion`, `hardwareModel`, `chip`, `keyboardLayout`, `runnerIsolation`

@@ -1,0 +1,5 @@
+# Custom labels for self-hosted runners used by this repository's workflows.
+self-hosted-runner:
+  labels:
+    # Dedicated GUI benchmark runner for .github/workflows/baseline-benchmark.yml.
+    - devtype-gui-bench

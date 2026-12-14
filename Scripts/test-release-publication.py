@@ -138,6 +138,45 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("cancel-in-progress: true", ci)
         self.assertIn("cancel-in-progress: false", workflow)
 
+    def test_unregistered_baseline_runner_cannot_hold_or_break_a_release(self):
+        """baseline-benchmark runs on a self-hosted GUI runner that may not exist. It must be
+        opt-in, a skip must not block publication, and nothing may push to main after publish."""
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        jobs = workflow.split("\njobs:\n", 1)[1]
+        bench_job = jobs.split("\n  baseline-benchmark:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("vars.BASELINE_BENCH_RUNNER == 'true'", bench_job)
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        self.assertIn("always()", release_job.split("runs-on:", 1)[0])
+        self.assertIn("needs.ci.result == 'success'", release_job)
+        self.assertIn("needs.baseline-benchmark.result == 'skipped'", release_job)
+        download = release_job.split("- name: Download verified baseline benchmark artifact", 1)[1]
+        download = download.split("\n      - name:", 1)[0]
+        self.assertIn("if: needs.baseline-benchmark.result == 'success'", download)
+        self.assertNotIn("cp benchmark-artifacts/macos-text-replacement-baseline.json dist/", release_job.split(
+            'if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]', 1)[0])
+        self.assertNotIn("HEAD:main", workflow)
+        self.assertNotIn("git push", workflow)
+        # Same artifact action family on both ends of the hand-off.
+        self.assertRegex(release_job, r"actions/download-artifact@[0-9a-f]{40} # v7\.")
+        bench = (ROOT / ".github/workflows/baseline-benchmark.yml").read_text()
+        self.assertRegex(bench, r"actions/upload-artifact@[0-9a-f]{40} # v7\.")
+        # Called from release.yml; a push:tags trigger ran it twice per tag.
+        on_block = bench.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        self.assertNotIn("push:", on_block)
+        self.assertIn("workflow_call:", on_block)
+
+    def test_provenance_covers_every_published_asset(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        subjects = release_job.split("- name: Collect provenance subjects", 1)[1].split("- name: Attest", 1)[0]
+        for path in ("dist/DevType-*.dmg", "dist/DevType-*.dmg.sha256",
+                     "docs/benchmarks/devtype-claims.json", "dist/macos-text-replacement-baseline.json"):
+            self.assertIn(path, subjects)
+        self.assertIn("subject-path: ${{ steps.provenance-subjects.outputs.paths }}", release_job)
+        attest = release_job.index("- name: Attest build provenance")
+        self.assertLess(release_job.index("- name: Collect provenance subjects"), attest)
+        self.assertLess(attest, release_job.index("- name: Verify draft and publish release"))
+
     def test_tag_push_does_not_start_a_second_ci_suite(self):
         """Release already calls CI. A parallel `on.push.tags` suite contended
         for macos-26 runners without adding a distinct gate."""
