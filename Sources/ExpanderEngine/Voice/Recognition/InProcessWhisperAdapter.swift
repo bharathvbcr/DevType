@@ -83,7 +83,8 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
     }
 
     public func transcribe(_ request: SpeechRequest) -> AsyncThrowingStream<SpeechEvent, Error> {
-        let modelID = selectedModelProvider()
+        // The session manifest's model wins over the live preference.
+        let modelID = request.speechModelID ?? selectedModelProvider()
         let runtime = self.runtime
         let pcmDecoder = self.pcmDecoder
         let maximumSamples = self.maximumSamples

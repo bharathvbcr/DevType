@@ -1288,7 +1288,12 @@ public actor VoiceSessionCoordinator {
                         tone: snapshot.toneCategory,
                         verbatim: snapshot.correctionPolicy.tone == .exact,
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
-                        privacyRoute: snapshot.privacyRoute
+                        privacyRoute: snapshot.privacyRoute,
+                        // The immutable manifest decides the model, so a mid-session switch in
+                        // Preferences cannot change what this session runs on.
+                        speechModelID: snapshot.speechProvider.id == VoiceSessionSnapshotFactory.ProviderID.whisperInProcess
+                            ? snapshot.speechProvider.modelVersion
+                            : nil
                     )
 
                     do {

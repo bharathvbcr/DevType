@@ -479,6 +479,9 @@ public struct SpeechRequest: Sendable {
     public let verbatim: Bool
     public let deadline: Date
     public let privacyRoute: PrivacyRoute
+    /// The model the session manifest recorded for a model-selecting provider (embedded Whisper).
+    /// `nil` lets the provider use its current selection (re-transcription, batch jobs).
+    public let speechModelID: String?
 
     public init(
         sessionID: VoiceSessionID,
@@ -490,13 +493,15 @@ public struct SpeechRequest: Sendable {
         tone: ToneCategory = .neutral,
         verbatim: Bool = false,
         deadline: Date,
-        privacyRoute: PrivacyRoute
+        privacyRoute: PrivacyRoute,
+        speechModelID: String? = nil
     ) {
         self.sessionID = sessionID
         self.generation = generation
         self.audio = audio
         self.locale = locale
         self.dictationLanguage = dictationLanguage
+        self.speechModelID = speechModelID
         self.vocabulary = vocabulary
         self.tone = tone
         self.verbatim = verbatim

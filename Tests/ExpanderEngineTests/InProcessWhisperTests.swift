@@ -348,6 +348,49 @@ final class InProcessWhisperTests: XCTestCase {
         XCTAssertEqual(backend.lastSampleCount, 4)
     }
 
+    func testInProcessWhisperAdapterRunsTheManifestModelNotTheLivePreference() async throws {
+        let backend = MockWhisperBackend()
+        let (_, baseArtifact) = try writeModelFile(id: "base", contents: Data("base-multilingual".utf8))
+        let runtime = WhisperRuntimeActor(
+            backend: backend,
+            modelDirectory: tempDir,
+            artifactProvider: { $0 == "base" ? baseArtifact : nil },
+            minimumRAMProvider: { _ in 1024 },
+            availableMemoryProvider: { 1024 * 1024 },
+            idleTimeoutSeconds: 60
+        )
+        // The user switched Preferences to another model after this session's manifest was written.
+        let adapter = InProcessWhisperAdapter(
+            runtime: runtime,
+            selectedModelProvider: { "small" },
+            modelStatusInspector: { _ in .missing },
+            pcmDecoder: { _, _ in [0.1, -0.1] }
+        )
+        let request = SpeechRequest(
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1),
+            audio: AudioArtifact(
+                fileURL: tempDir.appendingPathComponent("dummy.caf"),
+                format: "caf",
+                sampleRate: 16000,
+                channelCount: 1,
+                frameCount: 2,
+                durationSeconds: 1.0,
+                byteCount: 8
+            ),
+            dictationLanguage: .auto,
+            deadline: Date().addingTimeInterval(30),
+            privacyRoute: .onDeviceOnly,
+            speechModelID: "base"
+        )
+        var completion: SpeechCompletion?
+        for try await event in adapter.transcribe(request) {
+            if case .completed(let comp) = event { completion = comp }
+        }
+        XCTAssertEqual(completion?.rawTranscript.modelVersion, "base")
+        XCTAssertEqual(backend.loadCount, 1)
+    }
+
     // MARK: - DictationLanguage Propagation
 
     func testDictationLanguageResolutionAndPromptPropagation() {
