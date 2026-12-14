@@ -455,13 +455,25 @@ public enum MacroParser {
 
     // MARK: - Fill-in fields
 
-    private enum FillFieldNamespace: Hashable {
-        case value
-        case part
+    /// Repeated fill-ins share one field only when both the name and the kind (text, area, popup,
+    /// part) agree; repeated popups still share the first one's options, as #147 intends. A name
+    /// reused with another kind is a different question for the user: collapsing it let the first
+    /// occurrence win, so a popup reusing a text field's name lost its options.
+    private enum FillFieldKindClass: Hashable {
+        case text, area, popup, part
+
+        init(_ kind: FillField.Kind) {
+            switch kind {
+            case .text: self = .text
+            case .area: self = .area
+            case .popup: self = .popup
+            case .part: self = .part
+            }
+        }
     }
 
     private struct FillFieldKey: Hashable {
-        let namespace: FillFieldNamespace
+        let kind: FillFieldKindClass
         let name: String
     }
 
@@ -477,23 +489,23 @@ public enum MacroParser {
         var canonicalIDByKey: [FillFieldKey: Int] = [:]
 
         for (index, token) in tokens.enumerated() {
-            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String, namespace: FillFieldNamespace)
+            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String)
             switch token {
             case .fillText(let name, let def):
-                descriptor = (name, .text, def, .value)
+                descriptor = (name, .text, def)
             case .fillArea(let name, let def):
-                descriptor = (name, .area, def, .value)
+                descriptor = (name, .area, def)
             case .fillPopup(let name, let options, let def):
-                descriptor = (name, .popup(options: options), def, .value)
+                descriptor = (name, .popup(options: options), def)
             case .fillPartStart(let name, let on):
-                descriptor = (name, .part, on ? "yes" : "no", .part)
+                descriptor = (name, .part, on ? "yes" : "no")
             default:
                 continue
             }
 
             let trimmedName = descriptor.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedName.isEmpty {
-                let key = FillFieldKey(namespace: descriptor.namespace, name: trimmedName)
+                let key = FillFieldKey(kind: FillFieldKindClass(descriptor.kind), name: trimmedName)
                 if let existingID = canonicalIDByKey[key] {
                     tokenFieldIDs[index] = existingID
                     continue
