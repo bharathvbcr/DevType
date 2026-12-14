@@ -358,7 +358,8 @@ final class BatchTranscriptionTests: XCTestCase {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
 
-        let item = try XCTUnwrap(await queue.itemsSnapshot().first)
+        let finalItems = await queue.itemsSnapshot()
+        let item = try XCTUnwrap(finalItems.first)
         XCTAssertEqual(item.failure?.code, .noReadyProvider)
         XCTAssertEqual(cloudRecognizer.transcribeCallCount, 0)
     }
@@ -398,7 +399,8 @@ final class BatchTranscriptionTests: XCTestCase {
 
         await queue.cancel(id: itemID)
 
-        let cancelled = try XCTUnwrap(await queue.item(id: itemID))
+        let cancelledItem = await queue.item(id: itemID)
+        let cancelled = try XCTUnwrap(cancelledItem)
         XCTAssertEqual(cancelled.status, .cancelled)
         XCTAssertFalse(slowRecognizer.cancelledSessionIDs.isEmpty)
         for scratchFile in extractor.createdScratchFiles {
