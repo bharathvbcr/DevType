@@ -36,9 +36,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
     private convenience init() {
         self.init(
-            coordinator: SpeechSynthesisCoordinator(
-                snippetLookup: SnippetSpeechRenderer.sharedStoreLookup()
-            ),
+            coordinator: .shared,
             hudProvider: { VoiceHUDPanel.shared },
             localization: .shared
         )
@@ -53,6 +51,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
         self.hudProvider = hudProvider
         self.localization = localization
     }
+
+    /// The coordinator this controller drives; exposed so tests can check it is the shared one.
+    var coordinatorForTesting: SpeechSynthesisCoordinator { coordinator }
 
     /// True while speech synthesis is preparing, speaking, or paused.
     public var isSpeaking: Bool {

@@ -10,7 +10,11 @@ import Foundation
 /// - Generation-tagged (`SessionGeneration`) state machine discarding late delegate callbacks.
 /// - Volatile-only utterances (zero disk persistence, zero network calls) and content-free diagnostics.
 public actor SpeechSynthesisCoordinator {
-    public static let shared = SpeechSynthesisCoordinator()
+    /// The one coordinator every speech surface shares (VoiceSpeechController, Preferences preview,
+    /// AVSpeechOutputService). It resolves nested snippet macros against the live snippet library.
+    public static let shared = SpeechSynthesisCoordinator(
+        snippetLookup: SnippetSpeechRenderer.sharedStoreLookup()
+    )
 
     /// Default debounce window for coalescing rapid output route changes (for example Bluetooth settling).
     public static let defaultRouteRecoveryDebounceNanoseconds: UInt64 = 150_000_000

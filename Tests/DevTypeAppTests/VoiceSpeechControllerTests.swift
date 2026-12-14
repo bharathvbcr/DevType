@@ -843,4 +843,11 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(voices.map(\.identifier), [premium.identifier, enhanced.identifier, standard.identifier])
         XCTAssertEqual(voices.map(\.qualityTier), [.premium, .enhanced, .standard])
     }
+
+    func testSharedControllerDrivesTheSharedCoordinatorSoPreviewAndLiveSpeechCannotOverlap() {
+        XCTAssertTrue(
+            VoiceSpeechController.shared.coordinatorForTesting === SpeechSynthesisCoordinator.shared,
+            "Live speech and AVSpeechOutputService previews must share one coordinator, or a preview cannot stop live speech"
+        )
+    }
 }
