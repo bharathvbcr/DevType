@@ -62,7 +62,33 @@ extension SnippetEditorController {
         replacementView.setSelectedRange(NSRange(location: lastTextLength, length: 0))
     }
 
+    func syncEditorMetadata() {
+        if hasImage {
+            charCountLabel.stringValue = ""
+        } else {
+            charCountLabel.stringValue = loc.s("editor.chars", replacementView.string.count)
+        }
+        updateListenButtonState()
+    }
+
+    func schedulePreviewRefresh() {
+        previewRefreshWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.previewRefreshWorkItem = nil
+            self.refreshPreview()
+        }
+        previewRefreshWorkItem = workItem
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.previewDebounceInterval,
+            execute: workItem
+        )
+    }
+
     func refreshPreview() {
+        previewRefreshWorkItem?.cancel()
+        previewRefreshWorkItem = nil
+
         if hasImage {
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
@@ -74,23 +100,44 @@ extension SnippetEditorController {
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
         updateListenButtonState()
 
+        let isMarkdownMode = !(plainChip?.isOn ?? true)
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             stage.updatePreview("", fillInsText: nil)
-            if !(plainChip?.isOn ?? true) {
-                refreshMarkdownPreviewContent()
+            if isMarkdownMode, isMarkdownPreviewActive {
+                markdownPreviewView.textStorage?.setAttributedString(NSAttributedString())
             }
             return
         }
-        let resolved = MacroParser.resolveNested(source) { abbreviation in
+        let lookup: (String) -> String? = { abbreviation in
             SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
         }
+        let resolved = MacroParser.resolveNested(source, lookup: lookup)
         let fillCount = MacroParser.fillFields(in: MacroParser.parse(resolved)).count
         let stageRendered = MacroPreview.render(resolved)
         let stageText: String
-        if !(plainChip?.isOn ?? true) {
-            stageText = MarkdownRichTextCompiler.compile(stageRendered).plainText
-            refreshMarkdownPreviewContent()
+        if isMarkdownMode {
+            if isMarkdownPreviewActive {
+                let previewInput = resolveMarkdownPreviewInput(
+                    for: source,
+                    preResolvedStage: stageRendered,
+                    lookup: lookup
+                )
+                let preview = MarkdownRichTextCompiler.compilePreview(
+                    previewInput.markdown,
+                    literalRanges: previewInput.literalRanges,
+                    baseFont: DevTypeTheme.font(.callout),
+                    textColor: DevTypeTheme.textPrimary
+                )
+                markdownPreviewView.textStorage?.setAttributedString(preview.attributedString)
+                if previewInput.literalRanges.isEmpty, previewInput.markdown == stageRendered {
+                    stageText = preview.plainText
+                } else {
+                    stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
+                }
+            } else {
+                stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
+            }
         } else {
             stageText = stageRendered
         }

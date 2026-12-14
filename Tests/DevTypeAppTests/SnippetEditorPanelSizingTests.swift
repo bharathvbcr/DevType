@@ -30,9 +30,16 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         guideWasDismissed = SnippetEditorGuideView.isDismissed
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            handler?(0)
+        }
     }
 
     override func tearDown() {
+        DevTypeAlert.presenterOverride = nil
+        SnippetEditorSheet.dismiss()
+        GroupEditorSheet.dismiss()
+        SnippetAppScopeSheet.dismiss()
         SnippetEditorGuideView.isDismissed = guideWasDismissed
         super.tearDown()
     }
