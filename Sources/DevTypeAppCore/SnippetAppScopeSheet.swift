@@ -58,8 +58,14 @@ enum SnippetAppScopeSheet {
             scope: scope,
             loc: loc,
             onFinish: { result in
-                presenter.dismiss {
-                    completion(result)
+                if let result {
+                    presenter.dismiss {
+                        completion(result)
+                    }
+                } else {
+                    presenter.requestCancel(loc: loc) {
+                        completion(nil)
+                    }
                 }
             }
         )
@@ -85,7 +91,7 @@ enum SnippetAppScopeSheet {
 
 // MARK: - Controller
 
-final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ModalSheetDirtyStateChecking {
 
     /// Which of the two lists is on screen. Both are kept in memory either way.
     private enum Mode: Int {
@@ -93,6 +99,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         case never
     }
 
+    private let initialScope: SnippetAppScope
     private var includeApps: [String]
     private var excludeApps: [String]
     private let loc: LocalizationManager
@@ -117,6 +124,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         feedbackSound: @escaping () -> Void = { NSSound.beep() },
         onFinish: @escaping (SnippetAppScope?) -> Void
     ) {
+        self.initialScope = scope
         self.includeApps = scope.includeApps
         self.excludeApps = scope.excludeApps
         self.loc = loc
@@ -141,6 +149,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     var scope: SnippetAppScope {
         SnippetAppScope(includeApps: includeApps, excludeApps: excludeApps)
+    }
+
+    var hasUnsavedChanges: Bool {
+        scope != initialScope
     }
 
     override func loadView() {

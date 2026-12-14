@@ -1,4 +1,10 @@
 import AppKit
+import ExpanderEngine
+
+/// Contract for modal sheet controllers that can report whether they have unsaved edits.
+protocol ModalSheetDirtyStateChecking: AnyObject {
+    var hasUnsavedChanges: Bool { get }
+}
 
 /// Result of routing a key-equivalent event through `ModalSheetKeyboardPolicy`.
 enum ModalSheetKeyResolution: Equatable {
@@ -310,6 +316,7 @@ final class ModalSheetPresenter {
         let teardown: (() -> Void)?
         let onExternalClose: (() -> Void)?
         var closeObserver: NSObjectProtocol?
+        var isConfirmingDiscard = false
 
         init(
             window: NSWindow,
@@ -338,6 +345,7 @@ final class ModalSheetPresenter {
     }
 
     var isOpen: Bool { activeSession != nil }
+    var isConfirmingDiscard: Bool { activeSession?.isConfirmingDiscard ?? false }
 
     /// Captures the responder to restore when a nested sheet dismisses, unwrapping a shared
     /// field editor to its owning control so restoration targets a stable view.
@@ -392,6 +400,56 @@ final class ModalSheetPresenter {
         return true
     }
 
+    /// Requests cancellation of the active sheet, guarding against accidental loss of unsaved edits.
+    ///
+    /// When the active controller conforms to `ModalSheetDirtyStateChecking` and reports
+    /// `hasUnsavedChanges == true`, presents a localized destructive confirmation sheet attached
+    /// to the active sheet window. Re-entrant cancel requests while a confirmation sheet is
+    /// already visible are ignored.
+    func requestCancel(
+        loc: LocalizationManager = .shared,
+        canDiscard: (() -> Bool)? = nil,
+        afterDismiss: (() -> Void)? = nil
+    ) {
+        guard let session = activeSession else { return }
+        guard !session.isConfirmingDiscard else { return }
+
+        let isDirty = (session.controller as? ModalSheetDirtyStateChecking)?.hasUnsavedChanges ?? false
+        if !isDirty {
+            if canDiscard?() == false {
+                return
+            }
+            finishSession(session, closeWindow: true, afterDismiss: afterDismiss)
+            return
+        }
+
+        let editorResponder = Self.captureFirstResponder(from: session.window)
+        session.isConfirmingDiscard = true
+        DevTypeAlert.confirm(
+            title: loc.s("editor.discardConfirm.title"),
+            message: loc.s("editor.discardConfirm.message"),
+            confirmTitle: loc.s("editor.discardConfirm.confirm"),
+            cancelTitle: loc.s("editor.discardConfirm.cancel"),
+            destructive: true,
+            style: .warning,
+            window: session.window,
+            onCancel: { [weak self, weak session] in
+                guard let self, let session, self.activeSession === session else { return }
+                session.isConfirmingDiscard = false
+                self.restoreEditorFocus(editorResponder, in: session.window)
+            },
+            onConfirm: { [weak self, weak session] in
+                guard let self, let session, self.activeSession === session else { return }
+                session.isConfirmingDiscard = false
+                if canDiscard?() == false {
+                    self.restoreEditorFocus(editorResponder, in: session.window)
+                    return
+                }
+                self.finishSession(session, closeWindow: true, afterDismiss: afterDismiss)
+            }
+        )
+    }
+
     /// Dismisses the active sheet, runs `afterDismiss`, and restores the host window's
     /// captured `firstResponder` unless `afterDismiss` explicitly moved focus.
     func dismiss(afterDismiss: (() -> Void)? = nil) {
@@ -444,6 +502,16 @@ final class ModalSheetPresenter {
         if let controller {
             DispatchQueue.main.async { _ = controller }
         }
+    }
+
+    private func restoreEditorFocus(_ responder: NSResponder?, in window: NSWindow) {
+        guard let responder else { return }
+        guard window.attachedSheet == nil else { return }
+        guard window.firstResponder !== responder else { return }
+        if let view = responder as? NSView {
+            guard view.window === window else { return }
+        }
+        window.makeFirstResponder(responder)
     }
 
     private func restoreHostFocus(
