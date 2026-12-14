@@ -142,7 +142,7 @@ extension SnippetEditorController {
     func resolveMarkdownPreviewInput(
         for source: String,
         preResolvedStage: String? = nil,
-        lookup: (String) -> String?
+        lookup: @escaping (String) -> String?
     ) -> (markdown: String, literalRanges: [NSRange]) {
         let expanded = MacroRenderer.expand(
             content: source,
