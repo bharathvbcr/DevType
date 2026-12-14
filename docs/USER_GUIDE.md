@@ -25,11 +25,18 @@ Welcome to the comprehensive user manual for **DevType** — the fast, native ma
 ## Installation
 
 ### Download Release
-1. Download the latest `.dmg` from the [GitHub Releases Page](https://github.com/bharathvbcr/DevType/releases/latest).
+1. Download the latest `DevType-<version>.dmg` from the [GitHub Releases Page](https://github.com/bharathvbcr/DevType/releases/latest).
 2. Open the disk image and drag **DevType.app** to your `/Applications` folder.
 3. Launch DevType from `/Applications` or Spotlight (`⌘Space`).
 
-Read the release notes for signing status. The release workflow permits ad-hoc signed, unnotarized artifacts, which Gatekeeper may refuse. If you trust the downloaded source, use macOS **Privacy & Security → Open Anyway** when offered. Do not disable Gatekeeper globally.
+Official GitHub releases are signed with a `Developer ID Application` certificate, notarized and stapled by Apple, and open directly through macOS Gatekeeper without Privacy & Security overrides. Upgrading between signed releases preserves your Accessibility, Input Monitoring, and Keychain grants.
+
+To verify Gatekeeper notarization and GitHub build provenance before opening the disk image:
+
+```sh
+spctl --assess --type open --context context:primary-signature --verbose=2 DevType-<version>.dmg
+gh attestation verify DevType-<version>.dmg --repo bharathvbcr/DevType
+```
 
 Core features require macOS 14+. Apple Foundation Models actions additionally require macOS 26+, a compatible Mac, Apple Intelligence enabled, and an available model.
 
