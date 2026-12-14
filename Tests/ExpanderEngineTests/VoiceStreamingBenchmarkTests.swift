@@ -14,7 +14,7 @@ final class VoiceStreamingBenchmarkTests: XCTestCase {
     private static let segmentCount = 500
     private static let revisionsPerSegment = 3
 
-    private static func stream(segmentCount: Int = Self.segmentCount) -> [SpeechSegment] {
+    private static func stream(segmentCount: Int = VoiceStreamingBenchmarkTests.segmentCount) -> [SpeechSegment] {
         var out: [SpeechSegment] = []
         for index in 0..<segmentCount {
             for revision in 1...revisionsPerSegment {
