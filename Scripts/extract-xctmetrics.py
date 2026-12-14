@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Extract XCTMemoryMetric and XCTCPUMetric results from an .xcresult bundle.
+"""Extract XCTMemoryMetric and XCTCPUMetric results from xcresulttool JSON.
 
-Produces a machine-readable JSON trend artifact and optionally enforces
+Consumes JSON produced by `xcrun xcresulttool get test-results metrics --path <bundle.xcresult>`,
+produces a machine-readable JSON trend artifact, and optionally enforces
 regression baselines defined in Tests/ResourceMetricsBaselines.json.
 """
 
@@ -11,7 +12,6 @@ import argparse
 import json
 import os
 import statistics
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,21 +25,6 @@ def normalize_test_key(raw_identifier: str) -> str:
     if len(parts) >= 2:
         return f"{parts[-2]}/{parts[-1]}"
     return cleaned
-
-
-def run_xcresulttool_metrics(xcresult_path: Path) -> Any:
-    """Invoke `xcrun xcresulttool get test-results metrics` and parse JSON."""
-    cmd = [
-        "xcrun",
-        "xcresulttool",
-        "get",
-        "test-results",
-        "metrics",
-        "--path",
-        str(xcresult_path),
-    ]
-    completed = subprocess.run(cmd, check=True, capture_output=True, text=True)
-    return json.loads(completed.stdout)
 
 
 def extract_metrics_from_payload(payload: Any) -> list[dict[str, Any]]:
@@ -103,14 +88,17 @@ def extract_metrics_from_payload(payload: Any) -> list[dict[str, Any]]:
 def evaluate_baselines(
     metrics: list[dict[str, Any]],
     baselines_doc: dict[str, Any] | None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Attach baseline budgets and return `(annotated_metrics, regressions)`."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Attach baseline budgets and return `(annotated_metrics, regressions, missing_baselines)`."""
     baselines = (baselines_doc or {}).get("baselines", {})
     annotated: list[dict[str, Any]] = []
     regressions: list[dict[str, Any]] = []
+    missing_baselines: list[dict[str, Any]] = []
+    observed_keys: set[tuple[str, str]] = set()
 
     for metric in metrics:
         entry = dict(metric)
+        observed_keys.add((entry["testIdentifier"], entry["metricIdentifier"]))
         test_baselines = baselines.get(entry["testIdentifier"], {})
         budget = test_baselines.get(entry["metricIdentifier"])
         if isinstance(budget, dict) and "maxAverage" in budget:
@@ -134,7 +122,24 @@ def evaluate_baselines(
             entry["baselineStatus"] = "unconfigured"
         annotated.append(entry)
 
-    return annotated, regressions
+    if isinstance(baselines, dict):
+        for test_id, metric_budgets in baselines.items():
+            if not isinstance(metric_budgets, dict):
+                continue
+            for metric_id, budget in metric_budgets.items():
+                if not isinstance(budget, dict) or "maxAverage" not in budget:
+                    continue
+                if (test_id, metric_id) not in observed_keys:
+                    missing_baselines.append(
+                        {
+                            "testIdentifier": test_id,
+                            "metricIdentifier": metric_id,
+                            "baselineMaxAverage": float(budget["maxAverage"]),
+                            "units": str(budget.get("units") or ""),
+                        }
+                    )
+
+    return annotated, regressions, missing_baselines
 
 
 def build_trend_artifact(
@@ -146,7 +151,7 @@ def build_trend_artifact(
     runner: str,
     enforce_baselines: bool,
 ) -> dict[str, Any]:
-    annotated, regressions = evaluate_baselines(metrics, baselines_doc)
+    annotated, regressions, missing_baselines = evaluate_baselines(metrics, baselines_doc)
     return {
         "schemaVersion": 1,
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -156,16 +161,22 @@ def build_trend_artifact(
         "enforceBaselines": enforce_baselines,
         "metricCount": len(annotated),
         "regressionCount": len(regressions),
+        "missingBaselineCount": len(missing_baselines),
         "regressions": regressions,
+        "missingBaselines": missing_baselines,
         "metrics": annotated,
     }
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Extract XCTMetric trend JSON from an .xcresult bundle.")
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--xcresult", type=Path, help="Path to the .xcresult bundle.")
-    source.add_argument("--input-json", type=Path, help="Pre-extracted xcresulttool JSON (for testing).")
+    parser = argparse.ArgumentParser(
+        description="Extract XCTMetric trend JSON from xcresulttool JSON output."
+    )
+    parser.add_argument(
+        "--input-json",
+        required=True,
+        help="Path to xcresulttool JSON output, or '-' to read from stdin.",
+    )
     parser.add_argument("--output", type=Path, required=True, help="Destination path for trend JSON.")
     parser.add_argument("--baselines", type=Path, default=None, help="Path to ResourceMetricsBaselines.json.")
     parser.add_argument("--enforce-baselines", action="store_true", help="Exit non-zero if any baseline regresses.")
@@ -178,14 +189,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
 
-    if args.input_json is not None:
-        raw_payload = json.loads(args.input_json.read_text(encoding="utf-8"))
-    else:
-        raw_payload = run_xcresulttool_metrics(args.xcresult)
-
     baselines_doc = None
-    if args.baselines is not None and args.baselines.is_file():
+    if args.baselines is not None:
+        if not args.baselines.is_file():
+            print(f"error: baselines file not found: {args.baselines}", file=sys.stderr)
+            return 2
         baselines_doc = json.loads(args.baselines.read_text(encoding="utf-8"))
+    elif args.enforce_baselines:
+        print("error: --enforce-baselines requires a readable --baselines file", file=sys.stderr)
+        return 2
+
+    if args.input_json == "-":
+        raw_payload = json.loads(sys.stdin.read())
+    else:
+        raw_payload = json.loads(Path(args.input_json).read_text(encoding="utf-8"))
 
     metrics = extract_metrics_from_payload(raw_payload)
     artifact = build_trend_artifact(
@@ -202,15 +219,25 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"Extracted {artifact['metricCount']} XCTMetric series "
-        f"({artifact['regressionCount']} baseline regression(s)) -> {args.output}"
+        f"({artifact['regressionCount']} baseline regression(s), "
+        f"{artifact['missingBaselineCount']} missing baseline(s)) -> {args.output}"
     )
-    if args.enforce_baselines and artifact["regressionCount"] > 0:
+    if args.enforce_baselines and (
+        artifact["regressionCount"] > 0 or artifact["missingBaselineCount"] > 0
+    ):
         for regression in artifact["regressions"]:
             print(
                 f"REGRESSION: {regression['testIdentifier']} "
                 f"{regression['metricIdentifier']}: "
                 f"{regression['average']} {regression['units']} > "
                 f"{regression['baselineMaxAverage']} {regression['units']}",
+                file=sys.stderr,
+            )
+        for missing in artifact["missingBaselines"]:
+            print(
+                f"MISSING BASELINE METRIC: {missing['testIdentifier']} "
+                f"{missing['metricIdentifier']} "
+                f"(budget <= {missing['baselineMaxAverage']} {missing['units']})",
                 file=sys.stderr,
             )
         return 1

@@ -41,15 +41,37 @@ done
 rm -rf "${RESULT_BUNDLE}"
 mkdir -p "$(dirname "${RESULT_BUNDLE}")" "$(dirname "${TREND_JSON}")"
 
+RAW_METRICS_JSON="$(mktemp "${TMPDIR:-/tmp}/devtype-xctmetrics.XXXXXX.json")"
+trap 'rm -f "${RAW_METRICS_JSON:-}"' EXIT
+
 echo "==> Running ResourceMetrics.xctestplan via xcodebuild"
+XCODEBUILD_STATUS=0
 xcodebuild test \
   -scheme DevType-Package \
   -destination 'platform=macOS' \
   -testPlan ResourceMetrics \
-  -resultBundlePath "${RESULT_BUNDLE}"
+  -resultBundlePath "${RESULT_BUNDLE}" || XCODEBUILD_STATUS=$?
+
+if [[ ! -d "${RESULT_BUNDLE}" ]]; then
+  echo "error: expected result bundle not found at ${RESULT_BUNDLE}" >&2
+  if [[ "${XCODEBUILD_STATUS}" -ne 0 ]]; then
+    exit "${XCODEBUILD_STATUS}"
+  fi
+  exit 1
+fi
+
+echo "==> Exporting raw XCTMetric JSON from result bundle"
+XCRESULT_STATUS=0
+xcrun xcresulttool get test-results metrics --path "${RESULT_BUNDLE}" > "${RAW_METRICS_JSON}" || XCRESULT_STATUS=$?
+if [[ "${XCRESULT_STATUS}" -ne 0 ]]; then
+  if [[ "${XCODEBUILD_STATUS}" -ne 0 ]]; then
+    exit "${XCODEBUILD_STATUS}"
+  fi
+  exit "${XCRESULT_STATUS}"
+fi
 
 EXTRACT_ARGS=(
-  --xcresult "${RESULT_BUNDLE}"
+  --input-json "${RAW_METRICS_JSON}"
   --output "${TREND_JSON}"
   --baselines "${BASELINES_JSON}"
 )
@@ -58,4 +80,10 @@ if [[ "${ENFORCE_BASELINES}" -eq 1 ]]; then
 fi
 
 echo "==> Extracting XCTMemoryMetric & XCTCPUMetric trend artifact"
-python3 "${ROOT}/Scripts/extract-xctmetrics.py" "${EXTRACT_ARGS[@]}"
+EXTRACT_STATUS=0
+python3 "${ROOT}/Scripts/extract-xctmetrics.py" "${EXTRACT_ARGS[@]}" || EXTRACT_STATUS=$?
+
+if [[ "${XCODEBUILD_STATUS}" -ne 0 ]]; then
+  exit "${XCODEBUILD_STATUS}"
+fi
+exit "${EXTRACT_STATUS}"

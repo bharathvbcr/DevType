@@ -100,7 +100,88 @@ class ExtractXCTMetricsTests(unittest.TestCase):
             self.assertEqual(exit_code, 1)
             written = json.loads(output_json.read_text(encoding="utf-8"))
             self.assertEqual(written["regressionCount"], 1)
+            self.assertEqual(written["missingBaselineCount"], 0)
             self.assertEqual(written["regressions"][0]["metricIdentifier"], "com.apple.dt.XCTMetric_Memory.physical")
+
+    def test_cli_fails_when_enforce_baselines_missing_file_or_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            input_json = tmp_path / "metrics.json"
+            output_json = tmp_path / "trend.json"
+            input_json.write_text(json.dumps(SAMPLE_PAYLOAD), encoding="utf-8")
+
+            exit_no_baselines = MODULE.main(
+                [
+                    "--input-json",
+                    str(input_json),
+                    "--output",
+                    str(output_json),
+                    "--enforce-baselines",
+                ]
+            )
+            self.assertEqual(exit_no_baselines, 2)
+
+            exit_missing_file = MODULE.main(
+                [
+                    "--input-json",
+                    str(input_json),
+                    "--baselines",
+                    str(tmp_path / "does-not-exist.json"),
+                    "--output",
+                    str(output_json),
+                    "--enforce-baselines",
+                ]
+            )
+            self.assertEqual(exit_missing_file, 2)
+
+    def test_cli_fails_when_configured_baseline_metric_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            input_json = tmp_path / "metrics.json"
+            baselines_json = tmp_path / "baselines.json"
+            output_json = tmp_path / "trend.json"
+
+            input_json.write_text(json.dumps(SAMPLE_PAYLOAD), encoding="utf-8")
+            baselines_json.write_text(
+                json.dumps(
+                    {
+                        "baselines": {
+                            "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics": {
+                                "com.apple.dt.XCTMetric_Memory.physical": {"maxAverage": 65536, "units": "kB"},
+                            },
+                            "ResourceMetricBenchmarks/testMissingBenchmark": {
+                                "com.apple.dt.XCTMetric_CPU.time": {"maxAverage": 2.0, "units": "s"},
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            exit_code = MODULE.main(
+                [
+                    "--input-json",
+                    str(input_json),
+                    "--baselines",
+                    str(baselines_json),
+                    "--output",
+                    str(output_json),
+                    "--enforce-baselines",
+                ]
+            )
+            self.assertEqual(exit_code, 1)
+            written = json.loads(output_json.read_text(encoding="utf-8"))
+            self.assertEqual(written["regressionCount"], 0)
+            self.assertEqual(written["missingBaselineCount"], 1)
+            self.assertEqual(
+                written["missingBaselines"][0]["testIdentifier"],
+                "ResourceMetricBenchmarks/testMissingBenchmark",
+            )
+
+    def test_script_does_not_use_subprocess(self) -> None:
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("import subprocess", source)
+        self.assertNotIn("subprocess.", source)
 
 
 if __name__ == "__main__":
