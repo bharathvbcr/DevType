@@ -205,12 +205,131 @@ extension SnippetEditorController {
         }
     }
 
-    @objc private func aiTransformPopupChanged() {
+    @objc func aiTransformPopupChanged() {
+        updateAITransformUI()
+        if let kind = selectedAITransformKind, kind != .custom {
+            announcement(loc.s("editor.aiTransform.hint", loc.s(kind.localizationKey)))
+        }
         dispatch(.aiTransformChanged)
     }
 
     var selectedAITransform: String {
         (aiTransformPopup.selectedItem?.representedObject as? String) ?? ""
+    }
+
+    var selectedAITransformKind: AITransformKind? {
+        AITransformKind.named(selectedAITransform)
+    }
+
+    var isBuiltInAITransform: Bool {
+        guard let kind = selectedAITransformKind else { return false }
+        return kind != .custom
+    }
+
+    var isCustomAITransform: Bool {
+        selectedAITransformKind == .custom
+    }
+
+    /// Banner that replaces the text composer while a built-in AI transform is active.
+    func makeAITransformBanner() -> NSView {
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.isHidden = true
+
+        aiTransformIconView.translatesAutoresizingMaskIntoConstraints = false
+        aiTransformIconView.image = DevTypeTheme.tintedSymbol(
+            "sparkles",
+            size: 20,
+            weight: .semibold,
+            color: DevTypeTheme.accentBright
+        )
+        aiTransformIconView.imageScaling = .scaleProportionallyUpOrDown
+        aiTransformIconView.setAccessibilityElement(false)
+
+        aiTransformTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        aiTransformTitleLabel.lineBreakMode = .byTruncatingTail
+        aiTransformTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        aiTransformTitleLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+
+        aiTransformHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        aiTransformHintLabel.maximumNumberOfLines = 3
+        aiTransformHintLabel.lineBreakMode = .byWordWrapping
+        aiTransformHintLabel.cell?.wraps = true
+        aiTransformHintLabel.cell?.isScrollable = false
+        aiTransformHintLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40 - 64
+        aiTransformHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        aiTransformHintLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+
+        let textStack = NSStackView(views: [aiTransformTitleLabel, aiTransformHintLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(aiTransformIconView)
+        container.addSubview(textStack)
+
+        NSLayoutConstraint.activate([
+            aiTransformIconView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            aiTransformIconView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            aiTransformIconView.widthAnchor.constraint(equalToConstant: 24),
+            aiTransformIconView.heightAnchor.constraint(equalToConstant: 24),
+
+            textStack.leadingAnchor.constraint(equalTo: aiTransformIconView.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+            textStack.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
+    }
+
+    func updateAITransformUI() {
+        if let kind = selectedAITransformKind, kind != .custom {
+            let kindName = loc.s(kind.localizationKey)
+            let hint = loc.s("editor.aiTransform.hint", kindName)
+            aiTransformTitleLabel.stringValue = kindName
+            aiTransformHintLabel.stringValue = hint
+            aiTransformHintLabel.setAccessibilityValue(hint)
+            aiTransformBanner?.setAccessibilityLabel(kindName)
+            aiTransformBanner?.setAccessibilityValue(hint)
+            stopAuditionSpeechIfNeeded()
+            suggestionTask?.cancel()
+            suggestionTask = nil
+        }
+
+        if isCustomAITransform {
+            let customLabel = loc.s("ai.panel.customPrompt")
+            replacementCaption?.stringValue = customLabel
+            replacementView.setAccessibilityLabel(customLabel)
+        } else if isBuiltInAITransform {
+            replacementCaption?.stringValue = loc.s("editor.aiTransform")
+            replacementView.setAccessibilityLabel(loc.s("ax.editor.replacement"))
+        } else {
+            replacementCaption?.stringValue = loc.s("editor.replacement")
+            replacementView.setAccessibilityLabel(loc.s("ax.editor.replacement"))
+        }
+
+        updateComposerModeUI()
+        refreshPreview()
+        rebuildKeyViewLoop()
+    }
+
+    func updateComposerModeUI() {
+        let showAIBanner = isBuiltInAITransform
+        let showImageBar = !showAIBanner && !isCustomAITransform && hasImage
+        let showEditor = !showAIBanner && !showImageBar
+
+        aiTransformBanner?.isHidden = !showAIBanner
+        imagePreviewBar?.isHidden = !showImageBar
+        editorContainer?.isHidden = !showEditor
+        macroButton?.isHidden = !showEditor
+        fillInButton?.isHidden = !showEditor
+        imageButton?.isHidden = !showEditor || isCustomAITransform
     }
 
     var selectedGroupID: UUID? {

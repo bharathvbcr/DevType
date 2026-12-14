@@ -36,11 +36,33 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
     /// Headroom for the chat template and any tokeniser disagreement.
     private static let safetyMarginTokens = 256
 
+    /// Injectable per-chunk responder seam so deterministic tests can exercise latency
+    /// measurement, chunk splitting, and fallback accounting without live model assets.
+    typealias ChunkResponder = @Sendable (
+        _ instructions: String,
+        _ transcript: String,
+        _ deadline: Date
+    ) async -> String?
+
+    struct ChunkedResult: Equatable, Sendable {
+        let text: String
+        let totalChunks: Int
+        let fallbackChunks: Int
+    }
+
     public let descriptor: CorrectionProviderDescriptor
     private let fallback = DeterministicCorrector()
+    private let chunkResponder: ChunkResponder?
+    private let chunkBudgetOverride: Int?
     private static let responseLatch = SingleFlightLatch()
 
-    public init() {
+    public convenience init() {
+        self.init(chunkResponder: nil, chunkBudgetOverride: nil)
+    }
+
+    init(chunkResponder: ChunkResponder?, chunkBudgetOverride: Int? = nil) {
+        self.chunkResponder = chunkResponder
+        self.chunkBudgetOverride = chunkBudgetOverride
         self.descriptor = CorrectionProviderDescriptor(
             id: "apple.foundation-models",
             displayName: "Apple Intelligence (On-Device)",
@@ -80,21 +102,46 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
 
     public func correct(_ request: CorrectionRequest) async throws -> CorrectionCandidate {
         try Task.checkCancellation()
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            if let text = await correctWithinContextWindow(request) {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+
+        if let responder = chunkResponder {
+            if let result = await correctWithinContextWindow(request, responder: responder) {
                 try Task.checkCancellation()
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
                 return CorrectionCandidate(
-                    text: text,
+                    text: result.text,
                     providerID: descriptor.id,
                     modelVersion: descriptor.modelVersion,
-                    latencyMs: 0,
+                    latencyMs: elapsedMs,
                     promptVersion: CorrectionPromptBuilder.version,
-                    refusalDetected: false
+                    refusalDetected: false,
+                    totalChunks: result.totalChunks,
+                    fallbackChunks: result.fallbackChunks
                 )
             }
+        } else {
+            #if canImport(FoundationModels)
+            if #available(macOS 26.0, *) {
+                if let result = await correctWithinContextWindow(request, responder: { [self] instructions, transcript, deadline in
+                    await self.respond(instructions: instructions, transcript: transcript, deadline: deadline)
+                }) {
+                    try Task.checkCancellation()
+                    let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+                    return CorrectionCandidate(
+                        text: result.text,
+                        providerID: descriptor.id,
+                        modelVersion: descriptor.modelVersion,
+                        latencyMs: elapsedMs,
+                        promptVersion: CorrectionPromptBuilder.version,
+                        refusalDetected: false,
+                        totalChunks: result.totalChunks,
+                        fallbackChunks: result.fallbackChunks
+                    )
+                }
+            }
+            #endif
         }
-        #endif
+
         // Model unavailable, declined, or over deadline — deterministic rules still run so
         // the user gets punctuation and capitalisation rather than a raw transcript.
         try Task.checkCancellation()
@@ -221,19 +268,19 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
 
     // MARK: - Model
 
-    #if canImport(FoundationModels)
-
     /// Corrects the transcript, splitting it across sessions when it will not fit the
     /// context window. Each chunk gets a fresh session so context does not accumulate.
-    @available(macOS 26.0, *)
-    private func correctWithinContextWindow(_ request: CorrectionRequest) async -> String? {
+    private func correctWithinContextWindow(
+        _ request: CorrectionRequest,
+        responder: ChunkResponder
+    ) async -> ChunkedResult? {
         let instructions = CorrectionPromptBuilder.systemPrompt(
             policy: request.policy,
             protectedSpans: request.protectedSpans,
             locale: request.locale,
             dictationLanguage: request.dictationLanguage
         )
-        let budget = Self.inputTokenBudget(instructions: instructions)
+        let budget = chunkBudgetOverride ?? Self.inputTokenBudget(instructions: instructions)
         let chunks = Self.chunk(request.rawTranscript, budgetTokens: budget)
 
         if chunks.count > 1 {
@@ -243,15 +290,19 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
         }
 
         var corrected: [String] = []
+        var fallbackChunks = 0
         for chunk in chunks {
             guard !Task.isCancelled else { return nil }
             guard request.deadline.timeIntervalSinceNow > 0.2 else {
                 // Out of time. Anything not yet corrected is returned as spoken rather than
                 // dropped, so a slow model costs polish and never words.
+                let remaining = chunks.count - corrected.count
+                fallbackChunks += remaining
                 corrected.append(contentsOf: chunks.dropFirst(corrected.count))
                 break
             }
-            guard let piece = await respond(instructions: instructions, transcript: chunk, deadline: request.deadline) else {
+            guard let piece = await responder(instructions, chunk, request.deadline) else {
+                fallbackChunks += 1
                 corrected.append(chunk)   // this chunk stays as spoken
                 continue
             }
@@ -259,8 +310,15 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
         }
 
         let joined = corrected.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return joined.isEmpty ? nil : joined
+        guard !joined.isEmpty else { return nil }
+        return ChunkedResult(
+            text: joined,
+            totalChunks: chunks.count,
+            fallbackChunks: fallbackChunks
+        )
     }
+
+    #if canImport(FoundationModels)
 
     @available(macOS 26.0, *)
     private func respond(to request: CorrectionRequest) async -> String? {

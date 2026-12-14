@@ -24,11 +24,14 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
 
 /// Persistence for the Preferences AI tab and runtime gates (`devtype.ai.*`).
 ///
-/// Master enable defaults **off** (`UserDefaults.bool` is false when unset).
+/// Master enable defaults **on** when unset so explicit on-demand AI and local transforms
+/// work immediately on fresh installs. Passive background `SelectionMonitor` caching for
+/// typed AI triggers is gated separately by `isTypedTriggersEnabled`, which defaults **off**.
 /// Per-action output mode falls back to `AITransformKind.defaultOutputMode` when unset.
 /// Typed-path allowlist: empty means all apps; non-empty restricts to listed bundle IDs.
 public enum AIPreferences {
-    public static let enabledKey = SelectionMonitor.featureEnabledDefaultsKey
+    public static let enabledKey = SelectionMonitor.aiEnabledDefaultsKey
+    public static let typedTriggersEnabledKey = SelectionMonitor.typedTriggersEnabledDefaultsKey
     public static let typedPathAllowlistKey = "devtype.ai.typedPathAllowlist"
 
     private static func outputModeKey(for kind: AITransformKind) -> String {
@@ -37,12 +40,51 @@ public enum AIPreferences {
 
     // MARK: - Master enable
 
+    /// Whether explicit on-device AI and local transforms are enabled.
+    ///
+    /// Defaults **on** when unset so fresh installs can use Home sandbox, hotkey, and palette
+    /// actions without first visiting Preferences.
     public static var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        get {
+            guard UserDefaults.standard.object(forKey: enabledKey) != nil else {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: enabledKey)
+        }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
             SelectionMonitor.shared.syncWithPreferences()
         }
+    }
+
+    /// Whether passive background `SelectionMonitor` caching is enabled for typed AI triggers.
+    ///
+    /// Defaults **off** so fresh installs do not watch selections in other apps until opted in.
+    public static var isTypedTriggersEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: typedTriggersEnabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: typedTriggersEnabledKey)
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+    }
+
+    /// One-time upgrade step for the split between the master switch and passive selection
+    /// caching. Before the split, an explicit `enabledKey == true` also ran `SelectionMonitor`
+    /// for typed AI triggers; afterwards that needs `typedTriggersEnabledKey`, which an
+    /// upgraded install does not have, so typed triggers would silently lose their cached
+    /// selection. Carries the old behaviour forward when the user had explicitly turned AI on.
+    ///
+    /// Always writes the key when it is absent, so it runs once: a fresh install records
+    /// `false` and a later explicit AI toggle can never opt it into background monitoring.
+    ///
+    /// - Returns: `true` when this call wrote the key.
+    @discardableResult
+    public static func migrateTypedTriggersOptInIfNeeded(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: typedTriggersEnabledKey) == nil else { return false }
+        let explicitlyEnabled = defaults.object(forKey: enabledKey) != nil
+            && defaults.bool(forKey: enabledKey)
+        defaults.set(explicitlyEnabled, forKey: typedTriggersEnabledKey)
+        return true
     }
 
     // MARK: - Output mode

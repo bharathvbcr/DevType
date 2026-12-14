@@ -32,6 +32,8 @@
 "menu.openAtLogin" = "로그인 시 열기";
 "menu.language" = "언어";
 "menu.troubleshooting" = "문제 해결";
+"menu.completeSetup" = "설정 완료…";
+"menu.setupWizard" = "설정 마법사…";
 "menu.recovery" = "권한 복구…";
 "menu.diagnostics" = "진단…";
 "menu.diagnoseSecure" = "보안 입력 진단";
@@ -127,6 +129,10 @@
 "lab.tap.running" = "실행 중";
 "lab.tap.stopped" = "중지됨";
 "menu.smartDictation" = "스마트 받아쓰기 (음성)";
+"home.setupIncomplete.title" = "설정 미완료";
+"home.setupIncomplete.message" = "macOS 권한이 허용될 때까지 DevType은 제한 모드로 실행됩니다.";
+"home.setupIncomplete.resume" = "설정 재개";
+"home.setupIncomplete.recovery" = "권한 복구";
 "home.status.title" = "엔진 상태";
 "home.status.active" = "DevType가 활성화되어 확장이 작동 중입니다";
 "home.status.paused" = "확장 일시 정지됨";
@@ -158,6 +164,15 @@
 "home.try.action.enableListening" = "키보드 감지 켜기";
 "home.try.aiAction" = "텍스트에 AI 적용해 보기";
 "home.try.aiSample" = "**DevType**은 스니펫과 온디바이스 글쓰기 도구를 빠르고 안전하게 로컬에서 실행합니다.";
+"home.aiSandbox.title" = "AI 변환 샌드박스";
+"home.aiSandbox.subtitle" = "원하는 텍스트로 로컬 및 온디바이스 Apple Intelligence 변환을 체험해 보세요. 키보드 감지 권한이 필요하지 않습니다.";
+"home.aiSandbox.action.transform" = "AI 변환 실행";
+"home.aiSandbox.action.resetSample" = "샘플 복원";
+"home.aiSandbox.action.copy" = "복사";
+"home.aiSandbox.action.done" = "완료";
+"home.aiSandbox.status.transformed" = "샌드박스에서 로컬로 변환됨";
+"home.aiSandbox.status.copied" = "클립보드에 복사됨";
+"home.aiSandbox.editor.axLabel" = "AI 변환 샌드박스 텍스트 편집기";
 "home.checklist.title" = "시작하기";
 "home.checklist.progress" = "%d / %d 완료";
 "home.checklist.dismiss" = "닫기";

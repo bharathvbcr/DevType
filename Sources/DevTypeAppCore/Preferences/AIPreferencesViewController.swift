@@ -55,6 +55,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     weak var hotkeyManager: HotkeyManager?
     private let aiEnabledSwitch = NSSwitch()
+    private let aiTypedTriggersSwitch = NSSwitch()
     private let aiRemoveMarkdownSwitch = NSSwitch()
     private let aiTagSuggestionsSwitch = NSSwitch()
     private let aiSemanticRoutingSwitch = NSSwitch()
@@ -166,9 +167,22 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     override func build(into stack: NSStackView) {
         if !featureAvailable {
-            let unsupportedCard = makeCard(title: loc.s("prefs.tab.ai"), symbol: "sparkles")
+            let enableCard = makeCard(title: loc.s("prefs.ai.enable.card"), symbol: "sparkles")
             let disclaimerPill = PillBadgeView(text: "Apple Intelligence", tint: DevTypeTheme.statusOrange, showsDot: true)
             disclaimerPill.translatesAutoresizingMaskIntoConstraints = false
+
+            let enableRow = makeToggleRow(
+                title: loc.s("prefs.ai.enable"),
+                toggle: aiEnabledSwitch,
+                action: #selector(aiEnabledChanged)
+            )
+            let localOnlyHint = DevTypeTheme.makeLabel(
+                loc.s("prefs.ai.localOnly.hint"),
+                style: .micro,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            localOnlyHint.translatesAutoresizingMaskIntoConstraints = false
 
             let note = DevTypeTheme.makeLabel(
                 loc.s("ai.availability.requirement"),
@@ -177,13 +191,18 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 wrapping: true
             )
             note.translatesAutoresizingMaskIntoConstraints = false
-            stackInCard(unsupportedCard, views: [disclaimerPill, note])
-            stack.addArrangedSubview(unsupportedCard)
-            pinWidth(of: [unsupportedCard], to: stack)
+            stackInCard(enableCard, views: [disclaimerPill, enableRow, localOnlyHint, note])
+
+            let hotkeyCard = makeHotkeyCard()
+            let cards = [enableCard, hotkeyCard]
+            for card in cards {
+                stack.addArrangedSubview(card)
+            }
+            pinWidth(of: cards, to: stack)
             return
         }
 
-        // Enable + provider + embedded model manager + local LLM + availability
+        // Enable + provider + embedded model manager + local LLM + passive selection caching + availability
         let enableCard = makeCard(title: loc.s("prefs.ai.enable.card"), symbol: "sparkles")
         let disclaimerPill = PillBadgeView(
             text: loc.s("prefs.ai.pill.onDevice"),
@@ -224,6 +243,21 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             wrapping: true
         )
         privacyNote.translatesAutoresizingMaskIntoConstraints = false
+
+        let typedTriggersDivider = DevTypeTheme.makeHairline()
+        let typedTriggersRow = makeToggleRow(
+            title: loc.s("prefs.ai.typedTriggers"),
+            toggle: aiTypedTriggersSwitch,
+            action: #selector(aiTypedTriggersChanged)
+        )
+        let typedTriggersHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.typedTriggers.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        typedTriggersHint.translatesAutoresizingMaskIntoConstraints = false
+
         aiAvailabilityLabel.translatesAutoresizingMaskIntoConstraints = false
         stackInCard(
             enableCard,
@@ -234,39 +268,18 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 embeddedSectionStack,
                 localLLMConfigContainer,
                 privacyNote,
+                typedTriggersDivider,
+                typedTriggersRow,
+                typedTriggersHint,
                 aiAvailabilityLabel
             ]
         )
+        if let cardStack = typedTriggersDivider.superview {
+            typedTriggersDivider.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+        }
 
         // Palette hotkey
-        let hotkeyCard = makeCard(title: loc.s("prefs.ai.hotkey"), symbol: "keyboard")
-        let hotkeyHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.ai.hotkey.hint"),
-            style: .micro,
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        hotkeyHint.translatesAutoresizingMaskIntoConstraints = false
-        let recorder = ShortcutRecorderView(
-            shortcut: HotkeyPreferences.aiPaletteShortcut,
-            accessibilityLabel: loc.s("prefs.ai.hotkey")
-        )
-        recorder.onChange = { [weak self] shortcut in
-            self?.applyAIPaletteShortcut(shortcut)
-        }
-        aiPaletteRecorder = recorder
-        let resetButton = CapsuleButton(
-            title: loc.s("prefs.ai.hotkey.reset"),
-            symbol: "arrow.counterclockwise",
-            style: .secondary,
-            target: self,
-            action: #selector(resetAIPaletteShortcut)
-        )
-        let recorderRow = NSStackView(views: [recorder, resetButton])
-        recorderRow.orientation = .horizontal
-        recorderRow.spacing = 10
-        recorderRow.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(hotkeyCard, views: [hotkeyHint, recorderRow])
+        let hotkeyCard = makeHotkeyCard()
 
         // Assistant behavior
         let behaviorCard = makeCard(title: loc.s("prefs.ai.behavior"), symbol: "slider.horizontal.3")
@@ -474,6 +487,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     override func reload() {
         guard isViewLoaded else { return }
         aiEnabledSwitch.state = AIPreferences.isEnabled ? .on : .off
+        aiPaletteRecorder?.setShortcut(HotkeyPreferences.aiPaletteShortcut)
+        guard featureAvailable else { return }
+
+        aiTypedTriggersSwitch.state = AIPreferences.isTypedTriggersEnabled ? .on : .off
+        aiTypedTriggersSwitch.isEnabled = AIPreferences.isEnabled
         aiRemoveMarkdownSwitch.state = AIPreferences.removesMarkdown ? .on : .off
         aiTagSuggestionsSwitch.state = SnippetTagSuggester.isEnabled ? .on : .off
         aiSemanticRoutingSwitch.state = AIPreferences.isSemanticRoutingEnabled ? .on : .off
@@ -497,7 +515,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         // local loopback servers reflect live reachability without blocking the main thread.
         applyAvailabilityPresentation(AITextTransformSupport.availability)
         refreshLiveAvailability()
-        aiPaletteRecorder?.setShortcut(HotkeyPreferences.aiPaletteShortcut)
+
         for (kind, popup) in aiOutputModePopups {
             let mode = AIPreferences.outputMode(for: kind)
             let index = mode == .direct ? 0 : 1
@@ -506,6 +524,38 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         refreshOutputModesSummary()
         allowlistEditor.setItems(AIPreferences.typedPathAllowlist)
         allowlistEditor.refreshQuickAction()
+    }
+
+    private func makeHotkeyCard() -> GlassCardView {
+        let hotkeyCard = makeCard(title: loc.s("prefs.ai.hotkey"), symbol: "keyboard")
+        let hotkeyHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.hotkey.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        hotkeyHint.translatesAutoresizingMaskIntoConstraints = false
+        let recorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.aiPaletteShortcut,
+            accessibilityLabel: loc.s("prefs.ai.hotkey")
+        )
+        recorder.onChange = { [weak self] shortcut in
+            self?.applyAIPaletteShortcut(shortcut)
+        }
+        aiPaletteRecorder = recorder
+        let resetButton = CapsuleButton(
+            title: loc.s("prefs.ai.hotkey.reset"),
+            symbol: "arrow.counterclockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(resetAIPaletteShortcut)
+        )
+        let recorderRow = NSStackView(views: [recorder, resetButton])
+        recorderRow.orientation = .horizontal
+        recorderRow.spacing = 10
+        recorderRow.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(hotkeyCard, views: [hotkeyHint, recorderRow])
+        return hotkeyCard
     }
 
     override var refreshesOnSelect: Bool { true }
@@ -556,6 +606,10 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     @objc private func aiEnabledChanged() {
         AIPreferences.isEnabled = aiEnabledSwitch.state == .on
         reload()
+    }
+
+    @objc private func aiTypedTriggersChanged() {
+        AIPreferences.isTypedTriggersEnabled = aiTypedTriggersSwitch.state == .on
     }
 
     @objc private func aiRemoveMarkdownChanged() {

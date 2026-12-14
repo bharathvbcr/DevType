@@ -1,0 +1,335 @@
+{
+  "schemaVersion": 1,
+  "corpusVersion": "1.0.0",
+  "description": "Versioned evaluation corpus covering all 23 built-in model-backed Apple Intelligence transforms in DevType.",
+  "cases": [
+    {
+      "id": "proofread.landing-page-typo",
+      "kind": "proofread",
+      "title": "DevType landing page typo-fix example",
+      "input": "thanks for you\u2019re help",
+      "expected": {
+        "requiredSubstrings": ["Thanks", "your", "help"],
+        "forbiddenSubstrings": ["you\u2019re", "you're"],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "requireTerminalPunctuation": true
+      }
+    },
+    {
+      "id": "proofread.grammar-and-spelling",
+      "kind": "proofread",
+      "title": "Corrects spelling and verb agreement while preserving meaning",
+      "input": "Can you send me teh report by tommorow morning? its urgent.",
+      "expected": {
+        "requiredSubstrings": ["the", "report", "tomorrow"],
+        "forbiddenSubstrings": ["teh", "tommorow"],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "proofread.multiline-and-padding",
+      "kind": "proofread",
+      "title": "Preserves exact line breaks and surrounding whitespace padding",
+      "input": "  first paragrah has a typo.\n\nsecond one to.  ",
+      "expected": {
+        "requiredSubstrings": ["paragraph"],
+        "forbiddenSubstrings": ["paragrah"],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "preserveSurroundingWhitespace": true
+      }
+    },
+    {
+      "id": "rewrite.clarity-and-flow",
+      "kind": "rewrite",
+      "title": "Rewrites awkward technical prose for clarity while preserving facts",
+      "input": "The deployment script it failed because the disk was completely full of old log files that nobody ever cleaned up since March.",
+      "expected": {
+        "requiredSubstrings": ["March"],
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 1.6,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Improve clarity and flow while preserving the core facts (deployment script failure, full disk, old log files, since March) and similar length.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "paraphrase.release-note",
+      "kind": "paraphrase",
+      "title": "Paraphrases a product update using different wording",
+      "input": "Keyboard shortcuts can now be customized in Settings without restarting the application.",
+      "expected": {
+        "minLengthRatio": 0.55,
+        "maxLengthRatio": 1.65,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Express the same meaning (customizing keyboard shortcuts in Settings with no app restart) using noticeably different wording and a matching neutral tone.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "expand.incident-summary",
+      "kind": "expand",
+      "title": "Expands a terse note with smoother detail without inventing facts",
+      "input": "Cache warmup reduced p95 latency after Monday's release.",
+      "expected": {
+        "requiredSubstrings": ["p95", "Monday"],
+        "minLengthRatio": 1.15,
+        "maxLengthRatio": 3.5,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the sentence smoothly with clearer phrasing while staying faithful to the original facts (cache warmup, lower p95 latency, Monday's release) without inventing fake numbers or causes.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      }
+    },
+    {
+      "id": "condense.verbose-status",
+      "kind": "condense",
+      "title": "Condenses wordy status update while keeping key facts",
+      "input": "At this particular point in time, we are essentially in the process of finishing up the database migration, and we expect that it will probably be completely finished and ready for verification by Friday afternoon.",
+      "expected": {
+        "requiredSubstrings": ["Friday"],
+        "minLengthRatio": 0.2,
+        "maxLengthRatio": 0.85,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Shorten the update significantly by removing filler while keeping the essential facts (finishing database migration, ready for verification by Friday afternoon).",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 4.0
+      }
+    },
+    {
+      "id": "mergerewrite.overlapping-bullets",
+      "kind": "mergerewrite",
+      "title": "Merges overlapping bullet fragments while preserving all metrics and names",
+      "input": "- Cut cold start time by 35% on macOS 26 using lazy table loading.\n- Reduced startup latency by 35% after moving localization tables to lazy init.\n- Also fixed crash in SettingsWindow reported by Priya on 2026-04-12.",
+      "expected": {
+        "requiredSubstrings": ["35%", "Priya", "2026-04-12"],
+        "requireBulletList": true,
+        "maxLengthRatio": 0.98,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "formal.casual-email",
+      "kind": "formal",
+      "title": "Rewrites a casual message into a professional formal register",
+      "input": "Hey team, sorry for the delay! Can u pls send over the Q3 budget numbers when u get a sec?",
+      "expected": {
+        "requiredSubstrings": ["Q3"],
+        "forbiddenSubstrings": ["pls", " u "],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Adopt a polite, professional, formal business register while preserving the apology for the delay and the request for Q3 budget numbers.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "friendly.stiff-notice",
+      "kind": "friendly",
+      "title": "Rewrites a stiff message into a warm, approachable register",
+      "input": "Your request has been received. Provide the missing invoice number so processing may resume.",
+      "expected": {
+        "requiredSubstrings": ["invoice"],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Adopt a warm, approachable, friendly tone while clearly acknowledging receipt of the request and asking for the missing invoice number.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "bulletize.release-paragraph",
+      "kind": "bulletize",
+      "title": "Converts prose paragraph into a clean hyphen bullet list",
+      "input": "Before shipping the release, verify that unit tests pass on macOS 26, confirm the DMG checksum matches the manifest, and publish the curated release notes.",
+      "expected": {
+        "requireBulletList": true,
+        "minBulletCount": 2,
+        "requiredSubstrings": ["DMG"],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "promptenhance.vague-request",
+      "kind": "promptenhance",
+      "title": "Enhances a vague LLM prompt with structure and constraints",
+      "input": "summarize this meeting and tell me who has to do what",
+      "expected": {
+        "minLengthRatio": 1.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Transform the vague request into a clear, structured, actionable LLM prompt with explicit constraints and output format for summarizing a meeting and listing action-item owners, without preamble or meta-commentary.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "explaincode.binary-search",
+      "kind": "explaincode",
+      "title": "Explains a Swift binary search function clearly",
+      "input": "func binarySearch(_ array: [Int], target: Int) -> Int? {\n    var low = 0\n    var high = array.count - 1\n    while low <= high {\n        let mid = low + (high - low) / 2\n        if array[mid] == target { return mid }\n        if array[mid] < target { low = mid + 1 } else { high = mid - 1 }\n    }\n    return nil\n}",
+      "expected": {
+        "requiredAnySubstrings": ["binary search", "sorted", "O(log", "log n", "log(n)"],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "docstring.swift-clamp",
+      "kind": "docstring",
+      "title": "Generates Swift documentation comment for a helper function",
+      "input": "func clamp(_ value: Int, min lower: Int, max upper: Int) -> Int {\n    return Swift.max(lower, Swift.min(upper, value))\n}",
+      "expected": {
+        "requiredAnySubstrings": ["///", "/**"],
+        "requiredAnySecondarySubstrings": ["Parameter", "Parameters", "Returns", "value"],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "fixcode.off-by-one",
+      "kind": "fixcode",
+      "title": "Fixes an off-by-one array bounds bug in Swift",
+      "input": "func sumAll(_ nums: [Int]) -> Int {\n    var total = 0\n    for i in 0...nums.count {\n        total += nums[i]\n    }\n    return total\n}",
+      "expected": {
+        "forbiddenSubstrings": ["0...nums.count"],
+        "requiredAnySubstrings": ["0..<nums.count", "for num in nums", "reduce("],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tojson.service-records",
+      "kind": "tojson",
+      "title": "Converts key-value service records into valid formatted JSON",
+      "input": "Service: auth-api, Port: 8443, Enabled: true\nService: billing-worker, Port: 9090, Enabled: false",
+      "expected": {
+        "requireValidJSON": true,
+        "requiredSubstrings": ["auth-api", "8443", "billing-worker", "9090"],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "unittests.swift-palindrome",
+      "kind": "unittests",
+      "title": "Generates XCTest or Swift Testing unit tests for a Swift function",
+      "input": "func isPalindrome(_ text: String) -> Bool {\n    let cleaned = text.lowercased().filter { $0.isLetter || $0.isNumber }\n    return cleaned == String(cleaned.reversed())\n}",
+      "expected": {
+        "requiredAnySubstrings": ["XCTestCase", "import Testing", "@Test", "XCTAssert"],
+        "requiredSubstrings": ["isPalindrome"],
+        "minLength": 80,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "gitcommit.cache-bugfix",
+      "kind": "gitcommit",
+      "title": "Generates a conventional commit message with subject <= 72 chars",
+      "input": "Fixed a race condition in ClipboardSnapshot where concurrent reads during paste could return stale clipboard contents.",
+      "expected": {
+        "requireConventionalCommit": true,
+        "maxSubjectLength": 72,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explainregex.semver-tag",
+      "kind": "explainregex",
+      "title": "Explains a SemVer tag regular expression step by step",
+      "input": "^v(\\d+)\\.(\\d+)\\.(\\d+)$",
+      "expected": {
+        "requiredAnySubstrings": ["start", "begin", "anchor"],
+        "requiredAnySecondarySubstrings": ["digit", "number", "capture", "group"],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "sqlquery.active-customers",
+      "kind": "sqlquery",
+      "title": "Generates a clean SQL query for top active customers",
+      "input": "Return the top 10 customers by total order amount in 2026 from tables customers(id, name) and orders(id, customer_id, amount, created_at).",
+      "expected": {
+        "requireSQLStructure": true,
+        "requiredAnySubstrings": ["customers", "orders"],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tomarkdown.release-checklist",
+      "kind": "tomarkdown",
+      "title": "Formats plain-text checklist into clean Markdown without wrapping fence",
+      "input": "Release Checklist\nRun swift test locally.\nVerify DevType.app signature.\nUpload DMG to GitHub Releases.",
+      "expected": {
+        "requireMarkdownStructure": true,
+        "forbidWholeCodeFence": true,
+        "requiredSubstrings": ["Release Checklist", "DevType.app"],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "totable.release-metrics",
+      "kind": "totable",
+      "title": "Formats loose structured records into a valid GitHub-flavored Markdown table",
+      "input": "macOS 14: Swift 5.9, Hosted CI, Stub AI\nmacOS 26: Swift 6, Self-hosted CI, Live AI",
+      "expected": {
+        "requireMarkdownTable": true,
+        "requiredSubstrings": ["macOS 14", "macOS 26"],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "translate.romanized-to-english",
+      "kind": "translate",
+      "title": "Translates romanized Hindi/Telugu phrase to English",
+      "input": "main ghar ja raha hoon",
+      "expected": {
+        "requiredAnySubstrings": ["home", "going"],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "totelugu.english-to-romanized-telugu",
+      "kind": "totelugu",
+      "title": "Translates English to romanized Telugu in Latin letters",
+      "input": "I am going home now",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 5
+      }
+    },
+    {
+      "id": "tohindi.english-to-romanized-hindi",
+      "kind": "tohindi",
+      "title": "Translates English to romanized Hindi in Latin letters",
+      "input": "I am going home now",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 5
+      }
+    }
+  ]
+}

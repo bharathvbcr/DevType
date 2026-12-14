@@ -111,6 +111,10 @@
 "prefs.hotkeys.macros.kind" = "動作";
 "prefs.hotkeys.macros.kind.insertText" = "テキストを挿入";
 "prefs.hotkeys.macros.kind.openURL" = "URL を開く";
+"prefs.hotkeys.macros.kind.aiTransform" = "AI 変換";
+"prefs.hotkeys.macros.aiTarget" = "AI コマンド";
+"prefs.hotkeys.macros.ai.savedItem" = "保存済み: %@";
+"prefs.hotkeys.macros.ai.stale" = "AI コマンドが見つからないか無効です — 削除して整理してください";
 "prefs.hotkeys.macros.argument" = "テキストまたは URL";
 "prefs.hotkeys.macros.shortcut" = "ショートカット";
 "prefs.hotkeys.failed.title" = "ショートカットを登録できませんでした";
@@ -155,7 +159,10 @@
 "prefs.advanced.reset.done" = "デフォルトのライブラリを復元しました。";
 "prefs.ai.enable.card" = "オンデバイス AI";
 "prefs.ai.enable" = "オンデバイス AI 変換を有効にする";
-"prefs.ai.privacy" = "有効にすると、入力型 AI トリガー用に最前面アプリの選択テキストを監視できます。テキストはこの Mac 内に留まり、クラウド API には送信されません。既定はオフです。";
+"prefs.ai.privacy" = "この Mac 上でローカルに実行されます。ショートカット、パレット、ホームのサンドボックス操作はすぐに利用できます。";
+"prefs.ai.typedTriggers" = "入力型トリガー用のバックグラウンド選択キャッシュ";
+"prefs.ai.typedTriggers.hint" = "任意。アクセシビリティ経由で選択テキストを監視し、入力型 AI トリガーが選択中のテキストを変換できるようにします。";
+"prefs.ai.localOnly.hint" = "Markdown の削除などのローカル変換はこの Mac ですぐに使えます。AI ショートカットとパレット操作を無効にするにはオフにしてください。";
 "prefs.ai.availability" = "モデルの状態: %@";
 "prefs.ai.provider" = "AI プロバイダ";
 "prefs.ai.provider.automatic" = "自動（Apple Intelligence → ローカル LLM）";

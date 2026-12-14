@@ -8,6 +8,8 @@ extension Notification.Name {
     public static let devTypeLanguageChanged = Notification.Name("devtype.language.changed")
     /// Posted when preferences (hotkeys, voice, ai, general, secrets) are updated.
     public static let devTypePreferencesChanged = Notification.Name("devtype.preferences.changed")
+    /// Posted when live permission, tap, biometric, or snippet library state changes.
+    public static let devTypeLiveStatusChanged = Notification.Name("devtype.liveStatus.changed")
 }
 
 public enum AppLanguage: String, CaseIterable, Identifiable {
