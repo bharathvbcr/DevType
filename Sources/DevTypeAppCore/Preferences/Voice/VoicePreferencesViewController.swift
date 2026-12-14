@@ -130,9 +130,19 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     // Speech Output controls
     let speechSynthesizer: SpeechSynthesizing
+    let voiceSpeechEnabledSwitch = NSSwitch()
+    var voiceSpeechStatusPill: PillBadgeView?
+    let speechControlsContainer = NSStackView()
+    let speechDisabledNoticeLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
+    let voiceSpeechRatePresetsControl = NSSegmentedControl()
     let voiceSpeechRateSlider = NSSlider()
     let voiceSpeechPitchSlider = NSSlider()
     let voiceSpeechVolumeSlider = NSSlider()
