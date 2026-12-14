@@ -1136,4 +1136,35 @@ final class PermissionOnboardingUXTests: XCTestCase {
         controller.prepareForPresentation()
         XCTAssertEqual(controller.currentStepForTesting, .done)
     }
+
+    func testCompleteSetupMenuItemHidesWhileSetupIsVisible() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.menu.completeSetupVisible.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let appDelegate = AppDelegate()
+        appDelegate.onboardingDefaults = defaults
+        appDelegate.rebuildMenuForTesting()
+        let completeSetupItem = try XCTUnwrap(appDelegate.completeSetupMenuItemForTesting)
+        XCTAssertFalse(completeSetupItem.isHidden)
+
+        let setupWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        setupWindow.isReleasedWhenClosed = false
+        appDelegate.onboardingWindowController = NSWindowController(window: setupWindow)
+        setupWindow.orderFront(nil)
+        defer { setupWindow.orderOut(nil) }
+        appDelegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(completeSetupItem.isHidden, "Complete Setup… duplicates the visible Setup window")
+        XCTAssertFalse(try XCTUnwrap(appDelegate.setupWizardMenuItemForTesting).isHidden)
+
+        setupWindow.orderOut(nil)
+        appDelegate.refreshStatusItemUIForTesting()
+        XCTAssertFalse(completeSetupItem.isHidden)
+    }
 }

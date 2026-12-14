@@ -41,6 +41,12 @@ extension AppDelegate {
         // installed yet. Refreshing would flash Tap Failed before coordinator.start().
     }
 
+    /// "Complete Setup…" is offered until onboarding completes, and not while Setup is already
+    /// on screen (Troubleshooting › Setup Wizard… stays available either way).
+    var shouldOfferCompleteSetupMenuItem: Bool {
+        !ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults) && !isOnboardingVisible
+    }
+
     func rebuildMenu() {
         guard !statusItemContext.menuIsOpen else {
             menuRebuildPending = true
@@ -176,10 +182,10 @@ extension AppDelegate {
 
         let completeSetupItem = item(
             loc.s("menu.completeSetup"),
-            "checkmark.shield",
+            "sparkles",
             #selector(openOnboarding(_:))
         )
-        completeSetupItem.isHidden = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
+        completeSetupItem.isHidden = !shouldOfferCompleteSetupMenuItem
         menu.addItem(completeSetupItem)
         completeSetupMenuItem = completeSetupItem
 
@@ -576,7 +582,7 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
-        completeSetupMenuItem?.isHidden = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
+        completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
             display: display,
