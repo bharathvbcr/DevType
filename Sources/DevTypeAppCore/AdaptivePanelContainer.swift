@@ -142,6 +142,7 @@ final class PanelSurfaceCoordinator {
 
     private func applyAppearance(for snapshot: ThemeSnapshot) {
         guard let host else { return }
+        // swiftlint:disable no_raw_layer_cgcolor
         host.dtPerformWithEffectiveAppearance {
             switch surfaceMode {
             case .opaqueFallback:
@@ -159,6 +160,7 @@ final class PanelSurfaceCoordinator {
             host.layer?.borderColor = borderColor?.cgColor
             host.layer?.borderWidth = borderColor == nil ? 0 : configuration.borderWidthProvider(snapshot, surfaceMode)
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     private func addPinned(_ child: NSView, to parent: NSView) {

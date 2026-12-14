@@ -1021,14 +1021,10 @@ final class HomeViewController: NSViewController {
         let rows = [expansionRow, snippetRow, paletteRow, aiRow, vaultRow]
         for (index, row) in rows.enumerated() {
             if index > 0 {
-                let divider = NSView()
-                divider.wantsLayer = true
-                divider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
-                divider.translatesAutoresizingMaskIntoConstraints = false
+                let divider = HairlineView()
                 checklistRowsStack.addArrangedSubview(divider)
                 NSLayoutConstraint.activate([
-                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor),
-                    divider.heightAnchor.constraint(equalToConstant: 1)
+                    divider.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor)
                 ])
             }
             checklistRowsStack.addArrangedSubview(row)

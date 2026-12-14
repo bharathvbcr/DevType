@@ -1433,8 +1433,12 @@ private final class PaletteFooterActionsButton: NSButton {
     private func applyColors() {
         let fillAlpha: CGFloat = isPopoverOpen ? 0.26 : 0.14
         let borderAlpha: CGFloat = isPopoverOpen ? 0.48 : 0.28
-        layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(fillAlpha).cgColor
-        layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(borderAlpha).cgColor
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(fillAlpha).cgColor
+            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(borderAlpha).cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }
 
@@ -1710,12 +1714,16 @@ private final class PaletteActionRowView: NSButton {
         iconView.image = DevTypeTheme.tintedSymbol(symbolName, size: 12.5, weight: .medium, color: iconColor)
         label.textColor = textColor
 
-        if isRowSelected {
-            layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.18).cgColor
-            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
-        } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderColor = NSColor.clear.cgColor
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            if isRowSelected {
+                layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.18).cgColor
+                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.32).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderColor = NSColor.clear.cgColor
+            }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }
