@@ -176,7 +176,7 @@
 "onboarding.verify.incomplete" = "You can continue now — turn on Keyboard Listening anytime for automatic snippet expansion.";
 "onboarding.verify.cannotContinue" = "Text Replacement is required to continue. Turn on DevType under Accessibility, then try again.";
 "onboarding.done.title" = "You're all set";
-"onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Keyboard Listening is recommended for automatic triggers, but you can turn it on later.\n\nClick Test Expansion to try a snippet safely inside DevType.";
+"onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Click Open Accessibility to enable DevType, or click Back to request permission or open Home in limited mode.";
 "onboarding.done.body.pending" = "Finish becomes available as soon as Text Replacement is ready. Terminal & Cursor Support stays optional.";
 "onboarding.done.body.ready" = "You're ready to finish. DevType remembers that setup is complete so this window will not appear again.\n\nYou can revisit permissions anytime from Permission Recovery (⌘⇧P).";
 "onboarding.done.summary.allReady" = "All permissions are enabled.";
@@ -206,6 +206,8 @@
 "onboarding.identity.unavailable" = "(unavailable)";
 "onboarding.hint.imThenAX" = "After enabling Input Monitoring, click Open Settings again for Accessibility.";
 "onboarding.hint.postNoList" = "Terminal & Cursor Support has no separate Settings list — click Request Post Events if you want to trigger the macOS prompt.";
+"onboarding.done.hint.openInputMonitoring" = "Turn on DevType under Input Monitoring in System Settings. If DevType is not listed yet, click Back to trigger a new permission prompt.";
+"onboarding.done.hint.openAccessibility" = "Turn on DevType under Accessibility in System Settings. If DevType is not listed yet, click Back to request permission or use limited mode.";
 
 /* Permission explanations and recovery diagnostics. */
 "permission.description.accessibility" = "Focused-element context and Accessibility-based text injection. Expansions refuse without it (fail-closed).";

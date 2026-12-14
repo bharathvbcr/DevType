@@ -169,7 +169,7 @@
 "onboarding.verify.incomplete" = "このまま続けられます — 自動スニペット展開を使うときにキーボード監視をオンにしてください。";
 "onboarding.verify.cannotContinue" = "続けるにはテキスト置換が必要です。アクセシビリティで DevType をオンにしてからもう一度お試しください。";
 "onboarding.done.title" = "セットアップ完了";
-"onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。キーボード監視は自動トリガーに推奨されますが、あとからでも有効にできます。\n\n「展開をテスト」を押すと DevType 内で安全にスニペットを試せます。";
+"onboarding.done.body.blocked" = "セットアップを完了するにはテキスト置換が必要です。「アクセシビリティを開く」で DevType を有効にするか、「戻る」を押して許可をリクエストするか制限モードでホームを開いてください。";
 "onboarding.done.body.pending" = "テキスト置換が有効になるとすぐに完了できます。ターミナル・カーソル対応は任意です。";
 "onboarding.done.body.ready" = "完了の準備が整いました。セットアップ完了が記録されるため、このウィンドウは再表示されません。\n\n権限の設定はいつでも「権限の復旧（⌘⇧P）」から見直せます。";
 "onboarding.done.summary.allReady" = "すべての権限が有効です。";
@@ -199,6 +199,8 @@
 "onboarding.identity.unavailable" = "（利用できません）";
 "onboarding.hint.imThenAX" = "入力監視を有効にしたあと、もう一度設定を開くを押してアクセシビリティを設定してください。";
 "onboarding.hint.postNoList" = "ターミナル・カーソル対応には専用の設定一覧がありません — macOS のダイアログを表示したい場合は「イベント送信をリクエスト」を押してください。";
+"onboarding.done.hint.openInputMonitoring" = "システム設定の「入力監視」で DevType をオンにしてください。一覧に DevType がない場合は「戻る」を押して新しい許可ダイアログを表示してください。";
+"onboarding.done.hint.openAccessibility" = "システム設定の「アクセシビリティ」で DevType をオンにしてください。一覧に DevType がない場合は「戻る」を押して許可をリクエストするか制限モードを使用してください。";
 
 /* 権限の説明と復旧診断。 */
 "permission.description.accessibility" = "フォーカスされた要素のコンテキストとアクセシビリティによるテキスト挿入に必要です。未許可の場合は展開を拒否します（安全側に失敗）。";

@@ -169,7 +169,7 @@
 "onboarding.verify.incomplete" = "지금 계속할 수 있습니다 — 자동 스니펫 확장을 사용하려면 언제든 키보드 감지를 켜세요.";
 "onboarding.verify.cannotContinue" = "계속하려면 텍스트 대체 권한이 필요합니다. 손쉬운 사용에서 DevType를 켠 뒤 다시 시도하세요.";
 "onboarding.done.title" = "설정 완료";
-"onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 키보드 감지는 자동 트리거를 위해 권장되지만 나중에 켤 수 있습니다.\n\n확장 테스트를 누르면 DevType 안에서 안전하게 스니펫을 시험해 볼 수 있습니다.";
+"onboarding.done.body.blocked" = "설정을 완료하려면 텍스트 대체 권한이 필요합니다. 손쉬운 사용 열기를 눌러 DevType를 켜거나 뒤로를 눌러 권한을 요청하거나 제한 모드로 홈을 여세요.";
 "onboarding.done.body.pending" = "텍스트 대체가 준비되면 바로 설정을 완료할 수 있습니다. 터미널 및 커서 지원은 선택 사항입니다.";
 "onboarding.done.body.ready" = "완료할 준비가 되었습니다. 설정 완료 상태가 저장되므로 이 창은 다시 나타나지 않습니다.\n\n권한은 언제든 권한 복구(⌘⇧P)에서 다시 확인할 수 있습니다.";
 "onboarding.done.summary.allReady" = "모든 권한이 활성화되었습니다.";
@@ -199,6 +199,8 @@
 "onboarding.identity.unavailable" = "(사용 불가)";
 "onboarding.hint.imThenAX" = "입력 모니터링을 활성화한 뒤 설정 열기를 다시 눌러 손쉬운 사용을 설정하세요.";
 "onboarding.hint.postNoList" = "터미널 및 커서 지원에는 별도의 설정 목록이 없습니다 — macOS 프롬프트를 다시 보려면 이벤트 전송 요청을 누르세요.";
+"onboarding.done.hint.openInputMonitoring" = "시스템 설정의 입력 모니터링에서 DevType를 켜세요. 목록에 DevType가 없으면 뒤로를 눌러 새 권한 프롬프트를 표시하세요.";
+"onboarding.done.hint.openAccessibility" = "시스템 설정의 손쉬운 사용에서 DevType를 켜세요. 목록에 DevType가 없으면 뒤로를 눌러 권한을 요청하거나 제한 모드를 사용하세요.";
 
 /* 권한 설명 및 복구 진단. */
 "permission.description.accessibility" = "포커스된 요소의 문맥과 손쉬운 사용 기반 텍스트 삽입에 필요합니다. 권한이 없으면 확장을 거부합니다(안전 실패).";

@@ -5,7 +5,7 @@ import ExpanderEngine
 /// Proves AX (and optional HID) delivery without requiring Notes/TextEdit.
 enum TestExpansionLab {
     /// Presents a sheet (or panel) with a lab field, injects a live starter snippet from `SnippetStore`, and reports the outcome.
-    static func run(from hostWindow: NSWindow?) {
+    static func run(from hostWindow: NSWindow?, onVerified: (() -> Void)? = nil) {
         // §6.1: this file had zero `loc.s` calls — 308 lines of English shown to
         // a user who may not have got the app working yet.
         let loc = LocalizationManager.shared
@@ -74,9 +74,18 @@ enum TestExpansionLab {
             prepared: resolved,
             plan: plan,
             planLabel: planLabel,
-            hostWindow: hostWindow
+            hostWindow: hostWindow,
+            onVerified: onVerified
         )
         session.present()
+    }
+
+    static func isVerifiedMatch(
+        actual: String,
+        expected: String,
+        outcome: PermissionCoordinator.InjectOutcome
+    ) -> Bool {
+        actual == expected && outcome.isConfirmedSuccess
     }
 
     private static func presentResult(
@@ -102,6 +111,7 @@ private final class LabSession: NSObject {
     private let plan: InjectionPlan
     private let planLabel: String
     private weak var hostWindow: NSWindow?
+    private let onVerified: (() -> Void)?
 
     private var panel: NSPanel?
     private var textView: NSTextView?
@@ -122,13 +132,15 @@ private final class LabSession: NSObject {
         prepared: MacroExpansionResult,
         plan: InjectionPlan,
         planLabel: String,
-        hostWindow: NSWindow?
+        hostWindow: NSWindow?,
+        onVerified: (() -> Void)? = nil
     ) {
         self.snippet = snippet
         self.prepared = prepared
         self.plan = plan
         self.planLabel = planLabel
         self.hostWindow = hostWindow
+        self.onVerified = onVerified
         super.init()
     }
 
@@ -444,7 +456,11 @@ private final class LabSession: NSObject {
         // The lab controls the whole field, so accepting a suffix or substring could report a
         // false positive after a partial or duplicated delivery. Require both exact text and a
         // confirmed terminal outcome; posted-but-unverified is evidence, not proof.
-        let matched = actual == expected && outcome.isConfirmedSuccess
+        let matched = TestExpansionLab.isVerifiedMatch(
+            actual: actual,
+            expected: expected,
+            outcome: outcome
+        )
 
         if matched {
             statusLabel.stringValue = loc.s("lab.ok", outcomeLabel)
@@ -452,6 +468,7 @@ private final class LabSession: NSObject {
             DevTypeLog.inject.info(
                 "[Inject] Test Expansion lab OK plan=\(self.planLabel, privacy: .public) outcome=\(outcomeLabel, privacy: .public)"
             )
+            onVerified?()
         } else {
             statusLabel.stringValue = loc.s("lab.mismatch", outcomeLabel)
             statusLabel.textColor = DevTypeTheme.redBright

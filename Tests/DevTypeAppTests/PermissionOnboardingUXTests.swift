@@ -446,4 +446,270 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testDoneStepActionStateExhaustiveMatrixEnforcesSingleOwnerInvariant() {
+        for canUseAX in [false, true] {
+            for canListenTap in [false, true] {
+                for tapRunning in [false, true] {
+                    for canPostEvents in [false, true] {
+                        let state = PermissionOnboardingController.DoneStepActionState.resolve(
+                            canUseAX: canUseAX,
+                            canListenTap: canListenTap,
+                            tapRunning: tapRunning,
+                            canPostEvents: canPostEvents
+                        )
+                        let liveListeningActive = canListenTap && tapRunning
+                        let footerShowsTest = state.footerSecondaryAction == .testExpansion
+                        let sandboxShowsTest = state.showsSandboxTestExpansion
+                        let testButtonCount = (footerShowsTest ? 1 : 0) + (sandboxShowsTest ? 1 : 0)
+
+                        XCTAssertEqual(state.showsBackButton, !canUseAX || !liveListeningActive)
+
+                        if !canUseAX {
+                            XCTAssertEqual(testButtonCount, 0)
+                            XCTAssertEqual(state.footerSecondaryAction, .openAccessibility)
+                            XCTAssertEqual(state.footerUtilityAction, .relaunch)
+                            XCTAssertFalse(state.showsSandboxOpenSettings)
+                            XCTAssertFalse(state.showsSandboxActionsStack)
+                        } else if !liveListeningActive {
+                            XCTAssertEqual(testButtonCount, 1)
+                            XCTAssertNil(state.footerSecondaryAction)
+                            XCTAssertTrue(state.showsSandboxTestExpansion)
+                            XCTAssertEqual(state.showsSandboxOpenSettings, !canListenTap)
+                            XCTAssertTrue(state.showsSandboxActionsStack)
+                            XCTAssertEqual(state.footerUtilityAction, .relaunch)
+                        } else {
+                            XCTAssertEqual(testButtonCount, 1)
+                            XCTAssertEqual(state.footerSecondaryAction, .testExpansion)
+                            XCTAssertFalse(state.showsSandboxTestExpansion)
+                            XCTAssertFalse(state.showsSandboxOpenSettings)
+                            XCTAssertFalse(state.showsSandboxActionsStack)
+                            XCTAssertEqual(
+                                state.footerUtilityAction,
+                                canPostEvents ? nil : .requestPostEvents
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testDoneStepPermissionMatrixRendersSingleOwnerControlsAndAccessibilityRecovery() throws {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var tapRunning = false
+        var openedKinds: [PermissionKind] = []
+        var testExpansionCalls = 0
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            runTestExpansionHandler: { _ in testExpansionCalls += 1 },
+            openSettingsHandler: { openedKinds.append($0) },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        let loc = LocalizationManager.shared
+        let primary = try XCTUnwrap(controller.primaryButtonForTesting)
+        let secondary = try XCTUnwrap(controller.secondaryButtonForTesting)
+        let utility = try XCTUnwrap(controller.utilityButtonForTesting)
+        let back = try XCTUnwrap(controller.backButtonForTesting)
+
+        func visibleTestExpansionCount() -> Int {
+            let footerVisible = !secondary.isHidden && secondary.title == loc.s("onboarding.testExpansion")
+            let sandboxVisible = !controller.sandboxActionsStackForTesting.isHidden
+                && !controller.sandboxTestExpansionButtonForTesting.isHidden
+            return (footerVisible ? 1 : 0) + (sandboxVisible ? 1 : 0)
+        }
+
+        // 1. !canUseAX: Finish disabled, Back visible, secondary opens Accessibility, 0 Test Expansion buttons.
+        XCTAssertFalse(back.isHidden)
+        XCTAssertFalse(primary.isEnabled)
+        XCTAssertFalse(secondary.isHidden)
+        XCTAssertEqual(secondary.title, loc.s("onboarding.openAccessibility"))
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, loc.s("onboarding.relaunch"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertEqual(visibleTestExpansionCount(), 0)
+
+        secondary.performClick(nil)
+        XCTAssertEqual(openedKinds, [.accessibility])
+        XCTAssertEqual(testExpansionCalls, 0)
+
+        // 2. canUseAX && !canListenTap: Back visible, footer secondary hidden, sandbox owns Test Expansion + Open Settings.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        controller.renderForTesting()
+        XCTAssertFalse(back.isHidden)
+        XCTAssertTrue(secondary.isHidden)
+        XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertEqual(visibleTestExpansionCount(), 1)
+
+        controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        XCTAssertEqual(openedKinds, [.accessibility, .inputMonitoring])
+
+        // 3. canUseAX && canListenTap && !tap: Back visible, footer secondary hidden, sandbox owns Test Expansion only.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        tapRunning = false
+        controller.renderForTesting()
+        XCTAssertFalse(back.isHidden)
+        XCTAssertTrue(secondary.isHidden)
+        XCTAssertFalse(utility.isHidden)
+        XCTAssertEqual(utility.title, loc.s("onboarding.relaunch"))
+        XCTAssertFalse(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertEqual(visibleTestExpansionCount(), 1)
+
+        // 4. canUseAX && canListenTap && tap: Back hidden, sandbox actions hidden, footer owns Test Expansion.
+        tapRunning = true
+        controller.renderForTesting()
+        XCTAssertTrue(back.isHidden)
+        XCTAssertFalse(secondary.isHidden)
+        XCTAssertEqual(secondary.title, loc.s("onboarding.testExpansion"))
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertEqual(visibleTestExpansionCount(), 1)
+
+        secondary.performClick(nil)
+        XCTAssertEqual(testExpansionCalls, 1)
+    }
+
+    func testBackFromDoneNavigatesToStep3AndPausesAutoAdvance() throws {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { snapshot })
+        controller.setStepForTesting(.done)
+
+        let back = try XCTUnwrap(controller.backButtonForTesting)
+        XCTAssertFalse(back.isHidden)
+
+        back.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+        XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
+
+        // Granting Accessibility while paused on Step 3 after Back must not push forward.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        XCTAssertFalse(controller.handleLiveRefreshTickForTesting())
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+    }
+
+    func testDoneOpenSettingsHintsDirectToBackWithoutContradictoryCopyAcrossLanguages() {
+        let missingAX = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let (controller, _) = makeControllerInWindow(snapshotProvider: { missingAX })
+
+            let imHintFromDone = controller.openSettingsHint(
+                for: .inputMonitoring,
+                step: .done,
+                snapshot: missingAX
+            )
+            XCTAssertEqual(imHintFromDone, loc.s("onboarding.done.hint.openInputMonitoring"))
+            XCTAssertFalse(
+                imHintFromDone.contains(loc.s("onboarding.hint.imThenAX")),
+                "[\(language.rawValue)] Done IM hint must never append onboarding.hint.imThenAX"
+            )
+            XCTAssertFalse(
+                imHintFromDone.contains(loc.s("permission.hint.inputMonitoring")),
+                "[\(language.rawValue)] Done IM hint must not cite a missing Request button on Step 4"
+            )
+            XCTAssertTrue(
+                imHintFromDone.contains(loc.s("onboarding.back")),
+                "[\(language.rawValue)] Done IM hint should direct users to Back"
+            )
+
+            let axHintFromDone = controller.openSettingsHint(
+                for: .accessibility,
+                step: .done,
+                snapshot: missingAX
+            )
+            XCTAssertEqual(axHintFromDone, loc.s("onboarding.done.hint.openAccessibility"))
+            XCTAssertFalse(
+                axHintFromDone.contains(loc.s("onboarding.hint.postNoList")),
+                "[\(language.rawValue)] Done AX hint must not append onboarding.hint.postNoList"
+            )
+            XCTAssertTrue(
+                axHintFromDone.contains(loc.s("onboarding.back")),
+                "[\(language.rawValue)] Done AX hint should direct users to Back"
+            )
+
+            // Non-Done step preserves existing IM -> AX follow-up guidance when AX is missing.
+            let imHintFromStep2 = controller.openSettingsHint(
+                for: .inputMonitoring,
+                step: .inputMonitoring,
+                snapshot: missingAX
+            )
+            XCTAssertTrue(imHintFromStep2.contains(loc.s("onboarding.hint.imThenAX")))
+
+            let imHintFromDoneWithAX = controller.openSettingsHint(
+                for: .inputMonitoring,
+                step: .done,
+                snapshot: axOnly
+            )
+            XCTAssertEqual(imHintFromDoneWithAX, loc.s("onboarding.done.hint.openInputMonitoring"))
+        }
+    }
+
+    func testDoneStepStatesAndSettingsHintsFitAt620x640AcrossLanguages() {
+        let states: [(PermissionSnapshot, Bool, PermissionKind?)] = [
+            (PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, .accessibility),
+            (PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false), false, .inputMonitoring),
+            (PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), false, nil),
+            (PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), true, nil)
+        ]
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            for (snapshot, tapRunning, hintKind) in states {
+                _ = NSApplication.shared
+                let controller = PermissionOnboardingController(
+                    permissionSnapshotProvider: { snapshot },
+                    isTapRunningProvider: { tapRunning },
+                    onFinished: { _ in }
+                )
+                let window = NSWindow(contentViewController: controller)
+                window.styleMask = [.titled, .closable, .miniaturizable]
+                window.setContentSize(NSSize(width: 620, height: 640))
+                controller.setStepForTesting(.done)
+                if let hintKind {
+                    let hint = controller.openSettingsHint(
+                        for: hintKind,
+                        step: .done,
+                        snapshot: snapshot
+                    )
+                    controller.setTransientHintForTesting(hint)
+                }
+                window.contentView?.layoutSubtreeIfNeeded()
+                controller.view.layoutSubtreeIfNeeded()
+
+                let visibleLabels = descendants(of: controller.view)
+                    .compactMap { $0 as? NSTextField }
+                    .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+
+                for label in visibleLabels where label.cell?.wraps == true {
+                    let width = max(1, label.bounds.width)
+                    let required = ceil(label.attributedStringValue.boundingRect(
+                        with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading]
+                    ).height)
+                    let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                    XCTAssertGreaterThanOrEqual(
+                        label.bounds.height + cellDecoration,
+                        required,
+                        "[\(language.rawValue)] Done state label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                    )
+                }
+            }
+        }
+    }
 }

@@ -538,4 +538,97 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
+
+    func testDoneTestExpansionSuccessUpdatesChecklistStoreAndSandboxBadges() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-onboarding-lab-verify-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let suiteName = "com.devtype.tests.onboardingLabVerify.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(
+            defaults: defaults,
+            notificationCenter: .default
+        )
+        let snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        var capturedOnVerified: (() -> Void)?
+
+        let controller = PermissionOnboardingController(
+            store: store,
+            checklistStore: checklistStore,
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            testExpansionRunner: { _, onVerified in
+                capturedOnVerified = onVerified
+            },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        XCTAssertFalse(checklistStore.isLiveExpansionCompleted)
+        XCTAssertFalse(controller.sandboxInactiveBadgeForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
+
+        controller.sandboxTestExpansionButtonForTesting.performClick(nil)
+        let onVerified = try XCTUnwrap(capturedOnVerified)
+        onVerified()
+        RunLoop.main.run(until: Date())
+
+        XCTAssertTrue(checklistStore.isLiveExpansionCompleted)
+        XCTAssertTrue(checklistStore.isLiveExpansionCompletedInSetup)
+        XCTAssertTrue(controller.sandboxInactiveBadgeForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxVerifiedBadgeForTesting.isHidden)
+    }
+
+    func testTestExpansionLabVerificationRulesAndChecklistDecoupling() throws {
+        XCTAssertTrue(
+            TestExpansionLab.isVerifiedMatch(
+                actual: "Hello!",
+                expected: "Hello!",
+                outcome: .succeeded
+            )
+        )
+        XCTAssertTrue(
+            TestExpansionLab.isVerifiedMatch(
+                actual: "Hello!",
+                expected: "Hello!",
+                outcome: .degradedAXOnly
+            )
+        )
+        XCTAssertFalse(
+            TestExpansionLab.isVerifiedMatch(
+                actual: "Hello!",
+                expected: "Hello!",
+                outcome: .postedUnverified
+            )
+        )
+        XCTAssertFalse(
+            TestExpansionLab.isVerifiedMatch(
+                actual: "Hello",
+                expected: "Hello!",
+                outcome: .succeeded
+            )
+        )
+        XCTAssertFalse(
+            TestExpansionLab.isVerifiedMatch(
+                actual: "Hello!",
+                expected: "Hello!",
+                outcome: .failedSilent
+            )
+        )
+
+        let labSource = try SourceTree.text("Sources/DevTypeAppCore/TestExpansionLab.swift")
+        XCTAssertFalse(
+            labSource.contains("OnboardingChecklistStore.shared"),
+            "TestExpansionLab must not hardcode OnboardingChecklistStore.shared; callers control checklist side effects via onVerified"
+        )
+    }
 }

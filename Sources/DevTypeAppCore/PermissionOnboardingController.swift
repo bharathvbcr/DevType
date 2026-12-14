@@ -10,6 +10,69 @@ final class PermissionOnboardingController: NSViewController {
         case done
     }
 
+    /// Pure single-owner action resolver for Step 4 (`.done`).
+    ///
+    /// Guarantees that footer and inline sandbox controls never duplicate Test Expansion,
+    /// that Accessibility recovery is reachable whenever `canUseAX` is false, and that
+    /// Back stays available until both Accessibility and live keyboard listening are active.
+    struct DoneStepActionState: Equatable {
+        enum FooterSecondaryAction: Equatable {
+            case openAccessibility
+            case testExpansion
+        }
+
+        enum FooterUtilityAction: Equatable {
+            case requestPostEvents
+            case relaunch
+        }
+
+        let showsBackButton: Bool
+        let footerSecondaryAction: FooterSecondaryAction?
+        let footerUtilityAction: FooterUtilityAction?
+        let showsSandboxTestExpansion: Bool
+        let showsSandboxOpenSettings: Bool
+
+        var showsSandboxActionsStack: Bool {
+            showsSandboxTestExpansion || showsSandboxOpenSettings
+        }
+
+        static func resolve(
+            canUseAX: Bool,
+            canListenTap: Bool,
+            tapRunning: Bool,
+            canPostEvents: Bool
+        ) -> DoneStepActionState {
+            let liveListeningActive = canListenTap && tapRunning
+            let showsBackButton = !canUseAX || !liveListeningActive
+
+            let footerSecondaryAction: FooterSecondaryAction?
+            if !canUseAX {
+                footerSecondaryAction = .openAccessibility
+            } else if liveListeningActive {
+                footerSecondaryAction = .testExpansion
+            } else {
+                footerSecondaryAction = nil
+            }
+
+            let footerUtilityAction: FooterUtilityAction?
+            if canUseAX && liveListeningActive && !canPostEvents {
+                footerUtilityAction = .requestPostEvents
+            } else if !canUseAX || !liveListeningActive {
+                footerUtilityAction = .relaunch
+            } else {
+                footerUtilityAction = nil
+            }
+
+            return DoneStepActionState(
+                showsBackButton: showsBackButton,
+                footerSecondaryAction: footerSecondaryAction,
+                footerUtilityAction: footerUtilityAction,
+                showsSandboxTestExpansion: canUseAX && !liveListeningActive,
+                showsSandboxOpenSettings: canUseAX && !canListenTap
+            )
+        }
+    }
+
     /// Deterministic step router that skips already-granted permission steps.
     ///
     /// Passing `after: nil` resolves the initial step on presentation: a launch with both
@@ -66,6 +129,7 @@ final class PermissionOnboardingController: NSViewController {
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
+    private let testExpansionRunner: (NSWindow?, (() -> Void)?) -> Void
     private let openSettingsHandler: ((PermissionKind) -> Void)?
     private let defaults: UserDefaults
     private var step: Step = .welcome
@@ -198,6 +262,9 @@ final class PermissionOnboardingController: NSViewController {
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
+        testExpansionRunner: @escaping (NSWindow?, (() -> Void)?) -> Void = { hostWindow, onVerified in
+            TestExpansionLab.run(from: hostWindow, onVerified: onVerified)
+        },
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
@@ -207,6 +274,7 @@ final class PermissionOnboardingController: NSViewController {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
+        self.testExpansionRunner = testExpansionRunner
         self.openSettingsHandler = openSettingsHandler
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
@@ -792,9 +860,9 @@ final class PermissionOnboardingController: NSViewController {
         cancelButton.keyEquivalent = "\u{1b}"
         backButton?.title = loc.s("onboarding.back")
         primaryButton.isEnabled = true
-        // Welcome is the first step, and Done is past the point where re-answering an earlier
-        // step means anything — everything between them is revisitable.
-        backButton?.isHidden = (step == .welcome || step == .done)
+        // Welcome is the first step; intermediate steps are always revisitable, and Done shows
+        // Back whenever Accessibility or live keyboard listening still needs attention.
+        backButton?.isHidden = (step == .welcome)
         limitedModeBanner.isHidden = true
         statusLabel.isHidden = false
 
@@ -911,6 +979,13 @@ final class PermissionOnboardingController: NSViewController {
             )
             let liveListeningActive = snapshot.canListenTap && tap
             let listenTapIncomplete = !liveListeningActive
+            let doneActionState = DoneStepActionState.resolve(
+                canUseAX: snapshot.canUseAX,
+                canListenTap: snapshot.canListenTap,
+                tapRunning: tap,
+                canPostEvents: snapshot.canPostEvents
+            )
+            backButton?.isHidden = !doneActionState.showsBackButton
             if !snapshot.canUseAX {
                 bodyLabel.stringValue = loc.s("onboarding.done.body.blocked")
             } else {
@@ -919,7 +994,7 @@ final class PermissionOnboardingController: NSViewController {
             prepareDoneSandboxIfNeeded(liveListeningActive: liveListeningActive)
             refreshSandboxState(
                 liveListeningActive: liveListeningActive,
-                canOpenInputMonitoringSettings: !snapshot.canListenTap
+                actionState: doneActionState
             )
             let summaryLine: String
             if snapshot.isFullyCapable && !listenTapIncomplete {
@@ -952,16 +1027,25 @@ final class PermissionOnboardingController: NSViewController {
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
             primaryButton.title = loc.s("onboarding.finish")
             primaryButton.isEnabled = canFinish
-            secondaryButton.title = loc.s("onboarding.testExpansion")
-            secondaryButton.isHidden = false
-            if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
+            switch doneActionState.footerSecondaryAction {
+            case .openAccessibility:
+                secondaryButton.title = loc.s("onboarding.openAccessibility")
+                secondaryButton.isHidden = false
+            case .testExpansion:
+                secondaryButton.title = loc.s("onboarding.testExpansion")
+                secondaryButton.isHidden = false
+            case nil:
+                secondaryButton.isHidden = true
+            }
+            switch doneActionState.footerUtilityAction {
+            case .requestPostEvents:
                 utilityButton.title = loc.s("onboarding.requestPostEvents")
                 utilityButton.isEnabled = !requestInFlight
                 utilityButton.isHidden = false
-            } else if !snapshot.canUseAX || listenTapIncomplete {
+            case .relaunch:
                 utilityButton.title = loc.s("onboarding.relaunch")
                 utilityButton.isHidden = false
-            } else {
+            case nil:
                 utilityButton.isHidden = true
             }
         }
@@ -1187,17 +1271,30 @@ final class PermissionOnboardingController: NSViewController {
         let snapshot = permissionSnapshotProvider()
         switch step {
         case .inputMonitoring:
-            presentOpenSettings(for: .inputMonitoring)
+            openSettings(for: .inputMonitoring)
             return
         case .accessibilityAndPost:
             if snapshot.canUseAX && !snapshot.canPostEvents {
                 requestPostEvents()
                 return
             }
-            presentOpenSettings(for: .accessibility)
+            openSettings(for: .accessibility)
             return
         case .done:
-            runTestExpansion()
+            let doneActionState = DoneStepActionState.resolve(
+                canUseAX: snapshot.canUseAX,
+                canListenTap: snapshot.canListenTap,
+                tapRunning: isTapRunningProvider(),
+                canPostEvents: snapshot.canPostEvents
+            )
+            switch doneActionState.footerSecondaryAction {
+            case .openAccessibility:
+                openSettings(for: .accessibility)
+            case .testExpansion:
+                runTestExpansion()
+            case nil:
+                break
+            }
             return
         case .welcome:
             break
@@ -1207,10 +1304,13 @@ final class PermissionOnboardingController: NSViewController {
 
     /// In-app Test Expansion: real inject into a controlled NSTextView lab.
     private func runTestExpansion() {
+        let onVerified: () -> Void = { [checklistStore] in
+            checklistStore.markLiveExpansionCompleted(inSetup: true)
+        }
         if let runTestExpansionHandler {
             runTestExpansionHandler(view.window)
         } else {
-            TestExpansionLab.run(from: view.window)
+            testExpansionRunner(view.window, onVerified)
         }
     }
 
@@ -1219,10 +1319,14 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     @objc private func sandboxOpenSettingsTapped() {
+        openSettings(for: .inputMonitoring)
+    }
+
+    private func openSettings(for kind: PermissionKind) {
         if let openSettingsHandler {
-            openSettingsHandler(.inputMonitoring)
+            openSettingsHandler(kind)
         } else {
-            presentOpenSettings(for: .inputMonitoring)
+            presentOpenSettings(for: kind)
         }
     }
 
@@ -1263,13 +1367,19 @@ final class PermissionOnboardingController: NSViewController {
                 relaunchApp()
             }
         case .done:
-            let tap = isTapRunningProvider()
-            if snapshot.canListenTap && tap && snapshot.canUseAX && !snapshot.canPostEvents {
+            let doneActionState = DoneStepActionState.resolve(
+                canUseAX: snapshot.canUseAX,
+                canListenTap: snapshot.canListenTap,
+                tapRunning: isTapRunningProvider(),
+                canPostEvents: snapshot.canPostEvents
+            )
+            switch doneActionState.footerUtilityAction {
+            case .requestPostEvents:
                 requestPostEvents()
-                return
-            }
-            if !snapshot.canUseAX || !snapshot.canListenTap || !tap {
+            case .relaunch:
                 relaunchApp()
+            case nil:
+                break
             }
         case .welcome:
             break
@@ -1451,7 +1561,7 @@ final class PermissionOnboardingController: NSViewController {
 
     private func refreshSandboxState(
         liveListeningActive: Bool,
-        canOpenInputMonitoringSettings: Bool
+        actionState: DoneStepActionState
     ) {
         let becameActive = (lastSandboxLiveListeningActive == false) && liveListeningActive
         isSandboxLiveListeningActive = liveListeningActive
@@ -1481,8 +1591,9 @@ final class PermissionOnboardingController: NSViewController {
         }
 
         sandboxInactiveBadge.isHidden = liveListeningActive || didVerifySandboxExpansion
-        sandboxActionsStack.isHidden = liveListeningActive
-        sandboxOpenSettingsButton.isHidden = liveListeningActive || !canOpenInputMonitoringSettings
+        sandboxActionsStack.isHidden = !actionState.showsSandboxActionsStack
+        sandboxTestExpansionButton.isHidden = !actionState.showsSandboxTestExpansion
+        sandboxOpenSettingsButton.isHidden = !actionState.showsSandboxOpenSettings
 
         if liveListeningActive {
             sandboxHintLabel.stringValue = sandboxStarterSnippets.isEmpty
@@ -1550,7 +1661,39 @@ final class PermissionOnboardingController: NSViewController {
         DevTypeAccessibility.announce(loc.s("onboarding.sandbox.verified"))
     }
 
+    func openSettingsHint(
+        for kind: PermissionKind,
+        step: Step,
+        snapshot: PermissionSnapshot,
+        bundleID: String = ProcessIdentity.shared.bundleIdentifier
+    ) -> String {
+        if step == .done {
+            switch kind {
+            case .inputMonitoring:
+                return loc.s("onboarding.done.hint.openInputMonitoring")
+            case .accessibility:
+                return loc.s("onboarding.done.hint.openAccessibility")
+            case .postEvent, .microphone, .speechRecognition:
+                return permissionCopy.openSettingsWithoutRequestHint(
+                    for: kind,
+                    bundleID: bundleID
+                )
+            }
+        }
+        var text = permissionCopy.openSettingsWithoutRequestHint(
+            for: kind,
+            bundleID: bundleID
+        )
+        if kind == .inputMonitoring, !snapshot.canUseAX {
+            text += "\n" + loc.s("onboarding.hint.imThenAX")
+        } else if kind == .accessibility || kind == .postEvent {
+            text += "\n" + loc.s("onboarding.hint.postNoList")
+        }
+        return text
+    }
+
     private func presentOpenSettings(for kind: PermissionKind) {
+        let capturedStep = step
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
         )
@@ -1563,17 +1706,13 @@ final class PermissionOnboardingController: NSViewController {
                 )
                 hint = self.permissionCopy.settingsOpenFailureMessage(for: kind)
             } else {
-                var text = self.permissionCopy.openSettingsWithoutRequestHint(
+                let snapshot = self.permissionSnapshotProvider()
+                hint = self.openSettingsHint(
                     for: kind,
+                    step: capturedStep,
+                    snapshot: snapshot,
                     bundleID: ProcessIdentity.shared.bundleIdentifier
                 )
-                let snapshot = self.permissionSnapshotProvider()
-                if kind == .inputMonitoring, !snapshot.canUseAX {
-                    text += "\n" + self.loc.s("onboarding.hint.imThenAX")
-                } else if kind == .accessibility || kind == .postEvent {
-                    text += "\n" + self.loc.s("onboarding.hint.postNoList")
-                }
-                hint = text
                 self.dragCompanion.show(for: kind)
             }
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
@@ -1613,9 +1752,16 @@ final class PermissionOnboardingController: NSViewController {
     var sandboxTestExpansionButtonForTesting: NSButton { sandboxTestExpansionButton }
     var sandboxOpenSettingsButtonForTesting: NSButton { sandboxOpenSettingsButton }
     var sandboxActionsStackForTesting: NSStackView { sandboxActionsStack }
+    var sandboxInactiveBadgeForTesting: NSView { sandboxInactiveBadge }
+    var sandboxVerifiedBadgeForTesting: NSView { sandboxVerifiedBadge }
+    var statusLabelTextForTesting: String { statusLabel.stringValue }
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
+
+    func setTransientHintForTesting(_ text: String, color: NSColor = DevTypeTheme.statusOrange) {
+        setTransientHint(text, color: color)
+    }
 
     func setStepForTesting(_ newStep: Step) {
         step = newStep
