@@ -248,6 +248,77 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertEqual(backup?.version, "1.6.0")
     }
 
+    // MARK: - Relaunch helper
+
+    /// Runs the relaunch helper synchronously with a fake opener that records what it opened.
+    private func runRelaunchHelper(
+        pid: Int32,
+        app: URL,
+        previous: URL?,
+        openerExitCode: Int32 = 0
+    ) throws -> [String] {
+        let log = tempRoot.appendingPathComponent("opened-\(UUID().uuidString).log")
+        let opener = tempRoot.appendingPathComponent("fake-open-\(UUID().uuidString)")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '\(log.path)'\nexit \(openerExitCode)\n".utf8).write(to: opener)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: opener.path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = UpdateInstaller.relaunchHelperArguments(
+            appURL: app,
+            previousBackupURL: previous,
+            currentPID: pid,
+            pollInterval: "0.02",
+            maxPolls: 5,
+            opener: opener.path
+        )
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let opened = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        return opened.split(separator: "\n").map(String.init)
+    }
+
+    private func exitedPID() throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        return process.processIdentifier
+    }
+
+    func testRelaunchHelperGivesUpWhenTheOldProcessOutlivesTheWait() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app)
+        // This test process stays alive for the whole wait, like a vetoed terminate.
+        let opened = try runRelaunchHelper(pid: getpid(), app: app, previous: nil)
+        XCTAssertEqual(opened, [], "a second instance must not be started while the old one runs")
+    }
+
+    func testRelaunchHelperOpensTheAppWithoutForcingANewInstanceOnceTheProcessExits() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app)
+        let opened = try runRelaunchHelper(pid: try exitedPID(), app: app, previous: nil)
+        // The fake opener logs every argument, so this also proves no `-n` (force a new instance).
+        XCTAssertEqual(opened, [app.path])
+    }
+
+    func testRelaunchHelperRestoresTheBackupWhenOpeningTheNewBundleFails() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let previous = tempRoot.appendingPathComponent("Rollback/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        let opened = try runRelaunchHelper(pid: try exitedPID(), app: app, previous: previous, openerExitCode: 1)
+
+        XCTAssertEqual(opened, [app.path, app.path], "open once, restore, open again")
+        XCTAssertEqual(
+            UpdateInstaller.infoDictionary(at: app)?["CFBundleShortVersionString"] as? String,
+            "1.6.0"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+    }
+
     // MARK: - Offline ReleaseNotesProvider
 
     func testReleaseNotesProviderLoadsAndBoundsMarkdownFile() throws {

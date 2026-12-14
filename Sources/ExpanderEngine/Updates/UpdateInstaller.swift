@@ -575,35 +575,80 @@ public actor UpdateInstaller {
 
     // MARK: - Relaunch
 
+    /// Seconds between liveness polls of the quitting DevType process.
+    public static let relaunchPollInterval = "0.1"
+
+    /// Poll ceiling (300 x 0.1 s = 30 s, matching `AppRelauncher.maxWaitSeconds`).
+    public static let relaunchMaxPolls = 300
+
+    /// Detached `/bin/sh` program behind `spawnRelaunchHelper`.
+    ///
+    /// Positional parameters: `$1` PID to wait for, `$2` app to open, `$3` rollback backup
+    /// (may be empty), `$4` poll interval, `$5` poll ceiling, `$6` opener executable.
+    ///
+    /// Same rule as `AppRelauncher.waiterScript`: if the old process is still alive when the
+    /// ceiling expires (terminate vetoed by a sheet, say), the helper exits without opening
+    /// anything, because a second instance under the same TCC identity is the state the event
+    /// tap breaks in. It opens without `-n` for the same reason: `-n` forces a new instance
+    /// even when one is running.
+    public static let relaunchHelperScript = """
+    pid="$1"; app="$2"; prev="$3"; poll="$4"; limit="$5"; opener="$6"; i=0
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$i" -ge "$limit" ]; then break; fi
+      sleep "$poll"
+      i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      exit 0
+    fi
+    if ! "$opener" "$app"; then
+      if [ -n "$prev" ] && [ -d "$prev" ]; then
+        invalid="${app}.launchfailed.$$"
+        if mv "$app" "$invalid" && mv "$prev" "$app"; then
+          rm -rf "$invalid"
+          "$opener" "$app" || true
+        fi
+      fi
+    fi
+    """
+
+    /// Full `/bin/sh` argument vector for the relaunch helper, exposed for tests.
+    static func relaunchHelperArguments(
+        appURL: URL,
+        previousBackupURL: URL?,
+        currentPID: Int32,
+        pollInterval: String = relaunchPollInterval,
+        maxPolls: Int = relaunchMaxPolls,
+        opener: String = "/usr/bin/open"
+    ) -> [String] {
+        [
+            "-c",
+            relaunchHelperScript,
+            "sh",
+            String(currentPID),
+            appURL.path,
+            previousBackupURL?.path ?? "",
+            pollInterval,
+            String(max(1, maxPolls)),
+            opener
+        ]
+    }
+
     /// Spawns a detached helper process that waits for `currentPID` to exit, launches `appURL`,
-    /// and restores `previousBackupURL` automatically if launching the new bundle fails.
+    /// and restores `previousBackupURL` automatically if launching the new bundle fails. If the
+    /// process outlives the wait, the helper gives up instead of starting a second instance.
     public static func spawnRelaunchHelper(
         appURL: URL,
         previousBackupURL: URL?,
         currentPID: Int32 = ProcessInfo.processInfo.processIdentifier
     ) throws {
-        let script = """
-        pid="$1"
-        app="$2"
-        prev="$3"
-        i=0
-        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
-            sleep 0.1
-            i=$((i + 1))
-        done
-        if ! /usr/bin/open -n "$app"; then
-            if [ -n "$prev" ] && [ -d "$prev" ]; then
-                invalid="${app}.launchfailed.$$"
-                if mv "$app" "$invalid" && mv "$prev" "$app"; then
-                    rm -rf "$invalid"
-                    /usr/bin/open -n "$app" || true
-                fi
-            fi
-        fi
-        """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script, "_", "\(currentPID)", appURL.path, previousBackupURL?.path ?? ""]
+        process.arguments = relaunchHelperArguments(
+            appURL: appURL,
+            previousBackupURL: previousBackupURL,
+            currentPID: currentPID
+        )
         process.standardInput = nil
         process.standardOutput = nil
         process.standardError = nil
