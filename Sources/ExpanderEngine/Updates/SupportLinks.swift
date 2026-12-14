@@ -47,11 +47,11 @@ public enum SupportLinks {
 
     /// True when the current binary is compiled for Apple Silicon (`arm64`).
     public static var isRunningOnAppleSilicon: Bool {
-#if arch(arm64)
+        #if arch(arm64)
         return true
-#else
+        #else
         return false
-#endif
+        #endif
     }
 
     /// Maps a macOS major version and CPU architecture to the exact `macos_version` dropdown

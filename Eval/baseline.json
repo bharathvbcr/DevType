@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 1,
+  "corpusVersion": "1.0.0",
+  "judgePromptVersion": "1.0.0",
+  "defaultTrials": 3,
+  "maxDeferralRetries": 3,
+  "defaultMaxRegression": 0.1,
+  "kinds": {
+    "proofread": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "rewrite": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "paraphrase": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "expand": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.0
+    },
+    "condense": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 4.0
+    },
+    "mergerewrite": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "formal": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 4.0,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "friendly": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 4.0,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "bulletize": {
+      "minPassRate": 0.9,
+      "baselinePassRate": 0.95,
+      "maxRegression": 0.05
+    },
+    "promptenhance": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    },
+    "explaincode": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "docstring": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "fixcode": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "tojson": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "unittests": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "gitcommit": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "explainregex": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "sqlquery": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "tomarkdown": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "totable": {
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0,
+      "maxRegression": 0.0
+    },
+    "translate": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "totelugu": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "tohindi": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    }
+  }
+}

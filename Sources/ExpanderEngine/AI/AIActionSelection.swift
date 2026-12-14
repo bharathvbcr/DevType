@@ -15,10 +15,43 @@ public struct AIActionSelection: Equatable, Sendable {
     /// "no instructions" mean the same thing to the model, so only one of them is
     /// representable here.
     public let customInstructions: String?
+    /// Originating snippet ID when this selection came from a saved AI command snippet.
+    public let snippetID: UUID?
+    /// Display title of the originating saved AI command snippet, used for fill-in prompts.
+    public let snippetTitle: String?
 
-    public init(kind: AITransformKind, customInstructions: String? = nil) {
+    public init(
+        kind: AITransformKind,
+        customInstructions: String? = nil,
+        snippetID: UUID? = nil,
+        snippetTitle: String? = nil
+    ) {
         self.kind = kind
         self.customInstructions = customInstructions.flatMap(Self.normalized)
+        self.snippetID = snippetID
+        self.snippetTitle = snippetTitle
+    }
+
+    /// Builds an `AIActionSelection` from a saved, enabled, non-secret AI snippet.
+    public static func forSnippet(_ snippet: SnippetModel) -> AIActionSelection? {
+        guard !snippet.isSecret, snippet.enabled,
+              let kind = AITransformKind.named(snippet.aiTransform) else {
+            return nil
+        }
+        if kind == .custom {
+            guard let instructions = normalized(snippet.replacementText) else { return nil }
+            return AIActionSelection(
+                kind: .custom,
+                customInstructions: instructions,
+                snippetID: snippet.id,
+                snippetTitle: snippet.displayTitle
+            )
+        }
+        return AIActionSelection(
+            kind: kind,
+            snippetID: snippet.id,
+            snippetTitle: snippet.displayTitle
+        )
     }
 
     /// Whether the result must be shown in the preview panel rather than injected directly.
@@ -61,10 +94,21 @@ public struct AIActionSelection: Equatable, Sendable {
         isEditingInstructionField: Bool,
         highlightedAction: AITransformKind?
     ) -> AIActionSelection? {
+        confirmingReturn(
+            instructionFieldText: instructionFieldText,
+            isEditingInstructionField: isEditingInstructionField,
+            highlightedSelection: highlightedAction.map { AIActionSelection(kind: $0) }
+        )
+    }
+
+    public static func confirmingReturn(
+        instructionFieldText: String,
+        isEditingInstructionField: Bool,
+        highlightedSelection: AIActionSelection?
+    ) -> AIActionSelection? {
         if isEditingInstructionField, let instructions = normalized(instructionFieldText) {
             return AIActionSelection(kind: .custom, customInstructions: instructions)
         }
-        guard let highlightedAction else { return nil }
-        return AIActionSelection(kind: highlightedAction)
+        return highlightedSelection
     }
 }

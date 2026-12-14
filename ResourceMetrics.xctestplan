@@ -1,0 +1,43 @@
+{
+  "configurations" : [
+    {
+      "id" : "A1B2C3D4-E5F6-4789-ABCD-0123456789AB",
+      "name" : "ResourceMetrics",
+      "options" : {
+        "environmentVariableEntries" : [
+          {
+            "key" : "DEVTYPE_XCTMETRIC",
+            "value" : "1"
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false,
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "selectedTests" : [
+        "ResourceMetricBenchmarks"
+      ],
+      "target" : {
+        "containerPath" : "container:",
+        "identifier" : "ExpanderEngineTests",
+        "name" : "ExpanderEngineTests"
+      }
+    },
+    {
+      "selectedTests" : [
+        "ThumbnailResourceMetricBenchmarks"
+      ],
+      "target" : {
+        "containerPath" : "container:",
+        "identifier" : "DevTypeAppTests",
+        "name" : "DevTypeAppTests"
+      }
+    }
+  ],
+  "version" : 1
+}

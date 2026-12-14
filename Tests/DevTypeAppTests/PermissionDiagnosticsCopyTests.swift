@@ -46,7 +46,7 @@ final class PermissionDiagnosticsCopyTests: XCTestCase {
         var components = DateComponents()
         components.calendar = Calendar(identifier: .gregorian)
         components.timeZone = TimeZone(secondsFromGMT: 0)
-        components.year = 2026
+        components.year = 2_026
         components.month = 4
         components.day = 9
         components.hour = 15

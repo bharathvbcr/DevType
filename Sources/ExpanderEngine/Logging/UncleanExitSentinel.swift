@@ -17,6 +17,7 @@ public enum UncleanExitSentinel {
         let previousRunUnclean: Bool
         let sentinelWritten: Bool
         let attachment: CrashFacts?
+        let incident: CrashIncidentRecord?
     }
 
     struct CrashFacts: Equatable {
@@ -28,17 +29,20 @@ public enum UncleanExitSentinel {
 
     private static let stateLock = NSLock()
     private static var storedLines: [String] = []
+    private static var storedPendingIncident: CrashIncidentRecord?
 
     /// Production launch. The file URL goes through `SupportDirectory.file`.
     /// A failed write is logged and does not fail launch.
     public static func noteLaunch() {
         let result = noteLaunch(
             sentinelFileURL: SupportDirectory.file(sentinelFileName),
-            diagnosticReportsDirectory: defaultDiagnosticReportsDirectory
+            diagnosticReportsDirectory: defaultDiagnosticReportsDirectory,
+            crashHistoryStore: .shared
         )
         let lines = diagnosticLines(for: result)
         stateLock.lock()
         storedLines = lines
+        storedPendingIncident = result.incident
         stateLock.unlock()
     }
 
@@ -46,6 +50,23 @@ public enum UncleanExitSentinel {
     /// during cleanup still leaves the sentinel in place. A failed delete is logged.
     public static func noteCleanTermination() {
         _ = clearSentinel(at: SupportDirectory.file(sentinelFileName))
+    }
+
+    /// Returns the newly recorded crash incident for this launch if it has not yet been handled.
+    public static func pendingCrashIncident() -> CrashIncidentRecord? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return storedPendingIncident
+    }
+
+    /// Marks the pending launch crash incident as handled/dismissed so it never re-prompts.
+    public static func markPendingCrashIncidentHandled(id: UUID) {
+        stateLock.lock()
+        if storedPendingIncident?.id == id {
+            storedPendingIncident = nil
+        }
+        stateLock.unlock()
+        _ = CrashHistoryStore.shared.markPrompted(id: id)
     }
 
     static func lastDiagnosticLines() -> [String] {
@@ -56,11 +77,16 @@ public enum UncleanExitSentinel {
 
     static func noteLaunch(
         supportDirectory: URL,
-        diagnosticReportsDirectory: URL
+        diagnosticReportsDirectory: URL,
+        crashHistoryStore: CrashHistoryStore? = nil
     ) -> LaunchResult {
-        noteLaunch(
+        let store = crashHistoryStore ?? CrashHistoryStore(
+            fileURL: supportDirectory.appendingPathComponent(CrashHistoryStore.fileName, isDirectory: false)
+        )
+        return noteLaunch(
             sentinelFileURL: supportDirectory.appendingPathComponent(sentinelFileName, isDirectory: false),
-            diagnosticReportsDirectory: diagnosticReportsDirectory
+            diagnosticReportsDirectory: diagnosticReportsDirectory,
+            crashHistoryStore: store
         )
     }
 
@@ -88,7 +114,7 @@ public enum UncleanExitSentinel {
         return lines
     }
 
-    private static var defaultDiagnosticReportsDirectory: URL {
+    static var defaultDiagnosticReportsDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Logs", isDirectory: true)
@@ -97,14 +123,35 @@ public enum UncleanExitSentinel {
 
     private static func noteLaunch(
         sentinelFileURL: URL,
-        diagnosticReportsDirectory: URL
+        diagnosticReportsDirectory: URL,
+        crashHistoryStore: CrashHistoryStore
     ) -> LaunchResult {
         let previousRunUnclean = regularFileExists(at: sentinelFileURL)
         let attachment = previousRunUnclean
             ? newestMatchingCrashReport(in: diagnosticReportsDirectory)
             : nil
+        var incident: CrashIncidentRecord?
         if previousRunUnclean {
             logUnclean(attachment)
+            let preliminary = LaunchResult(
+                previousRunUnclean: true,
+                sentinelWritten: false,
+                attachment: attachment,
+                incident: nil
+            )
+            let record = CrashIncidentRecord(
+                detectedAt: Date(),
+                appVersion: attachment?.appVersion,
+                macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                ipsFilename: attachment?.basename,
+                exceptionType: attachment?.exceptionType,
+                faultingQueue: attachment?.faultingQueue,
+                summaryLines: diagnosticLines(for: preliminary)
+            )
+            _ = crashHistoryStore.record(record)
+            incident = record
+        } else {
+            _ = crashHistoryStore.prune()
         }
         let sentinelWritten = writeSentinel(at: sentinelFileURL)
         if sentinelWritten {
@@ -113,7 +160,8 @@ public enum UncleanExitSentinel {
         return LaunchResult(
             previousRunUnclean: previousRunUnclean,
             sentinelWritten: sentinelWritten,
-            attachment: attachment
+            attachment: attachment,
+            incident: incident
         )
     }
 
@@ -368,7 +416,37 @@ public enum UncleanExitSentinel {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
     }
 
-    private static func isCandidateName(_ name: String) -> Bool {
+    /// Reads and validates a specific `.ips` file using the exact same symlink, size, and
+    /// DevType ownership checks enforced during launch detection.
+    static func readValidatedCrashReportData(
+        named basename: String,
+        in directory: URL = defaultDiagnosticReportsDirectory
+    ) -> Data? {
+        guard isCandidateName(basename) else { return nil }
+        var directoryInfo = stat()
+        guard lstat(directory.path, &directoryInfo) == 0,
+              (directoryInfo.st_mode & S_IFMT) == S_IFDIR
+        else { return nil }
+
+        let url = directory.appendingPathComponent(basename, isDirectory: false)
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        guard info.st_size >= 0, info.st_size <= off_t(maximumCrashReportBytes) else { return nil }
+
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var confirmed = stat()
+        guard fstat(fd, &confirmed) == 0, (confirmed.st_mode & S_IFMT) == S_IFREG else { return nil }
+        guard confirmed.st_size >= 0, confirmed.st_size <= off_t(maximumCrashReportBytes) else { return nil }
+        guard let data = readEntirely(fd: fd, byteCount: Int(confirmed.st_size)) else { return nil }
+        guard parseCrashReport(data, basename: basename) != nil else { return nil }
+        return data
+    }
+
+    static func isCandidateName(_ name: String) -> Bool {
         guard name.hasPrefix("DevType-"), name.hasSuffix(".ips") else { return false }
         let middle = name.dropFirst("DevType-".count).dropLast(".ips".count)
         guard !middle.isEmpty else { return false }
@@ -386,7 +464,7 @@ public enum UncleanExitSentinel {
 
     /// Report facts are a closed token alphabet. A slash, tilde, `..`, or other path
     /// character drops the whole field instead of being copied or truncated.
-    private static func sanitizedFact(_ raw: String?, allowingPunctuation: Bool = true) -> String? {
+    static func sanitizedFact(_ raw: String?, allowingPunctuation: Bool = true) -> String? {
         guard let raw else { return nil }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.utf8.count <= 128, !value.contains("..") else { return nil }
