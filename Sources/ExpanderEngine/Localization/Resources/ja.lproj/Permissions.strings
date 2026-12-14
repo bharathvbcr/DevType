@@ -104,6 +104,9 @@
 "ax.announce.bulkModeExited" = "一括操作バーを非表示にしました";
 "ax.announce.actionsOpened" = "アクションメニューを開きました、%d件の項目。%@";
 "ax.announce.actionsClosed" = "アクションメニューを閉じました";
+"ax.manager.density" = "行の間隔";
+"ax.announce.fillin.draftCleared" = "下書きをクリアしました。デフォルト値を復元しました。";
+"ax.announce.editor.tagRejected" = "タグを追加できませんでした。カンマを含まない一意のタグを入力してください。";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";

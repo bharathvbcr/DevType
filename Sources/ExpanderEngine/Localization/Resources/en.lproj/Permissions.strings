@@ -109,6 +109,9 @@
 "ax.announce.bulkModeExited" = "Bulk actions bar hidden";
 "ax.announce.actionsOpened" = "Actions menu opened, %d options. %@";
 "ax.announce.actionsClosed" = "Actions menu closed";
+"ax.manager.density" = "Row density";
+"ax.announce.fillin.draftCleared" = "Draft cleared. Restored default values.";
+"ax.announce.editor.tagRejected" = "Tag not added. Enter a unique tag without commas.";
 
 /* §6.1: onboarding. */
 "onboarding.title" = "DevType Setup";

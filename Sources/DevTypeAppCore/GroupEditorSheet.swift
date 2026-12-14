@@ -95,7 +95,7 @@ enum GroupEditorSheet {
 /// §4: this is a one-of-many picker whose entire state was carried by a border
 /// and a tint — image-only, unlabelled, and invisible to VoiceOver. It is now a
 /// `.radioButton` with a spoken symbol name and a selected / not-selected value.
-final class IconChoiceButton: NSButton {
+final class IconChoiceButton: NSButton, AccessibleRadioChoiceControl {
     let symbolName: String
     private var isChoiceSelected = false
     private var selectedTint: NSColor = DevTypeTheme.accent
@@ -121,9 +121,7 @@ final class IconChoiceButton: NSButton {
         // a second table of icon names.
         let spokenName = DevTypeAccessibility.symbolDescription(symbolName)
         toolTip = spokenName
-        setAccessibilityRole(NSAccessibility.Role.radioButton)
-        setAccessibilityLabel(spokenName)
-        setAccessibilityValue(LocalizationManager.shared.s("ax.notSelected"))
+        configureRadioChoiceAccessibility(label: spokenName, isSelected: false)
 
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 34),
@@ -176,8 +174,8 @@ final class IconChoiceButton: NSButton {
             image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
         }
         // §5.2: selection is conveyed by border + tint alone on screen; the AX
-        // value gives it a text equivalent.
-        setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
+        // value reports native numeric radio state (0 / 1).
+        updateRadioChoiceAccessibilitySelection(selected)
     }
 
     private func applyAppearance() {
@@ -205,7 +203,7 @@ final class IconChoiceButton: NSButton {
 /// §4 / §5.2: a swatch whose only content is a fill colour is the textbook case
 /// of "state conveyed by colour alone". Each one now carries a spoken colour
 /// name and a selected / not-selected value.
-final class ColorSwatchButton: NSButton {
+final class ColorSwatchButton: NSButton, AccessibleRadioChoiceControl {
     let colorHex: String
     private var isSwatchSelected = false
     private let focusRing = DevTypeFocusRing()
@@ -246,9 +244,7 @@ final class ColorSwatchButton: NSButton {
 
         let name = Self.spokenName(forHex: colorHex)
         toolTip = name
-        setAccessibilityRole(NSAccessibility.Role.radioButton)
-        setAccessibilityLabel(name)
-        setAccessibilityValue(LocalizationManager.shared.s("ax.notSelected"))
+        configureRadioChoiceAccessibility(label: name, isSelected: false)
 
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 20),
@@ -294,7 +290,7 @@ final class ColorSwatchButton: NSButton {
     func setSelected(_ selected: Bool) {
         isSwatchSelected = selected
         applyAppearance()
-        setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
+        updateRadioChoiceAccessibilitySelection(selected)
     }
 
     private func applyAppearance() {
@@ -331,10 +327,15 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     private let loc: LocalizationManager
     private let validate: (String) -> String?
     private let onFinish: (GroupDraft?) -> Void
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
     private let nameField = GlassTextField()
     private let enabledSwitch = NSSwitch()
     private let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    private lazy var validationFeedback = InlineValidationFeedback(
+        label: errorLabel,
+        coordinator: announcementCoordinator
+    )
 
     private var selectedSymbol: String
     private var selectedColorHex: String
@@ -364,11 +365,13 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     init(
         existing: SnippetGroup?,
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         validate: @escaping (String) -> String?,
         onFinish: @escaping (GroupDraft?) -> Void
     ) {
         self.existing = existing
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.validate = validate
         self.onFinish = onFinish
         self.selectedSymbol = existing?.symbol ?? Self.iconChoices[0]
@@ -496,10 +499,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             includeApps: existing?.includeApps ?? [],
             excludeApps: existing?.excludeApps ?? []
         )
+        let scopeTitle = SnippetAppScopeSummary.chipTitle(
+            include: groupScope.includeApps, exclude: groupScope.excludeApps, loc: loc
+        )
         let scope = NSButton(
-            title: SnippetAppScopeSummary.chipTitle(
-                include: groupScope.includeApps, exclude: groupScope.excludeApps, loc: loc
-            ),
+            title: scopeTitle,
             target: self,
             action: #selector(editScope)
         )
@@ -508,6 +512,8 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         scope.translatesAutoresizingMaskIntoConstraints = false
         scope.toolTip = loc.s("groupeditor.scope.help")
         scope.setAccessibilityLabel(loc.s("groupeditor.scope.label"))
+        scope.setAccessibilityValue(scopeTitle)
+        scope.setAccessibilityHelp(loc.s("groupeditor.scope.help"))
         scopeButton = scope
 
         let spacer = NSView()
@@ -771,9 +777,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         ) { [weak self] result in
             guard let self, let result else { return }
             self.groupScope = result
-            self.scopeButton?.title = SnippetAppScopeSummary.chipTitle(
+            let updatedTitle = SnippetAppScopeSummary.chipTitle(
                 include: result.includeApps, exclude: result.excludeApps, loc: self.loc
             )
+            self.scopeButton?.title = updatedTitle
+            self.scopeButton?.setAccessibilityValue(updatedTitle)
         }
     }
 
@@ -789,8 +797,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         }
         selectedSymbol = name
         symbolField.stringValue = ""
-        errorLabel.stringValue = ""
-        errorLabel.isHidden = true
+        validationFeedback.clear()
         // Deselects every grid button on its own when the symbol is not one of them.
         refreshPickers()
     }
@@ -913,10 +920,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     }
 
     private func showError(_ message: String) {
-        errorLabel.stringValue = message
-        errorLabel.isHidden = false
-        // §4: a visually-only error is invisible to VoiceOver.
-        errorLabel.setAccessibilityValue(message)
+        validationFeedback.showError(message)
         view.layoutSubtreeIfNeeded()
         let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
         animation.values = [0, -6, 5, -3, 2, 0]

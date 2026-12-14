@@ -867,4 +867,558 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(loop.contains(where: { $0 === cta }), "Visible empty-state CTA must be reachable by Tab")
         XCTAssertTrue(loop.last?.nextKeyView === controller.filterField)
     }
+
+    // MARK: - Declarative Accessibility Contract & Automated Tree Audit Harness
+
+    /// Walks `root` and any materialized table/outline row views to enforce DevType's declarative
+    /// VoiceOver accessibility contract:
+    /// 1. Interactive controls expose a non-empty accessibility label (or button title).
+    /// 2. Controls with `.radioButton` role report native numeric `0` / `1` values.
+    /// 3. Row elements (`.row` role) expose a non-empty label and hide decorative subviews,
+    ///    leaving only explicitly permitted interactive children exposed.
+    private func assertAccessibilityTreeAudit(
+        in root: NSView,
+        extraRows: [NSView] = [],
+        allowedInteractiveChildrenInRows: Set<ObjectIdentifier> = [],
+        context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let allViews = descendants(of: root) + extraRows.flatMap { descendants(of: $0) }
+        var seen = Set<ObjectIdentifier>()
+
+        for view in allViews {
+            let id = ObjectIdentifier(view)
+            guard seen.insert(id).inserted else { continue }
+
+            // 1. Radio buttons must report numeric 0/1 values, never localized strings.
+            if view.accessibilityRole() == .radioButton {
+                let numericValue = view.accessibilityValue() as? Int
+                XCTAssertTrue(
+                    numericValue == 0 || numericValue == 1,
+                    "[\(context)] Radio control \(type(of: view)) must report numeric 0/1 accessibilityValue, got \(String(describing: view.accessibilityValue()))",
+                    file: file,
+                    line: line
+                )
+            }
+
+            // 2. Interactive controls that participate in accessibility must carry a spoken name.
+            if view.isAccessibilityElement() {
+                let isInteractive: Bool
+                let fallbackTitle: String
+                switch view {
+                case let button as NSButton:
+                    isInteractive = true
+                    fallbackTitle = button.title
+                case is NSSegmentedControl, is NSSwitch, is NSPopUpButton, is NSColorWell:
+                    isInteractive = true
+                    fallbackTitle = ""
+                case let textField as NSTextField:
+                    isInteractive = textField.isEditable
+                    fallbackTitle = ""
+                case let textView as NSTextView:
+                    isInteractive = textView.isEditable
+                    fallbackTitle = ""
+                default:
+                    isInteractive = false
+                    fallbackTitle = ""
+                }
+
+                if isInteractive {
+                    let label = (view.accessibilityLabel() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    XCTAssertFalse(
+                        label.isEmpty && title.isEmpty,
+                        "[\(context)] Interactive control \(type(of: view)) is missing an accessibilityLabel",
+                        file: file,
+                        line: line
+                    )
+                }
+            }
+
+            // 3. Row elements must carry a non-empty label and hide decorative subviews.
+            if view.accessibilityRole() == .row {
+                XCTAssertTrue(
+                    view.isAccessibilityElement(),
+                    "[\(context)] Row \(type(of: view)) must be an accessibility element",
+                    file: file,
+                    line: line
+                )
+                let label = (view.accessibilityLabel() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                XCTAssertFalse(
+                    label.isEmpty,
+                    "[\(context)] Row \(type(of: view)) must have a non-empty accessibilityLabel",
+                    file: file,
+                    line: line
+                )
+                for subview in descendants(of: view).dropFirst() {
+                    if isInsideAllowedInteractiveChild(subview, allowed: allowedInteractiveChildrenInRows, stopAt: view) {
+                        continue
+                    }
+                    XCTAssertFalse(
+                        subview.isAccessibilityElement(),
+                        "[\(context)] Decorative subview \(type(of: subview)) inside row \(type(of: view)) must be hidden from accessibility",
+                        file: file,
+                        line: line
+                    )
+                }
+            }
+        }
+    }
+
+    private func isInsideAllowedInteractiveChild(
+        _ view: NSView,
+        allowed: Set<ObjectIdentifier>,
+        stopAt ancestor: NSView
+    ) -> Bool {
+        var current: NSView? = view
+        while let candidate = current, candidate !== ancestor {
+            if allowed.contains(ObjectIdentifier(candidate)) {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    private func makeAnnouncementRecorder() -> (
+        coordinator: VoiceOverAnnouncementCoordinator,
+        announced: () -> [(String, NSAccessibilityPriorityLevel)],
+        flushCoalesced: () -> Void
+    ) {
+        var recorded: [(String, NSAccessibilityPriorityLevel)] = []
+        var scheduled: [() -> Void] = []
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                recorded.append((message, priority))
+            },
+            schedule: { _, block in
+                scheduled.append(block)
+                return {}
+            }
+        )
+        return (
+            coordinator,
+            { recorded },
+            { scheduled.last?() }
+        )
+    }
+
+    func testSharedAccessibilityContractPrimitives() {
+        // RowAccessibilityDescriptor collapses decorative subviews and optionally preserves interactive children.
+        let container = NSView()
+        let titleLabel = NSTextField(labelWithString: "Alpha")
+        let toggle = NSSwitch()
+        toggle.setAccessibilityLabel("Enable Alpha")
+        container.addSubview(titleLabel)
+        container.addSubview(toggle)
+
+        container.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "Alpha, ;a",
+                value: "alpha",
+                help: "Double-click to edit",
+                isEnabled: false,
+                interactiveChildren: [toggle]
+            )
+        )
+
+        XCTAssertTrue(container.isAccessibilityElement())
+        XCTAssertEqual(container.accessibilityRole(), .row)
+        XCTAssertEqual(container.accessibilityLabel(), "Alpha, ;a")
+        XCTAssertEqual(container.accessibilityValue() as? String, "alpha")
+        XCTAssertEqual(container.accessibilityHelp(), "Double-click to edit")
+        XCTAssertFalse(container.isAccessibilityEnabled())
+        XCTAssertFalse(titleLabel.isAccessibilityElement())
+        XCTAssertTrue(toggle.isAccessibilityElement())
+        XCTAssertEqual(container.accessibilityChildren() as? [NSView], [toggle])
+
+        // InlineValidationFeedback updates visible label and posts VoiceOver announcements.
+        let recorder = makeAnnouncementRecorder()
+        let feedbackLabel = NSTextField(labelWithString: "")
+        let feedback = InlineValidationFeedback(label: feedbackLabel, coordinator: recorder.coordinator)
+
+        feedback.showError("Trigger is required")
+        XCTAssertEqual(feedbackLabel.stringValue, "Trigger is required")
+        XCTAssertFalse(feedbackLabel.isHidden)
+        XCTAssertEqual(recorder.announced().count, 1)
+        XCTAssertEqual(recorder.announced().last?.0, "Trigger is required")
+        XCTAssertEqual(recorder.announced().last?.1, .high)
+
+        // Deduplicated repeat does not spam VoiceOver; forceAnnounce re-announces on explicit submit.
+        feedback.showError("Trigger is required", deduplicate: true)
+        XCTAssertEqual(recorder.announced().count, 1)
+        feedback.showError("Trigger is required", forceAnnounce: true)
+        XCTAssertEqual(recorder.announced().count, 2)
+
+        feedback.clear()
+        XCTAssertTrue(feedbackLabel.stringValue.isEmpty)
+        XCTAssertTrue(feedbackLabel.isHidden)
+
+        feedback.showStatus("✓ Available", spokenText: "Available", textColor: .systemGreen, announce: true)
+        XCTAssertEqual(feedbackLabel.stringValue, "✓ Available")
+        XCTAssertEqual(recorder.announced().last?.0, "Available")
+    }
+
+    func testAccessibilityTreeAuditAcrossSnippetManagerInlineSearchAndAuthoringSheets() throws {
+        let loc = LocalizationManager.shared
+        let alpha = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha")
+        let beta = SnippetModel(title: "Beta", triggerKeyword: ";a", replacementText: "beta")
+        let triggerless = SnippetModel(title: "Notes", triggerKeyword: "", replacementText: "notes")
+        let store = try makeStore(snippets: [alpha, beta, triggerless])
+
+        // 1. SnippetManagerViewController (density control, snippet rows preserving enableSwitch, group rows)
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        let manager = SnippetManagerViewController()
+        _ = manager.view
+        XCTAssertEqual(manager.densityControl.accessibilityLabel(), loc.s("ax.manager.density"))
+
+        var snippetRows: [NSView] = []
+        var allowedSwitches = Set<ObjectIdentifier>()
+        for row in 0..<manager.numberOfRows(in: manager.tableView) {
+            if let cell = manager.tableView(manager.tableView, viewFor: nil, row: row) {
+                snippetRows.append(cell)
+                let switches = descendants(of: cell).compactMap { $0 as? NSSwitch }
+                XCTAssertEqual(switches.count, 1)
+                let toggle = try XCTUnwrap(switches.first)
+                allowedSwitches.insert(ObjectIdentifier(toggle))
+                XCTAssertEqual(cell.accessibilityChildren() as? [NSView], [toggle])
+            }
+        }
+        var groupRows: [NSView] = []
+        let groupCount = manager.outlineView(manager.groupOutline, numberOfChildrenOfItem: nil)
+        for idx in 0..<groupCount {
+            let item = manager.outlineView(manager.groupOutline, child: idx, ofItem: nil)
+            if let cell = manager.outlineView(manager.groupOutline, viewFor: nil, item: item) {
+                groupRows.append(cell)
+            }
+        }
+        assertAccessibilityTreeAudit(
+            in: manager.view,
+            extraRows: snippetRows + groupRows,
+            allowedInteractiveChildrenInRows: allowedSwitches,
+            context: "SnippetManagerViewController"
+        )
+
+        // 2. InlineSearchController (search field label, snippet rows, disabled command row state)
+        let searchController = InlineSearchController(
+            store: store,
+            loc: loc,
+            mode: .insert,
+            context: .none,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = searchController.view
+        XCTAssertEqual(searchController.searchField.accessibilityLabel(), loc.s(InlineSearchPanel.Mode.insert.placeholderKey))
+        var searchRows: [NSView] = []
+        for row in 0..<searchController.numberOfRows(in: searchController.tableView) {
+            if let cell = searchController.tableView(searchController.tableView, viewFor: nil, row: row) {
+                searchRows.append(cell)
+            }
+        }
+        let disabledCommand = PaletteCommand(
+            id: "test.disabled",
+            section: .commands,
+            trigger: "cmd",
+            titleKey: "palette.cmd.date.title",
+            subtitleKey: "palette.cmd.date.detail",
+            aliases: [],
+            action: .insert
+        )
+        let disabledHit = PaletteCommandHit(
+            command: disabledCommand,
+            score: 100,
+            insertText: "",
+            preview: "",
+            disabledReason: "Requires selection"
+        )
+        let disabledCell = SearchHitCellView()
+        disabledCell.configureCommand(disabledHit, jumpNumber: nil, loc: loc)
+        XCTAssertFalse(disabledCell.isAccessibilityEnabled())
+        XCTAssertEqual(disabledCell.accessibilityValue() as? String, "Requires selection")
+        searchRows.append(disabledCell)
+        assertAccessibilityTreeAudit(
+            in: searchController.view,
+            extraRows: searchRows,
+            context: "InlineSearchController"
+        )
+
+        // 3. GroupEditorController (radio icon & color swatches, scope button value & help)
+        let groupEditor = GroupEditorController(
+            existing: nil,
+            loc: loc,
+            validate: { _ in nil },
+            onFinish: { _ in }
+        )
+        _ = groupEditor.view
+        let iconButtons = descendants(of: groupEditor.view).compactMap { $0 as? IconChoiceButton }
+        let swatchButtons = descendants(of: groupEditor.view).compactMap { $0 as? ColorSwatchButton }
+        XCTAssertFalse(iconButtons.isEmpty)
+        XCTAssertFalse(swatchButtons.isEmpty)
+        XCTAssertEqual(iconButtons.filter { ($0.accessibilityValue() as? Int) == 1 }.count, 1)
+        XCTAssertEqual(swatchButtons.filter { ($0.accessibilityValue() as? Int) == 1 }.count, 1)
+        assertAccessibilityTreeAudit(in: groupEditor.view, context: "GroupEditorController")
+
+        // 4. MacroPaletteController (header & macro rows)
+        let macroController = MacroPaletteController(loc: loc, onPick: { _ in }, onCancel: {})
+        _ = macroController.view
+        var macroRows: [NSView] = []
+        for row in 0..<macroController.numberOfRows(in: macroController.tableView) {
+            if let cell = macroController.tableView(macroController.tableView, viewFor: nil, row: row) {
+                macroRows.append(cell)
+            }
+        }
+        XCTAssertFalse(macroRows.isEmpty)
+        assertAccessibilityTreeAudit(in: macroController.view, extraRows: macroRows, context: "MacroPaletteController")
+
+        // 5. FillInBuilderController
+        let fillInBuilder = FillInBuilderController(loc: loc, onSave: { _ in }, onCancel: {})
+        _ = fillInBuilder.view
+        assertAccessibilityTreeAudit(in: fillInBuilder.view, context: "FillInBuilderController")
+
+        // 6. FillInFormController
+        let fillFields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "Alice"),
+            FillField(id: 1, name: "Notes", kind: .area, defaultValue: ""),
+            FillField(id: 2, name: "Tone", kind: .popup(options: ["Casual", "Formal"]), defaultValue: "Casual"),
+            FillField(id: 3, name: "Include footer", kind: .part, defaultValue: "1")
+        ]
+        let fillInForm = FillInFormController(
+            title: "Reply",
+            fields: fillFields,
+            restoredDraft: [0: "Bob"],
+            loc: loc,
+            preview: { _ in FillInPreview(text: "Hello Bob") },
+            onSubmit: { _ in },
+            onCancel: {},
+            onClearDraft: {}
+        )
+        _ = fillInForm.view
+        assertAccessibilityTreeAudit(in: fillInForm.view, context: "FillInFormController")
+
+        // 7. SnippetConflictResolverSheet (conflict rows with winner value + empty state row)
+        let conflictSheet = SnippetConflictResolverSheet(store: store)
+        _ = conflictSheet.view
+        var conflictRows: [NSView] = []
+        for row in 0..<conflictSheet.numberOfRows(in: conflictSheet.tableView) {
+            if let cell = conflictSheet.tableView(conflictSheet.tableView, viewFor: nil, row: row) {
+                conflictRows.append(cell)
+            }
+        }
+        XCTAssertFalse(conflictRows.isEmpty)
+        let winnerSummaries = conflictRows.flatMap { descendants(of: $0) }
+            .filter { ($0.accessibilityValue() as? String) == loc.s("conflict.resolver.ax.winner") }
+        XCTAssertFalse(winnerSummaries.isEmpty, "Winning snippet summary must report winner accessibilityValue")
+        assertAccessibilityTreeAudit(
+            in: conflictSheet.view,
+            extraRows: conflictRows,
+            context: "SnippetConflictResolverSheet"
+        )
+
+        // 8. BulkTriggerEditController
+        let bulkController = BulkTriggerEditController(
+            snippets: [alpha, triggerless],
+            loc: loc,
+            onFinish: { _ in }
+        )
+        _ = bulkController.view
+        var bulkRows: [NSView] = []
+        for row in 0..<bulkController.numberOfRows(in: bulkController.previewTableView) {
+            if let cell = bulkController.tableView(bulkController.previewTableView, viewFor: nil, row: row) {
+                bulkRows.append(cell)
+            }
+        }
+        assertAccessibilityTreeAudit(in: bulkController.view, extraRows: bulkRows, context: "BulkTriggerEditController")
+
+        // 9. SnippetImportPreviewSheet (mode cards, importable rows, diagnostic rows)
+        let importDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AccessibilityAuditImport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: importDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: importDir) }
+        let yaml = """
+        matches:
+          - trigger: ":hello"
+            replace: "Hello world"
+        """
+        let yamlURL = importDir.appendingPathComponent("General.yml")
+        try yaml.write(to: yamlURL, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: yamlURL)
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: store.loadGroups())
+        let importSheet = SnippetImportPreviewSheet(previewSet: previewSet, onConfirm: { _ in }, onCancel: nil)
+        _ = importSheet.view
+        var importRows: [NSView] = []
+        for row in 0..<importSheet.numberOfRows(in: importSheet.tableView) {
+            if let cell = importSheet.tableView(importSheet.tableView, viewFor: nil, row: row) {
+                importRows.append(cell)
+            }
+        }
+        assertAccessibilityTreeAudit(
+            in: importSheet.view,
+            extraRows: importRows,
+            context: "SnippetImportPreviewSheet"
+        )
+
+        // 10. SnippetTemplateController (section headers & template rows)
+        let templateController = SnippetTemplateController(loc: loc, onFinish: { _ in })
+        _ = templateController.view
+        var templateRows: [NSView] = []
+        for row in 0..<templateController.numberOfRows(in: templateController.tableView) {
+            if let cell = templateController.tableView(templateController.tableView, viewFor: nil, row: row) {
+                templateRows.append(cell)
+            }
+        }
+        XCTAssertFalse(templateRows.isEmpty)
+        assertAccessibilityTreeAudit(
+            in: templateController.view,
+            extraRows: templateRows,
+            context: "SnippetTemplateController"
+        )
+    }
+
+    func testVoiceOverAnnouncementsForValidationSearchSelectionAndConflictOutcomes() throws {
+        let loc = LocalizationManager.shared
+
+        // 1. GroupEditorController announces validation error at .high priority.
+        let groupRecorder = makeAnnouncementRecorder()
+        let groupEditor = GroupEditorController(
+            existing: nil,
+            loc: loc,
+            announcementCoordinator: groupRecorder.coordinator,
+            validate: { _ in nil },
+            onFinish: { _ in }
+        )
+        _ = groupEditor.view
+        groupEditor.submitFromKeyboard()
+        XCTAssertEqual(groupRecorder.announced().last?.0, loc.s("groupeditor.error.emptyName"))
+        XCTAssertEqual(groupRecorder.announced().last?.1, .high)
+
+        // 2. MacroPaletteController announces coalesced search count and immediate arrow selection.
+        let macroRecorder = makeAnnouncementRecorder()
+        let macroController = MacroPaletteController(
+            loc: loc,
+            announcementCoordinator: macroRecorder.coordinator,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = macroController.view
+        macroController.moveSelection(by: 1)
+        XCTAssertFalse(macroRecorder.announced().isEmpty, "Arrow navigation in MacroPalette must announce selected macro")
+
+        macroController.searchField.stringValue = "zzzz-no-macro-match"
+        macroController.rebuild(announce: true)
+        macroRecorder.flushCoalesced()
+        XCTAssertEqual(macroRecorder.announced().last?.0, loc.s("macros.empty"))
+
+        // 3. FillInBuilderController announces invalid part marker warning.
+        let builderRecorder = makeAnnouncementRecorder()
+        let builder = FillInBuilderController(
+            initial: FillInSpec(kind: .part, name: "Optional", content: "nested %%fillpart%%"),
+            loc: loc,
+            announcementCoordinator: builderRecorder.coordinator,
+            onSave: { _ in },
+            onCancel: {}
+        )
+        _ = builder.view
+        XCTAssertTrue(
+            builderRecorder.announced().contains { $0.1 == .high && !$0.0.isEmpty },
+            "Invalid fillpart content must announce a high-priority warning"
+        )
+
+        // 4. FillInFormController announces preview failure and draft clear.
+        let fillInRecorder = makeAnnouncementRecorder()
+        let fillInForm = FillInFormController(
+            title: "Reply",
+            fields: [FillField(id: 0, name: "Name", kind: .text, defaultValue: "Alice")],
+            restoredDraft: [0: "Bob"],
+            loc: loc,
+            announcementCoordinator: fillInRecorder.coordinator,
+            preview: { _ in FillInPreview(text: "", failure: .invalidStructure) },
+            onSubmit: { _ in },
+            onCancel: {},
+            onClearDraft: {}
+        )
+        _ = fillInForm.view
+        XCTAssertTrue(
+            fillInRecorder.announced().contains { $0.0 == MacroRenderFailure.invalidStructure.message && $0.1 == .high },
+            "FillInPanel preview failure must announce the failure message at high priority"
+        )
+        fillInForm.clearDraftTapped()
+        XCTAssertEqual(fillInRecorder.announced().last?.0, loc.s("ax.announce.fillin.draftCleared"))
+
+        // 5. SnippetEditorController announces tag rejection.
+        var editorAnnouncements: [String] = []
+        let editor = SnippetEditorController(
+            existing: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { editorAnnouncements.append($0) },
+            persist: { _, _ in
+                SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = editor.view
+        editor.newTagField.stringValue = "   "
+        editor.newTagEntered()
+        XCTAssertEqual(editorAnnouncements.last, loc.s("ax.announce.editor.tagRejected"))
+
+        // 6. InlineSearchController announces arrow selection.
+        let store = try makeStore(snippets: [
+            SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha"),
+            SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        ])
+        let searchRecorder = makeAnnouncementRecorder()
+        let searchController = InlineSearchController(
+            store: store,
+            loc: loc,
+            mode: .insert,
+            context: .none,
+            announcementCoordinator: searchRecorder.coordinator,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = searchController.view
+        searchController.moveSelection(by: 1)
+        XCTAssertFalse(searchRecorder.announced().isEmpty, "Arrow navigation in InlineSearch must announce newly selected row")
+
+        // 7. SnippetConflictResolverSheet announces resolution outcome when disabling a conflicting snippet.
+        let conflictStore = try makeStore(snippets: [
+            SnippetModel(title: "First", triggerKeyword: ";dup", replacementText: "one"),
+            SnippetModel(title: "Second", triggerKeyword: ";dup", replacementText: "two")
+        ])
+        let conflictResolved = expectation(description: "conflict resolution outcome announced")
+        var conflictAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let conflictCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                conflictAnnouncements.append((message, priority))
+                if message == loc.s("library.health.conflictsNone") {
+                    conflictResolved.fulfill()
+                }
+            },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let conflictSheet = SnippetConflictResolverSheet(
+            store: conflictStore,
+            announcementCoordinator: conflictCoordinator
+        )
+        _ = conflictSheet.view
+        let firstRow = try XCTUnwrap(conflictSheet.tableView(conflictSheet.tableView, viewFor: nil, row: 0))
+        let disableButton = try XCTUnwrap(
+            descendants(of: firstRow)
+                .compactMap { $0 as? NSButton }
+                .first { $0.accessibilityLabel() == loc.s("conflict.resolver.ax.disable", "First") }
+        )
+        disableButton.sendAction(disableButton.action, to: disableButton.target)
+        wait(for: [conflictResolved], timeout: 5)
+        XCTAssertEqual(conflictAnnouncements.last?.0, loc.s("library.health.conflictsNone"))
+    }
 }

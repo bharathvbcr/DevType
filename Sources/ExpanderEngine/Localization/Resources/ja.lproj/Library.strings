@@ -498,6 +498,7 @@
 "conflict.resolver.stale.message" = "そのスニペットはライブラリに存在しません。競合リストを更新しました。";
 "conflict.resolver.ax.table" = "トリガーの競合";
 "conflict.resolver.ax.item" = "%@、トリガー %@、グループ %@";
+"conflict.resolver.ax.winner" = "優先される項目";
 "conflict.resolver.ax.rename" = "%@ のトリガー名を変更";
 "conflict.resolver.ax.edit" = "%@ を編集";
 "conflict.resolver.ax.renameField" = "%@ の新しいトリガー";

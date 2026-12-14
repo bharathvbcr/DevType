@@ -247,6 +247,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         densityControl.action = #selector(densityChanged)
         densityControl.controlSize = .small
         densityControl.translatesAutoresizingMaskIntoConstraints = false
+        densityControl.setAccessibilityLabel(loc.s("ax.manager.density"))
 
         // §4.6: sort control.
         sortPopup.translatesAutoresizingMaskIntoConstraints = false
