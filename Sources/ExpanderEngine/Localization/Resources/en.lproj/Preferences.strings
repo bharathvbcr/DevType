@@ -57,7 +57,24 @@
 "prefs.snippets.library.done.title" = "Library Location Changed";
 "prefs.snippets.library.done.body" = "Now using:\n%@";
 "prefs.snippets.library.done.backup" = "A backup was saved to:\n%@";
+"prefs.snippets.library.done.images" = "Copied %d image attachment(s) to the new location.";
 "prefs.snippets.library.failed.title" = "Could Not Change Library Location";
+"prefs.snippets.library.progress.title" = "Updating Library Location";
+"prefs.snippets.library.progress.preflight" = "Checking library health…";
+"prefs.snippets.library.progress.materializing" = "Downloading iCloud files (%d of %d remaining)…";
+"prefs.snippets.library.progress.stagingImages" = "Copying image attachments (%d of %d)…";
+"prefs.snippets.library.progress.committing" = "Saving library to the new location…";
+"prefs.snippets.library.cancelled.title" = "Library Move Cancelled";
+"prefs.snippets.library.cancelled.body" = "No files were changed and your library remains at its previous location.";
+"prefs.snippets.library.failed.health" = "The current library could not be read. Resolve the library read error before moving or stopping sync.";
+"prefs.snippets.library.failed.newerSchema" = "This library was saved by a newer version of DevType and cannot be moved or overwritten by this version.";
+"prefs.snippets.library.failed.conflicts" = "Resolve iCloud library conflicts before moving the library or stopping sync.";
+"prefs.snippets.library.failed.timeout" = "Timed out waiting for iCloud to download: %@. Your library location was not changed.";
+"prefs.snippets.library.failed.images" = "Could not copy %d image attachment(s): %@. Your library location was not changed.";
+"prefs.snippets.library.failed.concurrent" = "The library changed while iCloud files were being prepared. Please try again.";
+"prefs.snippets.library.failed.targetUnreadable" = "The selected library file could not be read or is corrupted. Your current library was not changed.";
+"prefs.snippets.library.done.noLocalBackup" = "The library on this Mac could not be backed up before linking: %@";
+"prefs.snippets.library.failed.imagesFolder" = "Could not prepare the Images folder at the new location: %@. Your library location was not changed.";
 "prefs.snippets.restore" = "Restore from Backup…";
 "prefs.snippets.restore.message" = "Choose a backup to restore. The current library is backed up first, so this can be undone the same way.";
 "prefs.snippets.restore.none" = "There are no library backups yet. DevType keeps one each time a change replaces the library.";
@@ -71,6 +88,9 @@
 "prefs.snippets.restore.kind.save" = "before an edit";
 "prefs.snippets.restore.kind.pre-overwrite" = "before Replace with Defaults";
 "prefs.snippets.restore.kind.pre-restore" = "before a restore";
+"prefs.snippets.restore.kind.pre-reset" = "before Reset to Defaults";
+"prefs.snippets.restore.kind.pre-replace-import" = "before Replace Group import";
+"prefs.snippets.restore.kind.pre-bulk-delete" = "before bulk deletion";
 "prefs.snippets.restore.kind.pre-save-as" = "before Move Library";
 "prefs.snippets.restore.kind.pre-stop-sync" = "before Stop Syncing";
 "prefs.snippets.restore.kind.local-before-link" = "before Link to Existing";
@@ -109,6 +129,14 @@
 "prefs.advanced.orphans" = "Clean Unused Images";
 "prefs.advanced.orphans.none" = "No orphaned images.";
 "prefs.advanced.orphans.result" = "Removed %d unused image file(s).";
+"prefs.advanced.orphans.protectedOnly" = "No unused images removed. %d image file(s) remain protected by backups.";
+"prefs.advanced.orphans.resultWithProtected" = "Removed %d unused image file(s). %d image file(s) remain protected by backups.";
+"prefs.advanced.orphans.skippedUnreadable" = "Skipped image cleanup because a retained backup could not be read.";
+"prefs.advanced.orphans.skippedUnsupported" = "Skipped image cleanup because a retained backup was made by a newer version of DevType or is too large to check.";
+"prefs.advanced.orphans.confirm.title" = "Remove Unused Images?";
+"prefs.advanced.orphans.confirm.message" = "Permanently delete %d unused image file(s)? Images that a retained library backup still uses are kept. These files are used by neither the library nor any backup, so deleting them cannot be undone.";
+"prefs.advanced.orphans.confirm.action" = "Remove Images";
+"prefs.advanced.orphans.blocked" = "Image cleanup is paused until the library is healthy and up to date.";
 "prefs.advanced.secretCleanup.retry" = "Retry Secret Cleanup";
 "prefs.advanced.secretRepair" = "Repair Secret Storage";
 "prefs.advanced.secretRepair.none" = "Secret storage is healthy — nothing to repair";
@@ -117,6 +145,7 @@
 "prefs.advanced.secretRepair.running" = "Repairing secret storage…";
 "prefs.advanced.secretRepair.result" = "Secret storage repaired (%@ item(s))";
 "prefs.advanced.secretRepair.partial" = "%@ item(s) still need authorization";
+"prefs.advanced.vaultRecovery" = "Vault Recovery…";
 "prefs.advanced.secretCleanup.running" = "Retrying secret cleanup…";
 "prefs.advanced.secretCleanup.none" = "No orphaned secrets.";
 "prefs.advanced.secretCleanup.result" = "Removed %d orphaned secret(s).";
@@ -339,10 +368,19 @@
 "prefs.voice.triggers.column.action" = "AI action";
 "prefs.voice.triggers.empty" = "No custom voice triggers configured.";
 "prefs.voice.speech.card" = "Speech Output";
+"prefs.voice.speech.enable" = "Enable Read Aloud";
+"prefs.voice.speech.status.enabled" = "Enabled";
+"prefs.voice.speech.status.disabled" = "Disabled";
+"prefs.voice.speech.disabledNotice" = "Read Aloud is turned off. Enable it above to configure voice and speaking cadence.";
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.quality.enhanced" = "Enhanced";
+"prefs.voice.speech.quality.premium" = "Premium";
+"prefs.voice.speech.autoDetectLanguage" = "Auto-switch voice by language";
+"prefs.voice.speech.autoDetectLanguage.hint" = "Temporarily switch to an installed Apple voice matching the snippet's language when detected with high confidence.";
 "prefs.voice.speech.rate" = "Speaking Rate";
+"prefs.voice.speech.ratePresets" = "Speaking Rate Presets";
 "prefs.voice.speech.pitch" = "Pitch";
 "prefs.voice.speech.volume" = "Volume";
 "prefs.voice.speech.preview" = "Preview Voice";
@@ -363,3 +401,27 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "Speak Selection";
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
+"prefs.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
+"prefs.hotkeys.pauseResumeSpeech.hint" = "Pause active speech playback and resume from the same position. Leave unset if you prefer using the Voice HUD or menu bar.";
+
+/* Vault Sync */
+"prefs.advanced.vaultSync.card" = "Vault Sync";
+"prefs.advanced.vaultSync.toggle" = "Sync secret vault master key with iCloud Keychain";
+"prefs.advanced.vaultSync.hint" = "Off by default. On signed Developer ID builds, stores the vault master key in the iCloud Data Protection Keychain so synced archives decrypt across your Macs. Local self-signed builds always stay on the local login Keychain.";
+"prefs.advanced.vaultSync.reset" = "Reset Vault…";
+"prefs.advanced.vaultSync.status.synced" = "Active — master key synced via iCloud Keychain (Key Guard active).";
+"prefs.advanced.vaultSync.status.local" = "Local Keychain tier — master key stays on this Mac (Key Guard active).";
+"prefs.advanced.vaultSync.status.unprovisioned" = "Local Keychain tier — this build is not provisioned for iCloud Keychain sync.";
+"prefs.advanced.vaultSync.status.mismatch" = "Warning: archive key fingerprint does not match this Mac’s master key. New writes are blocked to prevent data loss.";
+"prefs.advanced.vaultSync.status.missingKey" = "Warning: encrypted archive has sealed secrets, but the master key is missing. Restore the key or reset the vault.";
+"prefs.advanced.vaultSync.enableFailed" = "Could not enable iCloud Keychain sync (status %@). Local master key was preserved.";
+"prefs.advanced.vaultSync.disableFailed" = "Could not switch back to the local Keychain tier.";
+
+/* Shell & Script Macros */
+"prefs.scripts.card" = "Shell & Script Macros";
+"prefs.scripts.enable" = "Allow approved shell and script macros";
+"prefs.scripts.requireBiometry" = "Require Touch ID or password to approve commands";
+"prefs.scripts.timeout" = "Execution timeout";
+"prefs.scripts.timeout.option" = "%d seconds";
+"prefs.scripts.timeout.defaultOption" = "%d seconds (default)";
+"prefs.scripts.note" = "Off by default. Each snippet's exact command must be approved on this Mac; editing any character revokes approval.";

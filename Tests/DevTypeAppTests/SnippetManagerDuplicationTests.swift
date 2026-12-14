@@ -446,7 +446,7 @@ final class SnippetManagerMutationCommitterTests: XCTestCase {
             }
         )
 
-        XCTAssertEqual(deleted, ["attachment.png"])
+        XCTAssertEqual(deleted, [], "Committed image removals are deferred to backup-aware GC")
         XCTAssertEqual(
             outcome,
             .committed(allowsModelOnlyUndo: false, cleanupFailures: 0)
@@ -480,7 +480,7 @@ final class SnippetManagerMutationCommitterTests: XCTestCase {
         )
     }
 
-    func testCleanupFailureIsExplicitForBothCommittedAndRefusedMutations() {
+    func testCleanupFailureIsExplicitForRefusedAndUnchangedStagedMutations() {
         let original = snippet(
             id: "11111111-1111-1111-1111-111111111111",
             trigger: ":image",
@@ -491,17 +491,23 @@ final class SnippetManagerMutationCommitterTests: XCTestCase {
             .saved(before: groups([original]), after: groups([])),
             deleteImage: { _ in false }
         )
-        let refused = SnippetManagerMutationCommitter.finish(
+        let unchanged = SnippetManagerMutationCommitter.finish(
             .unchanged(current: groups([original])),
+            stagedImagePaths: ["staged.png"],
+            deleteImage: { _ in false }
+        )
+        let refused = SnippetManagerMutationCommitter.finish(
+            .refused(.blockedByRemoteChange),
             stagedImagePaths: ["staged.png"],
             deleteImage: { _ in false }
         )
 
         XCTAssertEqual(
             committed,
-            .committed(allowsModelOnlyUndo: false, cleanupFailures: 1)
+            .committed(allowsModelOnlyUndo: false, cleanupFailures: 0)
         )
-        XCTAssertEqual(refused, .unchanged(cleanupFailures: 1))
+        XCTAssertEqual(unchanged, .unchanged(cleanupFailures: 1))
+        XCTAssertEqual(refused, .refused(.blockedByRemoteChange, cleanupFailures: 1))
     }
 }
 

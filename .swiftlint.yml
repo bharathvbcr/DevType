@@ -82,3 +82,27 @@ custom_rules:
       - identifier
     message: "Use an explicit ephemeral URLSessionConfiguration with no cookie or credential storage instead of URLSession.shared (see CONTRIBUTING.md)."
     severity: error
+
+  # Appearance-reactive UI — forbid hardcoded black/white alpha overlays in DevTypeAppCore
+  no_hardcoded_black_white_alpha:
+    name: "No Hardcoded Black/White Alpha Overlays in AppCore"
+    included:
+      - "Sources/DevTypeAppCore/.*"
+    excluded:
+      - "Sources/DevTypeAppCore/DevTypeTheme\\.swift"
+    regex: '\bNSColor\.(black|white)\.withAlphaComponent\s*\('
+    match_kinds:
+      - identifier
+    message: "Use dynamic DevTypeTheme tokens (e.g. contrastOverlay(_:), editorWellBackground, subtleControlFillHover) instead of hardcoded NSColor.black/white.withAlphaComponent."
+    severity: error
+
+  # Appearance-reactive UI — forbid raw CALayer .cgColor writes outside DevTypeTheme and dtPerformWithEffectiveAppearance
+  no_raw_layer_cgcolor:
+    name: "No Raw CALayer .cgColor Writes in AppCore"
+    included:
+      - "Sources/DevTypeAppCore/.*"
+    excluded:
+      - "Sources/DevTypeAppCore/DevTypeTheme\\.swift"
+    regex: 'layer\?\.(backgroundColor|borderColor)\s*=\s*[^\n]*\.cgColor'
+    message: "Use ThemedSurfaceView, HairlineView, or ThemedButton instead of raw layer?.backgroundColor/borderColor .cgColor assignments (or wrap intentional dynamic updates in dtPerformWithEffectiveAppearance with an explicit swiftlint:disable no_raw_layer_cgcolor)."
+    severity: error
