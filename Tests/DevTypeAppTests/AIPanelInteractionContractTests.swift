@@ -344,6 +344,88 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertEqual(picked, [2])
     }
 
+    /// Ported from #223's removed FloatingPanelKeyRouter test: with a text selection in the
+    /// result, ⌘C belongs to the text system (copy the selection), not to "copy all".
+    func testPreviewCommandCWithActiveTextSelectionPassesThroughAndCopiesAllOtherwise() throws {
+        AIPreviewPanel.present(
+            input: "**bold text**",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            onReplace: { _, _ in }
+        )
+        let panel = try openFormKeyablePanel()
+        spin(0.05)
+        let copyButton = try button(action: "copyTapped", in: panel)
+        XCTAssertTrue(copyButton.isEnabled, "A finished local transform must enable Copy")
+        let resultView = try XCTUnwrap(
+            descendants(of: try XCTUnwrap(panel.contentView))
+                .compactMap { $0 as? NSTextView }
+                .first { !$0.isHiddenOrHasHiddenAncestor && !$0.string.isEmpty }
+        )
+        XCTAssertTrue(panel.makeFirstResponder(resultView))
+        let commandC = try keyEvent(
+            keyCode: UInt16(kVK_ANSI_C),
+            characters: "c",
+            modifiers: .command,
+            windowNumber: panel.windowNumber
+        )
+        let handler = try XCTUnwrap(panel.shortcutHandler)
+
+        let pasteboard = NSPasteboard.general
+        let savedString = pasteboard.string(forType: .string)
+        defer {
+            pasteboard.clearContents()
+            if let savedString { pasteboard.setString(savedString, forType: .string) }
+        }
+        let sentinel = "sentinel-\(UUID().uuidString)"
+        pasteboard.clearContents()
+        pasteboard.setString(sentinel, forType: .string)
+
+        resultView.setSelectedRange(NSRange(location: 0, length: 4))
+        XCTAssertFalse(
+            handler(.copyAll, commandC),
+            "⌘C with an active text selection must pass through to the text system"
+        )
+        XCTAssertEqual(pasteboard.string(forType: .string), sentinel, "Declining ⌘C must not copy anything")
+
+        resultView.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(handler(.copyAll, commandC), "⌘C without a selection must copy the whole result")
+        spin(0.05)
+        XCTAssertNotEqual(pasteboard.string(forType: .string), sentinel)
+    }
+
+    /// #223's FormKeyablePanel resolves the keyboard policy in both performKeyEquivalent and
+    /// keyDown. A key the policy handles must still run its handler exactly once when it is
+    /// delivered through AppKit's full event path.
+    func testFormKeyablePanelRunsAHandledShortcutOncePerKeyEvent() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        panel.keyboardPolicy = .aiActionPalette
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let table = NSTableView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        root.addSubview(table)
+        panel.contentView = root
+        var picks: [Int] = []
+        panel.shortcutHandler = { shortcut, _ in
+            guard case .quickPick(let index) = shortcut else { return false }
+            picks.append(index)
+            return true
+        }
+        defer { panel.close() }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(panel.makeFirstResponder(table))
+
+        let digit = try keyEvent(keyCode: UInt16(kVK_ANSI_3), characters: "3", windowNumber: panel.windowNumber)
+        NSApp.sendEvent(digit)
+        spin(0.02)
+        XCTAssertEqual(picks, [2], "A bare digit with the table focused must quick-pick exactly once")
+    }
+
     // MARK: - AIPreviewPanel focus, key-view loop, streaming indicator, and VoiceOver announcements
 
     func testPreviewPanelSetsInitialFirstResponderOnOpen() throws {
