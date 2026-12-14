@@ -194,6 +194,43 @@ final class InProcessWhisperTests: XCTestCase {
         }
     }
 
+    func testOverlappingLoadsShareOneContextAndNeverLeakADisplacedOne() async throws {
+        let backend = MockWhisperBackend()
+        let (_, baseArtifact) = try writeModelFile(id: "base.en", contents: Data("base-bytes".utf8))
+        let (_, smallArtifact) = try writeModelFile(id: "small", contents: Data("small-bytes-data".utf8))
+        let artifacts = ["base.en": baseArtifact, "small": smallArtifact]
+        let runtime = WhisperRuntimeActor(
+            backend: backend,
+            modelDirectory: tempDir,
+            artifactProvider: { artifacts[$0] },
+            minimumRAMProvider: { _ in 1024 },
+            availableMemoryProvider: { 1024 * 1024 },
+            idleTimeoutSeconds: 60
+        )
+
+        // Same model, overlapping: the actor suspends inside the load, so both callers used to
+        // load their own context and the second overwrote the first without freeing it.
+        async let first = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.1])
+        async let second = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.2])
+        _ = try await (first, second)
+        XCTAssertEqual(backend.loadCount, 1, "Overlapping callers for one model must share a single load")
+        XCTAssertEqual(backend.freeCount, 0)
+
+        // Different models, overlapping: every context except the resident one is freed.
+        async let third = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.3])
+        async let fourth = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.4])
+        _ = try await (third, fourth)
+        await runtime.unloadModel()
+        let resident = await runtime.loadedModelIdentifier
+        XCTAssertNil(resident)
+        // Frees are dispatched onto the inference queue; let them drain.
+        let deadline = Date().addingTimeInterval(2)
+        while backend.freeCount < backend.loadCount, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.freeCount, backend.loadCount, "Every loaded context must be freed exactly once")
+    }
+
     func testRuntimeReusesLoadedContextSwitchesCleanlyAndEvictsOnMemoryPressure() async throws {
         let backend = MockWhisperBackend()
         let (_, baseArtifact) = try writeModelFile(id: "base.en", contents: Data("base-bytes".utf8))

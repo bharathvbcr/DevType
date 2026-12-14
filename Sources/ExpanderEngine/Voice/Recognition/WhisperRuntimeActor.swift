@@ -285,8 +285,14 @@ public actor WhisperRuntimeActor {
     private var loadedModelID: String?
     private var loadedVerifiedModel: WhisperVerifiedModel?
     private var loadedHandle: WhisperContextHandle?
-    private var isTranscribing = false
+    /// Inferences currently holding the resident context (a counter: overlapping sessions each hold it).
+    private var activeInferenceCount = 0
     private var pendingEvictionAfterInference = false
+    /// The single in-flight model load. `ensureLoadedContext` suspends (verification, load), so
+    /// without this two overlapping callers could each load a context and the second would
+    /// overwrite `loadedHandle` without freeing the first.
+    private var inFlightLoad: (modelID: String, sequence: UInt64, task: Task<WhisperContextHandle, Error>)?
+    private var loadSequence: UInt64 = 0
     private var idleUnloadTask: Task<Void, Never>?
     private var activeCancellationFlags: [VoiceSessionID: AtomicCancellationFlag] = [:]
 
@@ -401,20 +407,11 @@ public actor WhisperRuntimeActor {
             cancellationFlag: cancellationFlag
         )
 
-        if Task.isCancelled || cancellationFlag.isCancelled {
-            scheduleIdleUnloadTimer()
-            throw WhisperRuntimeError.cancelled
-        }
+        activeInferenceCount += 1
+        defer { endInference() }
 
-        isTranscribing = true
-        defer {
-            isTranscribing = false
-            if pendingEvictionAfterInference {
-                pendingEvictionAfterInference = false
-                releaseLoadedContextNow()
-            } else {
-                scheduleIdleUnloadTimer()
-            }
+        if Task.isCancelled || cancellationFlag.isCancelled {
+            throw WhisperRuntimeError.cancelled
         }
 
         let parameters = WhisperInferenceParameters(
@@ -442,12 +439,29 @@ public actor WhisperRuntimeActor {
     /// running, eviction is deferred until that inference returns.
     public func unloadModel() {
         cancelIdleUnloadTimer()
-        guard loadedHandle != nil else { return }
-        if isTranscribing {
-            pendingEvictionAfterInference = true
+        if activeInferenceCount > 0 || inFlightLoad != nil {
+            // Honoured when the last inference holding the context (or the load about to be
+            // used) finishes; see `endInference()`.
+            if loadedHandle != nil || inFlightLoad != nil {
+                pendingEvictionAfterInference = true
+            }
             return
         }
+        guard loadedHandle != nil else { return }
         releaseLoadedContextNow()
+    }
+
+    /// Drops one inference's hold on the resident context and honours a deferred eviction once
+    /// nothing holds it any more.
+    private func endInference() {
+        activeInferenceCount = max(0, activeInferenceCount - 1)
+        guard activeInferenceCount == 0 else { return }
+        if pendingEvictionAfterInference {
+            pendingEvictionAfterInference = false
+            releaseLoadedContextNow()
+        } else {
+            scheduleIdleUnloadTimer()
+        }
     }
 
     /// Evicts the resident model in response to macOS memory pressure.
@@ -467,14 +481,50 @@ public actor WhisperRuntimeActor {
             throw WhisperRuntimeError.unsupportedModel(modelID)
         }
 
-        if loadedModelID == modelID,
-           let handle = loadedHandle,
-           let verified = loadedVerifiedModel,
-           WhisperModelDownloadPolicy.isStillCurrent(verified) {
-            return handle
+        while true {
+            if loadedModelID == modelID,
+               let handle = loadedHandle,
+               let verified = loadedVerifiedModel,
+               WhisperModelDownloadPolicy.isStillCurrent(verified) {
+                return handle
+            }
+            guard let inFlight = inFlightLoad else { break }
+            // Another caller is loading. Wait for it, then re-evaluate: the same model is then
+            // resident, or this caller starts its own load once the other one has installed.
+            do {
+                _ = try await inFlight.task.value
+            } catch {
+                if inFlight.modelID == modelID, (error as? WhisperRuntimeError) != .cancelled {
+                    throw error
+                }
+            }
+            if Task.isCancelled || cancellationFlag.isCancelled {
+                throw WhisperRuntimeError.cancelled
+            }
         }
 
-        // Release any previous model before checking available RAM for the new model.
+        loadSequence &+= 1
+        let sequence = loadSequence
+        let task = Task<WhisperContextHandle, Error> {
+            try await self.loadContext(modelID: modelID, artifact: artifact, cancellationFlag: cancellationFlag)
+        }
+        inFlightLoad = (modelID, sequence, task)
+        defer {
+            if inFlightLoad?.sequence == sequence {
+                inFlightLoad = nil
+            }
+        }
+        return try await task.value
+    }
+
+    private func loadContext(
+        modelID: String,
+        artifact: WhisperModelDownloadPolicy.Artifact,
+        cancellationFlag: AtomicCancellationFlag
+    ) async throws -> WhisperContextHandle {
+        // Release any previous model before checking available RAM for the new model. This is
+        // safe while another inference still holds it: frees run on the serial inference queue,
+        // behind any inference already enqueued with that handle.
         releaseLoadedContextNow()
 
         let requiredRAM = minimumRAMProvider(modelID)
@@ -535,6 +585,10 @@ public actor WhisperRuntimeActor {
             try backend.loadContext(modelPath: verified.fileURL.path)
         }
 
+        // Loads are serialized, but never let an overwrite leak a resident context.
+        if loadedHandle != nil {
+            releaseLoadedContextNow()
+        }
         loadedModelID = modelID
         loadedVerifiedModel = verified
         loadedHandle = handle
