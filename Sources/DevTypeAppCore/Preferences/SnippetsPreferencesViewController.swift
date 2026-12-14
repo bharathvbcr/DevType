@@ -459,7 +459,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             return loc.s("prefs.snippets.library.failed.timeout", pendingFiles.joined(separator: ", "))
         case .imageMigrationFailed(let migration):
             if let dirError = migration.directoryCreationError, !dirError.isEmpty {
-                return result.message ?? dirError
+                return loc.s("prefs.snippets.library.failed.imagesFolder", dirError)
             }
             return loc.s(
                 "prefs.snippets.library.failed.images",

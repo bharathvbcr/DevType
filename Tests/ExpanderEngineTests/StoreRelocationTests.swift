@@ -147,6 +147,30 @@ final class StoreRelocationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sharedFile), Data(" \n".utf8))
     }
 
+    /// A link that went ahead without a local backup reports it in the success alert, which shows
+    /// `result.message` verbatim — so the note must come from the localization tables.
+    func testLinkWithoutALocalBackupReportsALocalizedNote() throws {
+        let store = try makeStore(named: "origin", seeded: [snippet("local")])
+        let backups = root.appendingPathComponent("origin", isDirectory: true)
+            .appendingPathComponent("Backups", isDirectory: true)
+        try? FileManager.default.removeItem(at: backups)
+        try Data("not a directory".utf8).write(to: backups)
+        let shared = try dir("shared")
+        let sharedFile = shared.appendingPathComponent(SnippetStore.syncedFileName)
+        try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Shared", snippets: [snippet("remote")])]
+        ).write(to: sharedFile)
+
+        let result = store.linkToSnippets(at: sharedFile)
+
+        XCTAssertTrue(result.success, "link failed: \(result.message ?? "no message")")
+        XCTAssertNil(result.backupURL)
+        let localizedPrefix = LocalizationManager.shared.s("prefs.snippets.library.done.noLocalBackup", "")
+        XCTAssertNotEqual(localizedPrefix, "prefs.snippets.library.done.noLocalBackup", "key missing from the tables")
+        let note = try XCTUnwrap(result.message)
+        XCTAssertTrue(note.hasPrefix(localizedPrefix), note)
+    }
+
     /// Linking discards the local library from view, so it must be recoverable.
     func testLinkToSnippetsBacksUpTheLocalLibraryFirst() throws {
         let store = try makeStore(named: "origin", seeded: [snippet("local")])

@@ -763,7 +763,11 @@ extension SnippetStore {
                 DevTypeLog.store.error(
                     "[Store] No local backup before linking \(DevTypeLog.errorMetadata(error), privacy: .public)"
                 )
-                message = "The library on this Mac could not be backed up before linking: \(error.localizedDescription)"
+                // Shown verbatim in the success alert, so it is localized here.
+                message = LocalizationManager.shared.s(
+                    "prefs.snippets.library.done.noLocalBackup",
+                    error.localizedDescription
+                )
             }
             deviceDefaults.set(target.path, forKey: DeviceStateKey.storeLocationPath)
             return commitRelocationUnlocked(

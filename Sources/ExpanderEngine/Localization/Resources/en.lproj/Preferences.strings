@@ -73,6 +73,8 @@
 "prefs.snippets.library.failed.images" = "Could not copy %d image attachment(s): %@. Your library location was not changed.";
 "prefs.snippets.library.failed.concurrent" = "The library changed while iCloud files were being prepared. Please try again.";
 "prefs.snippets.library.failed.targetUnreadable" = "The selected library file could not be read or is corrupted. Your current library was not changed.";
+"prefs.snippets.library.done.noLocalBackup" = "The library on this Mac could not be backed up before linking: %@";
+"prefs.snippets.library.failed.imagesFolder" = "Could not prepare the Images folder at the new location: %@. Your library location was not changed.";
 "prefs.snippets.restore" = "Restore from Backup…";
 "prefs.snippets.restore.message" = "Choose a backup to restore. The current library is backed up first, so this can be undone the same way.";
 "prefs.snippets.restore.none" = "There are no library backups yet. DevType keeps one each time a change replaces the library.";

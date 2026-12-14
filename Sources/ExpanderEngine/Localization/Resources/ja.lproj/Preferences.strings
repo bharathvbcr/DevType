@@ -71,6 +71,8 @@
 "prefs.snippets.library.failed.images" = "画像添付ファイル %d 件をコピーできませんでした: %@。ライブラリの場所は変更されていません。";
 "prefs.snippets.library.failed.concurrent" = "iCloud ファイルの準備中にライブラリが変更されました。もう一度お試しください。";
 "prefs.snippets.library.failed.targetUnreadable" = "選択したライブラリファイルを読み込めないか、破損しています。現在のライブラリは変更されていません。";
+"prefs.snippets.library.done.noLocalBackup" = "リンクする前にこの Mac のライブラリをバックアップできませんでした: %@";
+"prefs.snippets.library.failed.imagesFolder" = "新しい場所に Images フォルダを準備できませんでした: %@。ライブラリの場所は変更されていません。";
 "prefs.snippets.restore" = "バックアップから復元…";
 "prefs.snippets.restore.message" = "復元するバックアップを選択してください。現在のライブラリを先にバックアップするので、同じ方法で元に戻せます。";
 "prefs.snippets.restore.none" = "ライブラリのバックアップはまだありません。変更でライブラリが置き換わるたびに DevType が 1 つ保存します。";
