@@ -63,6 +63,9 @@ done
 echo "==> Release, installer, and publication fixtures"
 ./Scripts/ci-release-fixtures.sh
 
+echo "==> Doc claims and capability contract"
+python3 "${ROOT}/Scripts/verify-doc-claims.py"
+
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job
 # before that suite when Korean is dropped from the language enum or a

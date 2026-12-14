@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.0",
+  "tag": "v1.2.0",
+  "commit": "56040aa005f1b1c15d4e0b7825c1cd94321d93fe",
+  "generatedAt": "2026-10-14T00:00:00Z",
+  "minMacOS": "14.0",
+  "aiModelMinMacOS": "26.0",
+  "capabilities": {
+    "localTransforms": [
+      "removeMarkdown"
+    ],
+    "modelTransforms": [
+      "bulletize",
+      "condense",
+      "custom",
+      "expand",
+      "explainCode",
+      "explainRegex",
+      "fixCode",
+      "formal",
+      "friendly",
+      "generateDocstring",
+      "generateUnitTests",
+      "gitCommitMessage",
+      "mergeRewrite",
+      "paraphrase",
+      "promptEnhance",
+      "proofread",
+      "rewrite",
+      "sqlQuery",
+      "toJson",
+      "toMarkdown",
+      "toTable",
+      "translate",
+      "translateHindi",
+      "translateTelugu"
+    ],
+    "totalTransforms": 25,
+    "localTransformCount": 1,
+    "modelTransformCount": 24,
+    "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift"
+  },
+  "benchmarks": {
+    "configuration": "release",
+    "recordedDate": "2026-10-14",
+    "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+    "metrics": {
+      "ai_markdown_stripper_precomputed": {
+        "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
+        "method": "interleaved min-of-3",
+        "minSpeedupFloor": 4.0,
+        "unit": "x"
+      },
+      "b11_locks_and_ring_1k": {
+        "ceilingMs": 20,
+        "label": "B11 7 locks + ring copy x1000 (stand-in)",
+        "measuredMs": 0.14,
+        "method": "min-of-5",
+        "unit": "ms"
+      },
+      "b1_save_to_snapshot_2000": {
+        "ceilingMs": 3000,
+        "label": "B1 save -> listener -> snapshot @ 2000",
+        "measuredMs": 29.04,
+        "method": "min-of-7",
+        "unit": "ms"
+      },
+      "b5_usage_sort_hoisted": {
+        "ceilingMs": 50,
+        "comparisonMs": 0.31,
+        "label": "B5 hoisted usage sort @ 2000",
+        "measuredMs": 0.18,
+        "method": "interleaved min-of-3",
+        "unit": "ms"
+      },
+      "b6_clipboard_preview_window": {
+        "ceilingMs": 15,
+        "comparisonMs": 27.91,
+        "label": "B6 clipboard preview clip window",
+        "measuredMs": 0.01,
+        "method": "interleaved min-of-5",
+        "unit": "ms"
+      },
+      "b8_conflict_scan_once": {
+        "ceilingMs": 50,
+        "comparisonMs": 6.44,
+        "label": "B8 conflict scan once @ 400",
+        "measuredMs": 0.16,
+        "method": "interleaved min-of-3",
+        "unit": "ms"
+      },
+      "p1_trigger_conflicts_2000": {
+        "ceilingMs": 25,
+        "label": "P1 triggerConflicts @ 2000",
+        "measuredMs": 0.88,
+        "method": "min-of-5",
+        "unit": "ms"
+      },
+      "p2_prefix_index_2000": {
+        "ceilingMs": 15,
+        "label": "P2 TriggerPrefixIndex @ 2000",
+        "measuredMs": 0.34,
+        "method": "min-of-5",
+        "unit": "ms"
+      },
+      "p3_matcher_20k_keystrokes": {
+        "ceilingMs": 40,
+        "label": "P3 matcher x20k keystrokes (longest 61)",
+        "measuredMs": 1.69,
+        "method": "min-of-5",
+        "unit": "ms"
+      },
+      "p4_cached_search_1k_2000": {
+        "ceilingMs": 60,
+        "label": "P4 cached search x1k keystrokes @ 2000",
+        "measuredMs": 0.2,
+        "method": "min-of-5",
+        "unit": "ms"
+      },
+      "p6_localization_200k": {
+        "ceilingMs": 1500,
+        "label": "P6 loc.s x200k",
+        "measuredMs": 10.74,
+        "method": "min-of-5",
+        "unit": "ms"
+      }
+    }
+  }
+}

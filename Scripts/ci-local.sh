@@ -49,7 +49,14 @@ echo "==> 2b. Benchmark regression gate (release)"
 # fails this script; skipping is announced, never silent. -DDEBUG is needed because other test
 # files use `#if DEBUG` hooks that a release test build would otherwise drop.
 if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
-  swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AuditBenchmark|BenchmarkGateSelfTests|FollowThroughBenchmark|VoiceStreamingBenchmark'
+  BENCH_RESULTS_TMP="$(mktemp "${TMPDIR:-/tmp}/devtype-bench-results.XXXXXX")"
+  trap 'rm -f "${BENCH_RESULTS_TMP}"' EXIT
+  DEVTYPE_BENCH_RESULTS_PATH="${BENCH_RESULTS_TMP}" \
+    swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG \
+      --filter 'AuditBenchmark|BenchmarkGateSelfTests|FollowThroughBenchmark|VoiceStreamingBenchmark|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
+  python3 "${ROOT}/Scripts/emit-devtype-claims.py" --results "${BENCH_RESULTS_TMP}"
+  rm -f "${BENCH_RESULTS_TMP}"
+  trap - EXIT
 else
   echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the performance gate did NOT run."
   echo "  The release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."

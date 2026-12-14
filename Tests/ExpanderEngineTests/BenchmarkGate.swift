@@ -112,6 +112,63 @@ enum BenchmarkGate {
         return (max(bestBase, 0.0005), bestScaled)
     }
 
+    struct MeasurementRecord: Codable, Equatable {
+        let id: String
+        let label: String
+        let measuredMs: Double
+        let ceilingMs: Double?
+        let comparisonMs: Double?
+        let speedup: Double?
+        let unit: String
+        let method: String
+    }
+
+    private static let recordLock = NSLock()
+
+    /// Appends a single NDJSON measurement line when `DEVTYPE_BENCH_RESULTS_PATH` is set.
+    /// `Scripts/ci-local.sh` merges these records with `AITransformKind` capabilities into
+    /// `docs/benchmarks/devtype-claims.json`.
+    static func recordMeasurement(
+        id: String,
+        label: String,
+        measuredMs: Double,
+        ceilingMs: Double? = nil,
+        comparisonMs: Double? = nil,
+        speedup: Double? = nil,
+        unit: String = "ms",
+        method: String = "min-of-5",
+        outputPath: String? = ProcessInfo.processInfo.environment["DEVTYPE_BENCH_RESULTS_PATH"]
+    ) {
+        guard let outputPath, !outputPath.isEmpty else { return }
+        let record = MeasurementRecord(
+            id: id,
+            label: label,
+            measuredMs: (measuredMs * 100).rounded() / 100,
+            ceilingMs: ceilingMs,
+            comparisonMs: comparisonMs.map { ($0 * 100).rounded() / 100 },
+            speedup: speedup.map { ($0 * 100).rounded() / 100 },
+            unit: unit,
+            method: method
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard var data = try? encoder.encode(record) else { return }
+        data.append(0x0A)
+
+        recordLock.lock()
+        defer { recordLock.unlock() }
+        let url = URL(fileURLWithPath: outputPath)
+        let parent = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: outputPath) {
+            FileManager.default.createFile(atPath: outputPath, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
+    }
+
     static func verdict(measuredMs: Double, ceilingMs: Double) -> Verdict {
         Verdict(measuredMs: measuredMs, ceilingMs: ceilingMs)
     }
@@ -119,10 +176,20 @@ enum BenchmarkGate {
     @discardableResult
     static func assertWithin(
         _ label: String, ceilingMs: Double, warmup: Int = 1, runs: Int = 5,
+        id: String? = nil,
         file: StaticString = #filePath, line: UInt = #line, _ body: () -> Void
     ) -> Double {
         let ms = measure(warmup: warmup, runs: runs, body)
         print(String(format: "  %-46@ %8.2f ms (ceiling %.0f ms)", label as NSString, ms, ceilingMs))
+        if let id {
+            recordMeasurement(
+                id: id,
+                label: label,
+                measuredMs: ms,
+                ceilingMs: ceilingMs,
+                method: "min-of-\(runs)"
+            )
+        }
         let result = verdict(measuredMs: ms, ceilingMs: ceilingMs)
         if !result.passed {
             XCTFail(
