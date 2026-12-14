@@ -54,7 +54,7 @@ final class PermissionOnboardingController: NSViewController {
     /// Cadence for re-rendering while the window is open. Grants can land without the app ever
     /// deactivating (a TCC prompt answered in place, `tccutil`, another window flipping a
     /// toggle), and `applicationDidBecomeActive` never fires for those.
-    static let liveRefreshInterval: TimeInterval = 1.5
+    static let liveRefreshInterval: TimeInterval = PermissionLiveRefreshController.defaultInterval
 
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
@@ -176,8 +176,8 @@ final class PermissionOnboardingController: NSViewController {
     /// Live re-render while visible, plus the state fingerprint that decides whether a tick is
     /// worth acting on. Re-rendering unconditionally would wipe the transient "still missing…"
     /// hints a moment after they appear.
-    private var liveRefreshTimer: Timer?
-    private var lastRenderedSignature: String?
+    private var liveRefresh: PermissionLiveRefreshController?
+    private var lastLiveRefreshDidAutoAdvance = false
 
     /// Advice that outlives a single `render()`.
     ///
@@ -215,9 +215,22 @@ final class PermissionOnboardingController: NSViewController {
         self.onDeferred = onDeferred
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
+        liveRefresh = PermissionLiveRefreshController(
+            interval: Self.liveRefreshInterval,
+            isVisible: { [weak self] in
+                self?.view.window?.isVisible == true
+            },
+            signatureProvider: { [weak self] in
+                self?.currentRenderSignature() ?? ""
+            },
+            onSignatureChanged: { [weak self] in
+                self?.applyLiveRefreshChange()
+            }
+        )
     }
 
     deinit {
+        liveRefresh?.stop()
         if let checklistObserver {
             NotificationCenter.default.removeObserver(checklistObserver)
         }
@@ -565,39 +578,21 @@ final class PermissionOnboardingController: NSViewController {
     }
 
     private func startLiveRefresh() {
-        stopLiveRefresh()
-        let timer = Timer.scheduledTimer(
-            withTimeInterval: Self.liveRefreshInterval,
-            repeats: true
-        ) { [weak self] _ in
-            guard let self, self.view.window?.isVisible == true else { return }
-            self.handleLiveRefreshTick()
-        }
-        // The wizard is modal-feeling but not modal; keep ticking during menu tracking / drags.
-        RunLoop.main.add(timer, forMode: .common)
-        liveRefreshTimer = timer
+        liveRefresh?.start()
     }
 
-    @discardableResult
-    private func handleLiveRefreshTick() -> Bool {
+    private func applyLiveRefreshChange() {
         let snapshot = permissionSnapshotProvider()
-        // Only when something actually moved — an unconditional render would erase the
-        // transient hints ("Still missing Input Monitoring…") a second after they appear.
-        guard currentRenderSignature(snapshot: snapshot) != lastRenderedSignature else {
-            return false
-        }
         DevTypeLog.permission.debug("[Permission] onboarding live refresh — state changed")
         // The hint described the state we just left; keeping it would contradict the
         // freshly rendered status line.
         transientHint = nil
-        let didAutoAdvance = autoAdvanceIfGranted(using: snapshot)
+        lastLiveRefreshDidAutoAdvance = autoAdvanceIfGranted(using: snapshot)
         render()
-        return didAutoAdvance
     }
 
     private func stopLiveRefresh() {
-        liveRefreshTimer?.invalidate()
-        liveRefreshTimer = nil
+        liveRefresh?.stop()
     }
 
     /// Advances to the next unsatisfied step when the active step's permission transitions from
@@ -709,7 +704,7 @@ final class PermissionOnboardingController: NSViewController {
     private func render() {
         assertMainThread()
         let snapshot = permissionSnapshotProvider()
-        lastRenderedSignature = currentRenderSignature(snapshot: snapshot)
+        liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot))
         updateStepIndicator()
         updateTroubleshootingDisclosure()
 
@@ -1616,6 +1611,7 @@ final class PermissionOnboardingController: NSViewController {
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
+    var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
 
     func setStepForTesting(_ newStep: Step) {
         step = newStep
@@ -1631,7 +1627,11 @@ final class PermissionOnboardingController: NSViewController {
 
     @discardableResult
     func handleLiveRefreshTickForTesting() -> Bool {
-        handleLiveRefreshTick()
+        lastLiveRefreshDidAutoAdvance = false
+        guard liveRefresh?.tick(requireVisible: false) == true else {
+            return false
+        }
+        return lastLiveRefreshDidAutoAdvance
     }
 
     func setDidAttemptAccessibilityRequestForTesting(_ attempted: Bool) {
