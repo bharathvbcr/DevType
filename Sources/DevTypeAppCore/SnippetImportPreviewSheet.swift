@@ -8,6 +8,7 @@ extension SnippetStore.ImportPreview.Status {
         case .isNew: return "import.preview.status.new"
         case .isUpdate: return "import.preview.status.update"
         case .isConflict: return "import.preview.status.conflict"
+        case .isSkipped: return "import.preview.status.skipped"
         }
     }
 }
@@ -30,22 +31,25 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case skipped = 1
         case downgraded = 2
         case translated = 3
+        case needsReview = 4
     }
 
     private static let presenter = ModalSheetPresenter(context: "SnippetImportPreview")
 
     static var isOpen: Bool { presenter.isOpen }
 
+    static let selectableModes: [SnippetImportMode] = [.merge, .skipConflicts, .intoNewGroup]
+
     public static func present(
         from window: NSWindow?,
-        preview: SnippetStore.ImportPreview,
+        previewSet: SnippetStore.ImportPreviewSet,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
         if presenter.isOpen { return }
 
         let vc = SnippetImportPreviewSheet(
-            preview: preview,
+            previewSet: previewSet,
             onConfirm: onConfirm,
             onCancel: onCancel,
             onDismiss: { afterDismiss in
@@ -85,20 +89,73 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         presenter.dismiss()
     }
 
-    private let preview: SnippetStore.ImportPreview
+    static func modeTitle(for mode: SnippetImportMode, loc: LocalizationManager = .shared) -> String {
+        switch mode {
+        case .merge: return loc.s("import.preview.mode.merge")
+        case .skipConflicts: return loc.s("import.preview.mode.skip")
+        case .intoNewGroup: return loc.s("import.preview.mode.duplicate")
+        case .replaceGroup: return loc.s("import.preview.mode.merge")
+        }
+    }
+
+    static func modeSummary(for preview: SnippetStore.ImportPreview, loc: LocalizationManager = .shared) -> String {
+        let separator = loc.s("import.preview.summary.separator")
+        switch preview.mode {
+        case .merge, .replaceGroup:
+            var parts: [String] = []
+            if preview.newCount > 0 || (preview.updateCount == 0 && preview.conflictCount == 0) {
+                parts.append(loc.s("import.preview.stat.new", preview.newCount))
+            }
+            if preview.updateCount > 0 {
+                parts.append(loc.s("import.preview.stat.updated", preview.updateCount))
+            }
+            if preview.conflictCount > 0 {
+                parts.append(loc.p("import.preview.stat.conflict", count: preview.conflictCount, preview.conflictCount))
+            }
+            return parts.joined(separator: separator)
+
+        case .skipConflicts:
+            let newPart = loc.s("import.preview.stat.new", preview.newCount)
+            let skippedPart = loc.s("import.preview.stat.skipped", preview.skippedCount)
+            return [newPart, skippedPart].joined(separator: separator)
+
+        case .intoNewGroup:
+            let newPart = loc.s("import.preview.stat.new", preview.newCount)
+            let groupCount = preview.createdGroupNames.count
+            let groupsPart = loc.p("import.preview.stat.newGroups", count: groupCount, groupCount)
+            return [newPart, groupsPart].joined(separator: separator)
+        }
+    }
+
+    static func confirmButtonTitle(for preview: SnippetStore.ImportPreview, loc: LocalizationManager = .shared) -> String {
+        switch preview.mode {
+        case .merge, .replaceGroup:
+            let count = preview.items.count
+            return loc.p("import.preview.confirm.merge", count: count, count)
+        case .skipConflicts:
+            let count = preview.newCount
+            return loc.p("import.preview.confirm.skip", count: count, count)
+        case .intoNewGroup:
+            let count = preview.newCount
+            return loc.p("import.preview.confirm.duplicate", count: count, count)
+        }
+    }
+
+    private let previewSet: SnippetStore.ImportPreviewSet
     private let onConfirm: (SnippetImportMode) -> Void
     private let onCancel: (() -> Void)?
     private let onDismiss: (((() -> Void)?) -> Void)?
     private let loc = LocalizationManager.shared
 
-    private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let modeStrip = NSStackView()
+    private var modeCards: [ImportModeCardView] = []
+    private var confirmButton: CapsuleButton?
     private let tabControl = NSSegmentedControl()
     private let filterStack = NSStackView()
     private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)] = []
     private let tableView = NSTableView()
     private var exportButton: CapsuleButton?
     private var cancelButton: CapsuleButton?
-    private var confirmButton: CapsuleButton?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let emptyDiagnosticsLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
@@ -106,18 +163,27 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private let toolbarBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
 
+    private(set) var selectedMode: SnippetImportMode = .merge
     private(set) var activeTab: ActiveTab = .importable
     private(set) var activeFilter: DiagnosticFilter = .all
     private var didConfirm = false
     private var didCancel = false
 
+    var activePreview: SnippetStore.ImportPreview {
+        previewSet.preview(for: selectedMode)
+    }
+
+    private var preview: SnippetStore.ImportPreview {
+        activePreview
+    }
+
     init(
-        preview: SnippetStore.ImportPreview,
+        previewSet: SnippetStore.ImportPreviewSet,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)?,
         onDismiss: (((() -> Void)?) -> Void)? = nil
     ) {
-        self.preview = preview
+        self.previewSet = previewSet
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         self.onDismiss = onDismiss
@@ -142,6 +208,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             return preview.diagnostics.filter { $0.severity == .downgraded }
         case .translated:
             return preview.diagnostics.filter { $0.severity == .translated }
+        case .needsReview:
+            return preview.diagnostics.filter { $0.severity == .needsReview }
         }
     }
 
@@ -177,48 +245,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         )
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        // MARK: Stat Badges & Mode Selector Row
-        let newCount = preview.newCount
-        let updateCount = preview.updateCount
-        let conflictCount = preview.conflictCount
-
-        let newPill = PillBadgeView(
-            text: loc.s("import.preview.stat.new", newCount),
-            tint: DevTypeTheme.statusGreen,
-            showsDot: true
-        )
-        let updatePill = PillBadgeView(
-            text: loc.s("import.preview.stat.updated", updateCount),
-            tint: DevTypeTheme.statusBlue,
-            showsDot: true
-        )
-        let conflictPill = PillBadgeView(
-            text: loc.s("import.preview.stat.conflicts", conflictCount),
-            tint: conflictCount > 0 ? DevTypeTheme.statusOrange : DevTypeTheme.textTertiary,
-            showsDot: true
-        )
-
-        let statsRow = NSStackView(views: [newPill, updatePill, conflictPill])
-        statsRow.orientation = .horizontal
-        statsRow.spacing = 8
-        statsRow.translatesAutoresizingMaskIntoConstraints = false
-
-        modePopup.removeAllItems()
-        modePopup.addItem(withTitle: loc.s("import.preview.mode.merge"))
-        modePopup.addItem(withTitle: loc.s("import.preview.mode.skip"))
-        modePopup.addItem(withTitle: loc.s("import.preview.mode.duplicate"))
-        modePopup.setAccessibilityLabel(loc.s("import.preview.mode"))
-        modePopup.translatesAutoresizingMaskIntoConstraints = false
-
-        let modeLabel = DevTypeTheme.makeLabel(
-            loc.s("import.preview.mode"),
-            style: .footnote, weight: .medium,
-            color: DevTypeTheme.textSecondary
-        )
-        let modeRow = NSStackView(views: [modeLabel, modePopup])
-        modeRow.orientation = .horizontal
-        modeRow.spacing = 8
-        modeRow.translatesAutoresizingMaskIntoConstraints = false
+        // MARK: Three-Column Selectable Mode Comparison Strip
+        modeStrip.orientation = .horizontal
+        modeStrip.distribution = .fillEqually
+        modeStrip.alignment = .top
+        modeStrip.spacing = 10
+        modeStrip.translatesAutoresizingMaskIntoConstraints = false
+        modeStrip.setAccessibilityRole(NSAccessibility.Role.radioGroup)
+        modeStrip.setAccessibilityLabel(loc.s("import.preview.mode"))
+        buildModeCards()
 
         // MARK: Tab Switcher + Diagnostic Filter Chips Toolbar
         toolbarBar.translatesAutoresizingMaskIntoConstraints = false
@@ -297,7 +332,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         cancelButton = cancelBtn
 
         let confirmBtn = CapsuleButton(
-            title: loc.s("import.preview.confirm"),
+            title: Self.confirmButtonTitle(for: activePreview, loc: loc),
             style: .primary,
             target: self,
             action: #selector(confirmTapped)
@@ -316,8 +351,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         root.addSubview(header)
         root.addSubview(sourceBadge)
         root.addSubview(countLabel)
-        root.addSubview(statsRow)
-        root.addSubview(modeRow)
+        root.addSubview(modeStrip)
         root.addSubview(topDivider)
         root.addSubview(toolbarBar)
         root.addSubview(bottomDivider)
@@ -337,12 +371,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             countLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             countLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
 
-            statsRow.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 12),
-            statsRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-
-            modeRow.leadingAnchor.constraint(greaterThanOrEqualTo: statsRow.trailingAnchor, constant: 12),
-            modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            modeRow.centerYAnchor.constraint(equalTo: statsRow.centerYAnchor),
+            modeStrip.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 12),
+            modeStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            modeStrip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
 
             topDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             topDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -383,28 +414,101 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             actionButtonsRow.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor)
         ]
 
-        // #41's aggregate-notes banner sits between the stats row and the tab toolbar, so the
-        // summary stays visible whichever tab is selected.
+        // #41's aggregate-notes banner sits between the mode comparison strip and the tab toolbar,
+        // so the summary stays visible whichever tab is selected.
         if !preview.plan.notes.isEmpty {
             let banner = Self.makeWarningBanner(notes: preview.plan.notes, loc: loc)
             root.addSubview(banner)
             constraints.append(contentsOf: [
-                banner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 10),
+                banner.topAnchor.constraint(equalTo: modeStrip.bottomAnchor, constant: 10),
                 banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
                 banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
                 topDivider.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
             ])
         } else {
             constraints.append(
-                topDivider.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 12)
+                topDivider.topAnchor.constraint(equalTo: modeStrip.bottomAnchor, constant: 12)
             )
         }
 
         NSLayoutConstraint.activate(constraints)
 
         view = root
+        syncModeSelectionUI()
         syncTabAndFilterUI()
         applyAppearanceColors()
+    }
+
+    private func buildModeCards() {
+        modeCards.removeAll()
+        for subview in modeStrip.arrangedSubviews {
+            modeStrip.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        for mode in Self.selectableModes {
+            let modePreview = previewSet.preview(for: mode)
+            let card = ImportModeCardView(
+                mode: mode,
+                title: Self.modeTitle(for: mode, loc: loc),
+                summary: Self.modeSummary(for: modePreview, loc: loc)
+            )
+            card.isSelected = (mode == selectedMode)
+            card.onSelect = { [weak self] chosen in
+                self?.selectMode(chosen, focusCard: true)
+            }
+            card.onArrowNavigate = { [weak self] delta in
+                self?.navigateMode(by: delta)
+            }
+            modeStrip.addArrangedSubview(card)
+            card.heightAnchor.constraint(equalTo: modeStrip.heightAnchor).isActive = true
+            modeCards.append(card)
+        }
+    }
+
+    /// VoiceOver hears the newly selected mode and what it would do, so switching cards is
+    /// audible and not only visible. Replaceable so tests can observe the announcement.
+    var announceModeChange: (String) -> Void = { DevTypeAccessibility.announce($0) }
+
+    static func modeAnnouncement(for preview: SnippetStore.ImportPreview, loc: LocalizationManager = .shared) -> String {
+        [modeTitle(for: preview.mode, loc: loc), modeSummary(for: preview, loc: loc)]
+            .filter { !$0.isEmpty }
+            .joined(separator: loc.s("import.preview.summary.separator"))
+    }
+
+    func selectMode(_ mode: SnippetImportMode, focusCard: Bool = false) {
+        guard Self.selectableModes.contains(mode) else { return }
+        let changed = (mode != selectedMode)
+        selectedMode = mode
+        syncModeSelectionUI()
+        if changed {
+            announceModeChange(Self.modeAnnouncement(for: activePreview, loc: loc))
+        }
+        if focusCard, let card = modeCards.first(where: { $0.mode == mode }) {
+            view.window?.makeFirstResponder(card)
+        }
+    }
+
+    private func navigateMode(by delta: Int) {
+        guard let currentIndex = Self.selectableModes.firstIndex(of: selectedMode) else { return }
+        let count = Self.selectableModes.count
+        let nextIndex = (currentIndex + delta + count) % count
+        selectMode(Self.selectableModes[nextIndex], focusCard: true)
+    }
+
+    private func syncModeSelectionUI() {
+        let current = activePreview
+        for card in modeCards {
+            card.isSelected = (card.mode == selectedMode)
+        }
+        confirmButton?.title = Self.confirmButtonTitle(for: current, loc: loc)
+        tabControl.setLabel(
+            loc.s("import.preview.tab.importable", current.items.count),
+            forSegment: ActiveTab.importable.rawValue
+        )
+        if activeTab == .importable {
+            tableView.reloadData()
+        }
     }
 
     private func buildFilterChips() {
@@ -415,18 +519,22 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
 
         let total = preview.diagnostics.count
+        let needsReview = preview.needsReviewDiagnosticCount
         let skipped = preview.skippedDiagnosticCount
         let downgraded = preview.downgradedDiagnosticCount
         let translated = preview.translatedDiagnosticCount
 
         var specs: [(DiagnosticFilter, String, Int)] = [
             (.all, loc.s("import.preview.filter.all"), total),
-            (.skipped, loc.s("import.preview.filter.skipped"), skipped),
         ]
+        if needsReview > 0 {
+            specs.append((.needsReview, loc.s("import.preview.filter.needsReview"), needsReview))
+        }
+        specs.append((.skipped, loc.s("import.preview.filter.skipped"), skipped))
         if downgraded > 0 {
             specs.append((.downgraded, loc.s("import.preview.filter.downgraded"), downgraded))
         }
-        if translated > 0 || downgraded == 0 {
+        if translated > 0 || (downgraded == 0 && needsReview == 0) {
             specs.append((.translated, loc.s("import.preview.filter.translated"), translated))
         }
 
@@ -475,7 +583,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
-                [modePopup],
+                modeCards,
                 toolbarSection,
                 [tableView],
                 footerSection
@@ -486,8 +594,11 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     /// Surfaces, bars and hairlines track appearance through the shared theme primitives;
-    /// only the filter chips' layer colors are resolved here.
+    /// mode cards and filter chips re-resolve their layer colors here.
     private func applyAppearanceColors() {
+        for card in modeCards {
+            card.refreshAppearance()
+        }
         updateFilterChipStyles()
         tableView.reloadData()
     }
@@ -647,12 +758,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @objc private func confirmTapped() {
         didConfirm = true
-        let mode: SnippetStore.ImportMode
-        switch modePopup.indexOfSelectedItem {
-        case 1: mode = .skipConflicts
-        case 2: mode = .intoNewGroup
-        default: mode = .merge
-        }
+        let mode = selectedMode
         if let onDismiss {
             onDismiss { [onConfirm] in
                 onConfirm(mode)
@@ -736,14 +842,33 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case .isNew: statusTint = DevTypeTheme.statusGreen
         case .isUpdate: statusTint = DevTypeTheme.statusBlue
         case .isConflict: statusTint = DevTypeTheme.statusOrange
+        case .isSkipped: statusTint = DevTypeTheme.statusGray
         }
         let statusText = loc.s(item.status.localizationKey)
-        let statusPill = PillBadgeView(text: statusText, tint: statusTint)
+        let statusPill = PillBadgeView(text: statusText, tint: statusTint, showsDot: true)
         statusPill.translatesAutoresizingMaskIntoConstraints = false
+
+        let trailingStack = NSStackView(views: [statusPill])
+        trailingStack.orientation = .horizontal
+        trailingStack.spacing = 6
+        trailingStack.alignment = .centerY
+        trailingStack.translatesAutoresizingMaskIntoConstraints = false
+
+        var accessibilitySuffix = statusText
+        if ScriptMacroExtractor.containsExecutableMacros(item.snippet.replacementText) {
+            let scriptBadgeText = loc.s("import.preview.badge.unapprovedScript")
+            let scriptPill = PillBadgeView(
+                text: scriptBadgeText,
+                tint: DevTypeTheme.statusOrange,
+                showsDot: true
+            )
+            trailingStack.insertArrangedSubview(scriptPill, at: 0)
+            accessibilitySuffix += ", \(scriptBadgeText)"
+        }
 
         cell.addSubview(pill)
         cell.addSubview(textStack)
-        cell.addSubview(statusPill)
+        cell.addSubview(trailingStack)
 
         NSLayoutConstraint.activate([
             pill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
@@ -751,15 +876,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
             textStack.leadingAnchor.constraint(equalTo: pill.trailingAnchor, constant: 12),
             textStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -12),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingStack.leadingAnchor, constant: -12),
 
-            statusPill.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
-            statusPill.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            trailingStack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+            trailingStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
 
         cell.setAccessibilityElement(true)
         cell.setAccessibilityRole(.row)
-        cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(statusText)")
+        cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)")
         return cell
     }
 
@@ -804,6 +929,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case .translated:
             reasonTint = DevTypeTheme.statusBlue
             symbolName = "wand.and.stars"
+        case .needsReview:
+            reasonTint = DevTypeTheme.statusOrange
+            symbolName = "lock.shield.fill"
         }
 
         let reasonBadge = makeDiagnosticReasonBadge(
@@ -906,8 +1034,204 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 }
 
+/// Selectable radio-button card representing one precomputed import mode in the comparison strip.
+private final class ImportModeCardView: NSView {
+    let mode: SnippetStore.ImportMode
+    var onSelect: ((SnippetStore.ImportMode) -> Void)?
+    var onArrowNavigate: ((Int) -> Void)?
+
+    var isSelected: Bool = false {
+        didSet {
+            updateAccessibilityValue()
+            refreshAppearance()
+        }
+    }
+
+    private let titleText: String
+    private let summaryText: String
+    private let titleLabel: NSTextField
+    private let summaryLabel: NSTextField
+    private let checkmarkView = NSImageView()
+    private var isHovered = false {
+        didSet { refreshAppearance() }
+    }
+    private var trackingArea: NSTrackingArea?
+
+    init(mode: SnippetStore.ImportMode, title: String, summary: String) {
+        self.mode = mode
+        self.titleText = title
+        self.summaryText = summary
+        self.titleLabel = NSTextField(wrappingLabelWithString: title)
+        self.summaryLabel = NSTextField(wrappingLabelWithString: summary)
+        super.init(frame: .zero)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(
+            roundedRect: bounds,
+            xRadius: DevTypeTheme.Radius.control,
+            yRadius: DevTypeTheme.Radius.control
+        ).fill()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onSelect?(mode)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.specialKey {
+        case .leftArrow, .upArrow:
+            onArrowNavigate?(-1)
+        case .rightArrow, .downArrow:
+            onArrowNavigate?(1)
+        default:
+            if event.charactersIgnoringModifiers == " " {
+                onSelect?(mode)
+            } else {
+                super.keyDown(with: event)
+            }
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onSelect?(mode)
+        return true
+    }
+
+    func refreshAppearance() {
+        dtPerformWithEffectiveAppearance {
+            if isSelected {
+                layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.14).cgColor
+                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.75).cgColor
+                layer?.borderWidth = 1.5
+                summaryLabel.textColor = DevTypeTheme.accentBright
+                checkmarkView.isHidden = false
+                checkmarkView.image = DevTypeTheme.tintedSymbol(
+                    "checkmark.circle.fill",
+                    size: 13,
+                    weight: .semibold,
+                    color: DevTypeTheme.accent
+                )
+            } else {
+                let fill = isHovered ? DevTypeTheme.subtleControlFillHover : DevTypeTheme.subtleControlFill
+                let border = isHovered ? DevTypeTheme.subtleControlBorderHover : DevTypeTheme.subtleControlBorder
+                layer?.backgroundColor = fill.cgColor
+                layer?.borderColor = border.cgColor
+                layer?.borderWidth = 1
+                summaryLabel.textColor = DevTypeTheme.textSecondary
+                checkmarkView.isHidden = true
+            }
+        }
+    }
+
+    private func setup() {
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        focusRingType = .exterior
+        layer?.cornerRadius = DevTypeTheme.Radius.control
+
+        titleLabel.dtBindFont(style: .footnote, weight: .semibold)
+        titleLabel.textColor = DevTypeTheme.textPrimary
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        checkmarkView.translatesAutoresizingMaskIntoConstraints = false
+        checkmarkView.setContentHuggingPriority(.required, for: .horizontal)
+        checkmarkView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        checkmarkView.isHidden = true
+
+        summaryLabel.dtBindFont(style: .caption2, weight: .regular)
+        summaryLabel.textColor = DevTypeTheme.textSecondary
+        summaryLabel.maximumNumberOfLines = 2
+        summaryLabel.lineBreakMode = .byWordWrapping
+        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        addSubview(titleLabel)
+        addSubview(checkmarkView)
+        addSubview(summaryLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 58),
+
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+
+            checkmarkView.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 6),
+            checkmarkView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            checkmarkView.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            checkmarkView.widthAnchor.constraint(equalToConstant: 14),
+            checkmarkView.heightAnchor.constraint(equalToConstant: 14),
+
+            summaryLabel.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 5),
+            summaryLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            summaryLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            summaryLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)
+        ])
+
+        dtHideSubviewsFromAccessibility()
+        setAccessibilityElement(true)
+        setAccessibilityRole(NSAccessibility.Role.radioButton)
+        setAccessibilityLabel("\(titleText), \(summaryText)")
+        updateAccessibilityValue()
+        refreshAppearance()
+    }
+
+    private func updateAccessibilityValue() {
+        setAccessibilityValue(isSelected ? 1 : 0)
+    }
+}
+
 /// Window-background surface that also tells the sheet when Light / Dark Aqua changes, so
-/// the filter chips (plain layer-backed buttons) can re-resolve their colors.
+/// the mode cards and filter chips (plain layer-backed views) can re-resolve their colors.
 private final class AppearanceAwareView: ThemedSurfaceView {
     private let onAppearanceChange: () -> Void
 

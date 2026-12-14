@@ -53,7 +53,7 @@ extension SnippetStore {
     /// `_hardFailure`, pending conflicts, `_lastLoadIssue`) stay synchronous so a
     /// caller that resolves conflicts and immediately re-checks sees consistent
     /// answers.
-    func reloadFromDisk() {
+    public func reloadFromDisk() {
         externalStateLock.lock()
         if _isApplyingExternalState {
             externalStateLock.unlock()
@@ -118,12 +118,18 @@ extension SnippetStore {
         }
 
         guard loaded.decodeSucceeded else {
-            // File vanished (deleted/evicted mid-flight). Keep the cache — and if
+            // File vanished (deleted/evicted mid-flight) or is blank. Keep the cache — and if
             // this looks like an evicted iCloud item, arm the background wait that
             // reloads when it materializes again.
             saveBlockLock.lock()
             _saveBlocked = loaded.blocked
             saveBlockLock.unlock()
+            if loaded.isBlank, let failureNotify = recordSaveFailureNotification(loaded.blocked) {
+                DispatchQueue.main.async { [weak self] in
+                    guard self != nil else { return }
+                    failureNotify()
+                }
+            }
             if Self.isPotentiallyMaterializing(fileURL) {
                 scheduleMaterializationReload()
             }
@@ -134,6 +140,7 @@ extension SnippetStore {
         _saveBlocked = loaded.blocked
         _hardFailure = nil
         saveBlockLock.unlock()
+        let failureNotify = recordSaveFailureNotification(loaded.blocked)
 
         lock.lock()
         _cachedGroups = loaded.groups
@@ -143,10 +150,11 @@ extension SnippetStore {
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
         let flat = Self.expandableSnippets(in: loaded.groups)
-        // `self` is only needed to prove the store is still alive — both listener tables were
+        // `self` is only needed to prove the store is still alive — all listener tables were
         // already copied out above, so nothing here reads through it.
         DispatchQueue.main.async { [weak self] in
             guard self != nil else { return }
+            failureNotify?()
             for listener in snippetListeners.values { listener(flat) }
             for listener in groupListenersCopy.values { listener(loaded.groups) }
         }

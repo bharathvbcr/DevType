@@ -235,6 +235,8 @@
 "activity.library.emptyFile.details" = "DevTypeは空のファイルを有効なライブラリとして扱わず、現在のスニペットを保持しました。";
 "activity.library.saveFailed.title" = "ライブラリを保存できませんでした";
 "activity.library.saveFailed.details" = "最新のライブラリ変更はディスクに書き込まれていません。管理画面を開いて再試行してください。";
+"activity.library.backupFailed.title" = "ライブラリのバックアップに失敗しました";
+"activity.library.backupFailed.details" = "最新のライブラリ変更は保存されましたが、事前のバックアップを作成できませんでした。";
 "activity.library.conflicts.title" = "スニペットの競合を確認してください";
 "activity.library.conflicts.details" = "%d件の競合するスニペットを管理画面で確認してください。";
 "activity.library.restored.title" = "ライブラリを復元しました";
