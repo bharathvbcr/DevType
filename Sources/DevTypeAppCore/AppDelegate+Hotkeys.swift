@@ -209,7 +209,7 @@ extension AppDelegate {
 
     func syncVoiceEventTapConfiguration() {
         EventTapEngine.shared.configureVoiceTrigger(
-            modifier: HotkeyPreferences.voiceShortcut.modifierOnly,
+            modifier: HotkeyPreferences.voiceShortcut?.modifierOnly,
             activationMode: VoicePreferences.activationMode,
             shortcutsDisabled: HotkeyPreferences.shortcutsDisabled
         )

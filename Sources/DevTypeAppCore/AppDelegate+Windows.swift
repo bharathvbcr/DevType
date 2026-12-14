@@ -22,6 +22,7 @@ extension AppDelegate {
         }
 
         guard let window = snippetWindowController?.window else { return }
+        AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "Snippets")
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.async {
@@ -102,6 +103,7 @@ extension AppDelegate {
         }
 
         guard let window = permissionWindowController?.window else { return }
+        AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "PermissionRecovery")
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.async {
@@ -115,6 +117,7 @@ extension AppDelegate {
         if let existing = onboardingWindowController?.window, existing.isVisible {
             DevTypeLog.permission.debug("[Permission] UI → onboarding already visible (single-flight)")
             onboardingPresentationInFlight = false
+            AppActivationPolicyCoordinator.shared.trackWindow(existing)
             PermissionRequester.shared.beginSetupActivation()
             WindowOrdering.makeKeyAndOrderFront(existing, context: "Onboarding")
             NSApp.activate(ignoringOtherApps: true)
@@ -176,6 +179,7 @@ extension AppDelegate {
             }
             onboardingWindowController = NSWindowController(window: window)
         }
+        AppActivationPolicyCoordinator.shared.trackWindow(onboardingWindowController?.window)
         PermissionRequester.shared.beginSetupActivation()
         WindowOrdering.makeKeyAndOrderFront(onboardingWindowController?.window, context: "Onboarding")
         NSApp.activate(ignoringOtherApps: true)
