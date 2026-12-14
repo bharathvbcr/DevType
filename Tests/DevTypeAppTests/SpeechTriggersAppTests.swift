@@ -604,6 +604,64 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertEqual(speech.observerCount, 1, "Rebinding must replace, not add, the observer")
     }
 
+    func testBindSpeechControllerSyncsPausedPlaybackAndRoutesMenuPauseResumeThroughTheController() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let speech = MockSpeechPlaybackController()
+        speech.speak("Paused before the menu bar was bound")
+        speech.togglePause()
+        XCTAssertTrue(speech.isPaused)
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let pauseItem = try XCTUnwrap(delegate.pauseResumeSpeakingMenuItemForTesting)
+        XCTAssertFalse(pauseItem.isHidden)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"), "The initial sync must carry the paused state")
+
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(speech.togglePauseCount, 2, "Menu Resume must reach the bound controller")
+        XCTAssertFalse(speech.isPaused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1, "Menu Stop must reach the bound controller")
+        XCTAssertTrue(pauseItem.isHidden)
+    }
+
+    func testCommandPaletteTogglePauseSpeakingReachesTheBoundController() throws {
+        // #202's palette test, adapted to #217: the handlers come from bindSpeechController, not
+        // from a hand-built setSpeakingStatus call.
+        LocalizationManager.shared.language = .en
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        speech.speak("Long passage for command palette pause")
+
+        let command = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+        delegate.handlePaletteCommand(command, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(speech.togglePauseCount, 1)
+        XCTAssertTrue(speech.isPaused)
+        XCTAssertEqual(
+            delegate.pauseResumeSpeakingMenuItemForTesting?.title,
+            LocalizationManager.shared.s("menu.resumeSpeaking")
+        )
+
+        delegate.handlePaletteCommand(command, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertFalse(speech.isPaused)
+        XCTAssertEqual(
+            delegate.pauseResumeSpeakingMenuItemForTesting?.title,
+            LocalizationManager.shared.s("menu.pauseSpeaking")
+        )
+    }
+
     func testAdmittedSpeakSelectionIsHandedToTheControllerAsASelectionForCoordinatorEnforcement() {
         let speech = MockSpeechPlaybackController()
         let delegate = AppDelegate()

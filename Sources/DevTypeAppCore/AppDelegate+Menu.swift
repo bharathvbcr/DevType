@@ -589,9 +589,20 @@ extension AppDelegate {
             self.speechObserverToken = nil
         }
         speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
-            self?.setSpeakingStatus(isSpeaking) { [weak self] in self?.speechController.stop() }
+            self?.syncSpeakingStatus(isSpeaking)
         }
-        setSpeakingStatus(speechController.isSpeaking) { [weak self] in self?.speechController.stop() }
+        syncSpeakingStatus(speechController.isSpeaking)
+    }
+
+    /// Mirrors one controller state into the menu bar. The handlers are passed by label: a trailing
+    /// closure here would bind to `onTogglePause`, leaving the menu's Stop with no handler.
+    private func syncSpeakingStatus(_ speaking: Bool) {
+        setSpeakingStatus(
+            speaking,
+            isPaused: speaking && speechController.isPaused,
+            onStop: { [weak self] in self?.speechController.stop() },
+            onTogglePause: { [weak self] in self?.speechController.togglePause() }
+        )
     }
 
     func setSpeakingStatus(
