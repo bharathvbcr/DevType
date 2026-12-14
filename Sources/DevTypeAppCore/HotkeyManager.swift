@@ -26,6 +26,7 @@ final class HotkeyManager {
     var onAIPalette: (() -> Void)?
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
+    var onPauseResumeSpeech: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -54,6 +55,9 @@ final class HotkeyManager {
     func isBuiltInRegistered(_ kind: BuiltInHotkey) -> Bool {
         builtInHotkeyIDs[kind] != nil
     }
+
+    /// Persisted in `devtype.hotkey.pauseResumeSpeech`. Unbound (`nil`) by default.
+    var pauseResumeSpeechShortcut: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
 
     func registerAll() {
         installHandlerIfNeeded()
@@ -85,11 +89,17 @@ final class HotkeyManager {
         case .aiPalette: aiPaletteShortcut = shortcut
         case .voiceDictation: voiceShortcut = shortcut
         case .speakSelection: speakSelectionShortcut = shortcut
+        case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         return builtInRegistrationStatus[kind] ?? noErr
+    }
+
+    /// Unbinds a built-in shortcut, persists the unbound state, and re-registers.
+    func clear(_ kind: BuiltInHotkey) {
+        _ = apply(nil, to: kind)
     }
 
     /// §4.3: replaces the macro list, persists it, and re-registers.
@@ -186,6 +196,7 @@ final class HotkeyManager {
         case .aiPalette: return aiPaletteShortcut
         case .voiceDictation: return voiceShortcut
         case .speakSelection: return speakSelectionShortcut
+        case .pauseResumeSpeech: return pauseResumeSpeechShortcut
         }
     }
 
@@ -303,6 +314,7 @@ final class HotkeyManager {
                 case .aiPalette: self?.onAIPalette?()
                 case .voiceDictation: self?.onVoiceDictation?()
                 case .speakSelection: self?.onSpeakSelection?()
+                case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
                 }
             }
             return

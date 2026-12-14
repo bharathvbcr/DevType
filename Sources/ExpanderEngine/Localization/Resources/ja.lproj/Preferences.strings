@@ -368,10 +368,19 @@
 "prefs.voice.triggers.column.action" = "AIアクション";
 "prefs.voice.triggers.empty" = "登録されたカスタム音声トリガーはありません。";
 "prefs.voice.speech.card" = "音声出力";
+"prefs.voice.speech.enable" = "読み上げを有効にする";
+"prefs.voice.speech.status.enabled" = "有効";
+"prefs.voice.speech.status.disabled" = "無効";
+"prefs.voice.speech.disabledNotice" = "読み上げはオフになっています。音声と読み上げ速度を設定するには上で有効にしてください。";
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.quality.enhanced" = "拡張";
+"prefs.voice.speech.quality.premium" = "プレミアム";
+"prefs.voice.speech.autoDetectLanguage" = "言語に応じて音声を自動切り替え";
+"prefs.voice.speech.autoDetectLanguage.hint" = "スニペットの言語が高い信頼度で検出された場合、その言語に対応するインストール済みの Apple 音声へ一時的に切り替えます。";
 "prefs.voice.speech.rate" = "読み上げ速度";
+"prefs.voice.speech.ratePresets" = "読み上げ速度プリセット";
 "prefs.voice.speech.pitch" = "高さ";
 "prefs.voice.speech.volume" = "音量";
 "prefs.voice.speech.preview" = "音声をプレビュー";
@@ -392,6 +401,8 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
+"prefs.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
+"prefs.hotkeys.pauseResumeSpeech.hint" = "再生中の読み上げを一時停止し、同じ位置から再開します。音声 HUD やメニューバーで操作する場合は未設定のままにしてください。";
 
 /* Vault Sync */
 "prefs.advanced.vaultSync.card" = "保管庫同期";

@@ -172,6 +172,7 @@ enum BuiltInHotkey: CaseIterable {
     case aiPalette
     case voiceDictation
     case speakSelection
+    case pauseResumeSpeech
 
     var logName: String {
         switch self {
@@ -179,6 +180,7 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return "AI palette"
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
+        case .pauseResumeSpeech: return "Pause or resume speech"
         }
     }
 
@@ -188,15 +190,17 @@ enum BuiltInHotkey: CaseIterable {
         case .aiPalette: return HotkeyPreferences.aiPaletteKey
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
+        case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
         }
     }
 
-    var fallback: DevTypeShortcut {
+    var fallback: DevTypeShortcut? {
         switch self {
         case .inlineSearch: return .inlineSearchDefault
         case .aiPalette: return .aiPaletteDefault
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
+        case .pauseResumeSpeech: return nil
         }
     }
 }
@@ -210,6 +214,7 @@ enum HotkeyPreferences {
     static let aiPaletteKey = "devtype.hotkey.aiPalette"
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
+    static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -233,7 +238,7 @@ enum HotkeyPreferences {
     /// while an explicit unbound record resolves to `nil`.
     private static func storedShortcut(
         forKey key: String,
-        fallback: DevTypeShortcut,
+        fallback: DevTypeShortcut?,
         allowModifierOnly: Bool = false
     ) -> DevTypeShortcut? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return fallback }
@@ -247,13 +252,26 @@ enum HotkeyPreferences {
                 ? decoded.isValidForVoice
                 : (decoded.hasModifier && !decoded.isModifierOnly)
             if isValid { return decoded }
-            DevTypeLog.app.error("[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; using default")
+            DevTypeLog.app.error(
+                "[Hotkey] stored shortcut \(key, privacy: .public) has no modifier; \(fallback == nil ? "no default, leaving it unbound" : "using default", privacy: .public)"
+            )
         } catch {
             DevTypeLog.app.error(
-                "[Hotkey] stored shortcut \(key, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); using default"
+                "[Hotkey] stored shortcut \(key, privacy: .public) unreadable \(DevTypeLog.errorMetadata(error), privacy: .public); \(fallback == nil ? "no default, leaving it unbound" : "using default", privacy: .public)"
             )
         }
+        if fallback == nil {
+            // A hotkey with no default (Pause/Resume Speech) has nothing to fall back to: an
+            // unusable stored binding would otherwise vanish without a trace.
+            invalidStoredShortcutWithoutDefault(key)
+        }
         return fallback
+    }
+
+    /// Called when a stored binding for a hotkey that has no default cannot be used. Fails loudly
+    /// in debug builds; release builds log (above) and treat the hotkey as unbound. Tests replace it.
+    static var invalidStoredShortcutWithoutDefault: (String) -> Void = { key in
+        assertionFailure("Stored shortcut \(key) is unusable and the hotkey has no default to fall back to")
     }
 
     static func shortcut(for kind: BuiltInHotkey) -> DevTypeShortcut? {
@@ -305,6 +323,15 @@ enum HotkeyPreferences {
     }
 
     static func resetSpeakSelectionShortcut() { reset(.speakSelection) }
+
+    /// Optional global shortcut to pause or resume active speech playback. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var pauseResumeSpeechShortcut: DevTypeShortcut? {
+        get { shortcut(for: .pauseResumeSpeech) }
+        set { setShortcut(newValue, for: .pauseResumeSpeech) }
+    }
+
+    static func resetPauseResumeSpeechShortcut() { reset(.pauseResumeSpeech) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
