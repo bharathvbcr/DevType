@@ -557,7 +557,8 @@ extension EventTapEngine {
                 reason: TextInjectionPipeline.inlineKeyRefusalMessage,
                 drop: .inlineKeyRefused,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                refusePath: InjectRefusalKind.inlineKeyRefusalPath
             )
             return
         }
@@ -671,7 +672,8 @@ extension EventTapEngine {
         drop: MatchDropReason,
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
-        refuseContext: PermissionCoordinator.InjectRefuseProvenance? = nil
+        refuseContext: PermissionCoordinator.InjectRefuseProvenance? = nil,
+        refusePath: String? = nil
     ) {
         recordMatchDrop(
             reason: drop.rawValue,
@@ -687,7 +689,8 @@ extension EventTapEngine {
         DispatchQueue.main.async {
             PermissionCoordinator.shared.recordInjectOutcome(
                 .refused(reason),
-                refuseContext: refuseContext
+                refuseContext: refuseContext,
+                path: refusePath
             )
         }
         endExpansion()

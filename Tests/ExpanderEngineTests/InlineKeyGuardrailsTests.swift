@@ -289,7 +289,16 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         )
         harness.pump(in: self, timeout: 10, "inline key refusal to finish") { finished }
 
-        XCTAssertEqual(outcome, .refused(TextInjectionPipeline.inlineKeyRefusalMessage))
+        // Every pipeline refusal is reported through `InjectRefusalKind.classify`'s sanitized
+        // sentence (never raw prose), so that is what the outcome carries.
+        XCTAssertEqual(outcome, .refused(PermissionCoordinator.sanitizedRefusalReason(
+            TextInjectionPipeline.inlineKeyRefusalMessage,
+            path: InjectRefusalKind.inlineKeyRefusalPath
+        )))
+        XCTAssertEqual(
+            PermissionCoordinator.refusalKind(TextInjectionPipeline.inlineKeyRefusalMessage, path: InjectRefusalKind.inlineKeyRefusalPath),
+            .inlineKeyMacro
+        )
         XCTAssertEqual(harness.backspaces, 0, "Refused inline-key snippet must not erase the trigger")
         XCTAssertEqual(harness.chords, 0, "Refused inline-key snippet must not paste")
         XCTAssertEqual(harness.page.value(of: harness.field), seededField)

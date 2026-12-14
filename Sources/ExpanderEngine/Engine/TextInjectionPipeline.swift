@@ -2396,7 +2396,7 @@ public final class TextInjectionPipeline {
             if expanded.hasInlineKey {
                 refuseInject(
                     Self.inlineKeyRefusalMessage,
-                    path: "inlineKeyMacro",
+                    path: InjectRefusalKind.inlineKeyRefusalPath,
                     swallowed: swallowed,
                     completion: completion
                 )
@@ -2605,7 +2605,7 @@ public final class TextInjectionPipeline {
             if expanded.hasInlineKey {
                 refuseInject(
                     Self.inlineKeyRefusalMessage,
-                    path: "inlineKeyMacro",
+                    path: InjectRefusalKind.inlineKeyRefusalPath,
                     swallowed: swallowed,
                     completion: completion
                 )
