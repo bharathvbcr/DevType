@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import UniformTypeIdentifiers
 
 /// One canonical projection for both the on-screen diagnostics preview and Copy.
 /// Keeping the exact text here prevents a filtered preview from silently copying a
@@ -73,34 +74,82 @@ final class PermissionDiagnosticsController: NSViewController {
     private var isBuildingReport = false
     private var pendingEvidence: Evidence?
 
+    private let crashHistoryStore: CrashHistoryStore
+    private var crashRecords: [CrashIncidentRecord] = []
+    private var crashHistoryPopup: NSPopUpButton?
+    private var crashHistoryEmptyLabel: NSTextField?
+    private var crashHistoryMetadataLabel: NSTextField?
+    private var crashHistoryStatusLabel: NSTextField?
+    private var exportCrashBundleButton: CapsuleButton?
+    private var inspectCrashButton: CapsuleButton?
+    private var revealCrashBundleButton: CapsuleButton?
+    private var lastExportedCrashBundleURL: URL?
+    private var isExportingCrashBundle = false
+    private var crashReporterController: CrashReporterWindowController?
+
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
+
+    init(crashHistoryStore: CrashHistoryStore = .shared) {
+        self.crashHistoryStore = crashHistoryStore
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     // MARK: - Layout
 
     override func loadView() {
-        // Full-bleed, not a hugging stack: the host pins this view to the window
-        // edges and the logs card takes every spare point — identity stays a
-        // compact header, the log preview expands to full width *and* height.
         let root = NSView()
         root.translatesAutoresizingMaskIntoConstraints = false
 
-        let identityCard = makeIdentityCard()
-        let logsCard = makeLogsCard()
-        root.addSubview(identityCard)
-        root.addSubview(logsCard)
-        NSLayoutConstraint.activate([
-            identityCard.topAnchor.constraint(equalTo: root.topAnchor),
-            identityCard.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            identityCard.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
 
-            logsCard.topAnchor.constraint(equalTo: identityCard.bottomAnchor, constant: 14),
-            logsCard.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            logsCard.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            logsCard.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = document
+
+        let identityCard = makeIdentityCard()
+        let crashHistoryCard = makeCrashHistoryCard()
+        let logsCard = makeLogsCard()
+
+        document.addSubview(identityCard)
+        document.addSubview(crashHistoryCard)
+        document.addSubview(logsCard)
+        root.addSubview(scrollView)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+
+            identityCard.topAnchor.constraint(equalTo: document.topAnchor),
+            identityCard.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            identityCard.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+
+            crashHistoryCard.topAnchor.constraint(equalTo: identityCard.bottomAnchor, constant: 14),
+            crashHistoryCard.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            crashHistoryCard.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+
+            logsCard.topAnchor.constraint(equalTo: crashHistoryCard.bottomAnchor, constant: 14),
+            logsCard.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            logsCard.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            logsCard.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -4)
         ])
 
         view = root
+        reloadCrashHistory()
     }
 
     private func makeCard() -> GlassCardView { DevTypeTheme.makeGlassCard() }
@@ -161,6 +210,115 @@ final class PermissionDiagnosticsController: NSViewController {
             card.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 14),
             // Leading-aligned stack hugs its content, so the rule needs its own width.
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        return card
+    }
+
+    private func makeCrashHistoryCard() -> GlassCardView {
+        let card = makeCard()
+
+        let badge = IconBadgeView(
+            symbol: "clock.arrow.circlepath",
+            tint: DevTypeTheme.statusOrange,
+            size: 30,
+            pointSize: 13
+        )
+        let header = DevTypeTheme.makeLabel(
+            loc.s("diagnostics.crashes.title"),
+            style: .body,
+            weight: .bold,
+            color: DevTypeTheme.textPrimary
+        )
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        let hint = NSTextField(wrappingLabelWithString: loc.s("diagnostics.crashes.hint"))
+        hint.dtBindFont(style: .caption2)
+        hint.textColor = DevTypeTheme.textSecondary
+        hint.preferredMaxLayoutWidth = 520
+
+        let emptyLabel = NSTextField(wrappingLabelWithString: loc.s("diagnostics.crashes.empty"))
+        emptyLabel.dtBindFont(style: .caption2)
+        emptyLabel.textColor = DevTypeTheme.textSecondary
+        emptyLabel.preferredMaxLayoutWidth = 520
+        crashHistoryEmptyLabel = emptyLabel
+
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.translatesAutoresizingMaskIntoConstraints = false
+        popup.target = self
+        popup.action = #selector(crashHistorySelectionChanged(_:))
+        popup.setAccessibilityLabel(loc.s("diagnostics.crashes.selector"))
+        crashHistoryPopup = popup
+
+        let metadata = NSTextField(wrappingLabelWithString: "")
+        metadata.dtBindFont(style: .caption2, family: .monospaced)
+        metadata.textColor = DevTypeTheme.textSecondary
+        metadata.preferredMaxLayoutWidth = 520
+        crashHistoryMetadataLabel = metadata
+
+        let status = NSTextField(wrappingLabelWithString: "")
+        status.dtBindFont(style: .caption2)
+        status.textColor = DevTypeTheme.textSecondary
+        status.preferredMaxLayoutWidth = 520
+        status.isHidden = true
+        crashHistoryStatusLabel = status
+
+        let exportButton = CapsuleButton(
+            title: loc.s("diagnostics.crashes.export"),
+            symbol: "square.and.arrow.down",
+            style: .primary,
+            target: self,
+            action: #selector(exportSelectedCrashBundle)
+        )
+        exportButton.setAccessibilityLabel(loc.s("diagnostics.crashes.export"))
+        exportCrashBundleButton = exportButton
+
+        let inspectButton = CapsuleButton(
+            title: loc.s("diagnostics.crashes.inspect"),
+            symbol: "exclamationmark.triangle",
+            style: .secondary,
+            target: self,
+            action: #selector(inspectSelectedCrash)
+        )
+        inspectButton.setAccessibilityLabel(loc.s("diagnostics.crashes.inspect"))
+        inspectCrashButton = inspectButton
+
+        let revealButton = CapsuleButton(
+            title: loc.s("crash.action.reveal"),
+            symbol: "folder",
+            style: .secondary,
+            target: self,
+            action: #selector(revealExportedCrashBundle)
+        )
+        revealButton.setAccessibilityLabel(loc.s("crash.action.reveal"))
+        revealButton.isHidden = true
+        revealCrashBundleButton = revealButton
+
+        let buttonRow = NSStackView(views: [exportButton, inspectButton, revealButton])
+        buttonRow.orientation = .horizontal
+        buttonRow.spacing = 8
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [hint, emptyLabel, popup, metadata, status, buttonRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = card.contentView
+        content.addSubview(badge)
+        content.addSubview(header)
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            badge.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            badge.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            header.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
+            header.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+
+            stack.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            popup.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            content.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 14)
         ])
         return card
     }
@@ -387,8 +545,155 @@ final class PermissionDiagnosticsController: NSViewController {
     /// just happened in Settings; a build already in flight is left alone.
     func didBecomeVisible() {
         if let pendingEvidence { apply(pendingEvidence) }
+        reloadCrashHistory()
         reloadReport(copyToPasteboard: false)
     }
+
+    // MARK: - Crash History
+
+    func reloadCrashHistory() {
+        crashRecords = crashHistoryStore.records()
+        guard let popup = crashHistoryPopup else { return }
+        popup.removeAllItems()
+
+        guard !crashRecords.isEmpty else {
+            crashHistoryEmptyLabel?.isHidden = false
+            popup.isHidden = true
+            crashHistoryMetadataLabel?.isHidden = true
+            exportCrashBundleButton?.isHidden = true
+            inspectCrashButton?.isHidden = true
+            revealCrashBundleButton?.isHidden = true
+            crashHistoryStatusLabel?.isHidden = true
+            return
+        }
+
+        crashHistoryEmptyLabel?.isHidden = true
+        popup.isHidden = false
+        crashHistoryMetadataLabel?.isHidden = false
+        exportCrashBundleButton?.isHidden = false
+        inspectCrashButton?.isHidden = false
+
+        for incident in crashRecords {
+            let presentation = CrashIncidentPresentation(incident: incident, localization: loc)
+            popup.addItem(withTitle: presentation.menuTitle)
+        }
+        popup.selectItem(at: 0)
+        updateSelectedCrashMetadata()
+    }
+
+    private var selectedCrashIncident: CrashIncidentRecord? {
+        guard let index = crashHistoryPopup?.indexOfSelectedItem,
+              crashRecords.indices.contains(index) else {
+            return nil
+        }
+        return crashRecords[index]
+    }
+
+    @objc private func crashHistorySelectionChanged(_ sender: NSPopUpButton) {
+        lastExportedCrashBundleURL = nil
+        revealCrashBundleButton?.isHidden = true
+        crashHistoryStatusLabel?.isHidden = true
+        updateSelectedCrashMetadata()
+    }
+
+    private func updateSelectedCrashMetadata() {
+        guard let incident = selectedCrashIncident else {
+            crashHistoryMetadataLabel?.stringValue = ""
+            exportCrashBundleButton?.isEnabled = false
+            inspectCrashButton?.isEnabled = false
+            return
+        }
+        let presentation = CrashIncidentPresentation(incident: incident, localization: loc)
+        crashHistoryMetadataLabel?.stringValue = presentation.metadataSummary
+        exportCrashBundleButton?.isEnabled = !isExportingCrashBundle
+        inspectCrashButton?.isEnabled = true
+    }
+
+    @objc private func exportSelectedCrashBundle() {
+        guard !isExportingCrashBundle, let incident = selectedCrashIncident else { return }
+
+        let panel = NSSavePanel()
+        panel.title = loc.s("crash.export.panel.title")
+        panel.prompt = loc.s("crash.export.panel.prompt")
+        panel.message = loc.s("crash.export.panel.message")
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowedContentTypes = [.zip]
+        panel.nameFieldStringValue = CrashBundleExporter.suggestedFilename(for: incident)
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let destinationURL = panel.url else { return }
+            self.performCrashBundleExport(incident: incident, to: destinationURL)
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
+    private func performCrashBundleExport(incident: CrashIncidentRecord, to destinationURL: URL) {
+        isExportingCrashBundle = true
+        exportCrashBundleButton?.isEnabled = false
+        crashHistoryStatusLabel?.isHidden = false
+        crashHistoryStatusLabel?.stringValue = loc.s("crash.status.exporting")
+        crashHistoryStatusLabel?.textColor = DevTypeTheme.textSecondary
+
+        CrashBundleExporter.exportBundleAsync(
+            incident: incident,
+            options: CrashBundleOptions(),
+            cdHash: pendingEvidence?.cdHash,
+            to: destinationURL
+        ) { [weak self] result in
+            guard let self else { return }
+            self.isExportingCrashBundle = false
+            self.exportCrashBundleButton?.isEnabled = self.selectedCrashIncident != nil
+
+            switch result {
+            case .success(let exported):
+                self.lastExportedCrashBundleURL = exported.destinationURL
+                self.revealCrashBundleButton?.isHidden = false
+                self.crashHistoryStatusLabel?.isHidden = false
+                self.crashHistoryStatusLabel?.stringValue = self.loc.s(
+                    "crash.status.exported",
+                    exported.destinationURL.lastPathComponent
+                )
+                self.crashHistoryStatusLabel?.textColor = DevTypeTheme.statusGreen
+                DevTypeLog.app.info(
+                    "[Diagnostics] exported historical crash bundle entries=\(exported.entryNames.count, privacy: .public) ipsIncluded=\(exported.ipsIncluded, privacy: .public) bytes=\(exported.totalBytes, privacy: .public)"
+                )
+            case .failure(let error):
+                self.crashHistoryStatusLabel?.isHidden = false
+                self.crashHistoryStatusLabel?.stringValue = self.loc.s("crash.status.exportFailed")
+                self.crashHistoryStatusLabel?.textColor = DevTypeTheme.accentBright
+                DevTypeLog.app.error(
+                    "[Diagnostics] historical crash bundle export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+            }
+        }
+    }
+
+    @objc private func revealExportedCrashBundle() {
+        guard let url = lastExportedCrashBundleURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc private func inspectSelectedCrash() {
+        guard let incident = selectedCrashIncident else { return }
+        let controller = CrashReporterWindowController(incident: incident) { [weak self] dismissedID in
+            if self?.crashReporterController?.incident.id == dismissedID {
+                self?.crashReporterController = nil
+            }
+        }
+        crashReporterController = controller
+        guard let window = controller.window else { return }
+        WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    var crashHistoryCountForTesting: Int { crashRecords.count }
+    var isCrashHistoryEmptyStateVisibleForTesting: Bool { crashHistoryEmptyLabel?.isHidden == false }
 
     // MARK: - Report
 

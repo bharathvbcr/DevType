@@ -1243,21 +1243,15 @@ private final class AIPreviewController: NSViewController {
             )
             return
         }
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            discardHandle = AITextTransformer.shared.transformStreaming(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                after: superseded,
-                onPartial: publishPartial,
-                completionQueue: .main,
-                completion: publishCompletion
-            )
-            return
-        }
-        #endif
-        applyCompletion(.failure(.unavailable(.unsupportedOS)), generation: generation)
+        discardHandle = AITransformRouter.shared.transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: superseded,
+            onPartial: publishPartial,
+            completionQueue: .main,
+            completion: publishCompletion
+        )
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:
@@ -1499,7 +1493,12 @@ private final class AIPreviewController: NSViewController {
         let didWrite = clipboardWriter(resultText)
         onReplace(resultText, sourceApp)
         if !didWrite {
-            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+            ToastPanel.show(
+                loc.s("clipboard.write.failed"),
+                symbol: "xmark.circle.fill",
+                tone: .error,
+                preempt: true
+            )
         }
     }
 
@@ -1508,7 +1507,12 @@ private final class AIPreviewController: NSViewController {
         if clipboardWriter(resultText) {
             ToastPanel.show(loc.s("ai.preview.copy"), symbol: "doc.on.doc.fill")
         } else {
-            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+            ToastPanel.show(
+                loc.s("clipboard.write.failed"),
+                symbol: "xmark.circle.fill",
+                tone: .error,
+                preempt: true
+            )
         }
     }
 

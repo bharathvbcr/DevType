@@ -19,6 +19,8 @@ public enum VoicePreferences {
     public static let localLLMModelKey = "devtype.voice.localLLMModel"
     public static let localLLMTimeoutKey = "devtype.voice.localLLMTimeout"
     public static let whisperEndpointKey = "devtype.voice.whisperEndpoint"
+    public static let whisperModelKey = "devtype.voice.whisperModel"
+    public static let dictationLanguageKey = "devtype.voice.dictationLanguage"
     public static let voiceTracingKey = "devtype.voice.tracing"
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
@@ -27,6 +29,10 @@ public enum VoicePreferences {
     public static let ttsRateKey = "devtype.voice.tts.rate"
     public static let ttsPitchKey = "devtype.voice.tts.pitch"
     public static let ttsVolumeKey = "devtype.voice.tts.volume"
+    public static let audioRetentionSecondsKey = "devtype.voice.history.audioRetentionSeconds"
+    public static let transcriptRetentionSecondsKey = "devtype.voice.history.transcriptRetentionSeconds"
+    public static let historyMaxDiskBytesKey = "devtype.voice.history.maxDiskBytes"
+    public static let historyMaxSessionsKey = "devtype.voice.history.maxSessions"
     /// The Speech Output card's keys are the playback actor's `tts.*` keys: one voice, one rate,
     /// one pitch and one volume, so what Preferences shows is what `SpeechSynthesisCoordinator`
     /// speaks with. The ranges and defaults below match `speechSynthesis*` exactly.
@@ -247,6 +253,44 @@ public enum VoicePreferences {
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: transcriptionEngineKey)
+        }
+    }
+
+    // MARK: - Whisper Model Selection
+
+    /// Selected GGML model identifier for the embedded Whisper runtime.
+    public static var whisperModel: String {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: whisperModelKey),
+                  WhisperModelCatalog.descriptor(for: raw) != nil else {
+                return WhisperServerSetup.defaultModel
+            }
+            return raw
+        }
+        set {
+            guard WhisperModelCatalog.descriptor(for: newValue) != nil else {
+                UserDefaults.standard.set(WhisperServerSetup.defaultModel, forKey: whisperModelKey)
+                return
+            }
+            UserDefaults.standard.set(newValue, forKey: whisperModelKey)
+        }
+    }
+
+    // MARK: - Dictation Language
+
+    /// User-selected dictation language (`auto`, `system`, or an explicit locale identifier).
+    public static var dictationLanguage: DictationLanguage {
+        get {
+            // Only curated options reach the recognizers; anything else stored here (a hand-edited
+            // default, a removed option) falls back to the system language.
+            guard let raw = UserDefaults.standard.string(forKey: dictationLanguageKey),
+                  let language = DictationLanguage.curated(rawValue: raw) else {
+                return .system
+            }
+            return language
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: dictationLanguageKey)
         }
     }
 
@@ -719,6 +763,128 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: speechVolumeKey)
     }
 
+    // MARK: - Dictation History & Retention
+
+    public static let defaultAudioRetentionSeconds: TimeInterval = 24 * 60 * 60
+    public static let defaultTranscriptRetentionSeconds: TimeInterval = 7 * 24 * 60 * 60
+    public static let defaultHistoryMaxDiskBytes: Int64 = 250 * 1_024 * 1_024
+    public static let defaultHistoryMaxSessions: Int = 50
+    public static let minimumHistoryMaxDiskBytes: Int64 = 1 * 1_024 * 1_024
+
+    public enum AudioRetentionPreset: TimeInterval, CaseIterable, Sendable {
+        case oneHour = 3_600
+        case twentyFourHours = 86_400
+        case threeDays = 259_200
+        case sevenDays = 604_800
+        case thirtyDays = 2_592_000
+
+        public var localizationKey: String {
+            switch self {
+            case .oneHour: return "prefs.voice.history.retention.1h"
+            case .twentyFourHours: return "prefs.voice.history.retention.24h"
+            case .threeDays: return "prefs.voice.history.retention.3d"
+            case .sevenDays: return "prefs.voice.history.retention.7d"
+            case .thirtyDays: return "prefs.voice.history.retention.30d"
+            }
+        }
+    }
+
+    public enum TranscriptRetentionPreset: TimeInterval, CaseIterable, Sendable {
+        case twentyFourHours = 86_400
+        case sevenDays = 604_800
+        case thirtyDays = 2_592_000
+        case ninetyDays = 7_776_000
+
+        public var localizationKey: String {
+            switch self {
+            case .twentyFourHours: return "prefs.voice.history.retention.24h"
+            case .sevenDays: return "prefs.voice.history.retention.7d"
+            case .thirtyDays: return "prefs.voice.history.retention.30d"
+            case .ninetyDays: return "prefs.voice.history.retention.90d"
+            }
+        }
+    }
+
+    public enum HistoryDiskCapPreset: Int64, CaseIterable, Sendable {
+        case mb100 = 104_857_600
+        case mb250 = 262_144_000
+        case mb500 = 524_288_000
+        case gb1 = 1_073_741_824
+
+        public var localizationKey: String {
+            switch self {
+            case .mb100: return "prefs.voice.history.diskCap.100mb"
+            case .mb250: return "prefs.voice.history.diskCap.250mb"
+            case .mb500: return "prefs.voice.history.diskCap.500mb"
+            case .gb1: return "prefs.voice.history.diskCap.1gb"
+            }
+        }
+    }
+
+    /// How long `capture.caf` recordings are retained before audio-only pruning removes them
+    /// while leaving lightweight JSON transcripts readable.
+    public static var audioRetentionSeconds: TimeInterval {
+        get {
+            guard UserDefaults.standard.object(forKey: audioRetentionSecondsKey) != nil else {
+                return defaultAudioRetentionSeconds
+            }
+            let value = UserDefaults.standard.double(forKey: audioRetentionSecondsKey)
+            guard value.isFinite, value >= 0 else { return defaultAudioRetentionSeconds }
+            return value
+        }
+        set {
+            let sanitized = (newValue.isFinite && newValue >= 0) ? newValue : defaultAudioRetentionSeconds
+            UserDefaults.standard.set(sanitized, forKey: audioRetentionSecondsKey)
+        }
+    }
+
+    /// How long delivered dictation transcript directories are retained on disk.
+    public static var transcriptRetentionSeconds: TimeInterval {
+        get {
+            guard UserDefaults.standard.object(forKey: transcriptRetentionSecondsKey) != nil else {
+                return defaultTranscriptRetentionSeconds
+            }
+            let value = UserDefaults.standard.double(forKey: transcriptRetentionSecondsKey)
+            guard value.isFinite, value > 0 else { return defaultTranscriptRetentionSeconds }
+            return value
+        }
+        set {
+            let sanitized = (newValue.isFinite && newValue > 0) ? newValue : defaultTranscriptRetentionSeconds
+            UserDefaults.standard.set(sanitized, forKey: transcriptRetentionSecondsKey)
+        }
+    }
+
+    /// Maximum combined on-disk bytes for persisted dictation sessions before pruning evicts
+    /// oldest audio recordings first, then oldest sessions.
+    public static var historyMaxDiskBytes: Int64 {
+        get {
+            guard UserDefaults.standard.object(forKey: historyMaxDiskBytesKey) != nil else {
+                return defaultHistoryMaxDiskBytes
+            }
+            let value = Int64(UserDefaults.standard.integer(forKey: historyMaxDiskBytesKey))
+            return value >= minimumHistoryMaxDiskBytes ? value : defaultHistoryMaxDiskBytes
+        }
+        set {
+            let sanitized = max(minimumHistoryMaxDiskBytes, newValue)
+            UserDefaults.standard.set(Int(min(sanitized, Int64(Int.max))), forKey: historyMaxDiskBytesKey)
+        }
+    }
+
+    /// Maximum number of retained dictation session directories.
+    public static var historyMaxSessions: Int {
+        get {
+            guard UserDefaults.standard.object(forKey: historyMaxSessionsKey) != nil else {
+                return defaultHistoryMaxSessions
+            }
+            let value = UserDefaults.standard.integer(forKey: historyMaxSessionsKey)
+            return value > 0 ? min(value, 500) : defaultHistoryMaxSessions
+        }
+        set {
+            let sanitized = min(max(1, newValue), 500)
+            UserDefaults.standard.set(sanitized, forKey: historyMaxSessionsKey)
+        }
+    }
+
     public static func resetAllForTesting() {
         UserDefaults.standard.removeObject(forKey: toneKey)
         UserDefaults.standard.removeObject(forKey: autoPunctuateKey)
@@ -738,6 +904,8 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: localLLMModelKey)
         UserDefaults.standard.removeObject(forKey: localLLMTimeoutKey)
         UserDefaults.standard.removeObject(forKey: whisperEndpointKey)
+        UserDefaults.standard.removeObject(forKey: whisperModelKey)
+        UserDefaults.standard.removeObject(forKey: dictationLanguageKey)
         UserDefaults.standard.removeObject(forKey: voiceTracingKey)
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
@@ -746,6 +914,10 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: ttsRateKey)
         UserDefaults.standard.removeObject(forKey: ttsPitchKey)
         UserDefaults.standard.removeObject(forKey: ttsVolumeKey)
+        UserDefaults.standard.removeObject(forKey: audioRetentionSecondsKey)
+        UserDefaults.standard.removeObject(forKey: transcriptRetentionSecondsKey)
+        UserDefaults.standard.removeObject(forKey: historyMaxDiskBytesKey)
+        UserDefaults.standard.removeObject(forKey: historyMaxSessionsKey)
         resetSpeechOutputDefaults()
     }
 }

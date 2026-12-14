@@ -457,17 +457,19 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         let buttons = views.compactMap { $0 as? NSButton }
         let deleteBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.delete") })
         let closeBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.close") })
+        let insertBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("activity.recovery.insertPreviousApp") })
         let copyBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.copy") })
 
         XCTAssertFalse(window.autorecalculatesKeyViewLoop)
         XCTAssertTrue(window.initialFirstResponder === textView)
         XCTAssertEqual(
             controller.keyViewLoopCoordinatorForTesting.activeViews,
-            [textView, deleteBtn, closeBtn, copyBtn]
+            [textView, deleteBtn, closeBtn, insertBtn, copyBtn]
         )
         XCTAssertTrue(textView.nextKeyView === deleteBtn)
         XCTAssertTrue(deleteBtn.nextKeyView === closeBtn)
-        XCTAssertTrue(closeBtn.nextKeyView === copyBtn)
+        XCTAssertTrue(closeBtn.nextKeyView === insertBtn)
+        XCTAssertTrue(insertBtn.nextKeyView === copyBtn)
         XCTAssertTrue(copyBtn.nextKeyView === textView)
 
         XCTAssertTrue(controller.performConfirmedDeletion())
