@@ -131,6 +131,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     // Speech Output controls
     let speechSynthesizer: SpeechSynthesizing
     let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
     let voiceSpeechRateSlider = NSSlider()
     let voiceSpeechPitchSlider = NSSlider()

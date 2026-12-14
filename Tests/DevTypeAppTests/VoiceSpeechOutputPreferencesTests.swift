@@ -237,6 +237,10 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             LocalizationManager.shared.s("prefs.voice.speech.voice")
         )
         XCTAssertEqual(
+            controller.voiceSpeechAutoDetectLanguageSwitch.accessibilityLabel(),
+            LocalizationManager.shared.s("prefs.voice.speech.autoDetectLanguage")
+        )
+        XCTAssertEqual(
             controller.voiceSpeechRateSlider.accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.rate")
         )
@@ -265,6 +269,10 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "prefs.voice.speech.hint",
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
+            "prefs.voice.speech.quality.enhanced",
+            "prefs.voice.speech.quality.premium",
+            "prefs.voice.speech.autoDetectLanguage",
+            "prefs.voice.speech.autoDetectLanguage.hint",
             "prefs.voice.speech.rate",
             "prefs.voice.speech.pitch",
             "prefs.voice.speech.volume",
@@ -285,5 +293,108 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testVoicePopupFiltersNonAppleVoicesAndSortsAdmittedVoicesByQualityWithLabels() {
+        let mock = MockSpeechSynthesizer(voices: [
+            SpeechVoiceDescriptor(
+                identifier: "com.example.thirdparty.Alice",
+                name: "Alice Cloud",
+                language: "en-US",
+                quality: 3
+            ),
+            SpeechVoiceDescriptor(
+                identifier: "com.apple.voice.compact.en-US.Samantha",
+                name: "Samantha",
+                language: "en-US",
+                quality: 1
+            ),
+            SpeechVoiceDescriptor(
+                identifier: "com.apple.voice.enhanced.en-US.Zoe",
+                name: "Zoe",
+                language: "en-US",
+                quality: 2
+            ),
+            SpeechVoiceDescriptor(
+                identifier: "com.apple.voice.premium.en-US.Ava",
+                name: "Ava",
+                language: "en-US",
+                quality: 3
+            )
+        ])
+
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        // Item 0 is System Default; remaining items are admitted Apple voices sorted by quality desc.
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.numberOfItems, 4)
+        XCTAssertEqual(
+            controller.voiceSpeechAvailableVoices.map(\.identifier),
+            [
+                "com.apple.voice.premium.en-US.Ava",
+                "com.apple.voice.enhanced.en-US.Zoe",
+                "com.apple.voice.compact.en-US.Samantha"
+            ]
+        )
+
+        let loc = LocalizationManager.shared
+        XCTAssertTrue(
+            controller.voiceSpeechVoicePopup.itemTitle(at: 1)
+                .contains(loc.s("prefs.voice.speech.quality.premium"))
+        )
+        XCTAssertTrue(
+            controller.voiceSpeechVoicePopup.itemTitle(at: 2)
+                .contains(loc.s("prefs.voice.speech.quality.enhanced"))
+        )
+        XCTAssertFalse(
+            controller.voiceSpeechVoicePopup.itemTitle(at: 3)
+                .contains(loc.s("prefs.voice.speech.quality.enhanced"))
+        )
+    }
+
+    func testReloadClearsRemovedAppleVoicePreferenceButPreservesThirdPartyPolicyViolation() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+
+        // Stale removed Apple voice self-heals to System Default (nil).
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.enhanced.en-US.Removed"
+        controller.reload()
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+
+        // Third-party voice identifier must NOT be cleared and preview must fail closed.
+        VoicePreferences.speechVoiceIdentifier = "com.example.thirdparty.Voice"
+        controller.reload()
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.example.thirdparty.Voice")
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertTrue(mock.spokenUtterances.isEmpty)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.example.thirdparty.Voice")
+    }
+
+    func testAutoDetectLanguageTogglePersistsAcrossReloadsAndResetsToDefault() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertEqual(controller.voiceSpeechAutoDetectLanguageSwitch.state, .on)
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+
+        controller.voiceSpeechAutoDetectLanguageSwitch.state = .off
+        controller.voiceSpeechAutoDetectLanguageChanged()
+        XCTAssertFalse(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+
+        let reopened = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = reopened.view
+        reopened.reload()
+        XCTAssertEqual(reopened.voiceSpeechAutoDetectLanguageSwitch.state, .off)
+
+        reopened.voiceSpeechResetButtonTapped()
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertEqual(reopened.voiceSpeechAutoDetectLanguageSwitch.state, .on)
     }
 }

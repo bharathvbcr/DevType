@@ -25,6 +25,18 @@ extension VoicePreferencesViewController {
             control: voiceSpeechVoicePopup,
             font: DevTypeTheme.font(.footnote, .semibold)
         )
+        let autoDetectLanguageRow = makeToggleRow(
+            title: loc.s("prefs.voice.speech.autoDetectLanguage"),
+            toggle: voiceSpeechAutoDetectLanguageSwitch,
+            action: #selector(voiceSpeechAutoDetectLanguageChanged)
+        )
+        let autoDetectLanguageHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.speech.autoDetectLanguage.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        autoDetectLanguageHint.translatesAutoresizingMaskIntoConstraints = false
 
         let rateRow = makeSpeechSliderRow(
             title: loc.s("prefs.voice.speech.rate"),
@@ -85,6 +97,8 @@ extension VoicePreferencesViewController {
         stackInCard(speechCard, views: [
             speechHint,
             voiceRow,
+            autoDetectLanguageRow,
+            autoDetectLanguageHint,
             rateRow,
             pitchRow,
             volumeRow,
@@ -145,7 +159,9 @@ extension VoicePreferencesViewController {
     }
 
     func reloadSpeechOutputControls() {
-        let voices = speechSynthesizer.availableVoices()
+        let voices = VoiceResolutionPolicy.shared.admittedDescriptors(
+            from: speechSynthesizer.availableVoices()
+        )
         voiceSpeechAvailableVoices = voices
 
         voiceSpeechVoicePopup.removeAllItems()
@@ -153,18 +169,32 @@ extension VoicePreferencesViewController {
         voiceSpeechVoicePopup.lastItem?.representedObject = nil
 
         for voice in voices {
-            voiceSpeechVoicePopup.addItem(withTitle: voice.displayName)
+            voiceSpeechVoicePopup.addItem(withTitle: voice.displayName(localization: loc))
             voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
         }
 
-        if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
-            VoicePreferences.speechVoiceIdentifier,
-            in: voices
-        ), let matchIndex = voices.firstIndex(where: { $0.identifier == resolvedID }) {
-            voiceSpeechVoicePopup.selectItem(at: matchIndex + 1)
-        } else {
+        let storedVoiceID = VoicePreferences.speechVoiceIdentifier
+        switch VoiceResolutionPolicy.shared.resolveVoice(
+            preferredIdentifier: storedVoiceID,
+            candidates: voices.map(\.asSynthesisCandidate),
+            autoDetectLanguage: false
+        ) {
+        case .success(let outcome) where outcome.reason == .explicit:
+            if let matchIndex = voices.firstIndex(where: { $0.identifier == outcome.voice.identifier }) {
+                voiceSpeechVoicePopup.selectItem(at: matchIndex + 1)
+            } else {
+                voiceSpeechVoicePopup.selectItem(at: 0)
+            }
+        case .success(let outcome) where outcome.shouldClearPersistedPreference:
+            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
+                VoicePreferences.speechVoiceIdentifier = nil
+            }
+            voiceSpeechVoicePopup.selectItem(at: 0)
+        case .success, .failure:
             voiceSpeechVoicePopup.selectItem(at: 0)
         }
+
+        voiceSpeechAutoDetectLanguageSwitch.state = VoicePreferences.isAutoDetectSpeechLanguageEnabled ? .on : .off
 
         let rate = VoicePreferences.speechRate
         voiceSpeechRateSlider.doubleValue = Double(rate)
@@ -216,6 +246,10 @@ extension VoicePreferencesViewController {
         VoicePreferences.speechVoiceIdentifier = selectedIdentifier
     }
 
+    @objc func voiceSpeechAutoDetectLanguageChanged() {
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = voiceSpeechAutoDetectLanguageSwitch.state == .on
+    }
+
     @objc func voiceSpeechRateSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechRate = Float(sender.doubleValue)
         let clamped = VoicePreferences.speechRate
@@ -243,10 +277,30 @@ extension VoicePreferencesViewController {
             return
         }
 
-        let resolvedVoiceID = speechSynthesizer.resolveVoiceIdentifier(
-            VoicePreferences.speechVoiceIdentifier,
-            in: voiceSpeechAvailableVoices
-        )
+        let storedVoiceID = VoicePreferences.speechVoiceIdentifier
+        let resolvedVoiceID: String?
+        switch VoiceResolutionPolicy.shared.resolveVoice(
+            preferredIdentifier: storedVoiceID,
+            candidates: voiceSpeechAvailableVoices.map(\.asSynthesisCandidate),
+            autoDetectLanguage: false
+        ) {
+        case .success(let outcome) where outcome.reason == .explicit:
+            resolvedVoiceID = outcome.voice.identifier
+        case .success(let outcome) where outcome.shouldClearPersistedPreference:
+            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
+                VoicePreferences.speechVoiceIdentifier = nil
+            }
+            voiceSpeechVoicePopup.selectItem(at: 0)
+            resolvedVoiceID = nil
+        case .success:
+            resolvedVoiceID = nil
+        case .failure(.voiceNotPermitted), .failure(.privacyRouteDenied):
+            updateSpeechPreviewButton(isSpeaking: false)
+            return
+        case .failure:
+            resolvedVoiceID = nil
+        }
+
         let configuration = SpeechOutputConfiguration(
             voiceIdentifier: resolvedVoiceID,
             rate: VoicePreferences.speechRate,

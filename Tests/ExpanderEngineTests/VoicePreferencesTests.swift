@@ -310,4 +310,63 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
         XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
     }
+
+    func testAutoDetectSpeechLanguagePreferenceDefaultsPersistsAndResets() {
+        VoicePreferences.resetAllForTesting()
+
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+        XCTAssertFalse(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertEqual(
+            UserDefaults.standard.object(forKey: "devtype.voice.tts.autoDetectLanguage") as? Bool,
+            false
+        )
+
+        VoicePreferences.resetSpeechOutputDefaults()
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+        VoicePreferences.resetAllForTesting()
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+    }
+
+    func testSpeechVoiceDescriptorIncludesQualityTierInDisplayName() {
+        let savedLanguage = LanguageDefaultsFixture.current()
+        defer { LanguageDefaultsFixture.restore(savedLanguage) }
+
+        let loc = LocalizationManager(pseudolocalize: false)
+        loc.language = .en
+
+        let standard = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let enhanced = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.enhanced.en-US.Zoe",
+            name: "Zoe",
+            language: "en-US",
+            quality: 2
+        )
+        let premium = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+
+        XCTAssertEqual(standard.qualityTier, .standard)
+        XCTAssertFalse(standard.displayName(localization: loc).contains("Enhanced"))
+        XCTAssertFalse(standard.displayName(localization: loc).contains("Premium"))
+
+        XCTAssertEqual(enhanced.qualityTier, .enhanced)
+        XCTAssertTrue(enhanced.displayName(localization: loc).contains(loc.s("prefs.voice.speech.quality.enhanced")))
+
+        XCTAssertEqual(premium.qualityTier, .premium)
+        XCTAssertTrue(premium.displayName(localization: loc).contains(loc.s("prefs.voice.speech.quality.premium")))
+    }
 }

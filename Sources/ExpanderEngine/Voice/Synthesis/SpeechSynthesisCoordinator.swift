@@ -15,8 +15,10 @@ public actor SpeechSynthesisCoordinator {
     private let backend: any SpeechSynthesizingBackend
     private let admissionGate: SpeechSynthesisAdmissionGate
     private let diagnosticsRecorder: VoiceDiagnosticsRecorder
+    private let voiceResolutionPolicy: VoiceResolutionPolicy
     private let isEnabledProvider: @Sendable () -> Bool
     private let preferredLanguageProvider: @Sendable () -> String
+    private let autoDetectLanguageProvider: @Sendable () -> Bool
 
     private var generation: SessionGeneration = SessionGeneration(rawValue: 0)
     private var state: SpeechSynthesisState = .idle
@@ -32,15 +34,19 @@ public actor SpeechSynthesisCoordinator {
         admissionGate: SpeechSynthesisAdmissionGate = .live(),
         diagnosticsRecorder: VoiceDiagnosticsRecorder = .shared,
         providerDescriptor: SynthesisProviderDescriptor = OnDeviceVoiceFilter.providerDescriptor,
+        voiceResolutionPolicy: VoiceResolutionPolicy = .shared,
         isEnabledProvider: @escaping @Sendable () -> Bool = { VoicePreferences.isSpeechSynthesisEnabled },
-        preferredLanguageProvider: @escaping @Sendable () -> String = { Locale.current.identifier }
+        preferredLanguageProvider: @escaping @Sendable () -> String = { Locale.current.identifier },
+        autoDetectLanguageProvider: @escaping @Sendable () -> Bool = { VoicePreferences.isAutoDetectSpeechLanguageEnabled }
     ) {
         self.backend = backend
         self.admissionGate = admissionGate
         self.diagnosticsRecorder = diagnosticsRecorder
         self.providerDescriptor = providerDescriptor
+        self.voiceResolutionPolicy = voiceResolutionPolicy
         self.isEnabledProvider = isEnabledProvider
         self.preferredLanguageProvider = preferredLanguageProvider
+        self.autoDetectLanguageProvider = autoDetectLanguageProvider
     }
 
     public var currentState: SpeechSynthesisState { state }
@@ -55,9 +61,9 @@ public actor SpeechSynthesisCoordinator {
         onTerminalDiagnostic = handler
     }
 
-    /// Returns all permitted built-in Apple voices from the backend under `privacyRoute`.
+    /// Returns all permitted built-in Apple voices from the backend ranked by quality descending.
     public func availableVoices(privacyRoute: PrivacyRoute = .onDeviceOnly) -> [SynthesisVoiceCandidate] {
-        OnDeviceVoiceFilter.admittedVoices(
+        voiceResolutionPolicy.admittedVoices(
             from: backend.availableVoices(),
             privacyRoute: privacyRoute,
             descriptor: providerDescriptor
@@ -149,21 +155,33 @@ public actor SpeechSynthesisCoordinator {
             throw SpeechSynthesisFailure.privacyRouteDenied
         }
 
-        let requestedVoiceID = voiceIdentifier ?? VoicePreferences.speechSynthesisVoiceIdentifier
-        let resolvedVoice: SynthesisVoiceCandidate
-        switch OnDeviceVoiceFilter.resolveVoice(
+        let persistedVoiceID = VoicePreferences.speechSynthesisVoiceIdentifier
+        let requestedVoiceID = voiceIdentifier ?? persistedVoiceID
+        let outcome: VoiceResolutionOutcome
+        switch voiceResolutionPolicy.resolveVoice(
             preferredIdentifier: requestedVoiceID,
+            text: text,
             candidates: backend.availableVoices(),
             preferredLanguage: preferredLanguageProvider(),
+            autoDetectLanguage: autoDetectLanguageProvider(),
             privacyRoute: privacyRoute,
             descriptor: providerDescriptor
         ) {
-        case .success(let voice):
-            resolvedVoice = voice
+        case .success(let resolved):
+            outcome = resolved
         case .failure(let failure):
             recordFailure(failure)
             throw failure
         }
+
+        if outcome.shouldClearPersistedPreference,
+           voiceIdentifier == nil,
+           let removedID = outcome.removedVoiceIdentifier,
+           persistedVoiceID == removedID {
+            VoicePreferences.speechSynthesisVoiceIdentifier = nil
+        }
+
+        let resolvedVoice = outcome.voice
 
         if state.isActive {
             _ = backend.stopImmediately()
