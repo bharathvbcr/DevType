@@ -317,10 +317,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         VoiceSpeechController.shared.stopForTermination()
         PreferencesWindowController.shared.stopSpeechPreview()
 
-        // A server DevType spawned must not outlive it, and any resident Whisper context is released.
+        // A server DevType spawned must not outlive it. A resident embedded Whisper context needs
+        // no unload here: process exit releases it, and an async unload would not run anyway.
         WhisperServerController.shared.stopIfManaged()
         speechSelectionGeneration &+= 1
-        Task { await WhisperRuntimeActor.shared.unloadModel() }
         speechController.stop()
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
