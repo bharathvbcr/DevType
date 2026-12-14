@@ -538,4 +538,298 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
+
+    func testHomeSearchPaletteSandboxInsertsSnippetAndCommandsIntoScratchpad() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-palette-sandbox-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.paletteSandbox.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        PermissionCoordinator.shared.clearLastInjectOutcome()
+        defer { PermissionCoordinator.shared.clearLastInjectOutcome() }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let engine = try makeListeningEngine()
+
+        var pendingPickHandler: ((InlineSearchPanel.Pick) -> Void)?
+        var launchCount = 0
+        var copiedSnippets: [SnippetModel] = []
+        var navigatedCommands: [PaletteCommand] = []
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            launchSearchPaletteSandbox: { onPick in
+                launchCount += 1
+                pendingPickHandler = onPick
+            },
+            copySnippetToClipboard: { snippet in
+                copiedSnippets.append(snippet)
+            },
+            handlePaletteNavigateCommand: { command, _ in
+                navigatedCommands.append(command)
+            },
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {}
+        )
+
+        let views = descendants(of: controller.view)
+        let scratchField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        let paletteRow = try XCTUnwrap(
+            views.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
+            }
+        )
+
+        paletteRow.performClick(nil)
+        XCTAssertEqual(launchCount, 1)
+        XCTAssertTrue(checklistStore.isSearchPaletteOpened)
+
+        let deliverPick = try XCTUnwrap(pendingPickHandler)
+
+        let nestedTarget = SnippetModel(
+            title: "Product",
+            triggerKeyword: ";product",
+            replacementText: "DevType"
+        )
+        let snippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello {{snippet:;product}}!"
+        )
+        _ = store.saveSnippets([nestedTarget, snippet])
+
+        deliverPick(.snippet(snippet, action: .expand))
+        XCTAssertEqual(scratchField.stringValue, "Hello DevType!")
+        XCTAssertTrue(copiedSnippets.isEmpty)
+        XCTAssertNil(PermissionCoordinator.shared.lastRecordedInjectOutcome)
+
+        let dateCommand = PaletteCommand(
+            id: "test.date.iso",
+            section: .commands,
+            trigger: "iso",
+            titleKey: "palette.tool.iso",
+            subtitleKey: "palette.tool.iso",
+            aliases: ["iso"],
+            action: .date(.iso),
+            isEphemeral: true
+        )
+        deliverPick(.command(dateCommand, insertText: "2026-12-13"))
+        XCTAssertEqual(scratchField.stringValue, "2026-12-13")
+
+        let clipboardCommand = PaletteCommand(
+            id: "test.clipboard",
+            section: .commands,
+            trigger: "clip",
+            titleKey: "palette.tool.clipboard",
+            subtitleKey: "palette.tool.clipboard",
+            aliases: ["clipboard"],
+            action: .clipboard,
+            isEphemeral: true
+        )
+        deliverPick(.command(clipboardCommand, insertText: "copied text"))
+        XCTAssertEqual(scratchField.stringValue, "copied text")
+
+        let generateCommand = PaletteCommand(
+            id: "test.generate.uuid",
+            section: .commands,
+            trigger: "uuid",
+            titleKey: "palette.tool.uuid",
+            subtitleKey: "palette.tool.uuid",
+            aliases: ["uuid"],
+            action: .generate(.uuid),
+            isEphemeral: true
+        )
+        deliverPick(.command(generateCommand, insertText: "00000000-0000-0000-0000-000000000001"))
+        XCTAssertEqual(scratchField.stringValue, "00000000-0000-0000-0000-000000000001")
+
+        let insertCommand = PaletteCommand(
+            id: "test.insert.math",
+            section: .commands,
+            trigger: "=",
+            titleKey: "palette.tool.math",
+            subtitleKey: "palette.tool.math",
+            aliases: ["math"],
+            action: .insert,
+            isEphemeral: true
+        )
+        deliverPick(.command(insertCommand, insertText: "42"))
+        XCTAssertEqual(scratchField.stringValue, "42")
+
+        let navigateCommand = PaletteCommand(
+            id: "test.navigate.preferences",
+            section: .commands,
+            trigger: "prefs",
+            titleKey: "palette.command.preferences",
+            subtitleKey: "palette.command.preferences",
+            aliases: ["preferences"],
+            action: .navigate(.preferences),
+            isEphemeral: true
+        )
+        deliverPick(.command(navigateCommand, insertText: ""))
+        XCTAssertEqual(navigatedCommands, [navigateCommand])
+        XCTAssertEqual(scratchField.stringValue, "42")
+        XCTAssertNil(PermissionCoordinator.shared.lastRecordedInjectOutcome)
+    }
+
+    func testHomeSearchPaletteSandboxRoutesSecretsToClipboardWithoutTouchingScratchpad() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-palette-secret-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.paletteSecret.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        PermissionCoordinator.shared.clearLastInjectOutcome()
+        defer { PermissionCoordinator.shared.clearLastInjectOutcome() }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let engine = try makeListeningEngine()
+
+        var pendingPickHandler: ((InlineSearchPanel.Pick) -> Void)?
+        var copiedSnippets: [SnippetModel] = []
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            launchSearchPaletteSandbox: { onPick in
+                pendingPickHandler = onPick
+            },
+            copySnippetToClipboard: { snippet in
+                copiedSnippets.append(snippet)
+            },
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {}
+        )
+
+        let views = descendants(of: controller.view)
+        let scratchField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        scratchField.stringValue = "keep-visible-text"
+
+        let paletteRow = try XCTUnwrap(
+            views.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
+            }
+        )
+        paletteRow.performClick(nil)
+
+        let deliverPick = try XCTUnwrap(pendingPickHandler)
+        let secret = SnippetModel(
+            title: "Production API Key",
+            triggerKeyword: ";apikey",
+            replacementText: "top-secret-value",
+            isSecret: true
+        )
+        deliverPick(.snippet(secret, action: .expand))
+        deliverPick(.snippet(secret, action: .copy))
+
+        XCTAssertEqual(copiedSnippets.map(\.id), [secret.id, secret.id])
+        XCTAssertEqual(scratchField.stringValue, "keep-visible-text")
+        XCTAssertNil(PermissionCoordinator.shared.lastRecordedInjectOutcome)
+    }
+
+    func testHomeSearchPaletteSandboxRespectsScratchpadListeningGate() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-palette-gate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.paletteGate.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        let engine = try makeListeningEngine()
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        var tapRunning = false
+        var launchCount = 0
+        var openRecoveryCalls = 0
+
+        let snippet = SnippetModel(title: "Signoff", triggerKeyword: ";sig", replacementText: "Best regards")
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            launchSearchPaletteSandbox: { onPick in
+                launchCount += 1
+                onPick(.snippet(snippet, action: .expand))
+            },
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            openPermissionRecovery: { openRecoveryCalls += 1 }
+        )
+
+        let loc = LocalizationManager.shared
+        let views = descendants(of: controller.view)
+        let scratchField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertFalse(scratchField.isEnabled)
+
+        let paletteRow = try XCTUnwrap(
+            views.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
+            }
+        )
+        XCTAssertTrue(
+            (paletteRow.accessibilityLabel() ?? "").contains(loc.s("home.try.action.enableListening")),
+            "with listening off the Search Palette row offers recovery, like the live-expansion and AI rows"
+        )
+        paletteRow.performClick(nil)
+
+        XCTAssertEqual(launchCount, 0, "palette sandbox must not open into a disabled scratchpad")
+        XCTAssertEqual(scratchField.stringValue, "")
+        XCTAssertFalse(checklistStore.isSearchPaletteOpened)
+        XCTAssertEqual(openRecoveryCalls, 1)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        tapRunning = true
+        controller.refresh()
+        XCTAssertTrue(scratchField.isEnabled)
+
+        let livePaletteRow = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
+            }
+        )
+        livePaletteRow.performClick(nil)
+
+        XCTAssertEqual(launchCount, 1)
+        XCTAssertEqual(scratchField.stringValue, "Best regards")
+        XCTAssertTrue(checklistStore.isSearchPaletteOpened)
+        XCTAssertEqual(openRecoveryCalls, 1)
+    }
+
+    func testHomeSearchPaletteSandboxContractBypassesOwnProcessDelivery() throws {
+        let homeSource = try SourceTree.text("Sources/DevTypeAppCore/HomeViewController.swift")
+        let panelSource = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
+
+        XCTAssertTrue(homeSource.contains("InlineSearchPanel.openFromSandbox("))
+        XCTAssertFalse(homeSource.contains("toggleInlineSearch(nil)"))
+        XCTAssertTrue(panelSource.contains("static func openFromSandbox("))
+        XCTAssertFalse(panelSource.contains("SourceAppDelivery.perform("))
+    }
 }

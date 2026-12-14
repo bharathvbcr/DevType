@@ -21,6 +21,9 @@ final class HomeViewController: NSViewController {
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
     private let launchAISandbox: ((String, @escaping (String) -> Void) -> Void)?
+    private let launchSearchPaletteSandbox: ((@escaping (InlineSearchPanel.Pick) -> Void) -> Void)?
+    private let copySnippetToClipboard: (SnippetModel) -> Void
+    private let handlePaletteNavigateCommand: (PaletteCommand, String) -> Void
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
     private let openPermissionRecovery: () -> Void
@@ -98,6 +101,18 @@ final class HomeViewController: NSViewController {
             SecretPreferences.requireBiometry(availability: availability)
         },
         launchAISandbox: ((String, @escaping (String) -> Void) -> Void)? = nil,
+        launchSearchPaletteSandbox: ((@escaping (InlineSearchPanel.Pick) -> Void) -> Void)? = nil,
+        copySnippetToClipboard: @escaping (SnippetModel) -> Void = { snippet in
+            (NSApp.delegate as? AppDelegate)?.copyToClipboard(snippet)
+        },
+        handlePaletteNavigateCommand: @escaping (PaletteCommand, String) -> Void = { command, insertText in
+            (NSApp.delegate as? AppDelegate)?.handlePaletteCommand(
+                command,
+                insertText: insertText,
+                sourceApp: nil,
+                selection: .failure(.noSourceSelection)
+            )
+        },
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = {
             PermissionProbe().snapshot()
         },
@@ -119,6 +134,9 @@ final class HomeViewController: NSViewController {
         self.biometricAvailabilityProvider = biometricAvailabilityProvider
         self.requireBiometryProvider = requireBiometryProvider
         self.launchAISandbox = launchAISandbox
+        self.launchSearchPaletteSandbox = launchSearchPaletteSandbox
+        self.copySnippetToClipboard = copySnippetToClipboard
+        self.handlePaletteNavigateCommand = handlePaletteNavigateCommand
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.openPermissionRecovery = openPermissionRecovery
@@ -714,7 +732,235 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func openSearchPaletteTapped() {
-        (NSApp.delegate as? AppDelegate)?.toggleInlineSearch(nil)
+        // The scratchpad only takes input while keyboard listening is live; the Search Palette
+        // sandbox writes into it, so it follows the same gate as tryAISandboxTapped.
+        guard isLiveExpansionReady else {
+            recoverLiveListening()
+            return
+        }
+        view.window?.makeFirstResponder(scratchField)
+
+        let handlePick: (InlineSearchPanel.Pick) -> Void = { [weak self] pick in
+            self?.handleSandboxPalettePick(pick)
+        }
+
+        if let launchSearchPaletteSandbox {
+            checklistStore.markSearchPaletteOpened()
+            refreshChecklist()
+            launchSearchPaletteSandbox(handlePick)
+        } else {
+            InlineSearchPanel.openFromSandbox(
+                store: store,
+                loc: loc,
+                checklistStore: checklistStore,
+                onCancel: { [weak self] in
+                    guard let self, self.isLiveExpansionReady else { return }
+                    self.view.window?.makeFirstResponder(self.scratchField)
+                },
+                onPick: handlePick
+            )
+            refreshChecklist()
+        }
+    }
+
+    private func handleSandboxPalettePick(_ pick: InlineSearchPanel.Pick) {
+        switch pick {
+        case .snippet(let snippet, let action):
+            handleSandboxSnippetPick(snippet, action: action)
+        case .command(let command, let insertText):
+            handleSandboxCommandPick(command, insertText: insertText)
+        }
+    }
+
+    private func handleSandboxSnippetPick(
+        _ snippet: SnippetModel,
+        action: InlineSearchPanel.SnippetAction
+    ) {
+        switch action {
+        case .expand:
+            // Secrets must never appear as plaintext in the visible scratchpad; route them
+            // through the authenticated clipboard path with auto-clear instead.
+            if snippet.isSecret || snippet.isImageSnippet {
+                copySnippetToClipboard(snippet)
+                return
+            }
+            expandSnippetIntoScratchpad(snippet)
+        case .copy:
+            copySnippetToClipboard(snippet)
+        case .edit, .duplicate, .delete:
+            (NSApp.delegate as? AppDelegate)?.handlePaletteSnippetAction(
+                snippet,
+                action: action,
+                sourceApp: nil
+            )
+        }
+    }
+
+    private func expandSnippetIntoScratchpad(_ snippet: SnippetModel) {
+        let clipboard = NSPasteboard.general.string(forType: .string)
+        let lookup = NestedSnippetResolver(
+            snippets: store.loadSnippets(),
+            frontmostBundleID: { AppDelegate.nestedSnippetFrontmostBundleID() }
+        ).lookup
+        let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
+        let resolved = MacroRenderer.expand(
+            content: snippet.replacementText,
+            lookup: lookup,
+            clipboardText: clipboard,
+            context: renderContext
+        )
+        if resolved.needsFillIn {
+            let preview: ([Int: String]) -> FillInPreview = { values in
+                MacroRenderer.preview(
+                    content: snippet.replacementText,
+                    fillValues: values,
+                    lookup: lookup,
+                    clipboardText: clipboard,
+                    context: renderContext
+                )
+            }
+            FillInPanel.present(
+                title: snippet.displayTitle,
+                fields: resolved.fillFields,
+                preview: preview
+            ) { [weak self] values in
+                guard let self, let values else { return }
+                let filled = MacroRenderer.expand(
+                    content: snippet.replacementText,
+                    fillValues: values,
+                    lookup: lookup,
+                    clipboardText: clipboard,
+                    context: renderContext
+                )
+                self.applySandboxExpansionResult(filled, snippetID: snippet.id)
+            }
+            return
+        }
+        applySandboxExpansionResult(resolved, snippetID: snippet.id)
+    }
+
+    private func applySandboxExpansionResult(_ resolved: MacroExpansionResult, snippetID: UUID) {
+        if let failure = resolved.failure {
+            ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
+            return
+        }
+        insertIntoScratchpad(resolved.text)
+        store.incrementUsage(for: snippetID)
+    }
+
+    private func handleSandboxCommandPick(_ command: PaletteCommand, insertText: String) {
+        switch command.action {
+        case .navigate:
+            handlePaletteNavigateCommand(command, insertText)
+
+        case .date, .clipboard, .generate, .insert:
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            guard !insertText.isEmpty else {
+                if case .clipboard = command.action {
+                    DevTypeAlert.info(
+                        title: loc.s("palette.tool.clipboard"),
+                        message: loc.s("palette.tool.clipboard.empty")
+                    )
+                }
+                if isLiveExpansionReady {
+                    view.window?.makeFirstResponder(scratchField)
+                }
+                return
+            }
+            insertIntoScratchpad(insertText)
+
+        case .textOp(let op):
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            let current = scratchField.stringValue
+            let source = SelectionReader.isBlankSelection(current)
+                ? (NSPasteboard.general.string(forType: .string) ?? "")
+                : current
+            guard !SelectionReader.isBlankSelection(source) else {
+                DevTypeAlert.info(
+                    title: loc.s(command.titleKey),
+                    message: loc.s("ai.alert.noSelection.message")
+                )
+                if isLiveExpansionReady {
+                    view.window?.makeFirstResponder(scratchField)
+                }
+                return
+            }
+            insertIntoScratchpad(PaletteTextOps.apply(op, to: source))
+
+        case .ai(let kind):
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            runSandboxAICommand(kind: kind, customInstructions: nil)
+
+        case .aiCustom(let instructions):
+            runSandboxAICommand(kind: .custom, customInstructions: instructions)
+
+        case .stopSpeaking:
+            (NSApp.delegate as? AppDelegate)?.handlePaletteCommand(
+                command,
+                insertText: insertText,
+                sourceApp: nil,
+                selection: .failure(.noSourceSelection)
+            )
+
+        case .count, .undoAI, .voiceDictation, .speakSelection:
+            if isLiveExpansionReady {
+                view.window?.makeFirstResponder(scratchField)
+            }
+        }
+    }
+
+    private func runSandboxAICommand(kind: AITransformKind, customInstructions: String?) {
+        guard isLiveExpansionReady else { return }
+        guard AIPreferences.isEnabled else {
+            DevTypeAlert.info(
+                title: loc.s("ai.alert.disabled.title"),
+                message: loc.s("ai.alert.disabled.message")
+            )
+            return
+        }
+        if kind.requiresModel, case .unavailable(let reason) = AITextTransformSupport.availability {
+            DevTypeAlert.info(
+                title: loc.s("ai.alert.unavailable.title"),
+                message: AITransformFlow.localizedAvailability(reason, loc: loc)
+            )
+            return
+        }
+        let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inputText: String
+        if trimmed.isEmpty {
+            let sample = loc.s("home.try.aiSample")
+            scratchField.stringValue = sample
+            inputText = sample
+        } else {
+            inputText = scratchField.stringValue
+        }
+        AITransformFlow.run(
+            input: inputText,
+            kind: kind,
+            sourceApp: nil,
+            customInstructions: customInstructions,
+            forcePreview: true,
+            replacing: nil,
+            loc: loc,
+            checklistStore: checklistStore
+        ) { [weak self] transformed, _, _ in
+            guard let self else { return }
+            self.insertIntoScratchpad(transformed)
+            self.checklistStore.markAITransformCompleted()
+            self.refreshChecklist()
+        }
+    }
+
+    private func insertIntoScratchpad(_ text: String) {
+        guard isLiveExpansionReady else { return }
+        scratchField.stringValue = text
+        view.window?.makeFirstResponder(scratchField)
     }
 
     @objc private func tryAISandboxTapped() {
@@ -980,11 +1226,16 @@ final class HomeViewController: NSViewController {
             title: loc.s("home.checklist.step.searchPalette"),
             subtitle: nil,
             completed: paletteDone,
-            actionBadgeTitle: paletteDone ? nil : shortcutText,
+            actionBadgeTitle: paletteDone
+                ? nil
+                : (isActive ? shortcutText : loc.s("home.try.action.enableListening")),
             actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.mono(.caption2, .medium),
+            actionBadgeFont: isActive
+                ? DevTypeTheme.mono(.caption2, .medium)
+                : DevTypeTheme.font(.caption, .medium),
             rowAction: #selector(openSearchPaletteTapped)
         )
+        paletteRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
 
         // #124's AI and vault milestones use #128's single-control checklist row: the whole row
         // is the action (one Tab stop, no nested buttons), and the badge names what it does.

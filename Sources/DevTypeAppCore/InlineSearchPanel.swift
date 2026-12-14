@@ -192,6 +192,8 @@ enum InlineSearchPanel {
         mode: Mode,
         sourceApp: NSRunningApplication?,
         sourceSelection: SelectionReader.Outcome,
+        checklistStore: OnboardingChecklistStore = .shared,
+        onCancel: (() -> Void)? = nil,
         onPick: @escaping (Pick, NSRunningApplication?, SelectionReader.Outcome) -> Void
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "InlineSearchPanel")
@@ -216,7 +218,11 @@ enum InlineSearchPanel {
             },
             onCancel: {
                 close()
-                sourceApp?.activate()
+                if let onCancel {
+                    onCancel()
+                } else {
+                    sourceApp?.activate()
+                }
             }
         )
         panel.contentView = controller.view
@@ -247,8 +253,34 @@ enum InlineSearchPanel {
 
         self.panel = panel
         self.controller = controller
-        OnboardingChecklistStore.shared.markSearchPaletteOpened()
+        checklistStore.markSearchPaletteOpened()
         installDismissWatchers(for: panel)
+    }
+
+    /// Home scratchpad sandbox path: opens the palette directly without capturing an external
+    /// `sourceApp` or running `SelectionReader.readSelection`, and delivers the picked row to
+    /// `onPick` so Home can resolve and insert it into `scratchField` without hitting
+    /// `SourceAppDelivery`'s `.ownProcess` refusal.
+    static func openFromSandbox(
+        store: SnippetStore = .shared,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        onCancel: (() -> Void)? = nil,
+        onPick: @escaping (Pick) -> Void
+    ) {
+        close()
+        present(
+            store: store,
+            loc: loc,
+            mode: .insert,
+            sourceApp: nil,
+            sourceSelection: .failure(.noSourceSelection),
+            checklistStore: checklistStore,
+            onCancel: onCancel,
+            onPick: { pick, _, _ in
+                onPick(pick)
+            }
+        )
     }
 
     // MARK: - Session-aware dismissal
