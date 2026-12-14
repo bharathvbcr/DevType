@@ -254,20 +254,29 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
+    private let audioArbitrator: VoiceAudioArbitrator
     private let speechHandoff: @Sendable () async -> Void
 
-    private convenience init() {
-        self.init(speechHandoff: {
+    init(
+        audioArbitrator: VoiceAudioArbitrator = .shared,
+        speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
-        })
-    }
-
-    init(speechHandoff: @escaping @Sendable () async -> Void) {
+        }
+    ) {
+        self.audioArbitrator = audioArbitrator
         self.speechHandoff = speechHandoff
     }
 
-    /// Stops any active speech synthesis before dictation captures the microphone.
+    /// Preempts any active speech output lease via `VoiceAudioArbitrator` before dictation
+    /// captures the microphone.
+    func preemptActiveSpeechForDictation() async {
+        await audioArbitrator.preemptActiveOutput(reason: "dictation")
+    }
+
+    /// Single active audio owner: preempts the arbitrator's output lease, then stops any
+    /// speech still owned by `VoiceSpeechController`, before dictation opens the microphone.
     func performSpeechHandoff() async {
+        await preemptActiveSpeechForDictation()
         await speechHandoff()
     }
 
@@ -376,16 +385,23 @@ public final class VoiceDictationController: @unchecked Sendable {
                 lastRetryableAICommand = nil
             }
             Task { @MainActor in VoiceHUDPanel.shared.closeRecoveryPopover() }
-            let handoff = speechHandoff
-            Task { await handoff() }
             let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-            startDictation(
-                attempt: attempt,
-                app: app,
-                mode: .handsFree,
-                engine: VoicePreferences.effectiveEngine,
-                liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
-            )
+            let engine = VoicePreferences.effectiveEngine
+            let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
+            Task { [weak self] in
+                guard let self else { return }
+                await self.performSpeechHandoff()
+                guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
+                    return
+                }
+                self.startDictation(
+                    attempt: attempt,
+                    app: app,
+                    mode: .handsFree,
+                    engine: engine,
+                    liveRecognitionRequested: liveRecognitionRequested
+                )
+            }
         case .cancelPreparation:
             EventTapEngine.shared.setVoiceSessionActive(false)
         case .stop(let attempt):
@@ -406,13 +422,22 @@ public final class VoiceDictationController: @unchecked Sendable {
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        startDictation(
-            attempt: attempt,
-            app: app,
-            mode: .hold,
-            engine: VoicePreferences.effectiveEngine,
-            liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
-        )
+        let engine = VoicePreferences.effectiveEngine
+        let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
+        Task { [weak self] in
+            guard let self else { return }
+            await self.performSpeechHandoff()
+            guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
+                return
+            }
+            self.startDictation(
+                attempt: attempt,
+                app: app,
+                mode: .hold,
+                engine: engine,
+                liveRecognitionRequested: liveRecognitionRequested
+            )
+        }
     }
 
     /// Releases a held dictation trigger. Stops capture only while still in `.hold` mode;
@@ -443,13 +468,22 @@ public final class VoiceDictationController: @unchecked Sendable {
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
         let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
-        startDictation(
-            attempt: attempt,
-            app: app,
-            mode: .handsFree,
-            engine: VoicePreferences.effectiveEngine,
-            liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
-        )
+        let engine = VoicePreferences.effectiveEngine
+        let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
+        Task { [weak self] in
+            guard let self else { return }
+            await self.performSpeechHandoff()
+            guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
+                return
+            }
+            self.startDictation(
+                attempt: attempt,
+                app: app,
+                mode: .handsFree,
+                engine: engine,
+                liveRecognitionRequested: liveRecognitionRequested
+            )
+        }
     }
 
     /// Stops an active `.handsFree` session.
@@ -928,7 +962,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             let effectiveMode = lock.withLock { activeDictationMode }
             // Single active audio owner: stop any speech synthesis before opening the microphone
             // so spoken output cannot leak into the dictation transcript.
-            await speechHandoff()
+            await performSpeechHandoff()
             guard lock.withLock({ lifecycle.mayEnterCoordinator(attempt: attempt) }) else {
                 clearCoordinatorStartTask(attempt: attempt)
                 return

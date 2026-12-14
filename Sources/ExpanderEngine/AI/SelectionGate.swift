@@ -157,7 +157,7 @@ public extension SelectionReader {
         case clipboard
     }
 
-    enum Outcome: Equatable {
+    enum Outcome: Equatable, Sendable {
         case selection(Result)
         case failure(Failure)
 
@@ -600,8 +600,12 @@ public extension SelectionReader {
     static func outcomeForClipboardCapture(
         text: String?,
         bundleID: String?,
+        clipboardPrivacyMarkers: ClipboardPrivacyMarkers = [],
         isWeakAX: (String) -> Bool = { SelectionReader.isWeakAXApp(bundleID: $0) }
     ) -> Outcome? {
+        if clipboardPrivacyMarkers.isConcealed {
+            return .failure(.concealedSelection)
+        }
         guard let text, !isBlankSelection(text) else { return nil }
         guard text.count <= SelectionReader.maxSelectionCharacters else {
             return .failure(.selectionTooLarge(text.count))
@@ -612,7 +616,8 @@ public extension SelectionReader {
                 bundleID: bundleID,
                 isWeakAX: bundleID.map(isWeakAX) ?? false,
                 source: .clipboard,
-                via: .clipboardCopy
+                via: .clipboardCopy,
+                clipboardPrivacyMarkers: clipboardPrivacyMarkers
             )
         )
     }
