@@ -28,6 +28,7 @@ final class HomeViewController: NSViewController {
     private let openOnboarding: () -> Void
     private let openPermissionRecovery: () -> Void
     private let openSearchPalette: () -> Void
+    private let notificationCenter: NotificationCenter
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
@@ -72,8 +73,12 @@ final class HomeViewController: NSViewController {
     )
 
     private var statusObserver: NSObjectProtocol?
+    private var liveStatusObserver: NSObjectProtocol?
     private var checklistObserver: NSObjectProtocol?
     private var isRefreshingChecklist = false
+    private var liveStatusRefreshScheduled = false
+    /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
+    private(set) var refreshCount = 0
 
     init(
         store: SnippetStore = .shared,
@@ -117,7 +122,8 @@ final class HomeViewController: NSViewController {
         },
         openSearchPalette: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openCopyPalette(nil)
-        }
+        },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.store = store
         self.checklistStore = checklistStore
@@ -143,6 +149,7 @@ final class HomeViewController: NSViewController {
         self.openOnboarding = openOnboarding
         self.openPermissionRecovery = openPermissionRecovery
         self.openSearchPalette = openSearchPalette
+        self.notificationCenter = notificationCenter
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -150,8 +157,9 @@ final class HomeViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
-        if let statusObserver { NotificationCenter.default.removeObserver(statusObserver) }
-        if let checklistObserver { NotificationCenter.default.removeObserver(checklistObserver) }
+        if let statusObserver { notificationCenter.removeObserver(statusObserver) }
+        if let liveStatusObserver { notificationCenter.removeObserver(liveStatusObserver) }
+        if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -247,19 +255,46 @@ final class HomeViewController: NSViewController {
     }
 
     private func installObservers() {
-        statusObserver = NotificationCenter.default.addObserver(
+        statusObserver = notificationCenter.addObserver(
             forName: .devTypePreferencesChanged,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             self?.refresh()
         }
-        checklistObserver = NotificationCenter.default.addObserver(
+        liveStatusObserver = notificationCenter.addObserver(
+            forName: .devTypeLiveStatusChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleLiveStatusRefresh()
+        }
+        checklistObserver = notificationCenter.addObserver(
             forName: OnboardingChecklistStore.didChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             self?.refreshChecklist()
+        }
+    }
+
+    private func scheduleLiveStatusRefresh() {
+        guard isViewLoaded,
+              !view.isHiddenOrHasHiddenAncestor,
+              view.window?.isVisible == true else {
+            return
+        }
+        guard !liveStatusRefreshScheduled else { return }
+        liveStatusRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.liveStatusRefreshScheduled = false
+            guard self.isViewLoaded,
+                  !self.view.isHiddenOrHasHiddenAncestor,
+                  self.view.window?.isVisible == true else {
+                return
+            }
+            self.refresh()
         }
     }
 
@@ -986,6 +1021,7 @@ final class HomeViewController: NSViewController {
     // MARK: - Refresh
 
     func refresh() {
+        refreshCount += 1
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
         let liveExpansionReady = snapshot.canListenTap && tapRunning && engine.isEnabled
@@ -1246,7 +1282,9 @@ final class HomeViewController: NSViewController {
         }
 
         starterChipsStack.isHidden = starters.isEmpty
-        scratchField.isEnabled = liveListeningActive
+        if scratchField.isEnabled != liveListeningActive {
+            scratchField.isEnabled = liveListeningActive
+        }
         scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
         scratchRecoveryBtn.isHidden = liveListeningActive
 

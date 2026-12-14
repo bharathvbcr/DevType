@@ -331,6 +331,7 @@ extension AppDelegate {
             recovery.applyCoordinatorStatus(status)
         }
         refreshStatusItemUI()
+        NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {

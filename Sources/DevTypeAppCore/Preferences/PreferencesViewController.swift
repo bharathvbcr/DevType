@@ -78,6 +78,7 @@ final class PreferencesViewController: NSViewController {
         advanced.onLibraryReset = { [weak self] in
             self?.snippets.reload()
             self?.stats.reload()
+            NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
         }
         hadLocalizationBlockingOperation = operationCenter.hasPreferencesLocalizationBlockingOperation
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
@@ -423,7 +424,9 @@ final class PreferencesViewController: NSViewController {
         } else {
             panes[tab]?.alphaValue = 1
         }
-        if wasBuilt, paneController(for: tab)?.refreshesOnSelect == true {
+        if wasBuilt,
+           !reloadedSinceLastPass.contains(tab),
+           tab == .home || paneController(for: tab)?.refreshesOnSelect == true {
             reload(tab)
         }
         paneController(for: tab)?.didSelect()
@@ -577,6 +580,7 @@ final class PreferencesViewController: NSViewController {
         guard let controller = paneController(for: tab) else {
             let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
             homeViewController = homeVC
+            addChild(homeVC)
             let homeView = homeVC.view
             // The Home controller owns an NSScrollView, but its view is embedded in this
             // constraint-managed host just like every other Preferences pane.

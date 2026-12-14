@@ -323,6 +323,7 @@ extension AppDelegate {
             guard let self else { return }
             self.syncBiometryPreferenceChange()
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
         }
     }
 

@@ -107,6 +107,25 @@ final class UIPerformanceReuseTests: XCTestCase {
         XCTAssertEqual(prefs.paneReloadCounts[.advanced], before + 1, "diagnostics tabs must stay live on select")
     }
 
+    func testHomeChildContainmentAndTabReselectionReload() throws {
+        let controller = freshPreferences()
+        controller.show(tab: .home, hotkeyManager: nil)
+        defer { controller.window?.close() }
+        let prefs = try viewController(of: controller)
+
+        XCTAssertEqual(prefs.reloadAllCount, 1)
+        XCTAssertEqual(prefs.paneReloadCounts[.home], 1)
+        XCTAssertTrue(
+            prefs.children.contains { $0 is HomeViewController },
+            "HomeViewController must be contained in PreferencesViewController.children once built"
+        )
+
+        prefs.select(.general)
+        let before = prefs.paneReloadCounts[.home] ?? 0
+        prefs.select(.home)
+        XCTAssertEqual(prefs.paneReloadCounts[.home], before + 1, "returning to Home must reload it once")
+    }
+
     // MARK: - Conflict scan cache
 
     private func makeStore(_ triggers: [String]) throws -> (SnippetStore, URL) {
