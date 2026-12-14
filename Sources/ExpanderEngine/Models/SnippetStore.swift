@@ -438,6 +438,47 @@ public final class SnippetStore {
         }
     }
 
+    /// Progress stage reported by asynchronous library relocations.
+    public enum RelocationStage: Equatable {
+        case preflight
+        case materializing(pendingCount: Int, totalCount: Int)
+        case stagingImages(copiedCount: Int, totalCount: Int)
+        case committing
+    }
+
+    /// Typed reason a library relocation aborted before committing.
+    public enum RelocationFailureKind: Equatable {
+        case healthBlocked
+        case newerSchema
+        case unresolvedConflicts
+        case materializationTimedOut(pendingFiles: [String])
+        case cancelled
+        case imageMigrationFailed(ImageAttachmentStore.ImageMigrationResult)
+        case concurrentModification
+        case writeFailed
+        case targetUnreadable
+    }
+
+    /// Thread-safe cancellation token for asynchronous library relocation.
+    public final class RelocationCancellationToken {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        public init() {}
+
+        public func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        public var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
     /// `message` explains a failure, or — on success — something the user should still know,
     /// such as a local backup that could not be written before a link.
     public struct RelocationResult: Equatable {
@@ -445,6 +486,24 @@ public final class SnippetStore {
         public let backupURL: URL?
         public let message: String?
         public let activeLocation: URL
+        public let failureKind: RelocationFailureKind?
+        public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
+
+        public init(
+            success: Bool,
+            backupURL: URL?,
+            message: String?,
+            activeLocation: URL,
+            failureKind: RelocationFailureKind? = nil,
+            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil
+        ) {
+            self.success = success
+            self.backupURL = backupURL
+            self.message = message
+            self.activeLocation = activeLocation
+            self.failureKind = failureKind
+            self.imageMigration = imageMigration
+        }
     }
 
     public enum DeviceStateKey {
@@ -459,6 +518,9 @@ public final class SnippetStore {
 
     /// §0.3: bounded wait for `startDownloadingUbiquitousItem` to materialize the file.
     public static let ubiquitousDownloadTimeout: TimeInterval = 2.0
+
+    /// Bounded wait for iCloud materialization during user-initiated library relocation.
+    public static let relocationMaterializationTimeout: TimeInterval = 30.0
 
     enum FileDigest: Equatable {
         case absent
@@ -779,6 +841,8 @@ public final class SnippetStore {
     /// from `coalesceQueue`: a pending download parks here for up to
     /// `ubiquitousDownloadTimeout` and must not delay external-change coalescing.
     let materializeQueue = DispatchQueue(label: "devtype.store.materialize", qos: .utility)
+    /// Dedicated queue for user-initiated asynchronous library relocations.
+    let relocationQueue = DispatchQueue(label: "devtype.store.relocation", qos: .userInitiated)
     let materializationLock = NSLock()
     /// Monotonic token so overlapping schedules collapse into one live poll.
     var materializationGeneration: UInt64 = 0

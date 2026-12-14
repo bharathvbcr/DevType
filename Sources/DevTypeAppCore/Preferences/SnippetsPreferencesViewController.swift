@@ -12,6 +12,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
+    private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
+    private var relocationProgressSheet: RelocationProgressSheet?
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, family: .monospaced,
@@ -236,7 +238,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     /// Copies the library into a folder the user picks (an iCloud/Dropbox folder, typically)
-    /// and switches to it. `saveSnippetsAs` backs up anything it overwrites there.
+    /// and switches to it. `saveSnippetsAsAsync` materializes evicted iCloud files, stages
+    /// images, and backs up anything it overwrites there.
     @objc private func libraryMoveClicked() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -246,8 +249,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.move")
         panel.message = loc.s("prefs.snippets.library.move.message")
         panel.prompt = loc.s("prefs.snippets.library.move")
-        presentLibraryPanel(panel) { url in
-            SnippetStore.shared.saveSnippetsAs(toDirectory: url)
+        presentLibraryPanel(panel) { [weak self] url in
+            guard let self else { return }
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.saveSnippetsAsAsync(
+                    toDirectory: url,
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
         }
     }
 
@@ -262,8 +273,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.link")
         panel.message = loc.s("prefs.snippets.library.link.message")
         panel.prompt = loc.s("prefs.snippets.library.link")
-        presentLibraryPanel(panel) { url in
-            SnippetStore.shared.linkToSnippets(at: url)
+        presentLibraryPanel(panel) { [weak self] url in
+            guard let self else { return }
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.linkToSnippetsAsync(
+                    at: url,
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
         }
     }
 
@@ -275,7 +294,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         alert.addButton(withTitle: loc.s("common.cancel"))
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
-            self.reportRelocation(SnippetStore.shared.stopSyncing())
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.stopSyncingAsync(
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
         }
         if let window = view.window {
             alert.beginSheetModal(for: window, completionHandler: finish)
@@ -286,11 +311,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private func presentLibraryPanel(
         _ panel: NSOpenPanel,
-        perform: @escaping (URL) -> SnippetStore.RelocationResult
+        perform: @escaping (URL) -> Void
     ) {
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self, response == .OK, let url = panel.url else { return }
-            self.reportRelocation(perform(url))
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            perform(url)
         }
         if let window = view.window {
             panel.beginSheetModal(for: window, completionHandler: finish)
@@ -299,13 +324,67 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    private func runAsyncRelocation(
+        _ start: (
+            SnippetStore.RelocationCancellationToken,
+            @escaping (SnippetStore.RelocationStage) -> Void,
+            @escaping (SnippetStore.RelocationResult) -> Void
+        ) -> Void
+    ) {
+        guard activeRelocationToken == nil else { return }
+        let token = SnippetStore.RelocationCancellationToken()
+        activeRelocationToken = token
+
+        let sheet = RelocationProgressSheet(
+            title: loc.s("prefs.snippets.library.progress.title"),
+            status: loc.s("prefs.snippets.library.progress.preflight"),
+            cancelTitle: loc.s("common.cancel")
+        ) {
+            token.cancel()
+        }
+        relocationProgressSheet = sheet
+        sheet.present(on: view.window)
+
+        start(
+            token,
+            { [weak self, weak sheet] stage in
+                guard let self, let sheet else { return }
+                sheet.updateStatus(self.localizedStatus(for: stage))
+            },
+            { [weak self] result in
+                guard let self else { return }
+                self.relocationProgressSheet?.dismiss()
+                self.relocationProgressSheet = nil
+                self.activeRelocationToken = nil
+                self.reportRelocation(result)
+            }
+        )
+    }
+
+    private func localizedStatus(for stage: SnippetStore.RelocationStage) -> String {
+        switch stage {
+        case .preflight:
+            return loc.s("prefs.snippets.library.progress.preflight")
+        case .materializing(let pendingCount, let totalCount):
+            return loc.s("prefs.snippets.library.progress.materializing", pendingCount, totalCount)
+        case .stagingImages(let copiedCount, let totalCount):
+            return loc.s("prefs.snippets.library.progress.stagingImages", copiedCount, totalCount)
+        case .committing:
+            return loc.s("prefs.snippets.library.progress.committing")
+        }
+    }
+
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
     private func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
+        LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         if result.success {
             var message = loc.s("prefs.snippets.library.done.body", result.activeLocation.path)
+            if let migration = result.imageMigration, migration.copiedCount > 0 {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.images", migration.copiedCount)
+            }
             if let backup = result.backupURL {
                 message += "\n\n" + loc.s("prefs.snippets.library.done.backup", backup.path)
             }
@@ -319,12 +398,52 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 message: message,
                 window: view.window
             )
-        } else {
-            DevTypeAlert.warn(
-                title: loc.s("prefs.snippets.library.failed.title"),
-                message: result.message ?? loc.s("prefs.snippets.library.failed.title"),
+            return
+        }
+
+        if result.failureKind == .cancelled {
+            DevTypeAlert.info(
+                title: loc.s("prefs.snippets.library.cancelled.title"),
+                message: loc.s("prefs.snippets.library.cancelled.body"),
                 window: view.window
             )
+            return
+        }
+
+        DevTypeAlert.warn(
+            title: loc.s("prefs.snippets.library.failed.title"),
+            message: localizedFailureMessage(for: result),
+            window: view.window
+        )
+    }
+
+    private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {
+        switch result.failureKind {
+        case .healthBlocked:
+            return loc.s("prefs.snippets.library.failed.health")
+        case .newerSchema:
+            return loc.s("prefs.snippets.library.failed.newerSchema")
+        case .unresolvedConflicts:
+            return loc.s("prefs.snippets.library.failed.conflicts")
+        case .materializationTimedOut(let pendingFiles):
+            return loc.s("prefs.snippets.library.failed.timeout", pendingFiles.joined(separator: ", "))
+        case .imageMigrationFailed(let migration):
+            if let dirError = migration.directoryCreationError, !dirError.isEmpty {
+                return result.message ?? dirError
+            }
+            return loc.s(
+                "prefs.snippets.library.failed.images",
+                migration.failedCount + migration.evictedCount,
+                migration.failedFiles.joined(separator: ", ")
+            )
+        case .concurrentModification:
+            return loc.s("prefs.snippets.library.failed.concurrent")
+        case .targetUnreadable:
+            return loc.s("prefs.snippets.library.failed.targetUnreadable")
+        case .cancelled:
+            return loc.s("prefs.snippets.library.cancelled.body")
+        case .writeFailed, .none:
+            return result.message ?? loc.s("prefs.snippets.library.failed.title")
         }
     }
 
@@ -515,5 +634,110 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             message: loc.s("prefs.repetition.forget.done"),
             window: view.window
         )
+    }
+}
+
+/// Lightweight cancelable progress sheet displayed while iCloud files materialize
+/// and images stage during library relocation.
+private final class RelocationProgressSheet: NSObject {
+    private let panel: NSPanel
+    private let spinner: NSProgressIndicator
+    private let statusLabel: NSTextField
+    private let cancelButton: CapsuleButton
+    private let onCancel: () -> Void
+    private weak var hostWindow: NSWindow?
+
+    init(title: String, status: String, cancelTitle: String, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+        self.panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 128),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        self.spinner = NSProgressIndicator()
+        self.statusLabel = DevTypeTheme.makeLabel(
+            status,
+            style: .caption2,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        self.cancelButton = CapsuleButton(
+            title: cancelTitle,
+            style: .secondary,
+            target: nil,
+            action: nil
+        )
+        super.init()
+
+        panel.title = title
+        panel.isReleasedWhenClosed = false
+
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.isIndeterminate = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            title,
+            style: .body,
+            weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelClicked)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
+        content.addSubview(spinner)
+        content.addSubview(titleLabel)
+        content.addSubview(statusLabel)
+        content.addSubview(cancelButton)
+
+        NSLayoutConstraint.activate([
+            spinner.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            spinner.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
+
+            titleLabel.leadingAnchor.constraint(equalTo: spinner.trailingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            titleLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+
+            statusLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            statusLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+
+            cancelButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            cancelButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
+        ])
+
+        panel.contentView = content
+    }
+
+    func present(on window: NSWindow?) {
+        spinner.startAnimation(nil)
+        guard let window else { return }
+        hostWindow = window
+        window.beginSheet(panel, completionHandler: nil)
+    }
+
+    func updateStatus(_ text: String) {
+        statusLabel.stringValue = text
+    }
+
+    func dismiss() {
+        spinner.stopAnimation(nil)
+        if let hostWindow, panel.isSheet {
+            hostWindow.endSheet(panel)
+        }
+        panel.close()
+        hostWindow = nil
+    }
+
+    @objc private func cancelClicked() {
+        cancelButton.isEnabled = false
+        onCancel()
     }
 }

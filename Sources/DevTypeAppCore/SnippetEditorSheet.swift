@@ -186,6 +186,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var listenButton: ComposerPillButton?
     private(set) var isAuditioningSpeech = false
     private var speechObserverToken: UUID?
+    private var imageMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -309,6 +310,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     deinit {
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
+        }
+        if let imageMaterializationObserver {
+            NotificationCenter.default.removeObserver(imageMaterializationObserver)
         }
         if isAuditioningSpeech {
             speechController.stop()
@@ -883,6 +887,20 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        if imageMaterializationObserver == nil {
+            imageMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: ImageAttachmentStore.didMaterializeImageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      self.pickedImageURL == nil,
+                      !self.attachedImagePath.isEmpty,
+                      let path = notification.userInfo?["path"] as? String,
+                      path == self.attachedImagePath else { return }
+                self.updateImageUI()
+            }
+        }
         triggerDidChange()
     }
 
