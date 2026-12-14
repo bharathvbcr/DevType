@@ -135,6 +135,50 @@ final class VoiceModifierTriggerStateMachineTests: XCTestCase {
         )
     }
 
+    func testLockInHandsFreeAfterKeyReleaseEnablesTapToStop() {
+        var machine = VoiceModifierTriggerStateMachine(
+            configuration: .init(boundModifier: .rightOption, activationMode: .hybrid)
+        )
+
+        guard case .armHoldTimer(let token, _) = machine.handleFlagsChanged(
+            keyCode: Int64(VoiceModifierKey.rightOption.keyCode),
+            flags: .maskAlternate
+        ) else {
+            return XCTFail("Expected hold timer")
+        }
+        XCTAssertEqual(machine.handleHoldTimerFired(token: token), .startHold)
+
+        // User releases the held modifier while a modal preflight alert is open.
+        XCTAssertEqual(
+            machine.handleFlagsChanged(
+                keyCode: Int64(VoiceModifierKey.rightOption.keyCode),
+                flags: []
+            ),
+            .stopHold
+        )
+        XCTAssertEqual(machine.state, .idle)
+
+        // Confirming the alert promotes the session to hands-free.
+        machine.notifySessionLockedHandsFree()
+        XCTAssertEqual(machine.state, .handsFree)
+
+        // Tapping the modifier stops the promoted hands-free session.
+        XCTAssertEqual(
+            machine.handleFlagsChanged(
+                keyCode: Int64(VoiceModifierKey.rightOption.keyCode),
+                flags: .maskAlternate
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            machine.handleFlagsChanged(
+                keyCode: Int64(VoiceModifierKey.rightOption.keyCode),
+                flags: []
+            ),
+            .stopHandsFree
+        )
+    }
+
     func testShortcutsDisabledSuppressesTrigger() {
         var machine = VoiceModifierTriggerStateMachine(
             configuration: .init(

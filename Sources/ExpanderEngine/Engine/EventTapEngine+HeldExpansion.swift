@@ -252,6 +252,7 @@ extension EventTapEngine {
         let pendingURLContext: FrontmostContext? = hold.payload.match.needsURLVerification
             ? hold.payload.context
             : nil
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: snippet,
@@ -265,7 +266,8 @@ extension EventTapEngine {
                 textSuffix: suffix,
                 caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger),
                 captures: matchedCaptures,
-                pendingURLContext: pendingURLContext
+                pendingURLContext: pendingURLContext,
+                tapMatchedAt: tapMatchedAt
             )
         }
     }

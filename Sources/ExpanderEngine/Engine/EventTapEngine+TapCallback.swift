@@ -462,7 +462,7 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
-        let snapshot = PermissionCoordinator.shared.cachedSnapshot
+        let snapshot = expansionEnvironment.permissionSnapshot()
         // Dedicated terminals only on hot path (cached bundle ID); IDE shell needs AX → deferred.
         let isTerminal = context.isTerminal
         // This used to render the whole snippet first — macros, nested `{{snippet:…}}` lookups
@@ -576,6 +576,7 @@ extension EventTapEngine {
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
         let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: matchedSnippet,
@@ -588,7 +589,8 @@ extension EventTapEngine {
                 armedFocusPID: focusPID,
                 caseShape: match.caseShape,
                 captures: matchedCaptures,
-                pendingURLContext: pendingURLContext
+                pendingURLContext: pendingURLContext,
+                tapMatchedAt: tapMatchedAt
             )
         }
         return nil // Swallow only after sync-safe planner allow

@@ -403,6 +403,11 @@ public final class EventTapEngine {
     /// stage "the flag says secure, the system says otherwise" without owning the real state.
     var liveSecureInputProbe: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
 
+    /// External system reads made on the deferred expansion path (permissions, AX focus, expand
+    /// gate, clipboard, frontmost PID, retry policy, clock, telemetry). Injectable for headless
+    /// end-to-end benchmarks and tests.
+    var expansionEnvironment: ExpansionEnvironment = .live
+
     let matchDropLock = UnfairLock()
     var _matchDrops = MatchDropCounters()
 
