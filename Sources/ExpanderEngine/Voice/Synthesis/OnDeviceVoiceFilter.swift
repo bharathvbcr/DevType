@@ -96,13 +96,10 @@ public enum OnDeviceVoiceFilter {
         privacyRoute: PrivacyRoute = .onDeviceOnly,
         descriptor: SynthesisProviderDescriptor = providerDescriptor
     ) -> Bool {
-        let candidate = SynthesisVoiceCandidate(
-            identifier: identifier,
-            name: "",
-            language: "",
-            isThirdPartyAudioUnitExtension: !identifier.hasPrefix(appleVoicePrefix)
-        )
-        return isPermitted(candidate, privacyRoute: privacyRoute, descriptor: descriptor)
+        guard privacyRoute.permits(descriptor.privacyRoute) else {
+            return false
+        }
+        return isValidAppleVoiceIdentifier(identifier)
     }
 
     /// Filters a list of candidate voices down to admitted built-in Apple voices.

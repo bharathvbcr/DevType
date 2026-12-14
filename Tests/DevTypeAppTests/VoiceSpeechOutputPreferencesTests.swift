@@ -113,6 +113,39 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertTrue(mock.isSpeaking)
     }
 
+    func testReloadKeepsTheStoredVoiceWhileTheVoiceListIsTransientlyEmpty() {
+        let samantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let kyoko = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+            name: "Kyoko",
+            language: "ja-JP"
+        )
+        VoicePreferences.speechVoiceIdentifier = samantha.identifier
+        // AVSpeechSynthesisVoice.speechVoices() can come back empty while voice assets load.
+        let mock = MockSpeechSynthesizer(voices: [])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertEqual(
+            VoicePreferences.speechVoiceIdentifier,
+            samantha.identifier,
+            "Opening Preferences while the voice list is empty must not erase the chosen voice"
+        )
+
+        mock.voices = [samantha, kyoko]
+        controller.reload()
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            samantha.identifier
+        )
+    }
+
     func testVoiceSelectionAndSlidersPersistClampedValuesAndUpdateReadouts() {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
