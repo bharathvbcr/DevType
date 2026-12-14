@@ -173,7 +173,8 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
     func testBackToBackKeyMacrosParseAsSeparateTokens() {
         XCTAssertEqual(MacroParser.parse("%key:tab%%key:enter%"), [.key("tab"), .key("enter")])
-        XCTAssertEqual(MacroParser.parse("Hi%key:tab%%clipboard%"), [.text("Hi"), .key("tab"), .clipboard])
+        XCTAssertEqual(MacroParser.parse("%clipboard%key:enter%"), [.clipboard, .key("enter")])
+        XCTAssertEqual(MacroParser.parse("Hi%key:tab%%clipboard"), [.text("Hi"), .key("tab"), .clipboard])
         XCTAssertEqual(MacroParser.parse("%key:left%%key:backspace%"), [.key("left"), .key("backspace")])
         // Bodies other than a key name still read `%%` as an escaped percent.
         XCTAssertEqual(
@@ -188,7 +189,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
     func testImportDiagnosticAndRuntimeRefusalAgreeOnInlineKeys() {
         let cases: [(template: String, inline: Bool)] = [
             ("Jane%key:tab%Doe", true),
-            ("%key:tab%%clipboard%", true),
+            ("%key:tab%%clipboard", true),
             ("%key:tab%%snippet:sig%", true),
             ("%key:tab%%filltext:name=Last%", true),
             ("%key:tab%%|", true),
