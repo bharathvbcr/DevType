@@ -1,5 +1,27 @@
 import Foundation
 
+/// Which backend `AITransformRouter` selects for AI text transforms.
+public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
+    /// Use Apple Foundation Models when available on macOS 26+, otherwise fall back to an
+    /// installed embedded local model or the configured loopback local LLM server.
+    case automatic
+    /// Always use Apple Foundation Models (macOS 26+).
+    case appleIntelligence
+    /// Always use the embedded in-process local LLM runtime (macOS 14+).
+    case embeddedLocalLLM
+    /// Always use the configured loopback local LLM server (Ollama or OpenAI-compatible).
+    case localLLM
+
+    public var localizationKey: String {
+        switch self {
+        case .automatic: return "prefs.ai.provider.automatic"
+        case .appleIntelligence: return "prefs.ai.provider.appleIntelligence"
+        case .embeddedLocalLLM: return "prefs.ai.backend.embedded"
+        case .localLLM: return "prefs.ai.provider.localLLM"
+        }
+    }
+}
+
 /// Persistence for the Preferences AI tab and runtime gates (`devtype.ai.*`).
 ///
 /// Master enable defaults **off** (`UserDefaults.bool` is false when unset).
@@ -139,6 +161,57 @@ public enum AIPreferences {
         typedPathAllowlist = typedPathAllowlist.filter { !remove.contains($0.lowercased()) }
     }
 
+    // MARK: - Provider & local LLM model
+
+    public static let providerModeKey = "devtype.ai.providerMode"
+    public static let localModelOverrideKey = "devtype.ai.localModelOverride"
+
+    /// Active AI backend selection. Defaults to `.appleIntelligence`.
+    ///
+    /// The local LLM path (`.localLLM`, and `.automatic`'s fallback to it) sends the selected
+    /// text to whatever server answers on the configured loopback port, so it is opt-in: a user
+    /// who never chose a provider keeps the Apple-only behaviour DevType had before local LLM
+    /// support, and never has text sent to a local server they did not pick.
+    public static let defaultProviderMode: AIProviderMode = .appleIntelligence
+
+    public static var providerMode: AIProviderMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: providerModeKey),
+                  let mode = AIProviderMode(rawValue: raw) else {
+                return defaultProviderMode
+            }
+            return mode
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: providerModeKey)
+        }
+    }
+
+    /// Optional model name override for AI transforms on the local LLM backend.
+    /// When `nil`, falls back to `VoicePreferences.localLLMModel`.
+    public static var localModelOverride: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: localModelOverrideKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: localModelOverrideKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: localModelOverrideKey)
+            }
+        }
+    }
+
+    /// Model identifier sent to the local loopback LLM server for AI transforms.
+    public static var effectiveLocalModel: String {
+        localModelOverride ?? VoicePreferences.localLLMModel
+    }
+
     // MARK: - Semantic routing (C4 Stage 2)
 
     public static let semanticRoutingEnabledKey = "devtype.ai.semanticRoutingEnabled"
@@ -150,34 +223,13 @@ public enum AIPreferences {
         set { UserDefaults.standard.set(newValue, forKey: semanticRoutingEnabledKey) }
     }
 
-    // MARK: - Local AI Backend & Embedded Runtime
+    // MARK: - Embedded Local LLM Runtime
 
-    public static let selectedBackendKey = "devtype.ai.selectedBackend"
     public static let selectedLocalModelIDKey = "devtype.ai.selectedLocalModelID"
     public static let embeddedIdleUnloadSecondsKey = "devtype.ai.embeddedIdleUnloadSeconds"
-    public static let localHTTPEndpointKey = "devtype.ai.localHTTPEndpoint"
-    public static let localHTTPModelKey = "devtype.ai.localHTTPModel"
 
     /// Default idle timeout before the embedded runtime unloads model weights (5 minutes).
     public static let defaultEmbeddedIdleUnloadSeconds: TimeInterval = 300
-
-    /// Active AI inference backend. Defaults to Apple Foundation Models on macOS 26+
-    /// when available, and to the embedded local LLM runtime on macOS 14–25.
-    public static var selectedBackend: AITransformBackendKind {
-        get {
-            if let raw = UserDefaults.standard.string(forKey: selectedBackendKey),
-               let kind = AITransformBackendKind(rawValue: raw) {
-                return kind
-            }
-            if case .available = AITextTransformSupport.availability {
-                return .appleFoundationModels
-            }
-            return .embeddedLocalLLM
-        }
-        set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: selectedBackendKey)
-        }
-    }
 
     /// Identifier of the curated GGUF model selected for `EmbeddedLocalLLMBackend`.
     public static var selectedLocalModelID: String? {
@@ -221,73 +273,6 @@ public enum AIPreferences {
             UserDefaults.standard.set(clamped, forKey: embeddedIdleUnloadSecondsKey)
         }
     }
-
-    /// Validated loopback endpoint for `LocalHTTPTransformBackend` (Ollama or OpenAI-compatible).
-    /// Falls back to `VoicePreferences.localLLMEndpoint` when unset so users who already
-    /// configured a local endpoint in Voice preferences get zero-config reuse.
-    public static var localHTTPEndpoint: URL {
-        get {
-            if let raw = UserDefaults.standard.string(forKey: localHTTPEndpointKey),
-               let url = URL(string: raw),
-               LocalEndpointSecurity.isValid(url) {
-                return url
-            }
-            return VoicePreferences.localLLMEndpoint
-        }
-        set {
-            _ = setLocalHTTPEndpoint(newValue)
-        }
-    }
-
-    @discardableResult
-    public static func setLocalHTTPEndpoint(_ endpoint: URL) -> Bool {
-        guard LocalEndpointSecurity.isValid(endpoint) else { return false }
-        UserDefaults.standard.set(endpoint.absoluteString, forKey: localHTTPEndpointKey)
-        return true
-    }
-
-    /// Model identifier sent to the configured loopback HTTP LLM server.
-    /// Falls back to `VoicePreferences.localLLMModel` when unset.
-    public static var localHTTPModel: String {
-        get {
-            if let raw = UserDefaults.standard.string(forKey: localHTTPModelKey) {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    return trimmed
-                }
-            }
-            return VoicePreferences.localLLMModel
-        }
-        set {
-            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                UserDefaults.standard.removeObject(forKey: localHTTPModelKey)
-            } else {
-                UserDefaults.standard.set(trimmed, forKey: localHTTPModelKey)
-            }
-        }
-    }
-}
-
-/// Selectable on-device AI transform backend (macOS 14+).
-public enum AITransformBackendKind: String, CaseIterable, Sendable, Equatable, Codable {
-    /// In-process local LLM runtime with built-in model manager (macOS 14+).
-    case embeddedLocalLLM = "embedded"
-    /// Apple Foundation Models / Apple Intelligence (macOS 26+).
-    case appleFoundationModels = "appleFoundationModels"
-    /// Loopback Ollama or OpenAI-compatible HTTP server (macOS 14+).
-    case localHTTP = "localHTTP"
-
-    public var localizationKey: String {
-        switch self {
-        case .embeddedLocalLLM:
-            return "prefs.ai.backend.embedded"
-        case .appleFoundationModels:
-            return "prefs.ai.backend.appleFoundationModels"
-        case .localHTTP:
-            return "prefs.ai.backend.localHTTP"
-        }
-    }
 }
 
 // MARK: - Localization keys for AI errors / availability
@@ -312,6 +297,8 @@ public extension AIModelAvailability.Reason {
         case .deviceNotEligible: return "ai.availability.deviceNotEligible"
         case .appleIntelligenceNotEnabled: return "ai.availability.notEnabled"
         case .modelNotReady: return "ai.availability.modelNotReady"
+        case .localServerUnreachable: return "ai.availability.localServerUnreachable"
+        case .localEndpointInvalid: return "ai.availability.localEndpointInvalid"
         }
     }
 }
@@ -356,6 +343,12 @@ public extension AITransformError {
             return "ai.error.discarded"
         case .deferredBySystem:
             return "ai.error.deferredBySystem"
+        case .localServerUnreachable:
+            return "ai.error.localServerUnreachable"
+        case .localEndpointInvalid:
+            return "ai.error.localEndpointInvalid"
+        case .localResponseTooLarge:
+            return "ai.error.localResponseTooLarge"
         case .unknown:
             return "ai.error.unknown"
         }

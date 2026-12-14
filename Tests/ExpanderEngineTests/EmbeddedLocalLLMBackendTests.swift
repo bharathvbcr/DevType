@@ -115,8 +115,10 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
             observeMemoryPressure: false
         )
         let router = AITransformRouter(
+            appleBackend: nil,
             embeddedBackend: backend,
-            selectedBackendProvider: { .embeddedLocalLLM }
+            localBackend: LocalHTTPTransformBackend.shared,
+            providerModeProvider: { .embeddedLocalLLM }
         )
 
         let expectation = expectation(description: "cancelled transform completes with .discarded")
@@ -169,16 +171,14 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
             modelProvider: { "llama3.2" }
         )
         let availability = await backend.availability()
-        XCTAssertEqual(availability, .unavailable(.modelNotReady))
+        XCTAssertEqual(availability, .unavailable(.localEndpointInvalid))
 
         let result = await backend.transform(
             kind: .proofread,
             input: "test",
-            customInstructions: nil,
-            streamPartials: false,
-            onPartial: nil
+            customInstructions: nil
         )
-        XCTAssertEqual(result, .failure(.unavailable(.modelNotReady)))
+        XCTAssertEqual(result, .failure(.localEndpointInvalid))
     }
 }
 

@@ -89,7 +89,7 @@ final class HomeViewController: NSViewController {
         openSecretManager: (() -> Void)? = nil,
         openSecretManagerForSetup: (() -> Void)? = nil,
         aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
-            AITransformRouter.availability()
+            AITextTransformSupport.availability
         },
         biometricAvailabilityProvider: @escaping () -> BiometricGate.Availability = {
             BiometricGate.shared.availability()

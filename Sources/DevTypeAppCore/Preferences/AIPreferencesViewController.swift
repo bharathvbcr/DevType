@@ -4,9 +4,9 @@ import ExpanderEngine
 
 // MARK: - AI
 
-/// Apple Intelligence transforms: enablement, the palette shortcut, assistant behavior,
-/// per-action output modes, and the typed-path allowlist.
-final class AIPreferencesViewController: PreferencesPaneViewController {
+/// On-device AI transforms: enablement, backend provider, local LLM endpoint/model,
+/// palette shortcut, assistant behavior, per-action output modes, and the typed-path allowlist.
+final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFieldDelegate {
 
     enum OutputModeCategory: CaseIterable {
         case writing
@@ -60,24 +60,26 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
     private let aiSemanticRoutingSwitch = NSSwitch()
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
+    private var providerPill: PillBadgeView?
+    private let providerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let localLLMConfigContainer = NSStackView()
+    private let localLLMEndpointField = NSTextField()
+    private var localLLMScanButton: CapsuleButton?
+    private var localLLMStatusPill: PillBadgeView?
+    private let localLLMModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let localLLMModelField = NSTextField()
+    private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
+    private var localModelScanTask: Task<Void, Never>?
+    private var availabilityRefreshTask: Task<Void, Never>?
+    private var availabilityRefreshGeneration: UInt64 = 0
     private let aiAvailabilityLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
-    private let backendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let idleUnloadPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let embeddedSectionStack = NSStackView()
-    private let localHTTPSectionStack = NSStackView()
-    private let localHTTPEndpointField = NSTextField()
-    private let localHTTPModelField = NSTextField()
-    private let localHTTPStatusLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .micro,
-        color: DevTypeTheme.textSecondary,
-        wrapping: true
-    )
     private var modelStatusLabels: [String: NSTextField] = [:]
     private var modelProgressBars: [String: NSProgressIndicator] = [:]
     private var modelPrimaryButtons: [String: CapsuleButton] = [:]
@@ -128,7 +130,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         modelObserverToken = modelStorage.addObserver { [weak self] _, _ in
             DispatchQueue.main.async {
                 self?.refreshLocalModelsUI()
-                self?.refreshAvailabilityUI()
+                self?.applyAvailabilityPresentation(AITextTransformSupport.availability)
+                self?.refreshLiveAvailability()
             }
         }
     }
@@ -137,6 +140,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         if let token = modelObserverToken {
             modelStorage.removeObserver(token)
         }
+        localModelScanTask?.cancel()
+        availabilityRefreshTask?.cancel()
     }
 
     private static func makeAllowlistEditor() -> AppListEditorView {
@@ -178,16 +183,40 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             return
         }
 
-        // Enable + availability + backend & model manager
+        // Enable + provider + embedded model manager + local LLM + availability
         let enableCard = makeCard(title: loc.s("prefs.ai.enable.card"), symbol: "sparkles")
-        let disclaimerPill = PillBadgeView(text: loc.s("prefs.ai.pill.onDevice"), tint: DevTypeTheme.accent, showsDot: true)
+        let disclaimerPill = PillBadgeView(
+            text: loc.s("prefs.ai.pill.onDevice"),
+            tint: DevTypeTheme.accent,
+            showsDot: true
+        )
         disclaimerPill.translatesAutoresizingMaskIntoConstraints = false
+        providerPill = disclaimerPill
 
         let enableRow = makeToggleRow(
             title: loc.s("prefs.ai.enable"),
             toggle: aiEnabledSwitch,
             action: #selector(aiEnabledChanged)
         )
+
+        providerPopup.translatesAutoresizingMaskIntoConstraints = false
+        providerPopup.removeAllItems()
+        for mode in AIProviderMode.allCases {
+            providerPopup.addItem(withTitle: loc.s(mode.localizationKey))
+            providerPopup.lastItem?.representedObject = mode.rawValue
+        }
+        providerPopup.target = self
+        providerPopup.action = #selector(aiProviderModeChanged(_:))
+        providerPopup.setAccessibilityLabel(loc.s("prefs.ai.provider"))
+        providerPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        let providerRow = makeLabeledControlRow(
+            title: loc.s("prefs.ai.provider"),
+            control: providerPopup
+        )
+
+        configureLocalLLMConfiguration()
+        buildEmbeddedModelSection()
+
         let privacyNote = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.privacy"),
             style: .micro,
@@ -196,35 +225,18 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         )
         privacyNote.translatesAutoresizingMaskIntoConstraints = false
         aiAvailabilityLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let backendDivider = DevTypeTheme.makeHairline()
-        backendPopup.translatesAutoresizingMaskIntoConstraints = false
-        backendPopup.removeAllItems()
-        for backend in AITransformBackendKind.allCases {
-            backendPopup.addItem(withTitle: loc.s(backend.localizationKey))
-            backendPopup.lastItem?.representedObject = backend.rawValue
-        }
-        backendPopup.target = self
-        backendPopup.action = #selector(aiBackendChanged(_:))
-        backendPopup.setAccessibilityLabel(loc.s("prefs.ai.backend"))
-        let backendRow = makeLabeledControlRow(
-            title: loc.s("prefs.ai.backend"),
-            control: backendPopup
+        stackInCard(
+            enableCard,
+            views: [
+                disclaimerPill,
+                enableRow,
+                providerRow,
+                embeddedSectionStack,
+                localLLMConfigContainer,
+                privacyNote,
+                aiAvailabilityLabel
+            ]
         )
-
-        buildEmbeddedModelSection()
-        buildLocalHTTPSection()
-
-        stackInCard(enableCard, views: [
-            disclaimerPill,
-            enableRow,
-            privacyNote,
-            aiAvailabilityLabel,
-            backendDivider,
-            backendRow,
-            embeddedSectionStack,
-            localHTTPSectionStack
-        ])
 
         // Palette hotkey
         let hotkeyCard = makeCard(title: loc.s("prefs.ai.hotkey"), symbol: "keyboard")
@@ -469,11 +481,22 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             lappiAskSwitch.state = LappiPreferences.isAskEnabled ? .on : .off
             lappiRecordSwitch.state = LappiPreferences.isRecordEnabled ? .on : .off
         }
-        // One read per reload.
-        refreshAvailabilityUI()
-        refreshBackendSelectionUI()
+        let providerMode = AIPreferences.providerMode
+        if let idx = providerPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == providerMode.rawValue }) {
+            providerPopup.selectItem(at: idx)
+        }
+        updateProviderPill(for: providerMode)
+        embeddedSectionStack.isHidden = providerMode != .embeddedLocalLLM
+        localLLMConfigContainer.isHidden = providerMode != .localLLM && providerMode != .automatic
+        refreshIdleUnloadSelection()
         refreshLocalModelsUI()
-        refreshLocalHTTPFieldsUI()
+        localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
+        refreshLocalLLMModelsPopup()
+
+        // Show immediate availability, then probe the active backend asynchronously so
+        // local loopback servers reflect live reachability without blocking the main thread.
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
         aiPaletteRecorder?.setShortcut(HotkeyPreferences.aiPaletteShortcut)
         for (kind, popup) in aiOutputModePopups {
             let mode = AIPreferences.outputMode(for: kind)
@@ -582,7 +605,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         applyAIPaletteShortcut(.aiPaletteDefault)
     }
 
-    // MARK: - Embedded Local LLM & Local HTTP UI
+    // MARK: - Embedded Local LLM Model Manager
 
     private func buildEmbeddedModelSection() {
         embeddedSectionStack.orientation = .vertical
@@ -716,84 +739,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         return container
     }
 
-    private func buildLocalHTTPSection() {
-        localHTTPSectionStack.orientation = .vertical
-        localHTTPSectionStack.alignment = .leading
-        localHTTPSectionStack.spacing = 8
-        localHTTPSectionStack.translatesAutoresizingMaskIntoConstraints = false
-        for subview in localHTTPSectionStack.arrangedSubviews {
-            localHTTPSectionStack.removeArrangedSubview(subview)
-            subview.removeFromSuperview()
-        }
-
-        let hint = DevTypeTheme.makeLabel(
-            loc.s("prefs.ai.localHTTP.hint"),
-            style: .micro,
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
-        )
-        hint.translatesAutoresizingMaskIntoConstraints = false
-
-        localHTTPEndpointField.placeholderString = "http://localhost:11434/v1/chat/completions"
-        localHTTPEndpointField.translatesAutoresizingMaskIntoConstraints = false
-        localHTTPEndpointField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
-        let endpointRow = makeLabeledControlRow(
-            title: loc.s("prefs.ai.localHTTP.endpoint"),
-            control: localHTTPEndpointField
-        )
-
-        localHTTPModelField.placeholderString = "llama3.2"
-        localHTTPModelField.translatesAutoresizingMaskIntoConstraints = false
-        localHTTPModelField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-        let modelRow = makeLabeledControlRow(
-            title: loc.s("prefs.ai.localHTTP.model"),
-            control: localHTTPModelField
-        )
-
-        let saveButton = CapsuleButton(
-            title: loc.s("prefs.ai.localHTTP.save"),
-            symbol: "checkmark.circle",
-            style: .secondary,
-            target: self,
-            action: #selector(saveLocalHTTPSettings)
-        )
-        localHTTPStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        localHTTPSectionStack.addArrangedSubview(hint)
-        localHTTPSectionStack.addArrangedSubview(endpointRow)
-        localHTTPSectionStack.addArrangedSubview(modelRow)
-        localHTTPSectionStack.addArrangedSubview(saveButton)
-        localHTTPSectionStack.addArrangedSubview(localHTTPStatusLabel)
-        hint.widthAnchor.constraint(equalTo: localHTTPSectionStack.widthAnchor).isActive = true
-        endpointRow.widthAnchor.constraint(equalTo: localHTTPSectionStack.widthAnchor).isActive = true
-        modelRow.widthAnchor.constraint(equalTo: localHTTPSectionStack.widthAnchor).isActive = true
-    }
-
-    private func refreshAvailabilityUI() {
-        let availability = AITransformRouter.availability(
-            for: AIPreferences.selectedBackend,
-            storage: modelStorage
-        )
-        aiAvailabilityLabel.stringValue = loc.s(
-            "prefs.ai.availability",
-            loc.s(availability.localizationKey)
-        )
-        switch availability {
-        case .available:
-            aiAvailabilityLabel.textColor = DevTypeTheme.statusGreen
-        case .unavailable:
-            aiAvailabilityLabel.textColor = DevTypeTheme.statusOrange
-        }
-    }
-
-    private func refreshBackendSelectionUI() {
-        let selected = AIPreferences.selectedBackend
-        if let idx = AITransformBackendKind.allCases.firstIndex(of: selected) {
-            backendPopup.selectItem(at: idx)
-        }
-        embeddedSectionStack.isHidden = selected != .embeddedLocalLLM
-        localHTTPSectionStack.isHidden = selected != .localHTTP
-
+    private func refreshIdleUnloadSelection() {
         let currentIdle = AIPreferences.embeddedIdleUnloadSeconds
         if let idx = Self.idleUnloadOptions.firstIndex(where: { abs($0.seconds - currentIdle) < 0.5 }) {
             idleUnloadPopup.selectItem(at: idx)
@@ -870,19 +816,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    private func refreshLocalHTTPFieldsUI() {
-        localHTTPEndpointField.stringValue = AIPreferences.localHTTPEndpoint.absoluteString
-        localHTTPModelField.stringValue = AIPreferences.localHTTPModel
-    }
-
-    @objc private func aiBackendChanged(_ sender: NSPopUpButton) {
-        guard let raw = sender.selectedItem?.representedObject as? String,
-              let backend = AITransformBackendKind(rawValue: raw) else { return }
-        AIPreferences.selectedBackend = backend
-        refreshBackendSelectionUI()
-        refreshAvailabilityUI()
-    }
-
     @objc private func idleUnloadChanged(_ sender: NSPopUpButton) {
         guard let seconds = sender.selectedItem?.representedObject as? TimeInterval else { return }
         AIPreferences.embeddedIdleUnloadSeconds = seconds
@@ -896,7 +829,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
         case .installed:
             AIPreferences.selectedLocalModelID = modelID
             refreshLocalModelsUI()
-            refreshAvailabilityUI()
+            applyAvailabilityPresentation(AITextTransformSupport.availability)
+            refreshLiveAvailability()
         case .notDownloaded, .failed:
             Task { [modelStorage] in
                 _ = try? await modelStorage.downloadModel(id: modelID)
@@ -911,21 +845,328 @@ final class AIPreferencesViewController: PreferencesPaneViewController {
             await AITransformRouter.shared.unloadEmbeddedWeights()
         }
         refreshLocalModelsUI()
-        refreshAvailabilityUI()
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
     }
 
-    @objc private func saveLocalHTTPSettings() {
-        let rawEndpoint = localHTTPEndpointField.stringValue
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: rawEndpoint),
-              AIPreferences.setLocalHTTPEndpoint(url) else {
-            localHTTPStatusLabel.stringValue = loc.s("prefs.ai.localHTTP.invalidEndpoint")
-            localHTTPStatusLabel.textColor = DevTypeTheme.statusOrange
+    // MARK: - Provider & Local LLM Configuration
+
+    private func configureLocalLLMConfiguration() {
+        localLLMConfigContainer.orientation = .vertical
+        localLLMConfigContainer.alignment = .leading
+        localLLMConfigContainer.spacing = 6
+        localLLMConfigContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        let localEndpointLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.localLLM.endpointLabel"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+
+        localLLMEndpointField.translatesAutoresizingMaskIntoConstraints = false
+        localLLMEndpointField.dtBindFont(style: .footnote)
+        localLLMEndpointField.placeholderString = "http://localhost:11434/v1/chat/completions"
+        localLLMEndpointField.target = self
+        localLLMEndpointField.action = #selector(localLLMEndpointChanged)
+        localLLMEndpointField.delegate = self
+        localLLMEndpointField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        localLLMEndpointField.setAccessibilityLabel(loc.s("prefs.voice.localLLM.endpointLabel"))
+        localLLMEndpointField.setAccessibilityTitleUIElement(localEndpointLabel)
+
+        let scanBtn = CapsuleButton(
+            title: loc.s("prefs.voice.cleanupModels.scan"),
+            symbol: "arrow.clockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(scanLocalModelsClicked)
+        )
+        localLLMScanButton = scanBtn
+
+        let statusPill = PillBadgeView(
+            text: loc.s("prefs.voice.localLLM.endpointStatus"),
+            tint: DevTypeTheme.statusGray,
+            showsDot: false
+        )
+        statusPill.translatesAutoresizingMaskIntoConstraints = false
+        localLLMStatusPill = statusPill
+
+        let endpointRow = NSStackView(views: [localLLMEndpointField, scanBtn, statusPill])
+        endpointRow.orientation = .horizontal
+        endpointRow.spacing = 8
+        endpointRow.alignment = .centerY
+        endpointRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let localModelLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.localLLM.modelLabel"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+
+        localLLMModelPopup.translatesAutoresizingMaskIntoConstraints = false
+        localLLMModelPopup.target = self
+        localLLMModelPopup.action = #selector(localLLMModelPopupChanged(_:))
+        localLLMModelPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        localLLMModelPopup.setAccessibilityLabel(loc.s("prefs.ai.localLLM.modelLabel"))
+        localLLMModelPopup.setAccessibilityTitleUIElement(localModelLabel)
+
+        localLLMModelField.translatesAutoresizingMaskIntoConstraints = false
+        localLLMModelField.dtBindFont(style: .footnote)
+        localLLMModelField.placeholderString = loc.s("prefs.voice.localLLM.customPlaceholder")
+        localLLMModelField.target = self
+        localLLMModelField.action = #selector(localLLMModelChanged)
+        localLLMModelField.delegate = self
+        localLLMModelField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        localLLMModelField.isHidden = true
+        localLLMModelField.setAccessibilityLabel(loc.s("prefs.ai.localLLM.modelLabel"))
+        localLLMModelField.setAccessibilityTitleUIElement(localModelLabel)
+
+        let modelPickerRow = NSStackView(views: [localLLMModelPopup, localLLMModelField])
+        modelPickerRow.orientation = .horizontal
+        modelPickerRow.spacing = 8
+        modelPickerRow.alignment = .centerY
+        modelPickerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let localSubHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.voice.cleanupModels.hint"),
+            style: .tiny,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+
+        localLLMConfigContainer.addArrangedSubview(localEndpointLabel)
+        localLLMConfigContainer.addArrangedSubview(endpointRow)
+        localLLMConfigContainer.addArrangedSubview(localModelLabel)
+        localLLMConfigContainer.addArrangedSubview(modelPickerRow)
+        localLLMConfigContainer.addArrangedSubview(localSubHint)
+    }
+
+    private func updateProviderPill(for mode: AIProviderMode) {
+        switch mode {
+        case .appleIntelligence:
+            providerPill?.update(text: "Apple Intelligence", tint: DevTypeTheme.accent)
+        case .embeddedLocalLLM:
+            providerPill?.update(text: loc.s("prefs.ai.backend.embedded"), tint: DevTypeTheme.accent)
+        case .localLLM:
+            providerPill?.update(text: loc.s("prefs.ai.pill.localLLM"), tint: DevTypeTheme.accent)
+        case .automatic:
+            providerPill?.update(text: loc.s("prefs.ai.pill.onDevice"), tint: DevTypeTheme.accent)
+        }
+    }
+
+    private func applyAvailabilityPresentation(_ availability: AIModelAvailability) {
+        aiAvailabilityLabel.stringValue = loc.s(
+            "prefs.ai.availability",
+            loc.s(availability.localizationKey)
+        )
+        switch availability {
+        case .available:
+            aiAvailabilityLabel.textColor = DevTypeTheme.statusGreen
+        case .unavailable:
+            aiAvailabilityLabel.textColor = DevTypeTheme.statusOrange
+        }
+    }
+
+    private func refreshLiveAvailability() {
+        availabilityRefreshGeneration &+= 1
+        let generation = availabilityRefreshGeneration
+        availabilityRefreshTask?.cancel()
+        availabilityRefreshTask = Task { [weak self] in
+            let availability = await AITransformRouter.shared.availability()
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, generation == self.availabilityRefreshGeneration else { return }
+                self.applyAvailabilityPresentation(availability)
+            }
+        }
+    }
+
+    @objc private func aiProviderModeChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let mode = AIProviderMode(rawValue: raw) else { return }
+        AIPreferences.providerMode = mode
+        updateProviderPill(for: mode)
+        embeddedSectionStack.isHidden = mode != .embeddedLocalLLM
+        localLLMConfigContainer.isHidden = mode != .localLLM && mode != .automatic
+        refreshLocalModelsUI()
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+    }
+
+    @objc private func localLLMEndpointChanged() {
+        invalidateLocalModelScan(resetPresentation: true)
+        if commitLocalLLMEndpointField() {
+            AITransformRouter.shared.invalidateLocalAvailabilityCache()
+            refreshLiveAvailability()
+        }
+    }
+
+    @discardableResult
+    private func commitLocalLLMEndpointField() -> Bool {
+        let text = localLLMEndpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              let url = URL(string: text),
+              VoicePreferences.setLocalLLMEndpoint(url) else {
+            localLLMEndpointField.stringValue = VoicePreferences.localLLMEndpoint.absoluteString
+            localLLMStatusPill?.update(
+                text: loc.s("prefs.voice.localLLM.endpointInvalid.pill"),
+                tint: DevTypeTheme.statusOrange
+            )
+            DevTypeAlert.warn(
+                title: loc.s("prefs.voice.localLLM.endpointInvalid.title"),
+                message: loc.s("prefs.voice.localLLM.endpointInvalid.message"),
+                window: view.window
+            )
+            return false
+        }
+        localLLMEndpointField.stringValue = url.absoluteString
+        localLLMStatusPill?.update(
+            text: loc.s("prefs.voice.localLLM.endpointStatus"),
+            tint: DevTypeTheme.statusGray
+        )
+        return true
+    }
+
+    @objc private func localLLMModelChanged() {
+        let text = localLLMModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            AIPreferences.localModelOverride = text
+        }
+    }
+
+    @objc private func localLLMModelPopupChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String else { return }
+        if raw == "__shared__" {
+            localLLMModelField.isHidden = true
+            AIPreferences.localModelOverride = nil
+        } else if raw == "__custom__" {
+            localLLMModelField.isHidden = false
+            localLLMModelField.stringValue = AIPreferences.effectiveLocalModel
+        } else {
+            localLLMModelField.isHidden = true
+            AIPreferences.localModelOverride = raw
+            localLLMModelField.stringValue = raw
+        }
+    }
+
+    @objc private func scanLocalModelsClicked() {
+        guard commitLocalLLMEndpointField() else { return }
+        localLLMScanButton?.isEnabled = false
+        localLLMScanButton?.title = loc.s("prefs.voice.cleanupModels.scanning")
+        localLLMStatusPill?.update(
+            text: loc.s("prefs.voice.cleanupModels.scanning"),
+            tint: DevTypeTheme.accent
+        )
+
+        let endpoint = VoicePreferences.localLLMEndpoint
+        let request = localModelScanRefresh.begin(endpoint: endpoint)
+        localModelScanTask?.cancel()
+        localModelScanTask = Task { [weak self] in
+            let discovered = await LocalLLMModelCatalog.shared.fetchAvailableLocalModels(endpoint: endpoint)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.localModelScanRefresh.claim(
+                          request,
+                          currentEndpoint: VoicePreferences.localLLMEndpoint
+                      ) else { return }
+                self.localModelScanTask = nil
+                self.localLLMScanButton?.isEnabled = true
+                self.localLLMScanButton?.title = self.loc.s("prefs.voice.cleanupModels.scan")
+                if discovered.isEmpty {
+                    self.localLLMStatusPill?.update(
+                        text: self.loc.s("prefs.voice.cleanupModels.none"),
+                        tint: DevTypeTheme.statusOrange
+                    )
+                } else {
+                    self.localLLMStatusPill?.update(
+                        text: self.loc.s("prefs.voice.cleanupModels.found", discovered.count),
+                        tint: DevTypeTheme.statusGreen
+                    )
+                }
+                self.refreshLocalLLMModelsPopup(additionalDiscoveredModels: discovered)
+                self.refreshLiveAvailability()
+            }
+        }
+    }
+
+    private func invalidateLocalModelScan(resetPresentation: Bool) {
+        localModelScanTask?.cancel()
+        localModelScanTask = nil
+        localModelScanRefresh.invalidate()
+        guard resetPresentation else { return }
+        localLLMScanButton?.isEnabled = true
+        localLLMScanButton?.title = loc.s("prefs.voice.cleanupModels.scan")
+        localLLMStatusPill?.update(
+            text: loc.s("prefs.voice.localLLM.endpointStatus"),
+            tint: DevTypeTheme.statusGray
+        )
+    }
+
+    private func refreshLocalLLMModelsPopup(additionalDiscoveredModels: [String] = []) {
+        let overrideModel = AIPreferences.localModelOverride
+        localLLMModelPopup.removeAllItems()
+
+        localLLMModelPopup.addItem(
+            withTitle: loc.s("prefs.ai.localLLM.useSharedModel", VoicePreferences.localLLMModel)
+        )
+        localLLMModelPopup.lastItem?.representedObject = "__shared__"
+        localLLMModelPopup.menu?.addItem(NSMenuItem.separator())
+
+        let presets: [(title: String, id: String)] = [
+            (loc.s("prefs.voice.localLLM.fastRecommended", "Llama 3.2"), "llama3.2"),
+            (loc.s("prefs.voice.localLLM.ultraFast", "Llama 3.2 1B"), "llama3.2:1b"),
+            ("Qwen 2.5 (3B)", "qwen2.5:3b"),
+            ("Qwen 2.5 (7B)", "qwen2.5:7b"),
+            ("Phi-3.5 (3.8B)", "phi3.5"),
+            ("Mistral (7B)", "mistral"),
+            ("Gemma 2 (2B)", "gemma2:2b"),
+            ("DeepSeek R1 (1.5B)", "deepseek-r1:1.5b"),
+            ("DeepSeek R1 (7B)", "deepseek-r1:7b")
+        ]
+
+        for preset in presets {
+            localLLMModelPopup.addItem(withTitle: preset.title)
+            localLLMModelPopup.lastItem?.representedObject = preset.id
+        }
+
+        var addedSeparator = false
+        for modelName in additionalDiscoveredModels where !presets.contains(where: { $0.id == modelName }) {
+            if !addedSeparator {
+                localLLMModelPopup.menu?.addItem(NSMenuItem.separator())
+                addedSeparator = true
+            }
+            localLLMModelPopup.addItem(withTitle: loc.s("prefs.voice.localLLM.installed", modelName))
+            localLLMModelPopup.lastItem?.representedObject = modelName
+        }
+
+        localLLMModelPopup.menu?.addItem(NSMenuItem.separator())
+        localLLMModelPopup.addItem(withTitle: loc.s("prefs.voice.localLLM.customOption"))
+        localLLMModelPopup.lastItem?.representedObject = "__custom__"
+
+        guard let overrideModel else {
+            localLLMModelPopup.selectItem(at: 0)
+            localLLMModelField.isHidden = true
             return
         }
-        AIPreferences.localHTTPModel = localHTTPModelField.stringValue
-        localHTTPStatusLabel.stringValue = loc.s("prefs.ai.localHTTP.saved")
-        localHTTPStatusLabel.textColor = DevTypeTheme.statusGreen
-        refreshAvailabilityUI()
+
+        if let matchIndex = localLLMModelPopup.itemArray.firstIndex(where: {
+            ($0.representedObject as? String) == overrideModel
+        }) {
+            localLLMModelPopup.selectItem(at: matchIndex)
+            localLLMModelField.isHidden = true
+        } else {
+            localLLMModelPopup.selectItem(at: localLLMModelPopup.numberOfItems - 1)
+            localLLMModelField.isHidden = false
+            localLLMModelField.stringValue = overrideModel
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        if field === localLLMEndpointField {
+            localLLMEndpointChanged()
+        } else if field === localLLMModelField {
+            localLLMModelChanged()
+        }
     }
 }

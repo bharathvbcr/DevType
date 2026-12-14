@@ -43,12 +43,16 @@ public final class VoiceHUDPanel: NSPanel {
     private enum AnnouncedState: Equatable {
         case listening
         case transcribing
+        case speaking
+        case paused
         case success(String)
         case error(String)
     }
 
+    private static let accessibilityPlaybackSource = "voiceHUDPanel"
+
     private let clipboardWriter: (String) -> Bool
-    private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
+    private let announcer: (String, NSAccessibilityPriorityLevel, Bool) -> Void
     private var lastAnnouncedState: AnnouncedState?
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
@@ -70,6 +74,7 @@ public final class VoiceHUDPanel: NSPanel {
     private var isPinned = false
     private var isCompactMode = false
     private var isSpeakingMode = false
+    private var isSpeechPaused = false
     private var recordingTimer: DispatchSourceTimer?
     private var elapsedSeconds = 0
 
@@ -78,9 +83,12 @@ public final class VoiceHUDPanel: NSPanel {
 
     /// Injectable stop hook for speech playback; defaults to `VoiceSpeechController.shared.stop()`.
     var onStopSpeaking: (() -> Void)?
+    /// Injectable pause/resume hook for speech playback; defaults to `VoiceSpeechController.shared.togglePause()`.
+    var onTogglePause: (() -> Void)?
     private var pinBtn: NSButton!
     private var compactBtn: NSButton!
     private var copyBtn: NSButton!
+    private var pauseBtn: NSButton!
     private var cancelBtn: NSButton!
     private var recoverBtn: HUDActionPillButton!
     private var activeAction: VoiceHUDActionKind?
@@ -91,13 +99,33 @@ public final class VoiceHUDPanel: NSPanel {
     private static let maxWidth: CGFloat = 520
     private static let maxHeight: CGFloat = 188
 
+    nonisolated private static func defaultAnnounce(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringSpeechPlayback: Bool
+    ) {
+        if allowDuringSpeechPlayback {
+            DevTypeAccessibility.announce(
+                message,
+                priority: priority,
+                allowDuringSpeechPlayback: true
+            )
+        } else {
+            DevTypeAccessibility.announce(message, priority: priority)
+        }
+    }
+
     public convenience init() {
         self.init(
             clipboardWriter: { text in
                 PasteboardBroker.shared.writeUserClipboardString(text)
             },
-            announcer: { message, priority in
-                DevTypeAccessibility.announce(message, priority: priority)
+            announcer: { message, priority, allowDuringSpeechPlayback in
+                VoiceHUDPanel.defaultAnnounce(
+                    message,
+                    priority: priority,
+                    allowDuringSpeechPlayback: allowDuringSpeechPlayback
+                )
             }
         )
     }
@@ -109,14 +137,31 @@ public final class VoiceHUDPanel: NSPanel {
             clipboardWriter: { text in
                 PasteboardBroker.shared.writeUserClipboardString(text)
             },
-            announcer: announcer
+            announcer: { message, priority, _ in
+                announcer(message, priority)
+            }
+        )
+    }
+
+    convenience init(
+        announcerWithSpeechOverride: @escaping (String, NSAccessibilityPriorityLevel, Bool) -> Void
+    ) {
+        self.init(
+            clipboardWriter: { text in
+                PasteboardBroker.shared.writeUserClipboardString(text)
+            },
+            announcer: announcerWithSpeechOverride
         )
     }
 
     init(
         clipboardWriter: @escaping (String) -> Bool,
-        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void = { message, priority in
-            DevTypeAccessibility.announce(message, priority: priority)
+        announcer: @escaping (String, NSAccessibilityPriorityLevel, Bool) -> Void = { message, priority, allowDuringSpeechPlayback in
+            VoiceHUDPanel.defaultAnnounce(
+                message,
+                priority: priority,
+                allowDuringSpeechPlayback: allowDuringSpeechPlayback
+            )
         }
     ) {
         let loc = LocalizationManager.shared
@@ -235,6 +280,11 @@ public final class VoiceHUDPanel: NSPanel {
         copyBtn.setAccessibilityLabel(loc.s("voice.hud.copy"))
         copyBtn.isEnabled = false
 
+        pauseBtn = makeHeaderButton(symbol: "pause.fill", action: #selector(togglePauseSpeaking), size: 22)
+        pauseBtn.toolTip = loc.s("voice.hud.pauseSpeaking")
+        pauseBtn.setAccessibilityLabel(loc.s("voice.hud.pauseSpeaking"))
+        pauseBtn.isHidden = true
+
         cancelBtn = makeHeaderButton(symbol: "xmark", action: #selector(cancelRecording), size: 22)
         cancelBtn.identifier = NSUserInterfaceItemIdentifier("voice.hud.cancel")
         cancelBtn.toolTip = loc.s("voice.hud.cancel")
@@ -259,6 +309,7 @@ public final class VoiceHUDPanel: NSPanel {
         headerStack.addArrangedSubview(copyBtn)
         headerStack.addArrangedSubview(compactBtn)
         headerStack.addArrangedSubview(pinBtn)
+        headerStack.addArrangedSubview(pauseBtn)
         headerStack.addArrangedSubview(cancelBtn)
 
         transcriptLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -418,11 +469,22 @@ public final class VoiceHUDPanel: NSPanel {
         VoiceDictationController.shared.lockInHandsFree()
     }
 
+    @objc private func togglePauseSpeaking() {
+        guard isSpeakingMode else { return }
+        if let onTogglePause {
+            onTogglePause()
+        } else {
+            VoiceSpeechController.shared.togglePause()
+        }
+    }
+
     @objc private func cancelRecording() {
         stopTimer()
         closeRecoveryPopover()
         if isSpeakingMode {
             isSpeakingMode = false
+            isSpeechPaused = false
+            pauseBtn.isHidden = true
             if let onStopSpeaking {
                 onStopSpeaking()
             } else {
@@ -541,11 +603,13 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = ""
             currentModelName = modelName
             currentDictationMode = mode
             applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             transcriptLabel.stringValue = loc.s("voice.hud.placeholder")
             transcriptLabel.textColor = DevTypeTheme.textSecondary
@@ -563,11 +627,13 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = transcript
             currentModelName = modelName
             currentDictationMode = mode
             applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.live"), color: DevTypeTheme.accent)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             let prompt = loc.s("voice.hud.listening")
             transcriptLabel.stringValue = transcript.isEmpty ? prompt : transcript
@@ -585,10 +651,12 @@ public final class VoiceHUDPanel: NSPanel {
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             currentModelName = modelName
             applyModePresentation(isCaptureActive: false, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
             fluidWaveView.isHidden = false
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             fluidWaveView.isTranscribing = true
             stopTimer()
@@ -601,9 +669,10 @@ public final class VoiceHUDPanel: NSPanel {
         case .speaking(let text, let progress, let isPaused, let voiceName):
             isSpeakingMode = true
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(!isPaused, source: Self.accessibilityPlaybackSource)
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
-            applyModePresentation(isCaptureActive: false, showEscHint: false)
+            applyModePresentation(isCaptureActive: false, showEscHint: true)
             canonicalTranscript = text
             currentModelName = voiceName
             stopTimer()
@@ -611,6 +680,7 @@ public final class VoiceHUDPanel: NSPanel {
             let statusColor = isPaused ? DevTypeTheme.textSecondary : DevTypeTheme.accent
             let symbolName = isPaused ? "pause.fill" : "speaker.wave.2.fill"
             updateStatus(statusText, color: statusColor, symbol: symbolName)
+            updatePauseButton(isSpeaking: true, isPaused: isPaused, loc: loc)
             updateCancelButton(isSpeaking: true, loc: loc)
             transcriptLabel.attributedStringValue = Self.highlightedSpokenText(text, progress: progress)
             fluidWaveView.isTranscribing = false
@@ -619,17 +689,29 @@ public final class VoiceHUDPanel: NSPanel {
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
             showOnScreen()
+            if isPaused {
+                announceIfChanged(.paused, message: statusText, priority: .medium)
+            } else {
+                announceIfChanged(
+                    .speaking,
+                    message: statusText,
+                    priority: .low,
+                    allowDuringSpeechPlayback: true
+                )
+            }
 
         case .success(let text, let diffSegments):
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.inserted"), color: DevTypeTheme.statusGreen)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             if let diffSegments, diffSegments.contains(where: { $0.isCut }) {
                 let attrStr = NSMutableAttributedString()
@@ -676,8 +758,10 @@ public final class VoiceHUDPanel: NSPanel {
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             isSpeakingMode = false
             DevTypeAccessibility.isVoiceCaptureActive = false
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.failed"), color: DevTypeTheme.statusOrange)
+            updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
             transcriptLabel.stringValue = message
             transcriptLabel.textColor = DevTypeTheme.textPrimary
@@ -728,6 +812,23 @@ public final class VoiceHUDPanel: NSPanel {
         fluidWaveView.tintColor = color
     }
 
+    private func updatePauseButton(isSpeaking: Bool, isPaused: Bool, loc: LocalizationManager) {
+        isSpeechPaused = isSpeaking && isPaused
+        pauseBtn.isHidden = !isSpeaking
+        guard isSpeaking else { return }
+        let symbol = isPaused ? "play.fill" : "pause.fill"
+        let title = loc.s(isPaused ? "voice.hud.resumeSpeaking" : "voice.hud.pauseSpeaking")
+        let iconColor: NSColor = isPaused ? .white : DevTypeTheme.textSecondary
+        pauseBtn.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .medium, color: iconColor)
+        if let themedPause = pauseBtn as? ThemedButton {
+            themedPause.backgroundColorProvider = isPaused
+                ? { DevTypeTheme.accent }
+                : { DevTypeTheme.contrastOverlay(0.06) }
+        }
+        pauseBtn.toolTip = title
+        pauseBtn.setAccessibilityLabel(title)
+    }
+
     private func updateCancelButton(isSpeaking: Bool, loc: LocalizationManager) {
         let title = loc.s(isSpeaking ? "voice.hud.stopSpeaking" : "voice.hud.cancel")
         cancelBtn.toolTip = title
@@ -762,11 +863,12 @@ public final class VoiceHUDPanel: NSPanel {
     private func announceIfChanged(
         _ token: AnnouncedState,
         message: String,
-        priority: NSAccessibilityPriorityLevel
+        priority: NSAccessibilityPriorityLevel,
+        allowDuringSpeechPlayback: Bool = false
     ) {
         guard lastAnnouncedState != token else { return }
         lastAnnouncedState = token
-        announcer(message, priority)
+        announcer(message, priority, allowDuringSpeechPlayback)
     }
 
     private static func announcementPreview(for text: String, maxLength: Int = 100) -> String {
@@ -975,12 +1077,15 @@ public final class VoiceHUDPanel: NSPanel {
     public func hide() {
         closeRecoveryPopover()
         DevTypeAccessibility.isVoiceCaptureActive = false
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
         lastAnnouncedState = nil
         cancelAutoDismiss()
         terminalDismissDelay = nil
         activeAction = nil
         recoverBtn.isHidden = true
         isSpeakingMode = false
+        isSpeechPaused = false
+        pauseBtn.isHidden = true
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         applyModePresentation(isCaptureActive: false, showEscHint: false)
@@ -994,6 +1099,7 @@ public final class VoiceHUDPanel: NSPanel {
     var modeBadgeViewForTesting: NSView { modeBadgeView }
     var lockButtonForTesting: NSButton { lockBtn }
     var escHintBadgeForTesting: NSView { escHintBadge }
+    var pauseButtonForTesting: NSButton { pauseBtn }
     var cancelButtonForTesting: NSButton { cancelBtn }
 }
 
@@ -1086,8 +1192,14 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     var contentHost: NSView { surfaceContainer.contentView }
 
     var isUsingLiquidGlass: Bool { surfaceContainer.isUsingLiquidGlass }
+    var usesVisualEffectBackdrop: Bool { surfaceContainer.usesVisualEffectBackdrop }
+    var hasVisualEffectMask: Bool { surfaceContainer.hasVisualEffectMask }
+    private(set) var maskRasterizationCount = 0
+
+    private static let maskThrottleInterval: CFTimeInterval = 0.05
 
     private let surfaceContainer: AdaptivePanelContainer
+    private let nowProvider: () -> CFTimeInterval
     private let rimLayer = CAShapeLayer()
     private var displayLink: CADisplayLink?
     private var phase: Double = 0.0
@@ -1095,13 +1207,26 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     private var smoothedAudioLevel: Float = 0.06
     private var animationEnabled = false
     private var glowActive = true
+    private var lastMaskSize: CGSize?
+    private var lastMaskRasterizedAt: CFTimeInterval?
+    /// Audio level the installed mask was rasterized at; nil when no mask is cached.
+    private var lastMaskLevel: CGFloat?
 
-    override init(frame frameRect: NSRect) {
+    override convenience init(frame frameRect: NSRect) {
+        self.init(frame: frameRect, prefersLiquidGlass: true, nowProvider: CACurrentMediaTime)
+    }
+
+    init(
+        frame frameRect: NSRect,
+        prefersLiquidGlass: Bool,
+        nowProvider: @escaping () -> CFTimeInterval = CACurrentMediaTime
+    ) {
+        self.nowProvider = nowProvider
         self.surfaceContainer = AdaptivePanelContainer(
             usesPillCornerRadius: true,
             material: .hudWindow,
             blendingMode: .behindWindow,
-            prefersLiquidGlass: true,
+            prefersLiquidGlass: prefersLiquidGlass,
             glassTintProvider: { DevTypeTheme.accent.withAlphaComponent(0.09) },
             borderColorProvider: { _ in nil }
         )
@@ -1141,6 +1266,7 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         } else if animationEnabled {
             startDisplayLinkIfNeeded()
         }
+        resetMaskCache()
         updateBlobPath()
     }
 
@@ -1191,6 +1317,10 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
+        stepAnimationTick()
+    }
+
+    func stepAnimationTick() {
         guard animationEnabled, !DevTypeAccessibility.reduceMotion else { return }
         let idleFloor: Float = glowActive ? 0.04 : 0
         let target = max(idleFloor, currentAudioLevel)
@@ -1209,6 +1339,33 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         applyTheme(ThemeEngine.shared.snapshot)
     }
 
+    private func resetMaskCache() {
+        lastMaskSize = nil
+        lastMaskRasterizedAt = nil
+        lastMaskLevel = nil
+    }
+
+    /// Whether the installed visual-effect mask can stay. A zero level reuses it only when it
+    /// was itself rasterized at zero: when the level falls to 0 (Reduce Motion, glow off) inside
+    /// the throttle window, the last wobbly mask must be replaced once by the still one.
+    static func canReuseMask(
+        hasValidMask: Bool,
+        level: CGFloat,
+        lastMaskLevel: CGFloat?,
+        now: CFTimeInterval,
+        lastRasterizedAt: CFTimeInterval?,
+        throttleInterval: CFTimeInterval = maskThrottleInterval
+    ) -> Bool {
+        guard hasValidMask else { return false }
+        if level == 0 {
+            return lastMaskLevel == 0
+        }
+        if let lastRasterizedAt, now - lastRasterizedAt < throttleInterval {
+            return true
+        }
+        return false
+    }
+
     private func updateBlobPath() {
         let width = bounds.width
         let height = bounds.height
@@ -1224,14 +1381,40 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         clip.path = path
         layer?.mask = clip
 
-        surfaceContainer.setVisualEffectMaskImage(
-            LiquidBlobGeometry.maskImage(path: path, size: bounds.size)
-        )
+        updateVisualEffectMaskIfNeeded(path: path, level: level)
 
         if rimLayer.superlayer != nil {
             rimLayer.path = path
             rimLayer.frame = bounds
         }
+    }
+
+    private func updateVisualEffectMaskIfNeeded(path: CGPath, level: CGFloat) {
+        guard surfaceContainer.usesVisualEffectBackdrop else {
+            resetMaskCache()
+            return
+        }
+
+        let now = nowProvider()
+        let size = bounds.size
+        let hasValidMask = surfaceContainer.hasVisualEffectMask && lastMaskSize == size
+        if Self.canReuseMask(
+            hasValidMask: hasValidMask,
+            level: level,
+            lastMaskLevel: lastMaskLevel,
+            now: now,
+            lastRasterizedAt: lastMaskRasterizedAt
+        ) {
+            return
+        }
+
+        surfaceContainer.setVisualEffectMaskImage(
+            LiquidBlobGeometry.maskImage(path: path, size: size)
+        )
+        lastMaskSize = size
+        lastMaskRasterizedAt = now
+        lastMaskLevel = level
+        maskRasterizationCount += 1
     }
 }
 
