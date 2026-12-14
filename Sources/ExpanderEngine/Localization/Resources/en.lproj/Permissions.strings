@@ -316,6 +316,7 @@
 "recovery.refuse.undo" = "Undo was refused because the original insertion could not be verified. Use ⌘Z in the app instead — DevType will not reverse an edit it cannot prove it made.";
 "recovery.refuse.selectionSource" = "The generated text could not be delivered because the source field was no longer available. Click back into it and retry.";
 "recovery.refuse.selectionReplace" = "The result was not pasted because the text it was meant to replace was no longer selected — pasting would have added it beside your original. It is on the clipboard: select the original text and press ⌘V.";
+"recovery.refuse.inlineKey" = "This snippet presses a key before its text. DevType presses keys only at the very end of a snippet, so it was not expanded. Move the key macros to the end, or split the snippet.";
 "inject.selectionReplaceRefused" = "Selection changed — result copied. Select the original text and press ⌘V.";
 "inject.selectionReplaceRefusedNoCopy" = "Selection changed — nothing was pasted, and the result could not be copied.";
 "inject.replaceNotLanded" = "Couldn't confirm the result was pasted — it's copied. If it isn't there, select the original text and press ⌘V.";

@@ -117,6 +117,7 @@
 "prefs.advanced.secretRepair.running" = "Repairing secret storage…";
 "prefs.advanced.secretRepair.result" = "Secret storage repaired (%@ item(s))";
 "prefs.advanced.secretRepair.partial" = "%@ item(s) still need authorization";
+"prefs.advanced.vaultRecovery" = "Vault Recovery…";
 "prefs.advanced.secretCleanup.running" = "Retrying secret cleanup…";
 "prefs.advanced.secretCleanup.none" = "No orphaned secrets.";
 "prefs.advanced.secretCleanup.result" = "Removed %d orphaned secret(s).";
@@ -363,3 +364,16 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "Speak Selection";
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
+
+/* Vault Sync */
+"prefs.advanced.vaultSync.card" = "Vault Sync";
+"prefs.advanced.vaultSync.toggle" = "Sync secret vault master key with iCloud Keychain";
+"prefs.advanced.vaultSync.hint" = "Off by default. On signed Developer ID builds, stores the vault master key in the iCloud Data Protection Keychain so synced archives decrypt across your Macs. Local self-signed builds always stay on the local login Keychain.";
+"prefs.advanced.vaultSync.reset" = "Reset Vault…";
+"prefs.advanced.vaultSync.status.synced" = "Active — master key synced via iCloud Keychain (Key Guard active).";
+"prefs.advanced.vaultSync.status.local" = "Local Keychain tier — master key stays on this Mac (Key Guard active).";
+"prefs.advanced.vaultSync.status.unprovisioned" = "Local Keychain tier — this build is not provisioned for iCloud Keychain sync.";
+"prefs.advanced.vaultSync.status.mismatch" = "Warning: archive key fingerprint does not match this Mac’s master key. New writes are blocked to prevent data loss.";
+"prefs.advanced.vaultSync.status.missingKey" = "Warning: encrypted archive has sealed secrets, but the master key is missing. Restore the key or reset the vault.";
+"prefs.advanced.vaultSync.enableFailed" = "Could not enable iCloud Keychain sync (status %@). Local master key was preserved.";
+"prefs.advanced.vaultSync.disableFailed" = "Could not switch back to the local Keychain tier.";
