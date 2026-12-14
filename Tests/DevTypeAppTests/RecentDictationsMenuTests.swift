@@ -369,10 +369,10 @@ final class RecentDictationsMenuTests: XCTestCase {
         defer { controller.close() }
 
         let contentView = try XCTUnwrap(controller.window?.contentView)
-        let textView = try XCTUnwrap(contentView.subviewsRecursive.compactMap { $0 as? NSTextView }.first)
+        let textView = try XCTUnwrap(allViews(in: contentView).compactMap { $0 as? NSTextView }.first)
         XCTAssertEqual(textView.string, "Full delivered dictation transcript")
 
-        let buttons = contentView.subviewsRecursive.compactMap { $0 as? NSButton }
+        let buttons = allViews(in: contentView).compactMap { $0 as? NSButton }
         let insertButton = try XCTUnwrap(buttons.first { $0.title == loc.s("activity.recovery.insertPreviousApp") })
         let copyButton = try XCTUnwrap(buttons.first { $0.title == loc.s("common.copy") })
         let closeButton = try XCTUnwrap(buttons.first { $0.title == loc.s("common.close") })
@@ -423,5 +423,9 @@ final class RecentDictationsMenuTests: XCTestCase {
                 XCTAssertFalse(table[key]?.isEmpty ?? true, "\(language.rawValue) has empty value for \(key)")
             }
         }
+    }
+
+    private func allViews(in root: NSView) -> [NSView] {
+        [root] + root.subviews.flatMap { allViews(in: $0) }
     }
 }
