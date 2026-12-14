@@ -230,6 +230,9 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
 
         buildShortcutsCatalog()
         filteredShortcuts = allShortcuts
+        // The data source was attached before the catalog existed; reload so the table's row
+        // count is current before first display (Command-F/Down handoff selects row 0).
+        tableView.reloadData()
         KeyViewLoop.connect([searchField, tableView, openHotkeysBtn])
         view = root
     }

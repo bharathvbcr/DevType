@@ -646,6 +646,9 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // The second Escape closes this window; a window the test owns must not also be
+        // released by AppKit on close, or the autorelease pool over-releases it after the test.
+        window.isReleasedWhenClosed = false
         window.contentViewController = controller
         window.initialFirstResponder = controller.searchField
         _ = controller.view
