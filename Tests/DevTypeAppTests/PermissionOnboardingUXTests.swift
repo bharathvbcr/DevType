@@ -1108,4 +1108,32 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testPrepareForPresentationRestartsRetainedSetupAtFirstActionableStep() {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+
+        // Dismissed mid-wizard after navigating Back: the step and the Back pause are stale state.
+        controller.setStepForTesting(.accessibilityAndPost)
+        controller.backButtonForTesting?.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
+
+        controller.prepareForPresentation()
+        XCTAssertEqual(controller.currentStepForTesting, .welcome)
+        XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
+
+        // Re-opened after everything was granted elsewhere: start on Done, not the old step.
+        controller.setStepForTesting(.inputMonitoring)
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        controller.prepareForPresentation()
+        XCTAssertEqual(controller.currentStepForTesting, .done)
+    }
 }

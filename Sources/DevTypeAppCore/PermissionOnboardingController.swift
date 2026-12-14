@@ -564,6 +564,21 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         render()
     }
 
+    /// Restarts a retained Setup window (`isReleasedWhenClosed = false`) when it is re-opened from
+    /// the menu bar or the Home banner: the wizard begins again at the first actionable step for
+    /// the current permissions instead of the step it was on when it was last closed, with no
+    /// leftover hint or Back-navigation pause.
+    func prepareForPresentation() {
+        autoAdvancePausedStep = nil
+        transientHint = nil
+        let snapshot = permissionSnapshotProvider()
+        lastObservedSnapshot = snapshot
+        step = Self.nextActionableStep(after: nil, snapshot: snapshot)
+        if isViewLoaded {
+            render()
+        }
+    }
+
     override func viewDidAppear() {
         super.viewDidAppear()
         // Return should fire Continue the moment the window opens.

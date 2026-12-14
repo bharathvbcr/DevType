@@ -228,6 +228,11 @@ extension AppDelegate {
                 }
             }
             onboardingWindowController = NSWindowController(window: window)
+        } else if let onboarding = onboardingWindowController?.window?.contentViewController
+            as? PermissionOnboardingController {
+            // The window is retained across closes; start the wizard over rather than
+            // reopening on whatever step it was dismissed from.
+            onboarding.prepareForPresentation()
         }
         AppActivationPolicyCoordinator.shared.trackWindow(onboardingWindowController?.window)
         PermissionRequester.shared.beginSetupActivation()
