@@ -1204,7 +1204,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             existing: existingSecret,
             store: store,
             resources: noopResources,
-            revealStoredValue: { _, completion in completion(.success("stored-token-value")) },
+            revealStoredValue: { _, completion in completion(.success(.secret("stored-token-value"))) },
             announce: { _, _ in },
             onDismiss: {}
         )
