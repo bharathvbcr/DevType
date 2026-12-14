@@ -226,7 +226,9 @@ final class DictationHistoryWindowController: NSWindowController,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            // queue: .main runs this on the main thread; stop playback before the post returns,
+            // so live capture never starts while history audio is still playing.
+            MainActor.assumeIsolated {
                 self?.handleLiveDictationWillStart()
             }
         }
@@ -236,7 +238,7 @@ final class DictationHistoryWindowController: NSWindowController,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.reloadHistory()
             }
         }
@@ -246,7 +248,7 @@ final class DictationHistoryWindowController: NSWindowController,
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handleWindowWillClose()
             }
         }
