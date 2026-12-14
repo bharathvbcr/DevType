@@ -104,7 +104,7 @@ extension SnippetStore {
     /// §3.7: deletes stored images referenced by neither the live library nor any retained
     /// backup, but only when the store has verified authority over the current on-disk library.
     ///
-    /// Unreadable, corrupt, evicted, blank, conflicted, or secret-cleanup-held libraries return
+    /// Unreadable, corrupt, evicted, blank, or conflicted libraries return
     /// `.refusedUnhealthy` without touching the image store. A changed disk digest (or a save
     /// blocked by a remote change) returns `.deferredRemoteChange` and schedules an external
     /// reload after releasing `rmwLock`. Any retained backup that cannot be scanned returns
@@ -149,7 +149,11 @@ extension SnippetStore {
         let result: OrphanImageCleanupResult
         var shouldNotifyExternalChange = false
 
-        if hardFailure() != nil || !pendingConflicts().isEmpty || isSecretCleanupHeld {
+        // Not gated on `isSecretCleanupHeld`: that hold is persisted and only lifts when a document
+        // DevType did not write is loaded, so it stays on for good for a library DevType created
+        // on this Mac. The states it stands for are refused here anyway: a blank file latches a
+        // save block (#237) and a missing or evicted one has no `.sha` digest.
+        if hardFailure() != nil || !pendingConflicts().isEmpty {
             result = .refusedUnhealthy
         } else if let blocked = blockedReason() {
             if blocked == .blockedByRemoteChange {
