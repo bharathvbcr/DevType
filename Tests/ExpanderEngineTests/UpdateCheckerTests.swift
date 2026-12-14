@@ -14,7 +14,15 @@ final class UpdateCheckerTests: XCTestCase {
         UpdatePreferences.automaticCheckEnabledKey,
         UpdatePreferences.lastCheckDateKey,
         UpdatePreferences.lastFoundVersionKey,
-        UpdatePreferences.skippedVersionKey
+        UpdatePreferences.skippedVersionKey,
+        UpdatePreferences.lastFailureDateKey,
+        UpdatePreferences.lastFailureMessageKey,
+        UpdatePreferences.lastFoundAssetSHA256Key,
+        UpdatePreferences.lastFoundRepublishedKey,
+        UpdatePreferences.installedAssetSHA256Key,
+        UpdatePreferences.installedVersionKey,
+        UpdatePreferences.skippedAssetSHA256Key,
+        UpdatePreferences.pendingCleanLaunchVersionKey
     ]
 
     override func setUp() {
@@ -192,11 +200,31 @@ final class UpdateCheckerTests: XCTestCase {
 
     // MARK: - Automatic check policy
 
-    func testAutomaticCheckIsOffByDefault() {
-        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled,
-                       "no network request until the user opts in")
+    func testAutomaticCheckIsOnByDefaultAndStopsWhenDisabled() {
+        XCTAssertTrue(UpdatePreferences.automaticCheckEnabled,
+                      "automatic checks default to on (opt-out) on fresh installs")
+        XCTAssertTrue(UpdatePreferences.isAutomaticCheckDue(),
+                      "due on fresh installs before any check has completed")
+
+        UpdatePreferences.automaticCheckEnabled = false
+        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled)
         XCTAssertFalse(UpdatePreferences.isAutomaticCheckDue(),
-                       "never due while disabled, regardless of elapsed time")
+                       "never due once the user turns off automatic checks")
+    }
+
+    func testRecordLaunchedVersionDetectsUpgradesWithoutFalsePositiveOnFirstLaunch() {
+        XCTAssertNil(UpdatePreferences.lastLaunchedVersion)
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion(nil))
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("   "))
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.2.0"),
+                       "first recorded launch must not be treated as a version change")
+        XCTAssertEqual(UpdatePreferences.lastLaunchedVersion, "1.2.0")
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.2.0"),
+                       "relaunching the same version is not a version change")
+        XCTAssertTrue(UpdatePreferences.recordLaunchedVersion("1.3.0"),
+                      "launching a newer version must flag a version change")
+        XCTAssertEqual(UpdatePreferences.lastLaunchedVersion, "1.3.0")
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.3.0"))
     }
 
     func testAutomaticCheckDueOnlyAfterInterval() {
@@ -282,5 +310,183 @@ final class UpdateCheckerTests: XCTestCase {
             XCTAssertFalse(error.userMessage.contains("http"),
                            "user-facing text carries no URLs or raw payload")
         }
+    }
+
+    // MARK: - Release assets, checksums, and republished tags
+
+    func testParsesCanonicalDMGAndChecksumAssets() throws {
+        let digest = String(repeating: "a", count: 64)
+        let json: [String: Any] = [
+            "tag_name": "v1.6.1",
+            "html_url": "https://github.com/bharathvbcr/DevType/releases/tag/v1.6.1",
+            "body": "Notes\nBuild: 420",
+            "assets": [
+                [
+                    "name": "DevType-1.6.1.dmg",
+                    "browser_download_url": "https://github.com/bharathvbcr/DevType/releases/download/v1.6.1/DevType-1.6.1.dmg",
+                    "size": 12_345_678,
+                    "digest": "sha256:\(digest)"
+                ],
+                [
+                    "name": "DevType-1.6.1.dmg.sha256",
+                    "browser_download_url": "https://github.com/bharathvbcr/DevType/releases/download/v1.6.1/DevType-1.6.1.dmg.sha256",
+                    "size": 86
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let release = try UpdateChecker.parseRelease(from: data)
+
+        XCTAssertTrue(release.canInstallInApp)
+        XCTAssertEqual(release.dmgAsset?.name, "DevType-1.6.1.dmg")
+        XCTAssertEqual(release.checksumAsset?.name, "DevType-1.6.1.dmg.sha256")
+        XCTAssertEqual(release.assetDigestSHA256, digest)
+        XCTAssertEqual(release.buildNumber, "420")
+    }
+
+    func testRejectsHostileAssetDownloadURLs() throws {
+        let json: [String: Any] = [
+            "tag_name": "v1.6.1",
+            "html_url": "https://github.com/bharathvbcr/DevType/releases/tag/v1.6.1",
+            "assets": [
+                [
+                    "name": "DevType-1.6.1.dmg",
+                    "browser_download_url": "https://evil.example.com/DevType-1.6.1.dmg"
+                ],
+                [
+                    "name": "DevType-1.6.1.dmg.sha256",
+                    "browser_download_url": "https://github.com/attacker/DevType/releases/download/v1.6.1/DevType-1.6.1.dmg.sha256"
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let release = try UpdateChecker.parseRelease(from: data)
+
+        XCTAssertFalse(release.canInstallInApp)
+        XCTAssertNil(release.dmgAsset)
+        XCTAssertNil(release.checksumAsset)
+    }
+
+    func testChecksumFileParsing() {
+        let validHex = String(repeating: "f", count: 64)
+        XCTAssertEqual(
+            UpdateChecker.parseChecksumFile("\(validHex)  DevType-1.6.1.dmg\n", expectedAssetName: "DevType-1.6.1.dmg"),
+            validHex
+        )
+        XCTAssertEqual(
+            UpdateChecker.parseChecksumFile("\(validHex.uppercased()) *dist/DevType-1.6.1.dmg", expectedAssetName: "DevType-1.6.1.dmg"),
+            validHex
+        )
+        XCTAssertEqual(
+            UpdateChecker.parseChecksumFile(validHex, expectedAssetName: "DevType-1.6.1.dmg"),
+            validHex
+        )
+        XCTAssertNil(
+            UpdateChecker.parseChecksumFile("\(validHex)  OtherApp-1.6.1.dmg", expectedAssetName: "DevType-1.6.1.dmg")
+        )
+        XCTAssertNil(
+            UpdateChecker.parseChecksumFile("not-a-hash  DevType-1.6.1.dmg", expectedAssetName: "DevType-1.6.1.dmg")
+        )
+    }
+
+    func testDetectsRepublishedReleaseByDigestAndBuildNumber() throws {
+        let version = try XCTUnwrap(AppVersion("1.6.1"))
+        let url = try XCTUnwrap(URL(string: "https://github.com/bharathvbcr/DevType/releases/tag/v1.6.1"))
+        let digestA = String(repeating: "a", count: 64)
+        let digestB = String(repeating: "b", count: 64)
+
+        let releaseSameDigest = ReleaseInfo(
+            version: version,
+            tagName: "v1.6.1",
+            name: nil,
+            notes: "",
+            releaseURL: url,
+            publishedAt: nil,
+            assetDigestSHA256: digestA,
+            buildNumber: "100"
+        )
+        XCTAssertFalse(
+            UpdateChecker.isRepublishedRelease(
+                release: releaseSameDigest,
+                currentVersion: version,
+                currentBuildNumber: "100",
+                installedAssetSHA256: digestA,
+                installedVersion: "1.6.1"
+            )
+        )
+
+        let releaseNewDigest = releaseSameDigest.withMetadata(assetDigestSHA256: digestB)
+        XCTAssertTrue(
+            UpdateChecker.isRepublishedRelease(
+                release: releaseNewDigest,
+                currentVersion: version,
+                currentBuildNumber: "100",
+                installedAssetSHA256: digestA,
+                installedVersion: "1.6.1"
+            )
+        )
+
+        let releaseHigherBuild = ReleaseInfo(
+            version: version,
+            tagName: "v1.6.1",
+            name: nil,
+            notes: "",
+            releaseURL: url,
+            publishedAt: nil,
+            buildNumber: "105"
+        )
+        XCTAssertTrue(
+            UpdateChecker.isRepublishedRelease(
+                release: releaseHigherBuild,
+                currentVersion: version,
+                currentBuildNumber: "100",
+                installedAssetSHA256: nil,
+                installedVersion: nil
+            )
+        )
+    }
+
+    func testFailureRecordingPreservesLastSuccessAndClearsOnSuccess() throws {
+        let successStamp = Date(timeIntervalSince1970: 1_800_000_000)
+        let version = try XCTUnwrap(AppVersion("1.6.1"))
+        UpdatePreferences.recordSuccessfulCheck(at: successStamp, latestVersion: version)
+
+        let failureStamp = Date(timeIntervalSince1970: 1_800_050_000)
+        UpdatePreferences.recordFailure(at: failureStamp, message: "No internet connection.")
+
+        XCTAssertEqual(
+            UpdatePreferences.lastSuccessfulCheck?.timeIntervalSince1970 ?? 0,
+            successStamp.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(UpdatePreferences.lastAutomaticCheckFailureMessage, "No internet connection.")
+        XCTAssertEqual(
+            UpdatePreferences.lastAutomaticCheckFailureDate?.timeIntervalSince1970 ?? 0,
+            failureStamp.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+
+        UpdatePreferences.recordSuccessfulCheck(at: failureStamp.addingTimeInterval(60), latestVersion: version)
+        XCTAssertNil(UpdatePreferences.lastAutomaticCheckFailureMessage)
+        XCTAssertNil(UpdatePreferences.lastAutomaticCheckFailureDate)
+    }
+
+    func testPendingUpdateVersionRespectsSkipAndRepublish() throws {
+        let current = try XCTUnwrap(AppVersion("1.6.0"))
+        let newer = try XCTUnwrap(AppVersion("1.6.1"))
+        UpdatePreferences.recordSuccessfulCheck(latestVersion: newer)
+        XCTAssertEqual(UpdatePreferences.pendingUpdateVersion(currentVersion: current), newer)
+
+        UpdatePreferences.skip(newer)
+        XCTAssertNil(UpdatePreferences.pendingUpdateVersion(currentVersion: current))
+
+        let digestNew = String(repeating: "c", count: 64)
+        UpdatePreferences.reset()
+        UpdatePreferences.recordSuccessfulCheck(
+            latestVersion: current,
+            assetSHA256: digestNew,
+            isRepublished: true
+        )
+        XCTAssertEqual(UpdatePreferences.pendingUpdateVersion(currentVersion: current), current)
     }
 }

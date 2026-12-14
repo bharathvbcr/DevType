@@ -301,21 +301,36 @@ extension AppDelegate {
     @objc func toggleInlineSearch(_ sender: Any?) {
         InlineSearchPanel.toggle { [weak self] pick, sourceApp, selection in
             guard let self else { return }
+            let effectiveMode = InlineSearchPanel.resolvedMode(
+                requested: .insert,
+                sourceApp: sourceApp
+            )
             switch pick {
             case .snippet(let snippet, let action):
+                let effectiveAction: InlineSearchPanel.SnippetAction =
+                    (effectiveMode.copiesSelection && action == .expand) ? .copy : action
                 self.handlePaletteSnippetAction(
                     snippet,
-                    action: action,
+                    action: effectiveAction,
                     sourceApp: sourceApp,
                     selection: selection
                 )
             case .command(let command, let insertText):
-                self.handlePaletteCommand(
-                    command,
-                    insertText: insertText,
-                    sourceApp: sourceApp,
-                    selection: selection
-                )
+                if effectiveMode.copiesSelection {
+                    self.handleCopyPaletteCommand(
+                        command,
+                        insertText: insertText,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                } else {
+                    self.handlePaletteCommand(
+                        command,
+                        insertText: insertText,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                }
             }
         }
     }

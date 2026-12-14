@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Unit tests for Scripts/emit-devtype-claims.py and Scripts/verify-doc-claims.py."""
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_module(name: str, filename: str):
+    path = ROOT / "Scripts" / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+EMIT = load_module("emit_devtype_claims_test", "emit-devtype-claims.py")
+VERIFY = load_module("verify_doc_claims_test", "verify-doc-claims.py")
+
+MINIMAL_SWIFT = """
+public enum AITransformKind {
+    public var requiresModel: Bool {
+        switch self {
+        case .removeMarkdown:
+            return false
+        case .proofread, .toTable:
+            return true
+        }
+    }
+}
+"""
+
+
+class DocClaimsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="devtype-doc-claims-")
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        swift_file = self.repo / "Sources/ExpanderEngine/AI/AITransformKind.swift"
+        swift_file.parent.mkdir(parents=True)
+        swift_file.write_text(MINIMAL_SWIFT, encoding="utf-8")
+        (self.repo / "docs/releases").mkdir(parents=True)
+        (self.repo / "docs/ARCHITECTURE.md").write_text("# Architecture\n\nClean copy.\n", encoding="utf-8")
+
+    def write_report(self, metrics: dict, git_sha: str = "c" * 40) -> Path:
+        report = self.repo / "benchmark-report.json"
+        report.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "generated_at": "2026-10-14T00:00:00Z",
+                    "git_sha": git_sha,
+                    "configuration": "release",
+                    "executed_tests": 1,
+                    "suites": sorted({m["suite"] for m in metrics.values()}),
+                    "metrics": metrics,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return report
+
+    def emit_fixture(self, tag: str = "v1.2.0"):
+        report = self.write_report(
+            {
+                "audit.p3_matcher_20k": {
+                    "suite": "AuditBenchmarkTests",
+                    "label": "P3 matcher x20k keystrokes (longest 61)",
+                    "measured_ms": 1.69,
+                    "ceiling_ms": 40.0,
+                }
+            }
+        )
+        doc = EMIT.build_claims_document(
+            self.repo,
+            tag=tag,
+            commit="a" * 40,
+            report_path=report,
+            recorded_date="2026-10-14",
+            generated_at="2026-10-14T00:00:00Z",
+        )
+        out = self.repo / "docs/benchmarks/devtype-claims.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        return doc
+
+    def test_emitter_reads_the_run_benchmarks_report_and_replaces_stale_metrics(self):
+        self.emit_fixture("v1.2.0")
+        out = self.repo / "docs/benchmarks/devtype-claims.json"
+        report = self.write_report(
+            {
+                "ai_markdown.precomputed_constructs_30x": {
+                    "suite": "AIMarkdownStripperTests",
+                    "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
+                    "measured_ms": 1.234,
+                    "comparison_ms": 9.876,
+                    "speedup": 8.0,
+                }
+            },
+            git_sha="d" * 40,
+        )
+        doc = EMIT.build_claims_document(
+            self.repo, tag="v1.2.0", report_path=report, existing_path=out,
+            generated_at="2026-10-14T00:00:00Z",
+        )
+        metrics = doc["benchmarks"]["metrics"]
+        self.assertEqual(list(metrics), ["ai_markdown.precomputed_constructs_30x"],
+                         "a fresh run must not keep metrics from the previous file")
+        entry = metrics["ai_markdown.precomputed_constructs_30x"]
+        self.assertEqual(entry["measuredMs"], 1.23)
+        self.assertEqual(entry["comparisonMs"], 9.88)
+        self.assertEqual(entry["speedup"], 8.0)
+        self.assertEqual(doc["commit"], "d" * 40, "commit must be the measured commit from the report")
+        self.assertEqual(doc["benchmarks"]["recordedDate"], "2026-10-14")
+
+    def test_emitter_rejects_a_debug_report(self):
+        report = self.write_report({"a.b": {"suite": "S", "measured_ms": 1.0}})
+        data = json.loads(report.read_text(encoding="utf-8"))
+        data["configuration"] = "debug"
+        report.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            EMIT.build_claims_document(self.repo, tag="v1.2.0", report_path=report)
+
+    def test_emitter_and_verifier_pass_on_matching_fixture(self):
+        doc = self.emit_fixture("v1.2.0")
+        self.assertEqual(doc["capabilities"]["localTransforms"], ["removeMarkdown"])
+        self.assertEqual(doc["capabilities"]["modelTransforms"], ["proofread", "toTable"])
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_emitter_defaults_run_on_the_oldest_supported_python(self):
+        # macOS /usr/bin/python3 is 3.9 and ruff targets py39: the default timestamp path
+        # must not depend on datetime.UTC (3.11+) or PEP 604 annotations at runtime.
+        doc = EMIT.build_claims_document(self.repo, tag="v1.2.0", commit="b" * 40)
+        self.assertRegex(doc["generatedAt"], r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+
+    def test_release_tag_mismatch_is_rejected(self):
+        self.emit_fixture("v1.2.0")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.3.0")
+        self.assertTrue(any("does not match release tag" in e for e in errors), errors)
+
+    def test_requires_model_drift_is_rejected(self):
+        self.emit_fixture("v1.2.0")
+        claims_path = self.repo / "docs/benchmarks/devtype-claims.json"
+        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims["capabilities"]["localTransforms"] = ["removeMarkdown", "toTable"]
+        claims["capabilities"]["localTransformCount"] = 2
+        claims["capabilities"]["modelTransforms"] = ["proofread"]
+        claims["capabilities"]["modelTransformCount"] = 1
+        claims_path.write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("localTransforms drift" in e for e in errors), errors)
+
+    def test_retired_claims_in_docs_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "docs/ARCHITECTURE.md").write_text(
+            "Strips Markdown in microseconds with zero dropped keystrokes.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/releases/v1.3.0.md").write_text(
+            "`toTable` is available to the local transform.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("in microseconds" in e for e in errors), errors)
+        self.assertTrue(any("zero dropped keystrokes" in e for e in errors), errors)
+        self.assertTrue(any("toTable" in e for e in errors), errors)
+
+    def write_manifest(self, version: str) -> None:
+        (self.repo / "docs/capabilities.json").write_text(json.dumps({"version": version}), encoding="utf-8")
+
+    def test_claims_must_agree_with_the_capabilities_manifest(self):
+        self.emit_fixture("v1.2.0")
+        self.write_manifest("1.6.1")
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("disagrees with docs/capabilities.json" in e for e in errors), errors)
+        self.write_manifest("1.2.0")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_emitter_takes_the_release_version_from_the_capabilities_manifest(self):
+        # Before tagging there is no exact-match tag; the manifest already names the release.
+        self.write_manifest("1.6.1")
+        doc = EMIT.build_claims_document(self.repo, commit="e" * 40, generated_at="2026-10-14T00:00:00Z")
+        self.assertEqual((doc["tag"], doc["version"]), ("v1.6.1", "1.6.1"))
+        with self.assertRaises(ValueError):
+            EMIT.build_claims_document(self.repo, tag="v1.6.2", commit="e" * 40)
+
+    def test_live_repository_passes_verification(self):
+        self.assertEqual(VERIFY.verify_repo(ROOT), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

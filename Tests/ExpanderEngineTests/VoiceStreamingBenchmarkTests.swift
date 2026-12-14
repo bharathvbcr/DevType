@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -13,7 +14,7 @@ final class VoiceStreamingBenchmarkTests: XCTestCase {
     private static let segmentCount = 500
     private static let revisionsPerSegment = 3
 
-    private static func stream() -> [SpeechSegment] {
+    private static func stream(segmentCount: Int = VoiceStreamingBenchmarkTests.segmentCount) -> [SpeechSegment] {
         var out: [SpeechSegment] = []
         for index in 0..<segmentCount {
             for revision in 1...revisionsPerSegment {
@@ -34,6 +35,60 @@ final class VoiceStreamingBenchmarkTests: XCTestCase {
             result = result.isEmpty ? next : result + " " + next
         }
         return result
+    }
+
+    /// Tier 1 always-on algorithmic check (no `DEVTYPE_BENCH`): interleaved thread-CPU A/B check
+    /// proving the linear assembler + reconciler beats five quadratic joins per partial.
+    @MainActor
+    func testAlgorithmicStreamingPathBeatsLegacyQuadraticJoins() {
+        let stream = Self.stream(segmentCount: 150)
+        var sink = 0
+        let tracingKey = VoicePreferences.voiceTracingKey
+        let previousTracing = UserDefaults.standard.object(forKey: tracingKey)
+        VoicePreferences.isVoiceTracingEnabled = false
+        defer {
+            if let previousTracing { UserDefaults.standard.set(previousTracing, forKey: tracingKey) }
+            else { UserDefaults.standard.removeObject(forKey: tracingKey) }
+        }
+
+        let legacy = {
+            var texts: [String] = []
+            var active = ""
+            for segment in stream {
+                if segment.finality == .final { texts.append(segment.text); active = "" } else { active = segment.text }
+                sink &+= Self.legacyCombine(texts, active: "").utf8.count
+                sink &+= Self.legacyCombine(texts, active: active).utf8.count
+                sink &+= Self.legacyCombine(texts, active: active).utf8.count
+                sink &+= Self.legacyCombine(texts, active: "").utf8.count
+                sink &+= Self.legacyCombine(texts, active: active).utf8.count
+            }
+        }
+        let current = {
+            let service = VoiceInsertionService(
+                submit: { _, completion in completion(.succeeded) },
+                liveMode: .previewInHUD
+            )
+            service.beginSession()
+            let reconciler = VoiceTranscriptReconciler(maxOwnedLength: Int.max)
+            for segment in stream {
+                service.applyLiveSegment(segment)
+                let target = service.recognizedText
+                let edit = reconciler.reconcile(target: target)
+                if segment.finality == .final {
+                    reconciler.sealPrefix(target)
+                }
+                sink &+= edit.textToInject.utf8.count &+ target.utf8.count
+            }
+            sink &+= service.diagnosticsTextBuildCount
+        }
+
+        let times = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 3, legacy, current)
+        XCTAssertGreaterThan(sink, 0)
+        XCTAssertLessThan(
+            times.b,
+            times.a,
+            "linear streaming path (\(times.b) ms) must beat legacy quadratic joins (\(times.a) ms)"
+        )
     }
 
     /// Before: five quadratic joins per partial. After: insertion service + reconciler.
@@ -92,6 +147,12 @@ final class VoiceStreamingBenchmarkTests: XCTestCase {
                      times.a / partials * 1_000, times.a))
         print(String(format: "  current (service + reconciler)       %9.1f us/partial  total %8.2f ms",
                      times.b / partials * 1_000, times.b))
+        BenchmarkGate.recordMetric(
+            id: "voice_streaming.reconciler_500x3",
+            suite: "VoiceStreamingBenchmarkTests",
+            measuredMs: times.b,
+            ceilingMs: ceilingMs
+        )
         let verdict = BenchmarkGate.verdict(measuredMs: times.b, ceilingMs: ceilingMs)
         if !verdict.passed {
             XCTFail(String(format: "current path %.2f ms exceeds ceiling %.0f ms (2 ms/partial)",

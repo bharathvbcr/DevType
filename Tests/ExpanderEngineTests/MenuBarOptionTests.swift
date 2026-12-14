@@ -24,6 +24,24 @@ final class MenuBarOptionTests: XCTestCase {
 
     /// The failure slot must be clearable: the restart action acknowledges the failure, and the
     /// status item keeps flagging urgent until the slot empties or a success overwrites it.
+    /// #250 and #162 both add launch steps. confirmCleanLaunch must clear the pending-update
+    /// flag before recordLaunchedVersion classifies the launch, and both must run before
+    /// the first update check and the scheduler, so a just-installed build never checks
+    /// against stale state.
+    func testLaunchConfirmsUpdateAndRecordsVersionBeforeAnyUpdateCheck() throws {
+        let source = try appSource("Sources/DevTypeAppCore/AppDelegate.swift")
+        let steps = [
+            "UpdateInstaller.confirmCleanLaunch()",
+            "UpdatePreferences.recordLaunchedVersion(",
+            "UpdateFlow.checkAutomaticallyIfDue()",
+            "updateScheduler = UpdateScheduler"
+        ]
+        let positions = try steps.map { step in
+            try XCTUnwrap(source.range(of: step)?.lowerBound, "missing launch step \(step)")
+        }
+        XCTAssertEqual(positions, positions.sorted(), "launch steps out of order: \(steps)")
+    }
+
     func testClearingTheLastInjectOutcomeEmptiesOnlyTheOutcomeSlot() {
         let coordinator = PermissionCoordinator()
         coordinator.recordInjectOutcome(
@@ -180,13 +198,45 @@ final class MenuBarOptionTests: XCTestCase {
         )
     }
 
+    // MARK: - Help submenu
+
+    func testHelpSubmenuWiresShortcutsGuideIssuesAndAbout() throws {
+        let source = try appSource("Sources/DevTypeAppCore/AppDelegate.swift")
+        XCTAssertTrue(
+            source.contains("ShortcutReferenceWindowController.show()"),
+            "Help submenu must expose the Keyboard Shortcuts window."
+        )
+        XCTAssertTrue(
+            source.contains("NSWorkspace.shared.open(SupportLinks.userGuideURL)"),
+            "Help > User Guide must open SupportLinks.userGuideURL (pinned to UpdateChecker's repository)."
+        )
+        XCTAssertTrue(
+            source.contains("SupportLinks.bugReportURL("),
+            "Help > Report an Issue must open SupportLinks' structured bug-report form."
+        )
+        XCTAssertTrue(
+            source.contains("NSApp.orderFrontStandardAboutPanel("),
+            "Help submenu must present the standard About panel."
+        )
+    }
+
     // MARK: - Localization
 
     /// Every new menu title ships in every language, or one locale gets a raw key in the menu.
     func testNewMenuTitlesAreLocalizedEverywhere() {
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
-            for key in ["menu.restartEngine", "menu.hotkeys.toggle", "menu.conflicts.toggle"] {
+            for key in [
+                "menu.restartEngine",
+                "menu.hotkeys.toggle",
+                "menu.conflicts.toggle",
+                "menu.help",
+                "menu.help.shortcuts",
+                "menu.help.userGuide",
+                "menu.help.reportIssue",
+                "menu.help.about",
+                "menu.help.about.credits",
+            ] {
                 XCTAssertNotNil(
                     table[key],
                     "\(language.rawValue) is missing \(key)"

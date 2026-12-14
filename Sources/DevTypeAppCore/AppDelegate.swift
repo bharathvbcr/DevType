@@ -47,6 +47,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Shown only while `AIUndoStore.hasUndo` is true.
     var undoAIMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
+    var completeSetupMenuItem: NSMenuItem?
+    var setupWizardMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
@@ -103,9 +105,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the wizard thrown back in their face a beat later, on top of whatever they had moved on to.
     /// The latch is per-launch: the next launch still offers Setup, as it should.
     var onboardingDismissedThisLaunch = false
+    /// True when `CFBundleShortVersionString` changed since the previous launch (e.g. after an
+    /// ad-hoc upgrade whose new CDHash invalidated Accessibility or Input Monitoring grants).
+    var launchedAfterVersionChange = false
     /// Set when the user completes onboarding via Finish & Open Home so the close observer
     /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
     var openHomeAfterOnboardingClose = false
+    /// Set when DevType is quitting so Setup's close confirmation sheet never blocks termination.
+    var isTerminating = false
+    /// Defaults store queried for onboarding completion state (injectable in tests).
+    var onboardingDefaults: UserDefaults = .standard
     /// True while the Setup window is on screen. Recovery and the Tap Failed alert both defer to
     /// it rather than stacking a second permission surface over the first-run flow.
     var isOnboardingVisible: Bool {
@@ -130,6 +139,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
+    private var updateScheduler: UpdateScheduler?
+    private var updateStatusObserver: NSObjectProtocol?
     /// Registration tokens for `ResourceGovernor.shared`, unregistered on termination.
     private var resourceGovernorTokens: [UUID] = []
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
@@ -202,10 +214,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         DevLogMirror.shared.start()
         startResourceGovernance()
 
-        // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
+        // Confirm clean launch after an in-app update swap (keeps the rollback backup available).
+        UpdateInstaller.confirmCleanLaunch()
+
+        let currentShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        launchedAfterVersionChange = UpdatePreferences.recordLaunchedVersion(currentShortVersion)
+        if launchedAfterVersionChange {
+            DevTypeLog.app.notice(
+                "[App] detected version change on launch version=\(currentShortVersion ?? "nil", privacy: .public)"
+            )
+        }
+
+        // §7.5: runs once a day by default unless the user turned off automatic checks in
+        // Preferences. Reports only a genuine update — never a failure — so a launch without
+        // connectivity stays silent. Async and off the launch path.
         UpdateFlow.checkAutomaticallyIfDue()
+        MainActor.assumeIsolated {
+            updateScheduler = UpdateScheduler {
+                UpdateFlow.checkAutomaticallyIfDue()
+            }
+        }
+        updateStatusObserver = NotificationCenter.default.addObserver(
+            forName: UpdatePreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCheckForUpdatesMenuItem()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .devTypeLanguageChanged,
@@ -292,10 +327,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if SnippetStore.shared.pendingSecretCleanupCount > 0 {
             requestOrphanSecretCleanupRetryRefreshingPreferences()
         }
-        if let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
             recovery.refreshFromAppActivation()
         }
-        if let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
+        if isOnboardingVisible,
+           let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
             onboarding.refreshFromAppActivation()
         }
         if PreferencesWindowController.shared.window?.isVisible == true {
@@ -314,9 +351,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        MainActor.assumeIsolated {
+            updateScheduler?.invalidate()
+            updateScheduler = nil
+        }
+        if let updateStatusObserver {
+            NotificationCenter.default.removeObserver(updateStatusObserver)
+            self.updateStatusObserver = nil
+        }
         VoiceDictationController.shared.cancelForTermination()
         VoiceSpeechController.shared.stopForTermination()
         PreferencesWindowController.shared.stopSpeechPreview()
@@ -406,6 +452,8 @@ extension AppDelegate {
     var statusMenuForTesting: NSMenu? { statusMenu }
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
+    var completeSetupMenuItemForTesting: NSMenuItem? { completeSetupMenuItem }
+    var setupWizardMenuItemForTesting: NSMenuItem? { setupWizardMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }

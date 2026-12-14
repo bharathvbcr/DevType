@@ -235,6 +235,8 @@ enum AITransformFlow {
         checklistStore: OnboardingChecklistStore = .shared,
         onSnippetUsed: ((UUID) -> Void)? = nil,
         runStep: PromptRunStep? = nil,
+        aboveWindow: NSWindow? = nil,
+        onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
         let shouldForcePreview = forcePreview || picked.requiresPreview
@@ -260,6 +262,8 @@ enum AITransformFlow {
                 modelAvailable: modelAvailable,
                 loc: loc,
                 checklistStore: checklistStore,
+                aboveWindow: aboveWindow,
+                onCancel: onCancel,
                 onInject: deliver
             )
         }
@@ -618,14 +622,16 @@ enum AITransformFlow {
         )
     }
 
-    /// Home scratchpad sandbox path: opens `AIActionPanel` directly on `input` without the
+    /// Home AI sandbox path: opens `AIActionPanel` directly on `input` without the
     /// `SourceAppDelivery.entryUnavailability == .ownProcess` guard or external selection read,
     /// always previews the transform, and writes the confirmed result back via `onComplete`.
     static func presentFromSandbox(
         input: String,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
-        onComplete: @escaping (String) -> Void
+        aboveWindow: NSWindow? = nil,
+        onComplete: @escaping (String) -> Void,
+        onCancel: (() -> Void)? = nil
     ) {
         guard AIPreferences.isEnabled else {
             softAlert(
@@ -633,11 +639,15 @@ enum AITransformFlow {
                 message: loc.s("ai.alert.disabled.message"),
                 loc: loc
             )
+            onCancel?()
             return
         }
 
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            onCancel?()
+            return
+        }
 
         let presentPicker: @MainActor (AIModelAvailability) -> Void = { availability in
             let modelUnavailable: AIModelAvailability.Reason?
@@ -651,6 +661,7 @@ enum AITransformFlow {
                         message: localizedAvailability(reason, loc: loc),
                         loc: loc
                     )
+                    onCancel?()
                     return
                 }
                 modelUnavailable = reason
@@ -660,23 +671,28 @@ enum AITransformFlow {
                 input: input,
                 source: .live,
                 loc: loc,
-                modelUnavailable: modelUnavailable
-            ) { picked, _ in
-                resolvePromptAndRun(
-                    input: input,
-                    picked: picked,
-                    sourceApp: nil,
-                    forcePreview: true,
-                    replacing: nil,
-                    modelAvailable: modelUnavailable == nil,
-                    nestedSnippetLookup: defaultNestedSnippetLookup(),
-                    loc: loc,
-                    checklistStore: checklistStore,
-                    onInject: { text, _, _ in
-                        onComplete(text)
-                    }
-                )
-            }
+                modelUnavailable: modelUnavailable,
+                aboveWindow: aboveWindow,
+                onPick: { picked, _ in
+                    resolvePromptAndRun(
+                        input: input,
+                        picked: picked,
+                        sourceApp: nil,
+                        forcePreview: true,
+                        replacing: nil,
+                        modelAvailable: modelUnavailable == nil,
+                        nestedSnippetLookup: defaultNestedSnippetLookup(),
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        aboveWindow: aboveWindow,
+                        onCancel: onCancel,
+                        onInject: { text, _, _ in
+                            onComplete(text)
+                        }
+                    )
+                },
+                onCancel: onCancel
+            )
         }
 
         let syncAvailability = AITextTransformSupport.availability
@@ -708,6 +724,8 @@ enum AITransformFlow {
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        aboveWindow: NSWindow? = nil,
+        onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
         let mode: AIOutputMode = forcePreview
@@ -724,10 +742,12 @@ enum AITransformFlow {
                 restoreOnCancel: restoreOnCancel,
                 modelAvailable: modelAvailable ?? (AITextTransformSupport.availability == .available),
                 loc: loc,
+                aboveWindow: aboveWindow,
                 onReplace: { text, app in
                     checklistStore.markAITransformCompleted()
                     onInject(text, app, replacing)
-                }
+                },
+                onCancel: onCancel
             )
         case .direct:
             runDirect(

@@ -1,128 +1,31 @@
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
-/// Canonical regression gate for `DEVTYPE_BENCH=1` benchmarks.
-///
-/// A benchmark that only prints cannot fail, so a regression back to O(n²) passes every gate.
-/// This helper turns a timing into a verdict against a documented ceiling.
-///
-/// API (all times are milliseconds):
-/// - `requireBenchMode()`: throws `XCTSkip` unless `DEVTYPE_BENCH=1`. Call first in each bench test.
-/// - `measure(_:warmup:runs:_:)`: runs `body` `warmup` times unrecorded, then `runs` times,
-///   and returns the minimum. Min-of-N rejects scheduler noise; a real regression raises the floor.
-/// - `interleaved(_:_:warmup:rounds:)`: A/B comparison. Alternates A,B,A,B... so thermal and
-///   load drift hit both sides equally, and returns each side's minimum.
-/// - `growthMinimums(rounds:base:scaled:_:)`: for growth-curve tests, which run in every suite
-///   (no `DEVTYPE_BENCH`). Each size's least thread CPU time, interleaved, in seconds.
-/// - `verdict(measuredMs:ceilingMs:)`: pure pass/fail decision (testable without XCTFail).
-/// - `assertWithin(_:ceilingMs:warmup:runs:file:line:_:)`: `measure`, print, and `XCTFail`
-///   with measured vs ceiling when exceeded. Returns the measurement.
-///
-/// Ceilings are deliberately generous: about 10x the release-build number measured when the
-/// benchmark was written (see each call site for the derivation). They catch algorithmic
-/// regressions (O(n²), accidental main-thread I/O), not 20% drift. Debug builds run 3-10x slower
-/// than release, so the gate is only meaningful in release configuration; in debug it still
-/// prints and still enforces (a debug run under the ceiling is under it in release too).
-enum BenchmarkGate {
-
-    struct Verdict: Equatable {
-        let measuredMs: Double
-        let ceilingMs: Double
-        var passed: Bool { measuredMs <= ceilingMs }
-    }
-
+extension BenchmarkGate {
     static func requireBenchMode() throws {
-        guard ProcessInfo.processInfo.environment["DEVTYPE_BENCH"] == "1" else {
+        guard isBenchModeEnabled else {
             throw XCTSkip("set DEVTYPE_BENCH=1 to run benchmarks")
         }
     }
 
-    private static func elapsedMs(
-        now: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-        _ body: () -> Void
-    ) -> Double {
-        let start = now()
-        body()
-        return Double(now() &- start) / 1_000_000
-    }
-
-    /// Minimum of `runs` timed executions after `warmup` untimed ones.
-    ///
-    /// `now` is the clock. Tests pass a counter so a loaded machine cannot turn a one
-    /// millisecond sleep into a failure of the min-of-N rule.
-    static func measure(
-        warmup: Int = 1,
-        runs: Int = 5,
-        now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-        _ body: () -> Void
-    ) -> Double {
-        precondition(runs > 0 && warmup >= 0, "runs must be positive")
-        for _ in 0..<warmup { body() }
-        var best = Double.infinity
-        for _ in 0..<runs { best = min(best, elapsedMs(now: now, body)) }
-        return best
-    }
-
-    /// Alternating A/B minimums. Returns `(a, b)` in milliseconds.
-    static func interleaved(
-        warmup: Int = 1, rounds: Int = 5, _ a: () -> Void, _ b: () -> Void
-    ) -> (a: Double, b: Double) {
-        precondition(rounds > 0 && warmup >= 0, "rounds must be positive")
-        for _ in 0..<warmup { a(); b() }
-        var bestA = Double.infinity, bestB = Double.infinity
-        for _ in 0..<rounds {
-            bestA = min(bestA, elapsedMs(a))
-            bestB = min(bestB, elapsedMs(b))
-        }
-        return (bestA, bestB)
-    }
-
-    /// What a scaled-up input costs next to the base one, for tests that pin a growth curve
-    /// rather than an absolute time. Returns each size's least time in seconds, so the caller
-    /// asserts on `scaled / base`.
-    ///
-    /// The clock is the thread's CPU time, not elapsed time: a full suite on a loaded machine
-    /// deschedules the test and pages it in from swap, and wall-clock charged that to whichever
-    /// size it landed on — once reading ×8 for work that was ×2.6, and a single sample per size
-    /// read ×3.1 to ×4.5 for linear work under ×2. Each size is still measured `rounds` times,
-    /// interleaved, keeping the least, because CPU time alone does not even out which core the
-    /// thread ran on or what it was contending with. The base reading is floored at half a
-    /// millisecond so timer resolution cannot dominate the ratio on a fast machine.
-    static func growthMinimums<Input>(
-        rounds: Int = 7,
-        base: Input,
-        scaled: Input,
-        _ run: (Input) -> Void
-    ) -> (base: Double, scaled: Double) {
-        precondition(rounds > 0, "rounds must be positive")
-        func seconds(_ input: Input) -> Double {
-            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            run(input)
-            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1_000_000_000
-        }
-
-        run(base)  // warm
-        run(scaled)
-        var bestBase = Double.infinity
-        var bestScaled = Double.infinity
-        for _ in 0..<rounds {
-            bestBase = min(bestBase, seconds(base))
-            bestScaled = min(bestScaled, seconds(scaled))
-        }
-        return (max(bestBase, 0.0005), bestScaled)
-    }
-
-    static func verdict(measuredMs: Double, ceilingMs: Double) -> Verdict {
-        Verdict(measuredMs: measuredMs, ceilingMs: ceilingMs)
-    }
-
     @discardableResult
     static func assertWithin(
-        _ label: String, ceilingMs: Double, warmup: Int = 1, runs: Int = 5,
-        file: StaticString = #filePath, line: UInt = #line, _ body: () -> Void
+        _ label: String,
+        metricID: String? = nil,
+        suite: String = "AuditBenchmarkTests",
+        ceilingMs: Double,
+        warmup: Int = 1,
+        runs: Int = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () -> Void
     ) -> Double {
         let ms = measure(warmup: warmup, runs: runs, body)
         print(String(format: "  %-46@ %8.2f ms (ceiling %.0f ms)", label as NSString, ms, ceilingMs))
+        if let metricID {
+            recordMetric(id: metricID, suite: suite, measuredMs: ms, ceilingMs: ceilingMs, label: label)
+        }
         let result = verdict(measuredMs: ms, ceilingMs: ceilingMs)
         if !result.passed {
             XCTFail(
@@ -201,5 +104,45 @@ final class BenchmarkGateSelfTests: XCTestCase {
     func testVerdictBoundary() {
         XCTAssertTrue(BenchmarkGate.verdict(measuredMs: 10, ceilingMs: 10).passed)
         XCTAssertFalse(BenchmarkGate.verdict(measuredMs: 10.01, ceilingMs: 10).passed)
+    }
+
+    func testFormatMetricLineProducesValidJSON() throws {
+        let line = BenchmarkGate.formatMetricLine(
+            id: "audit.p1_trigger_conflicts_2000",
+            suite: "AuditBenchmarkTests",
+            measuredMs: 0.88,
+            ceilingMs: 25
+        )
+        XCTAssertTrue(line.hasPrefix(BenchmarkGate.metricLinePrefix))
+        let jsonString = String(line.dropFirst(BenchmarkGate.metricLinePrefix.count))
+        let data = try XCTUnwrap(jsonString.data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(parsed["id"] as? String, "audit.p1_trigger_conflicts_2000")
+        XCTAssertEqual(parsed["suite"] as? String, "AuditBenchmarkTests")
+        XCTAssertEqual(try XCTUnwrap(parsed["measured_ms"] as? Double), 0.88, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(parsed["ceiling_ms"] as? Double), 25, accuracy: 0.0001)
+    }
+
+    /// devtype-claims.json is built from these lines, so the A/B context a claim rests on
+    /// (its label, the slower arm, the speedup) must survive the one recording format.
+    func testFormatMetricLineCarriesClaimContext() throws {
+        let line = BenchmarkGate.formatMetricLine(
+            id: "ai_markdown.precomputed_constructs_30x",
+            suite: "AIMarkdownStripperTests",
+            measuredMs: 1.5,
+            label: "AIMarkdownStripper precomputed constructs x30 snapshots",
+            comparisonMs: 9,
+            speedup: 6
+        )
+        let data = try XCTUnwrap(String(line.dropFirst(BenchmarkGate.metricLinePrefix.count)).data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(parsed["label"] as? String, "AIMarkdownStripper precomputed constructs x30 snapshots")
+        XCTAssertEqual(try XCTUnwrap(parsed["comparison_ms"] as? Double), 9, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(parsed["speedup"] as? Double), 6, accuracy: 0.0001)
+        XCTAssertNil(parsed["ceiling_ms"], "an absent ceiling must not be written as a number")
+
+        let bare = BenchmarkGate.formatMetricLine(id: "x", suite: "S", measuredMs: 1, comparisonMs: .infinity)
+        XCTAssertFalse(bare.contains("comparison_ms"), "a non-finite comparison must be dropped, not serialised")
+        XCTAssertFalse(bare.contains("label"))
     }
 }

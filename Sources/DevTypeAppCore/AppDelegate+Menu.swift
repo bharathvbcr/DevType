@@ -41,6 +41,12 @@ extension AppDelegate {
         // installed yet. Refreshing would flash Tap Failed before coordinator.start().
     }
 
+    /// "Complete Setup…" is offered until onboarding completes, and not while Setup is already
+    /// on screen (Troubleshooting › Setup Wizard… stays available either way).
+    var shouldOfferCompleteSetupMenuItem: Bool {
+        !ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults) && !isOnboardingVisible
+    }
+
     func rebuildMenu() {
         guard !statusItemContext.menuIsOpen else {
             menuRebuildPending = true
@@ -173,6 +179,15 @@ extension AppDelegate {
         stopSpeakingItem.isHidden = !isSpeaking
         menu.addItem(stopSpeakingItem)
         stopSpeakingMenuItem = stopSpeakingItem
+
+        let completeSetupItem = item(
+            loc.s("menu.completeSetup"),
+            "sparkles",
+            #selector(openOnboarding(_:))
+        )
+        completeSetupItem.isHidden = !shouldOfferCompleteSetupMenuItem
+        menu.addItem(completeSetupItem)
+        completeSetupMenuItem = completeSetupItem
 
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
@@ -324,6 +339,14 @@ extension AppDelegate {
         troubleshootingMenu.addItem(recoveryItem)
         permissionRecoveryMenuItem = recoveryItem
 
+        let setupWizardItem = item(
+            loc.s("menu.setupWizard"),
+            "wand.and.stars",
+            #selector(openOnboarding(_:))
+        )
+        troubleshootingMenu.addItem(setupWizardItem)
+        setupWizardMenuItem = setupWizardItem
+
         // Straight to the evidence tab — logs, identity, Copy Logs — without
         // walking through Status & Fix first.
         let diagnosticsItem = AppMenuCommand.diagnostics.makeMenuItem(target: self, loc: loc, includeIcon: true)
@@ -381,10 +404,67 @@ extension AppDelegate {
         checkForUpdatesMenuItem = updatesItem
         refreshCheckForUpdatesMenuItem()
 
+        let helpItem = NSMenuItem(title: loc.s("menu.help"), action: nil, keyEquivalent: "")
+        helpItem.image = DevTypeTheme.menuIcon("questionmark.circle")
+        let helpMenu = NSMenu()
+        helpMenu.addItem(item(
+            loc.s("menu.help.shortcuts"),
+            "keyboard",
+            #selector(openKeyboardShortcuts(_:))
+        ))
+        helpMenu.addItem(item(
+            loc.s("menu.help.userGuide"),
+            "book",
+            #selector(openUserGuide(_:))
+        ))
+        helpMenu.addItem(item(
+            loc.s("menu.help.reportIssue"),
+            "ladybug",
+            #selector(openReportIssue(_:))
+        ))
+        helpMenu.addItem(NSMenuItem.separator())
+        helpMenu.addItem(item(
+            loc.s("menu.help.about"),
+            "info.circle",
+            #selector(openAboutPanel(_:))
+        ))
+        helpItem.submenu = helpMenu
+        menu.addItem(helpItem)
+
         menu.addItem(NSMenuItem.separator())
 
         menu.addItem(AppMenuCommand.quit.makeMenuItem(target: self, loc: loc, includeIcon: true))
         return menu
+    }
+
+    @objc private func openKeyboardShortcuts(_ sender: Any?) {
+        ShortcutReferenceWindowController.show()
+    }
+
+    @objc private func openUserGuide(_ sender: Any?) {
+        NSWorkspace.shared.open(SupportLinks.userGuideURL)
+    }
+
+    /// Opens the structured bug-report form pre-filled with version and macOS, pointing the user
+    /// at Diagnostics for the redacted log export instead of stuffing logs into the URL.
+    @objc private func openReportIssue(_ sender: Any?) {
+        NSWorkspace.shared.open(
+            SupportLinks.bugReportURL(
+                additionalContext: loc.s("support.bugReport.diagnosticsNote")
+            )
+        )
+    }
+
+    @objc private func openAboutPanel(_ sender: Any?) {
+        let credits = NSAttributedString(
+            string: loc.s("menu.help.about.credits"),
+            attributes: [
+                .font: DevTypeTheme.font(.caption2),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]
+        )
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
     /// §7.5 — explicit user request; reports every outcome, including failures.
@@ -428,13 +508,29 @@ extension AppDelegate {
     func refreshCheckForUpdatesMenuItem() {
         assertMainThread()
         guard let checkForUpdatesMenuItem else { return }
-        let isChecking = MainActor.assumeIsolated {
-            AsyncOperationCenter.shared.isRunning(.updateCheck)
+        let (isChecking, isInstalling) = MainActor.assumeIsolated {
+            (
+                AsyncOperationCenter.shared.isRunning(.updateCheck),
+                AsyncOperationCenter.shared.isRunning(.updateInstall)
+            )
         }
-        checkForUpdatesMenuItem.isEnabled = !isChecking
-        checkForUpdatesMenuItem.title = loc.s(
-            isChecking ? "menu.checkForUpdates.checking" : "menu.checkForUpdates"
-        )
+        if isInstalling {
+            checkForUpdatesMenuItem.isEnabled = false
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates.installing")
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle")
+        } else if isChecking {
+            checkForUpdatesMenuItem.isEnabled = false
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates.checking")
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle")
+        } else if let pending = UpdatePreferences.pendingUpdateVersion() {
+            checkForUpdatesMenuItem.isEnabled = true
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates.available", pending.releaseCore)
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle.fill")
+        } else {
+            checkForUpdatesMenuItem.isEnabled = true
+            checkForUpdatesMenuItem.title = loc.s("menu.checkForUpdates")
+            checkForUpdatesMenuItem.image = DevTypeTheme.menuIcon("arrow.down.circle")
+        }
     }
 
     func refreshActiveOperationsUI() {
@@ -559,6 +655,7 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
             display: display,
@@ -848,6 +945,7 @@ extension AppDelegate {
 
     @objc func quitApp(_ sender: Any?) {
         DevTypeLog.app.info("[App] quit requested")
+        isTerminating = true
         SelectionMonitor.shared.stop()
         EventTapEngine.shared.stop()
         SecureInputMonitor.shared.stopMonitoring()

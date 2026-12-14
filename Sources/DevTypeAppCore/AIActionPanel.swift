@@ -128,6 +128,7 @@ enum AIActionPanel {
     /// both harmless — see `EventTapEngine.MatchingSuspension`.
     private static var suspension: EventTapEngine.MatchingSuspension?
     private static let dismissWatchers = PanelDismissWatchers()
+    private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
 
@@ -141,6 +142,7 @@ enum AIActionPanel {
         modelUnavailable: AIModelAvailability.Reason? = nil,
         savedCommands: [SnippetModel]? = nil,
         onSaveCustomPrompt: ((String) -> Void)? = nil,
+        aboveWindow: NSWindow? = nil,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
@@ -166,6 +168,7 @@ enum AIActionPanel {
             modelUnavailable: modelUnavailable,
             savedCommands: resolvedSavedCommands,
             onSaveCustomPrompt: onSaveCustomPrompt,
+            aboveWindow: aboveWindow,
             onPick: onPick,
             onCancel: onCancel,
             onAnnouncement: onAnnouncement
@@ -173,6 +176,7 @@ enum AIActionPanel {
     }
 
     static func close(resumeMatching: Bool = true) {
+        pendingOnCancel = nil
         removeDismissWatchers()
         panel?.close()
         panel = nil
@@ -193,11 +197,13 @@ enum AIActionPanel {
         modelUnavailable: AIModelAvailability.Reason?,
         savedCommands: [SnippetModel],
         onSaveCustomPrompt: ((String) -> Void)?,
+        aboveWindow: NSWindow?,
         onPick: @escaping (AIActionSelection, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         let sourceApp = NSWorkspace.shared.frontmostApplication
+        pendingOnCancel = onCancel
         // Assigning over a live token releases the old one (ARC → `deinit` → `release`), so a
         // second `open()` — reachable because `isOpen` reads `panel?.isVisible`, already false
         // while the panel animates out — cannot leave a suspension stranded.
@@ -217,6 +223,10 @@ enum AIActionPanel {
         panel.keyboardPolicy = .aiActionPalette
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
+        if let aboveWindow {
+            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        }
 
         let controller = AIActionController(
             input: input,
@@ -230,9 +240,12 @@ enum AIActionPanel {
                 onPick(selection, sourceApp)
             },
             onCancel: {
+                let cancelCallback = pendingOnCancel
                 close(resumeMatching: true)
-                sourceApp?.activate()
-                onCancel?()
+                if aboveWindow == nil {
+                    sourceApp?.activate()
+                }
+                cancelCallback?()
             },
             onAnnouncement: onAnnouncement
         )
@@ -279,7 +292,9 @@ enum AIActionPanel {
 
     private static func dismissFromOutsideInteraction() {
         guard panel != nil else { return }
+        let cancelCallback = pendingOnCancel
         close()
+        cancelCallback?()
     }
 }
 
