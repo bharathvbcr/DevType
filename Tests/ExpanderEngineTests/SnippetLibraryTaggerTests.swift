@@ -189,6 +189,35 @@ final class SnippetLibraryTaggerTests: XCTestCase {
         XCTAssertEqual(updated[0].snippets[1].tags, ["invoice"])
     }
 
+    func testItemsRefusedByAStillHeldLatchAreNotAttemptedNotNoSuggestion() async {
+        // A non-cooperative engine (blocks its thread, ignores cancellation) outlives its
+        // timeout and keeps the latch; the items after it never reach the model.
+        let groups = [SnippetGroup(name: "G", snippets: [snippet(":slow"), snippet(":b"), snippet(":c")])]
+        let callIndex = Counter()
+        let engineFinished = DispatchSemaphore(value: 0)
+        let (_, summary) = await SnippetLibraryTagger.tagLibrary(
+            groups,
+            engine: { _ in
+                if callIndex.next() == 0 {
+                    Thread.sleep(forTimeInterval: 1.0)
+                    engineFinished.signal()
+                    return SnippetTagSuggester.RawTagging(tags: ["late"], group: nil)
+                }
+                return SnippetTagSuggester.RawTagging(tags: ["invoice"], group: nil)
+            },
+            timeout: 0.05
+        )
+
+        XCTAssertEqual(summary.timedOut, 1)
+        XCTAssertEqual(summary.noSuggestion, 1, "only the timed-out item was actually asked")
+        XCTAssertEqual(summary.notAttempted, 2)
+        XCTAssertFalse(summary.isComplete, "a batch that skipped items must not report complete")
+        XCTAssertEqual(callIndex.next(), 1, "the busy items never reached the engine")
+        // Let the hung engine finish and release the shared latch before the next test.
+        XCTAssertEqual(engineFinished.wait(timeout: .now() + 5), .success)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+
     func testSummaryCodableBackwardCompatibility() throws {
         let legacyJSON = """
         {

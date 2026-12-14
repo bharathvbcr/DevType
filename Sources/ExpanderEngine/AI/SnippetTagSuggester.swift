@@ -92,6 +92,10 @@ public enum SnippetTagSuggester {
         case empty
         case timedOut
         case failed
+        /// Never reached the engine: the single-flight latch was still held, typically by an
+        /// earlier call that timed out but whose engine ignores cancellation and is still
+        /// running. Not an answer from the model, so callers must not count it as one.
+        case busy
     }
 
     public struct SuggestionResult: Equatable, Sendable {
@@ -283,7 +287,7 @@ public enum SnippetTagSuggester {
                 outcome = normalized.isEmpty ? .empty : .tagged
             } else {
                 suggestion = .none
-                outcome = admitted.didEnter ? .timedOut : .empty
+                outcome = admitted.didEnter ? .timedOut : .busy
             }
         } catch {
             DevTypeLog.store.debug(

@@ -25,7 +25,8 @@ public enum SnippetLibraryTagger {
         public var noSuggestion: Int = 0
         /// Not eligible: already tagged, a secret, or too short to carry a topic.
         public var skipped: Int = 0
-        /// Eligible but beyond `maximumBatchSize`, or left when the run was cancelled.
+        /// Eligible but beyond `maximumBatchSize`, left when the run was cancelled, or refused
+        /// because the model was still busy with an earlier item that outlived its timeout.
         /// Non-zero means this run did **not** cover the library.
         public var notAttempted: Int = 0
         /// Eligible snippets whose tag suggestion hit `SnippetTagSuggester.timeoutSeconds`.
@@ -139,6 +140,13 @@ public enum SnippetLibraryTagger {
                 engine: engine,
                 timeout: timeout
             )
+            if result.outcome == .busy {
+                // The model was never asked (the latch is still held by an earlier item whose
+                // engine outlived its timeout). Counting this as "no suggestion" would report
+                // a batch that skipped work as complete.
+                summary.notAttempted += 1
+                continue
+            }
             if result.outcome == .timedOut {
                 summary.timedOut += 1
             }
