@@ -25,6 +25,8 @@ echo "==> 0. Stale module-cache preflight"
 # Hosted CI runs the same script after restoring .build.
 "${ROOT}/Scripts/purge-stale-module-cache.sh"
 
+# Scripts/test-agents-doc-parity.sh reads the commands between the "==> 0b." and "==> 2."
+# step echoes to check AGENTS.md; renaming either echo fails that fixture closed.
 echo "==> 0b. DevCouncil specification gate"
 # Local only: hosted runners do not carry the devcouncil binary, so this is not in
 # ci-hygiene.sh (which GitHub Actions also runs). verify-specs.sh auto-detects
