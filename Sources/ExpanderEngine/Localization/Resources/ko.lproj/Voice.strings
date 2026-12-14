@@ -99,3 +99,8 @@
 "voice.error.synthesisInputTooLarge" = "텍스트가 너무 길어 소리 내어 읽을 수 없습니다";
 "voice.error.synthesisVoiceNotPermitted" = "허용된 온디바이스 Apple 음성을 찾을 수 없습니다";
 "voice.error.synthesisFailed" = "소리 내어 읽기를 시작할 수 없습니다";
+"voice.hud.announced.lockedHandsFree" = "핸즈프리 모드로 고정됨";
+"voice.hud.announced.dictationCancelled" = "받아쓰기가 취소됨";
+"voice.hud.announced.speechStopped" = "읽기가 중지됨";
+"voice.hud.announced.actionAvailable" = "%@ 사용 가능";
+"voice.recovery.announced.discarded" = "전사문을 삭제함";

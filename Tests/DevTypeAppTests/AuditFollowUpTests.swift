@@ -327,8 +327,8 @@ final class AuditFollowUpTests: XCTestCase {
             "VoiceHUDPanel must coordinate active voice capture with DevTypeAccessibility"
         )
         XCTAssertTrue(
-            hud.contains("override var canBecomeKey: Bool { false }"),
-            "VoiceHUDPanel must remain non-activating"
+            hud.contains("override var canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }"),
+            "VoiceHUDPanel must gate key focus to explicit focus or terminal states"
         )
         XCTAssertTrue(
             hud.contains("override var canBecomeMain: Bool { false }"),

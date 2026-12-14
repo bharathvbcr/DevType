@@ -271,6 +271,7 @@
 "activity.recovery.deleteFailed.message" = "保持された音声セッションを削除できませんでした。引き続き確認できます。";
 "activity.recovery.unavailable.title" = "音声入力は利用できません";
 "activity.recovery.unavailable.message" = "保持された音声セッションはすでに削除されているため、このアクティビティ項目を消去しました。";
+"activity.recovery.announced.deleted" = "復元された音声入力を削除しました";
 "menu.recentActivity" = "最近のアクティビティ…";
 
 /* AX Diagnostic Checklist */

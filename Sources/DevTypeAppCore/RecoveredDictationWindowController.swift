@@ -67,13 +67,34 @@ final class RecoveredDictationWindowController: NSWindowController {
     private let activityEventID: UUID
     private let text: String
     private let loc = LocalizationManager.shared
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
+    private let discardHandler: (RecoverableVoiceSession) -> Bool
+    private let removeActivityEventHandler: (UUID) -> Void
+
+    var keyViewLoopCoordinatorForTesting: KeyViewLoopCoordinator { keyViewLoopCoordinator }
 
     /// Internal so the AppKit contract can be exercised without scanning or mutating the real
     /// recovery directory. Production construction remains centralized in `show`.
-    init(session: RecoverableVoiceSession, activityEventID: UUID) {
+    init(
+        session: RecoverableVoiceSession,
+        activityEventID: UUID,
+        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void = { message, priority in
+            DevTypeAccessibility.announce(message, priority: priority)
+        },
+        discardHandler: @escaping (RecoverableVoiceSession) -> Bool = {
+            VoiceRecoveryService.shared.discard($0)
+        },
+        removeActivityEventHandler: @escaping (UUID) -> Void = {
+            _ = ActivityHistoryStore.shared.remove(id: $0)
+        }
+    ) {
         self.session = session
         self.activityEventID = activityEventID
         self.text = VoiceRecoveryService.recoveredText(session)
+        self.announcer = announcer
+        self.discardHandler = discardHandler
+        self.removeActivityEventHandler = removeActivityEventHandler
         let presentation = RecoveredDictationPresentation(
             characterCount: text.count,
             recordedAt: session.snapshot.createdAt,
@@ -200,6 +221,12 @@ final class RecoveredDictationWindowController: NSWindowController {
         close.action = #selector(closeWindow)
         close.keyEquivalent = "\u{1b}"
 
+        keyViewLoopCoordinator.update(
+            sections: [[textView], [delete, close, copy]],
+            in: window,
+            preferredInitialFirstResponder: textView
+        )
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(windowDidClose),
@@ -235,18 +262,24 @@ final class RecoveredDictationWindowController: NSWindowController {
             style: .warning,
             window: window
         ) { [weak self] in
-            guard let self else { return }
-            guard VoiceRecoveryService.shared.discard(self.session) else {
-                DevTypeAlert.warn(
-                    title: self.loc.s("activity.recovery.deleteFailed.title"),
-                    message: self.loc.s("activity.recovery.deleteFailed.message"),
-                    window: self.window
-                )
-                return
-            }
-            _ = ActivityHistoryStore.shared.remove(id: self.activityEventID)
-            self.close()
+            self?.performConfirmedDeletion()
         }
+    }
+
+    @discardableResult
+    func performConfirmedDeletion() -> Bool {
+        guard discardHandler(session) else {
+            DevTypeAlert.warn(
+                title: loc.s("activity.recovery.deleteFailed.title"),
+                message: loc.s("activity.recovery.deleteFailed.message"),
+                window: window
+            )
+            return false
+        }
+        removeActivityEventHandler(activityEventID)
+        announcer(loc.s("activity.recovery.announced.deleted"), .medium)
+        close()
+        return true
     }
 
     @objc private func closeWindow() { close() }

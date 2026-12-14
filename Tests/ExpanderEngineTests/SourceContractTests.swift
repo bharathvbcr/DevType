@@ -1496,13 +1496,14 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The voice HUD sits over the field receiving dictation. Becoming key or
-    /// activating DevType would steal that field, same as the toast.
+    /// The voice HUD sits over the field receiving dictation. Automatic presentation
+    /// must remain non-activating and non-key during live dictation, only allowing
+    /// key focus when explicitly focused or in focus-eligible terminal states.
     func testVoiceHUDNeverTakesFocus() throws {
         let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
         XCTAssertTrue(
-            hud.contains("override var canBecomeKey: Bool { false }"),
-            "The HUD override must refuse key, or dictation loses the target field."
+            hud.contains("override var canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }"),
+            "The HUD override must gate key focus so live dictation never loses the target field."
         )
         XCTAssertTrue(
             hud.contains("override var canBecomeMain: Bool { false }"),
