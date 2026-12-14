@@ -7,8 +7,12 @@ extension SnippetStore {
     /// Writes the library into `directory` and switches to it. A library already there — often
     /// another Mac's, in a shared folder — is kept as a `pre-save-as` backup first; if it cannot
     /// be kept, it is not replaced and the store stays where it was.
+    /// Synchronous: polls for iCloud materialization with `Thread.sleep` for up to
+    /// `ubiquitousDownloadTimeout` on the calling thread. Internal so only tests and in-module
+    /// callers on a background queue can reach it; the app uses the `…Async` variant. Never call
+    /// it on the main thread.
     @discardableResult
-    public func saveSnippetsAs(toDirectory directory: URL) -> RelocationResult {
+    func saveSnippetsAs(toDirectory directory: URL) -> RelocationResult {
         let target = directory.appendingPathComponent(Self.syncedFileName)
         return performStagedCopyRelocation(
             to: target,
@@ -87,8 +91,12 @@ extension SnippetStore {
     /// Adopts the library at `target`. Nothing is overwritten — the local file stays where it is —
     /// but what was on screen is kept as a `local-before-link` backup. If that copy cannot be
     /// written the link still proceeds, and `message` says so rather than leaving it unsaid.
+    /// Synchronous: polls for iCloud materialization with `Thread.sleep` for up to
+    /// `ubiquitousDownloadTimeout` on the calling thread. Internal so only tests and in-module
+    /// callers on a background queue can reach it; the app uses the `…Async` variant. Never call
+    /// it on the main thread.
     @discardableResult
-    public func linkToSnippets(at target: URL) -> RelocationResult {
+    func linkToSnippets(at target: URL) -> RelocationResult {
         performStagedLinkRelocation(
             to: target,
             cancellation: nil,
@@ -150,8 +158,12 @@ extension SnippetStore {
 
     /// Copies the library back to the local default file and switches to it. A local library
     /// already there is kept as a `pre-stop-sync` backup first, or it is not replaced.
+    /// Synchronous: polls for iCloud materialization with `Thread.sleep` for up to
+    /// `ubiquitousDownloadTimeout` on the calling thread. Internal so only tests and in-module
+    /// callers on a background queue can reach it; the app uses the `…Async` variant. Never call
+    /// it on the main thread.
     @discardableResult
-    public func stopSyncing() -> RelocationResult {
+    func stopSyncing() -> RelocationResult {
         performStagedCopyRelocation(
             to: localDefaultURL,
             expectsExistingLibrary: false,
