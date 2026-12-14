@@ -496,8 +496,14 @@
 "conflict.resolver.group" = "グループ: %@";
 "conflict.resolver.stale.title" = "別の場所でスニペットが変更されました";
 "conflict.resolver.stale.message" = "そのスニペットはライブラリに存在しません。競合リストを更新しました。";
+"conflict.resolver.resolving" = "競合を更新中…";
+"conflict.resolver.badge.winner" = "優先";
+"conflict.resolver.badge.shadowed" = "上書き";
+"conflict.resolver.badge.unusable" = "使用不可";
 "conflict.resolver.ax.table" = "トリガーの競合";
-"conflict.resolver.ax.item" = "%@、トリガー %@、グループ %@";
+"conflict.resolver.ax.item" = "%@、%@、トリガー %@、グループ %@";
+"conflict.resolver.ax.updated.other" = "競合リストを更新しました。残り %1$d 件の競合（対象スニペット %2$d 件）。";
+"conflict.resolver.ax.resolvedAll" = "すべてのトリガー競合が解決されました。";
 "conflict.resolver.ax.rename" = "%@ のトリガー名を変更";
 "conflict.resolver.ax.edit" = "%@ を編集";
 "conflict.resolver.ax.renameField" = "%@ の新しいトリガー";
