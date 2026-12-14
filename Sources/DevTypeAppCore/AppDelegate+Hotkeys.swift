@@ -128,8 +128,16 @@ extension AppDelegate {
                 message: self.loc.s(messageKey)
             )
         }
+        EventTapEngine.shared.presentScriptMacroHint = { [weak self] titleKey, messageKey in
+            guard let self else { return }
+            let message = "\(self.loc.s(titleKey)): \(self.loc.s(messageKey))"
+            ToastPanel.show(message, symbol: "exclamationmark.triangle.fill", preempt: true)
+        }
         EventTapEngine.shared.onEscapeKey = {
-            VoiceDictationController.shared.cancelActiveDictationIfNeeded()
+            if VoiceDictationController.shared.cancelActiveDictationIfNeeded() {
+                return true
+            }
+            return VoiceSpeechController.shared.cancelActiveSpeechIfNeeded()
         }
     }
 
@@ -145,6 +153,9 @@ extension AppDelegate {
         }
         hotkeyManager.onSpeakSelection = { [weak self] in
             self?.toggleSpeakSelection(nil)
+        }
+        hotkeyManager.onPauseResumeSpeech = { [weak self] in
+            self?.togglePauseSpeaking(nil)
         }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
@@ -223,18 +234,38 @@ extension AppDelegate {
             return
         }
         let generation = speechSelectionGeneration
-        SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+        speakSelectionReader { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
-            switch outcome {
-            case .selection(let resolved):
-                guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-                self.speechController.speak(resolved.text)
-            case .failure(let failure):
-                ToastPanel.show(
-                    failure.message(loc: self.loc),
-                    symbol: "exclamationmark.triangle.fill"
-                )
-            }
+            self.handleSpeakSelectionOutcome(outcome)
+        }
+    }
+
+    func handleSpeakSelectionOutcome(_ outcome: SelectionReader.Outcome) {
+        switch outcome {
+        case .selection(let resolved):
+            speakAdmittedSelection(resolved)
+        case .failure(let failure):
+            speakSelectionToastPresenter(
+                failure.message(loc: loc),
+                "exclamationmark.triangle.fill"
+            )
+        }
+    }
+
+    func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
+        switch speechAdmissionGate.validate(selection: resolved) {
+        case .success(let validatedText):
+            guard !SelectionReader.isBlankSelection(validatedText) else { return }
+            // This check only decides the toast. The coordinator's speak(selection:) re-validates
+            // the same result and is what actually refuses a concealed or secure-input selection.
+            speechController.speak(selection: resolved)
+        case .failure(.emptyText):
+            return
+        case .failure(let failure):
+            speakSelectionToastPresenter(
+                loc.s(failure.localizationKey),
+                "exclamationmark.triangle.fill"
+            )
         }
     }
 

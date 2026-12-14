@@ -1888,6 +1888,123 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
+    func testSingleSpeechSynthesizerOwnerAndNoNSSpeechSynthesizerInSources() throws {
+        let legacyOwners = try sourceFilesContaining("NSSpeechSynthesizer")
+        XCTAssertEqual(
+            legacyOwners,
+            [],
+            "Production code must never instantiate or reference NSSpeechSynthesizer; route speech through VoiceSpeechController and SpeechSynthesisCoordinator: \(legacyOwners)"
+        )
+
+        let avInstantiators = try sourceFilesContaining("AVSpeechSynthesizer(")
+        XCTAssertEqual(
+            avInstantiators,
+            ["Sources/ExpanderEngine/Voice/Synthesis/SpeechSynthesisBackend.swift"],
+            "AVSpeechSynthesizerBackend must be the sole AVSpeechSynthesizer owner in Sources/: \(avInstantiators)"
+        )
+
+        let avDelegates = try sourceFilesContaining("AVSpeechSynthesizerDelegate")
+        XCTAssertEqual(
+            avDelegates,
+            ["Sources/ExpanderEngine/Voice/Synthesis/SpeechSynthesisBackend.swift"],
+            "No production file outside AVSpeechSynthesizerBackend may conform to AVSpeechSynthesizerDelegate: \(avDelegates)"
+        )
+    }
+
+    func testSpeechSurfacesAndDictationHandoffRouteThroughVoiceSpeechController() throws {
+        let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
+        XCTAssertTrue(
+            appDelegate.contains("var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"),
+            "AppDelegate.speechController must default to VoiceSpeechController.shared"
+        )
+        let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: appDelegate)
+        XCTAssertTrue(
+            launchBody.contains("bindSpeechController()"),
+            "Launch must mirror speech playback into the menu-bar speaking status"
+        )
+        let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: appDelegate)
+        XCTAssertTrue(terminateBody.contains("speechController.removeStateObserver(speechObserverToken)"))
+
+        // One VoiceOver announcement per pause or resume: VoiceHUDPanel announces the
+        // controller's .paused / .speaking state, so the menu, palette and hotkey path must not.
+        let menu = try source("Sources/DevTypeAppCore/AppDelegate+Menu.swift")
+        let togglePauseBody = try SourceTree.functionBody("@objc func togglePauseSpeaking(", in: menu)
+        XCTAssertFalse(
+            togglePauseBody.contains("DevTypeAccessibility.announce"),
+            "togglePauseSpeaking must leave the pause/resume announcement to VoiceHUDPanel"
+        )
+        let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
+        XCTAssertTrue(hud.contains("announceIfChanged(.paused, message: statusText"))
+
+        let snippetEditor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        XCTAssertTrue(
+            snippetEditor.contains("speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"),
+            "SnippetEditorController must default to VoiceSpeechController.shared"
+        )
+
+        let prefs = try source("Sources/DevTypeAppCore/Preferences/PreferencesViewController.swift")
+        XCTAssertTrue(
+            prefs.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "PreferencesViewController must default to the coordinator-backed HUD-suppressed preview synthesizer"
+        )
+
+        let preferencesWindow = try source("Sources/DevTypeAppCore/PreferencesWindowController.swift")
+        XCTAssertTrue(
+            preferencesWindow.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "PreferencesWindowController must hand the Preferences pane the HUD-suppressed preview synthesizer"
+        )
+        XCTAssertFalse(
+            preferencesWindow.contains("AVSpeechOutputService()"),
+            "A bare AVSpeechOutputService preview bypasses VoiceSpeechController's HUD suppression and observers"
+        )
+
+        let voicePrefs = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferencesViewController.swift")
+        XCTAssertTrue(
+            voicePrefs.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "VoicePreferencesViewController must default to the coordinator-backed HUD-suppressed preview synthesizer"
+        )
+        let voicePrefsSpeechOutput = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+SpeechOutput.swift")
+        // #231 routes the picker through VoiceResolutionPolicy, whose admittedDescriptors applies
+        // OnDeviceVoiceFilter.admittedVoices before quality ranking.
+        XCTAssertTrue(
+            voicePrefsSpeechOutput.contains("VoiceResolutionPolicy.shared.admittedDescriptors("),
+            "Voice Preferences must filter its voice picker through OnDeviceVoiceFilter (via VoiceResolutionPolicy)"
+        )
+
+        let dictation = try source("Sources/DevTypeAppCore/VoiceDictationController.swift")
+        // #212 moved the three entry points onto one path: beginDictationAttempt awaits the
+        // speech handoff and only then calls startDictation, and the entry points reach it
+        // (directly or via beginDictationIfIdle) without calling startDictation themselves.
+        let attempt = try SourceTree.functionBody("private func beginDictationAttempt(", in: dictation)
+        let handoff = try XCTUnwrap(
+            attempt.range(of: "await self.performSpeechHandoff()"),
+            "beginDictationAttempt must invoke and await performSpeechHandoff() before starting dictation"
+        )
+        let start = try XCTUnwrap(
+            attempt.range(of: "self.startDictation("),
+            "beginDictationAttempt must start dictation after speech handoff completes"
+        )
+        XCTAssertLessThan(
+            handoff.lowerBound,
+            start.lowerBound,
+            "beginDictationAttempt must await performSpeechHandoff() before calling startDictation"
+        )
+        let ifIdle = try SourceTree.functionBody("private func beginDictationIfIdle(", in: dictation)
+        XCTAssertTrue(ifIdle.contains("beginDictationAttempt("))
+        for (signature, route) in [
+            ("public func toggleDictation(", "beginDictationAttempt("),
+            ("public func startHoldDictation(", "beginDictationIfIdle("),
+            ("public func startHandsFreeDictation(", "beginDictationIfIdle(")
+        ] {
+            let body = try SourceTree.functionBody(signature, in: dictation)
+            XCTAssertTrue(body.contains(route), "\(signature) must start through the handoff-awaiting path")
+            XCTAssertFalse(
+                body.contains("startDictation("),
+                "\(signature) must not call startDictation before the speech handoff"
+            )
+        }
+    }
+
     // `testVoiceAsyncCaptureTasksRejectCancellationAndStaleGenerations` lived here. It counted
     // `isCurrentGeneration` / `Task.checkCancellation` tokens inside the `.startAudioCapture`
     // and `.finalizeAudioCapture` switch cases to assert that a superseded session tears the

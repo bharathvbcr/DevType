@@ -1158,4 +1158,157 @@ final class ImageAttachmentStoreLimitTests: XCTestCase {
         // Direct regular file via legacy absolute path still loads normally.
         XCTAssertNotNil(store.loadImage(path: validURL.path))
     }
+
+    func testLoadImageTriggersBackgroundMaterializationAndPostsNotificationForEvictedPlaceholder() throws {
+        let origTimeout = ImageAttachmentStore.ubiquitousDownloadTimeout
+        let origPoll = ImageAttachmentStore.materializationPollInterval
+        let origDownloader = ImageAttachmentStore.startUbiquitousDownload
+        defer {
+            ImageAttachmentStore.ubiquitousDownloadTimeout = origTimeout
+            ImageAttachmentStore.materializationPollInterval = origPoll
+            ImageAttachmentStore.startUbiquitousDownload = origDownloader
+        }
+
+        let storeDir = try makeTempDir("evicted-image-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let store = ImageAttachmentStore(directory: storeDir)
+
+        let imageURL = storeDir.appendingPathComponent("evicted.png")
+        let placeholderURL = ImageAttachmentStore.ubiquitousPlaceholderURL(for: imageURL)
+        try Data("placeholder".utf8).write(to: placeholderURL)
+        let pngData = try TestPNG.makePNGData()
+
+        var downloadRequested = false
+        ImageAttachmentStore.ubiquitousDownloadTimeout = 5.0
+        ImageAttachmentStore.materializationPollInterval = 0.01
+        ImageAttachmentStore.startUbiquitousDownload = { url in
+            guard url == imageURL else { return }
+            downloadRequested = true
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.02) {
+                try? pngData.write(to: imageURL)
+                try? FileManager.default.removeItem(at: placeholderURL)
+            }
+        }
+
+        let materialized = expectation(description: "materialization notification posted on main thread")
+        let token = NotificationCenter.default.addObserver(
+            forName: ImageAttachmentStore.didMaterializeImageNotification,
+            object: store,
+            queue: nil
+        ) { note in
+            if (note.userInfo?["path"] as? String) == "evicted.png" {
+                XCTAssertTrue(Thread.isMainThread)
+                materialized.fulfill()
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        // First call returns nil immediately without blocking the caller.
+        XCTAssertNil(store.loadImage(path: "evicted.png"))
+
+        wait(for: [materialized], timeout: 5.0)
+        XCTAssertTrue(downloadRequested)
+        XCTAssertNotNil(store.loadImage(path: "evicted.png"))
+    }
+
+    func testLoadImageStillRefusesSymlinkAfterMaterialization() throws {
+        let origTimeout = ImageAttachmentStore.ubiquitousDownloadTimeout
+        let origPoll = ImageAttachmentStore.materializationPollInterval
+        let origDownloader = ImageAttachmentStore.startUbiquitousDownload
+        defer {
+            ImageAttachmentStore.ubiquitousDownloadTimeout = origTimeout
+            ImageAttachmentStore.materializationPollInterval = origPoll
+            ImageAttachmentStore.startUbiquitousDownload = origDownloader
+        }
+
+        let storeDir = try makeTempDir("evicted-symlink-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let externalDir = try makeTempDir("evicted-symlink-ext")
+        defer { try? FileManager.default.removeItem(at: externalDir) }
+        let store = ImageAttachmentStore(directory: storeDir)
+
+        let externalPNG = externalDir.appendingPathComponent("target.png")
+        try TestPNG.makePNGData().write(to: externalPNG)
+
+        let imageURL = storeDir.appendingPathComponent("evil.png")
+        let placeholderURL = ImageAttachmentStore.ubiquitousPlaceholderURL(for: imageURL)
+        try Data("placeholder".utf8).write(to: placeholderURL)
+
+        ImageAttachmentStore.ubiquitousDownloadTimeout = 5.0
+        ImageAttachmentStore.materializationPollInterval = 0.01
+        ImageAttachmentStore.startUbiquitousDownload = { url in
+            guard url == imageURL else { return }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.02) {
+                try? FileManager.default.createSymbolicLink(at: imageURL, withDestinationURL: externalPNG)
+                try? FileManager.default.removeItem(at: placeholderURL)
+            }
+        }
+
+        let materialized = expectation(description: "symlink appeared")
+        let token = NotificationCenter.default.addObserver(
+            forName: ImageAttachmentStore.didMaterializeImageNotification,
+            object: store,
+            queue: nil
+        ) { note in
+            if (note.userInfo?["path"] as? String) == "evil.png" {
+                materialized.fulfill()
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        XCTAssertNil(store.loadImage(path: "evil.png"))
+        wait(for: [materialized], timeout: 5.0)
+
+        // O_NOFOLLOW bounded read must still refuse the materialized symlink.
+        XCTAssertNil(store.loadImage(path: "evil.png"))
+    }
+
+    func testStageImageMigrationReportsStructuredCountsAndRollsBackOnFailure() throws {
+        let sourceDir = try makeTempDir("stage-src")
+        defer { try? FileManager.default.removeItem(at: sourceDir) }
+        let targetDir = try makeTempDir("stage-dst")
+        defer { try? FileManager.default.removeItem(at: targetDir) }
+        let store = ImageAttachmentStore(directory: sourceDir)
+
+        try Data("a".utf8).write(to: sourceDir.appendingPathComponent("a.png"))
+        try Data("b".utf8).write(to: sourceDir.appendingPathComponent("b.png"))
+        let evictedPlaceholder = sourceDir.appendingPathComponent(".c.png.icloud")
+        try Data("placeholder".utf8).write(to: evictedPlaceholder)
+
+        // Remaining .icloud placeholder fails closed before copying anything.
+        let evictedResult = store.stageImageMigration(from: sourceDir, to: targetDir)
+        XCTAssertFalse(evictedResult.succeeded)
+        XCTAssertEqual(evictedResult.evictedCount, 1)
+        XCTAssertEqual(evictedResult.failedFiles, ["c.png"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("a.png").path))
+
+        // Remove placeholder and simulate a mid-copy failure: partial copy must roll back.
+        try FileManager.default.removeItem(at: evictedPlaceholder)
+        enum CopyFailure: Error { case ioError }
+        let failedStage = store.stageImageMigrationWithRollback(
+            from: sourceDir,
+            to: targetDir,
+            copyItem: { src, dst in
+                if src.lastPathComponent == "b.png" {
+                    throw CopyFailure.ioError
+                }
+                try FileManager.default.copyItem(at: src, to: dst)
+            }
+        )
+        XCTAssertFalse(failedStage.result.succeeded)
+        XCTAssertEqual(failedStage.result.failedCount, 1)
+        XCTAssertEqual(failedStage.result.failedFiles, ["b.png"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetDir.appendingPathComponent("a.png").path))
+
+        // Clean migration succeeds and reports copiedCount; re-running skips existing.
+        let okResult = store.stageImageMigration(from: sourceDir, to: targetDir)
+        XCTAssertTrue(okResult.succeeded)
+        XCTAssertEqual(okResult.copiedCount, 2)
+        XCTAssertEqual(okResult.skippedExistingCount, 0)
+
+        let secondResult = store.stageImageMigration(from: sourceDir, to: targetDir)
+        XCTAssertTrue(secondResult.succeeded)
+        XCTAssertEqual(secondResult.copiedCount, 0)
+        XCTAssertEqual(secondResult.skippedExistingCount, 2)
+    }
 }

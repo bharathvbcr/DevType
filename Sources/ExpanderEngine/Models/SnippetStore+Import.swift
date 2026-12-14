@@ -113,7 +113,10 @@ extension SnippetStore {
 
         // `rmwLock` is already held for this whole read-modify-write; the public
         // `saveGroups` would try to re-acquire it and deadlock.
-        let commit = saveGroupsSerialized(current)
+        let safetyKind: LibraryBackupStore.Kind? = (mode == .replaceGroup && !updatedGroups.isEmpty)
+            ? .preReplaceImport
+            : nil
+        let commit = commitGroupsSerialized(current, safetyKind: safetyKind, bypassLatch: false)
         let summary = ImportSummary(
             mode: mode,
             groupsCreated: created,
@@ -340,7 +343,8 @@ extension SnippetStore {
                 usageCount: localSnippet.usageCount,
                 tags: mergedTags,
                 includeApps: candidate.includeApps.isEmpty ? localSnippet.includeApps : candidate.includeApps,
-                excludeApps: candidate.excludeApps.isEmpty ? localSnippet.excludeApps : candidate.excludeApps
+                excludeApps: candidate.excludeApps.isEmpty ? localSnippet.excludeApps : candidate.excludeApps,
+                aiTransform: candidate.aiTransform.isEmpty ? localSnippet.aiTransform : candidate.aiTransform
             )
 
             let identical = localSnippet.title == merged.title
@@ -356,6 +360,7 @@ extension SnippetStore {
                 && localSnippet.tags == merged.tags
                 && localSnippet.includeApps == merged.includeApps
                 && localSnippet.excludeApps == merged.excludeApps
+                && localSnippet.aiTransform == merged.aiTransform
 
             if identical {
                 unchanged += 1

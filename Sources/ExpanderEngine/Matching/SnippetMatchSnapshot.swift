@@ -12,6 +12,8 @@ import Foundation
 /// full rebuild.
 public final class SnippetMatchSnapshot {
     public let snippets: [SnippetModel]
+    /// Precompiled prefix-indexed matcher for structured parameterized triggers (e.g. `:pr{num:digits}`).
+    public let parameterizedMatcher: ParameterizedTriggerMatcher
     public let matcher: AbbreviationMatcher
     /// Prefix ambiguity, computed here for the same reason the matcher is: the keystroke path
     /// must never rebuild it. Lets the engine hold a match only when a longer trigger could
@@ -33,7 +35,9 @@ public final class SnippetMatchSnapshot {
         frontmostBundleID: @escaping () -> String? = { nil }
     ) {
         self.snippets = snippets
-        self.matcher = AbbreviationMatcher(snippets: snippets)
+        let parameterized = ParameterizedTriggerMatcher(snippets: snippets)
+        self.parameterizedMatcher = parameterized
+        self.matcher = AbbreviationMatcher(snippets: snippets, parameterizedMatcher: parameterized)
         self.prefixIndex = TriggerPrefixIndex(snippets: snippets)
         self.nestedResolver = NestedSnippetResolver(
             snippets: snippets,

@@ -461,6 +461,7 @@ class ThemedTextField: NSTextField, ThemeReactive {
 private var dtControlFontBindingKey: UInt8 = 0
 private var dtTextViewFontBindingKey: UInt8 = 0
 private var dtTableRowHeightBindingKey: UInt8 = 0
+private var dtHeightBindingKey: UInt8 = 0
 
 @MainActor
 private final class ControlFontThemeBinding: ThemeReactive {
@@ -510,6 +511,21 @@ private final class TextViewFontThemeBinding: ThemeReactive {
     func applyTheme(_ snapshot: ThemeSnapshot) {
         guard let textView else { return }
         textView.font = snapshot.font(for: style, weight: weight, family: family)
+    }
+}
+
+@MainActor
+private final class HeightConstraintThemeBinding: ThemeReactive {
+    private weak var constraint: NSLayoutConstraint?
+    private let base: CGFloat
+
+    init(constraint: NSLayoutConstraint, base: CGFloat) {
+        self.constraint = constraint
+        self.base = base
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        constraint?.constant = snapshot.scaled(base)
     }
 }
 
@@ -587,6 +603,26 @@ extension NSTextView {
                 .OBJC_ASSOCIATION_RETAIN_NONATOMIC
             )
             ThemeEngine.shared.register(binding)
+        }
+    }
+}
+
+extension NSView {
+    /// Activates a height constraint of `base` points at 1.0× that scales live with
+    /// `ThemeSnapshot.textScale`, for fixed-height chrome such as toolbars and playback bars
+    /// whose content grows with text size. Returns the constraint so callers can adjust its
+    /// priority; the view keeps the binding alive.
+    @discardableResult
+    func dtBindHeight(base: CGFloat) -> NSLayoutConstraint {
+        MainActor.assumeIsolated {
+            let constraint = heightAnchor.constraint(
+                equalToConstant: ThemeEngine.shared.snapshot.scaled(base)
+            )
+            constraint.isActive = true
+            let binding = HeightConstraintThemeBinding(constraint: constraint, base: base)
+            objc_setAssociatedObject(self, &dtHeightBindingKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            ThemeEngine.shared.register(binding)
+            return constraint
         }
     }
 }

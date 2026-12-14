@@ -224,6 +224,21 @@ public final class SnippetStore {
         case failed
     }
 
+    /// Result of an orphan-image sweep gated on verified library authority.
+    public enum OrphanImageCleanupResult: Equatable {
+        /// The sweep ran (or, for a dry run, was computed) against a verified library.
+        case completed(ImageAttachmentStore.OrphanCollectionReport)
+        /// The on-disk library changed since it was last read; a reload has been scheduled.
+        case deferredRemoteChange
+        /// The library is unreadable, blank, conflicted, held, or otherwise not authoritative.
+        case refusedUnhealthy
+        /// A retained backup could not be scanned for references, so nothing was deleted.
+        case refusedUnreadableBackup
+        /// A retained backup was written by a newer DevType or exceeds the bounded read, so its
+        /// references cannot be vouched for and nothing was deleted.
+        case refusedUnsupportedBackup
+    }
+
     /// Deterministic synchronization points for concurrency regression tests. Production leaves
     /// this unset, so the persistence path pays only a lock-and-nil-check at each boundary.
     struct ConcurrencyProbe {
@@ -424,6 +439,7 @@ public final class SnippetStore {
         public var skippedDiagnosticCount: Int { diagnostics.filter { $0.severity == .skipped }.count }
         public var downgradedDiagnosticCount: Int { diagnostics.filter { $0.severity == .downgraded }.count }
         public var translatedDiagnosticCount: Int { diagnostics.filter { $0.severity == .translated }.count }
+        public var needsReviewDiagnosticCount: Int { diagnostics.filter { $0.severity == .needsReview }.count }
 
         init(
             plan: SnippetImporter.ImportPlan,
@@ -479,6 +495,47 @@ public final class SnippetStore {
         }
     }
 
+    /// Progress stage reported by asynchronous library relocations.
+    public enum RelocationStage: Equatable {
+        case preflight
+        case materializing(pendingCount: Int, totalCount: Int)
+        case stagingImages(copiedCount: Int, totalCount: Int)
+        case committing
+    }
+
+    /// Typed reason a library relocation aborted before committing.
+    public enum RelocationFailureKind: Equatable {
+        case healthBlocked
+        case newerSchema
+        case unresolvedConflicts
+        case materializationTimedOut(pendingFiles: [String])
+        case cancelled
+        case imageMigrationFailed(ImageAttachmentStore.ImageMigrationResult)
+        case concurrentModification
+        case writeFailed
+        case targetUnreadable
+    }
+
+    /// Thread-safe cancellation token for asynchronous library relocation.
+    public final class RelocationCancellationToken {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        public init() {}
+
+        public func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        public var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
     /// `message` explains a failure, or — on success — something the user should still know,
     /// such as a local backup that could not be written before a link.
     public struct RelocationResult: Equatable {
@@ -486,6 +543,24 @@ public final class SnippetStore {
         public let backupURL: URL?
         public let message: String?
         public let activeLocation: URL
+        public let failureKind: RelocationFailureKind?
+        public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
+
+        public init(
+            success: Bool,
+            backupURL: URL?,
+            message: String?,
+            activeLocation: URL,
+            failureKind: RelocationFailureKind? = nil,
+            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil
+        ) {
+            self.success = success
+            self.backupURL = backupURL
+            self.message = message
+            self.activeLocation = activeLocation
+            self.failureKind = failureKind
+            self.imageMigration = imageMigration
+        }
     }
 
     public enum DeviceStateKey {
@@ -500,6 +575,9 @@ public final class SnippetStore {
 
     /// §0.3: bounded wait for `startDownloadingUbiquitousItem` to materialize the file.
     public static let ubiquitousDownloadTimeout: TimeInterval = 2.0
+
+    /// Bounded wait for iCloud materialization during user-initiated library relocation.
+    public static let relocationMaterializationTimeout: TimeInterval = 30.0
 
     enum FileDigest: Equatable {
         case absent
@@ -518,6 +596,8 @@ public final class SnippetStore {
     var groupListeners: [UUID: ([SnippetGroup]) -> Void] = [:]
     /// §1.4: lets the UI surface a save that never landed.
     var saveFailureListeners: [UUID: (SaveOutcome?) -> Void] = [:]
+    /// Advisory listener for rolling backup failures on saves that did land (`.savedWithoutBackup`).
+    var backupWarningListeners: [UUID: (String?) -> Void] = [:]
     /// §1.13: lets the UI surface an iCloud conflict instead of losing a side.
     var conflictListeners: [UUID: ([ConflictVersion]) -> Void] = [:]
     /// Bumps `_libraryRevision` on every assignment, including the ones a future caller
@@ -537,6 +617,7 @@ public final class SnippetStore {
     /// `clearLibraryReadFailure()` / `forceOverwriteLibrary(...)`.
     var _hardFailure: SaveOutcome?
     var _lastSaveFailure: SaveOutcome?
+    var _lastBackupWarning: String?
     var _pendingConflicts: [ConflictVersion] = []
     /// Count only: account identifiers and values never cross the SecretStore boundary.
     var _pendingSecretCleanupCount = 0
@@ -770,7 +851,7 @@ public final class SnippetStore {
         // purge treats every keychain account as an orphan. Leave the cache nil —
         // distinct from a decoded empty library — for every hard failure, not only
         // a blank file. The latch, digest, and load issue are still recorded.
-        if loaded.hardFailure == nil {
+        if loaded.decodeSucceeded {
             _cachedGroups = loaded.groups
         }
         _lastLoadIssue = loaded.loadIssue
@@ -782,15 +863,22 @@ public final class SnippetStore {
         recordLoadedDigest(loaded)
 
         // §0.3: only re-enter the load path to seed a genuinely absent local
-        // library. A hard failure must not be re-read (it would take a second
-        // backup) and must never be "recovered" by writing demo snippets.
-        if (_cachedGroups ?? []).isEmpty && !expectsExistingLibrary && loaded.hardFailure == nil {
+        // library. A hard failure or blank file must not be re-read (a hard
+        // failure would take a second backup) and must never be "recovered" by
+        // writing demo snippets.
+        if !loaded.fileWasPresent && !expectsExistingLibrary && loaded.hardFailure == nil {
             _cachedGroups = loadGroupsUnlocked()
         }
 
         self.watcher = watcherFactory(fileURL)
         startWatching()
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
+        // Deferred, backup-aware image GC: once pruning drops the last backup that references an
+        // attachment, the attachment is collected — through the same health gates as the manual
+        // cleanup, and never for a file young enough to be an in-flight edit's staged image.
+        backups.onDidPrune = { [weak self] _ in
+            _ = self?.collectDeferredOrphanedImages()
+        }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it
         // up and announce it when it lands instead of having blocked init for it.
@@ -820,6 +908,8 @@ public final class SnippetStore {
     /// from `coalesceQueue`: a pending download parks here for up to
     /// `ubiquitousDownloadTimeout` and must not delay external-change coalescing.
     let materializeQueue = DispatchQueue(label: "devtype.store.materialize", qos: .utility)
+    /// Dedicated queue for user-initiated asynchronous library relocations.
+    let relocationQueue = DispatchQueue(label: "devtype.store.relocation", qos: .userInitiated)
     let materializationLock = NSLock()
     /// Monotonic token so overlapping schedules collapse into one live poll.
     var materializationGeneration: UInt64 = 0
