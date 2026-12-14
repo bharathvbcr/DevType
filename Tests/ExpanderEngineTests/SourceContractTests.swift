@@ -1925,6 +1925,17 @@ final class SourceContractTests: XCTestCase {
         let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: appDelegate)
         XCTAssertTrue(terminateBody.contains("speechController.removeStateObserver(speechObserverToken)"))
 
+        // One VoiceOver announcement per pause or resume: VoiceHUDPanel announces the
+        // controller's .paused / .speaking state, so the menu, palette and hotkey path must not.
+        let menu = try source("Sources/DevTypeAppCore/AppDelegate+Menu.swift")
+        let togglePauseBody = try SourceTree.functionBody("@objc func togglePauseSpeaking(", in: menu)
+        XCTAssertFalse(
+            togglePauseBody.contains("DevTypeAccessibility.announce"),
+            "togglePauseSpeaking must leave the pause/resume announcement to VoiceHUDPanel"
+        )
+        let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
+        XCTAssertTrue(hud.contains("announceIfChanged(.paused, message: statusText"))
+
         let snippetEditor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
         XCTAssertTrue(
             snippetEditor.contains("speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"),

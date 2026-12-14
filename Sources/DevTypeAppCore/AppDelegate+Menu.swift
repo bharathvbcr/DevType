@@ -651,9 +651,8 @@ extension AppDelegate {
         if let handler = togglePauseSpeakingHandler {
             isSpeechPaused.toggle()
             handler()
-            DevTypeAccessibility.announce(
-                loc.s(isSpeechPaused ? "voice.hud.status.paused" : "voice.hud.status.speaking")
-            )
+            // VoiceOver hears the pause or resume once, from VoiceHUDPanel as the controller's
+            // state reaches it; announcing here as well spoke it twice.
             refreshStatusItemUI()
             return
         }
