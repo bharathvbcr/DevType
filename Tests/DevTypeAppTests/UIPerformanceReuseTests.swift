@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import QuartzCore
 import XCTest
 import SourceTreeTestSupport
 @testable import DevTypeAppCore
@@ -344,6 +345,256 @@ final class UIPerformanceReuseTests: XCTestCase {
         XCTAssertEqual(controller?.appliedReloadCount, 2, "one toggle must not reload twice")
         drainMainQueue()
         XCTAssertEqual(controller?.appliedReloadCount, 2, "a later drain must not apply the same revision again")
+    }
+
+    // MARK: - Voice HUD mask rasterization
+
+    func testVoiceHUDMaskSkipsRasterizationUnderReduceTransparencyOrLiquidGlass() {
+        _ = NSApplication.shared
+        defer { ThemeEngine.shared.resetSimulation() }
+
+        let rect = NSRect(x: 0, y: 0, width: 304, height: 68)
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: true, reduceMotion: false)
+        )
+
+        var now: CFTimeInterval = 10.0
+        let opaqueBlob = LiquidGlassBlobHUDView(
+            frame: rect,
+            prefersLiquidGlass: false,
+            nowProvider: { now }
+        )
+        defer { opaqueBlob.setAnimationEnabled(false) }
+
+        XCTAssertFalse(opaqueBlob.usesVisualEffectBackdrop)
+        XCTAssertFalse(opaqueBlob.hasVisualEffectMask)
+        XCTAssertEqual(opaqueBlob.maskRasterizationCount, 0)
+
+        opaqueBlob.setAnimationEnabled(true)
+        opaqueBlob.updateAudioLevel(0.6)
+        for tick in 1...240 {
+            now = 10.0 + Double(tick) / 60.0
+            opaqueBlob.stepAnimationTick()
+        }
+
+        XCTAssertEqual(
+            opaqueBlob.maskRasterizationCount,
+            0,
+            "Reduce Transparency must never rasterize an NSVisualEffectView mask"
+        )
+        XCTAssertNotNil(
+            opaqueBlob.layer?.mask as? CAShapeLayer,
+            "layer?.mask must still clip the HUD silhouette on every frame"
+        )
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: false, reduceMotion: false)
+        )
+
+        var glassNow: CFTimeInterval = 20.0
+        let glassBlob = LiquidGlassBlobHUDView(
+            frame: rect,
+            prefersLiquidGlass: true,
+            nowProvider: { glassNow }
+        )
+        defer { glassBlob.setAnimationEnabled(false) }
+
+        glassBlob.setAnimationEnabled(true)
+        glassBlob.updateAudioLevel(0.6)
+        for tick in 1...60 {
+            glassNow = 20.0 + Double(tick) / 60.0
+            glassBlob.stepAnimationTick()
+        }
+
+        if glassBlob.isUsingLiquidGlass {
+            XCTAssertFalse(glassBlob.usesVisualEffectBackdrop)
+            XCTAssertEqual(
+                glassBlob.maskRasterizationCount,
+                0,
+                "Liquid Glass must never rasterize an NSVisualEffectView mask"
+            )
+        } else {
+            XCTAssertTrue(glassBlob.usesVisualEffectBackdrop)
+            XCTAssertTrue(glassBlob.hasVisualEffectMask)
+        }
+    }
+
+    func testVoiceHUDMaskBuildsOnceWhenIdle() {
+        _ = NSApplication.shared
+        defer { ThemeEngine.shared.resetSimulation() }
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: false, reduceMotion: true)
+        )
+
+        var now: CFTimeInterval = 100.0
+        let blob = LiquidGlassBlobHUDView(
+            frame: NSRect(x: 0, y: 0, width: 304, height: 68),
+            prefersLiquidGlass: false,
+            nowProvider: { now }
+        )
+
+        XCTAssertTrue(blob.usesVisualEffectBackdrop)
+        XCTAssertTrue(blob.hasVisualEffectMask)
+        XCTAssertEqual(blob.maskRasterizationCount, 1, "initial layout should build one idle mask")
+
+        for _ in 0..<20 {
+            now += 0.2
+            blob.layout()
+        }
+
+        XCTAssertEqual(
+            blob.maskRasterizationCount,
+            1,
+            "zero-level idle HUD must reuse its installed mask across repeated layouts"
+        )
+    }
+
+    func testVoiceHUDMaskRebuildsImmediatelyOnBoundsAndSurfaceChanges() {
+        _ = NSApplication.shared
+        defer { ThemeEngine.shared.resetSimulation() }
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: false, reduceMotion: false)
+        )
+
+        var now: CFTimeInterval = 50.0
+        let blob = LiquidGlassBlobHUDView(
+            frame: NSRect(x: 0, y: 0, width: 304, height: 68),
+            prefersLiquidGlass: false,
+            nowProvider: { now }
+        )
+
+        XCTAssertEqual(blob.maskRasterizationCount, 1)
+        XCTAssertTrue(blob.hasVisualEffectMask)
+
+        now += 0.005
+        blob.frame = NSRect(x: 0, y: 0, width: 420, height: 112)
+        blob.layout()
+
+        XCTAssertEqual(
+            blob.maskRasterizationCount,
+            2,
+            "bounds size changes must bypass the 50 ms throttle"
+        )
+        XCTAssertTrue(blob.hasVisualEffectMask)
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: true, reduceMotion: false)
+        )
+        XCTAssertFalse(blob.usesVisualEffectBackdrop)
+        XCTAssertFalse(blob.hasVisualEffectMask)
+        XCTAssertEqual(
+            blob.maskRasterizationCount,
+            2,
+            "switching to opaque fallback must not rasterize a mask"
+        )
+
+        now += 0.005
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: false, reduceMotion: false)
+        )
+        XCTAssertTrue(blob.usesVisualEffectBackdrop)
+        XCTAssertTrue(
+            blob.hasVisualEffectMask,
+            "rebuilt NSVisualEffectView must receive a mask immediately"
+        )
+        XCTAssertEqual(
+            blob.maskRasterizationCount,
+            3,
+            "restoring the visual effect backdrop must rebuild the mask immediately"
+        )
+    }
+
+    func testVoiceHUDMaskThrottlesRapidTicksOver240DisplayTicks() {
+        _ = NSApplication.shared
+        defer { ThemeEngine.shared.resetSimulation() }
+
+        let rect = NSRect(x: 0, y: 0, width: 304, height: 68)
+
+        let baselineStart = CFAbsoluteTimeGetCurrent()
+        var baselineMaskCount = 0
+        for tick in 0..<240 {
+            let path = LiquidBlobGeometry.path(
+                in: rect,
+                phase: Double(tick) * 0.045,
+                audioLevel: 0.5
+            )
+            _ = LiquidBlobGeometry.maskImage(path: path, size: rect.size)
+            baselineMaskCount += 1
+        }
+        let baselineElapsed = CFAbsoluteTimeGetCurrent() - baselineStart
+        XCTAssertEqual(baselineMaskCount, 240)
+        XCTAssertGreaterThanOrEqual(baselineElapsed, 0)
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: false, reduceMotion: false)
+        )
+
+        var now: CFTimeInterval = 0.0
+        let effectBlob = LiquidGlassBlobHUDView(
+            frame: rect,
+            prefersLiquidGlass: false,
+            nowProvider: { now }
+        )
+        defer { effectBlob.setAnimationEnabled(false) }
+
+        effectBlob.setAnimationEnabled(true)
+        effectBlob.updateAudioLevel(0.65)
+
+        let initialCount = effectBlob.maskRasterizationCount
+        for _ in 0..<10 {
+            now += 0.004
+            effectBlob.stepAnimationTick()
+        }
+        XCTAssertEqual(
+            effectBlob.maskRasterizationCount,
+            initialCount,
+            "rapid ticks within 50 ms must reuse the installed mask"
+        )
+
+        let beforeEffectCount = effectBlob.maskRasterizationCount
+        let effectStart = CFAbsoluteTimeGetCurrent()
+        for tick in 1...240 {
+            now = 1.0 + Double(tick) / 60.0
+            effectBlob.stepAnimationTick()
+        }
+        let effectElapsed = CFAbsoluteTimeGetCurrent() - effectStart
+        let effectBuilds = effectBlob.maskRasterizationCount - beforeEffectCount
+
+        XCTAssertGreaterThan(effectBuilds, 0)
+        XCTAssertLessThanOrEqual(
+            effectBuilds,
+            85,
+            "50 ms throttle must bound 240 60 Hz display ticks"
+        )
+        XCTAssertLessThan(effectBuilds, baselineMaskCount)
+        XCTAssertGreaterThanOrEqual(effectElapsed, 0)
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(reduceTransparency: true, reduceMotion: false)
+        )
+
+        var opaqueNow: CFTimeInterval = 0.0
+        let opaqueBlob = LiquidGlassBlobHUDView(
+            frame: rect,
+            prefersLiquidGlass: false,
+            nowProvider: { opaqueNow }
+        )
+        defer { opaqueBlob.setAnimationEnabled(false) }
+
+        opaqueBlob.setAnimationEnabled(true)
+        opaqueBlob.updateAudioLevel(0.65)
+
+        let opaqueStart = CFAbsoluteTimeGetCurrent()
+        for tick in 1...240 {
+            opaqueNow = Double(tick) / 60.0
+            opaqueBlob.stepAnimationTick()
+        }
+        let opaqueElapsed = CFAbsoluteTimeGetCurrent() - opaqueStart
+
+        XCTAssertEqual(opaqueBlob.maskRasterizationCount, 0)
+        XCTAssertGreaterThanOrEqual(opaqueElapsed, 0)
     }
 
     private func drainMainQueue() {
