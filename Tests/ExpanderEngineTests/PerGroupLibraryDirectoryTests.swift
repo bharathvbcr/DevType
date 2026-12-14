@@ -261,7 +261,9 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         let onedriveFile = groupsDir.appendingPathComponent("\(stem)-Copy.json")
         try remoteData.write(to: onedriveFile)
 
-        let detected = dirStore.pendingConflicts()
+        // pendingConflicts() is the snapshot the file watcher refreshes; these stores have no
+        // watcher, so ask the file system directly.
+        let detected = dirStore.unresolvedConflicts()
         let sources = Set(detected.map(\.source))
         XCTAssertTrue(sources.contains(.dropbox))
         XCTAssertTrue(sources.contains(.syncthing))
@@ -294,7 +296,7 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         let gitConflicted = "<<<<<<< HEAD\n\(localJSON)\n=======\n\(remoteJSON)\n>>>>>>> origin/main\n"
         try Data(gitConflicted.utf8).write(to: firstGroupFile)
 
-        let gitConflicts = dirStore.pendingConflicts()
+        let gitConflicts = dirStore.unresolvedConflicts()
         XCTAssertTrue(gitConflicts.contains { $0.source == .git })
         let gitResolution = dirStore.resolveConflicts(keeping: .local)
         XCTAssertTrue(gitResolution.didAdopt)
@@ -321,8 +323,8 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         XCTAssertEqual(diff.modifiedCount, 1)
         let change = diff.allChanges.first
         XCTAssertEqual(change?.isSecret, true)
-        XCTAssertEqual(change?.beforeSummary, SnippetModel.maskedReplacement)
-        XCTAssertEqual(change?.afterSummary, SnippetModel.maskedReplacement)
+        XCTAssertEqual(change?.beforeSummary, baseSecret.maskedReplacement)
+        XCTAssertEqual(change?.afterSummary, baseSecret.maskedReplacement)
         XCTAssertFalse(change?.beforeSummary?.contains("should-never-appear") ?? false)
         XCTAssertFalse(change?.afterSummary?.contains("should-never-appear") ?? false)
     }

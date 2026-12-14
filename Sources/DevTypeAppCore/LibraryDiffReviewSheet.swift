@@ -615,7 +615,10 @@ private final class DiffSheetRootView: ThemedSurfaceView {
 
     init(onAppearanceChange: @escaping () -> Void) {
         self.onAppearanceChange = onAppearanceChange
-        super.init(background: { DevTypeTheme.windowBackground })
+        // A subclass must chain to the designated init; the background convenience init is
+        // not inheritable from here (it compiled but left an undefined symbol at link time).
+        super.init(frame: .zero)
+        backgroundColorProvider = { DevTypeTheme.windowBackground }
     }
 
     @available(*, unavailable)

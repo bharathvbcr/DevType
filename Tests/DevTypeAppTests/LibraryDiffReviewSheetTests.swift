@@ -51,16 +51,16 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         XCTAssertEqual(sheet.activeFilter, .all)
         XCTAssertEqual(sheet.visibleChangeCount, 4)
 
-        sheet.applyFilter(.added)
+        sheet.selectFilter(.added)
         XCTAssertEqual(sheet.visibleChangeCount, 2)
 
-        sheet.applyFilter(.modified)
+        sheet.selectFilter(.modified)
         XCTAssertEqual(sheet.visibleChangeCount, 1)
 
-        sheet.applyFilter(.removed)
+        sheet.selectFilter(.removed)
         XCTAssertEqual(sheet.visibleChangeCount, 1)
 
-        sheet.applyFilter(.all)
+        sheet.selectFilter(.all)
         XCTAssertEqual(sheet.visibleChangeCount, 4)
 
         sheet.mergeTapped()
