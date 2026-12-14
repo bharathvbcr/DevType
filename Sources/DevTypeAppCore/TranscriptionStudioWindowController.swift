@@ -653,6 +653,8 @@ final class TranscriptionStudioWindowController: NSWindowController {
         footerBar.addSubview(footerStatusLabel)
         footerBar.addSubview(footerButtons)
 
+        topBar.dtBindHeight(base: 52)
+        footerBar.dtBindHeight(base: 52)
         root.addSubview(topBar)
         root.addSubview(topDivider)
         root.addSubview(sidebar)
@@ -665,7 +667,6 @@ final class TranscriptionStudioWindowController: NSWindowController {
             topBar.topAnchor.constraint(equalTo: root.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 52),
 
             titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 18),
@@ -731,7 +732,6 @@ final class TranscriptionStudioWindowController: NSWindowController {
             footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            footerBar.heightAnchor.constraint(equalToConstant: 52),
 
             footerStatusLabel.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
             footerStatusLabel.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 16),

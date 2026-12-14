@@ -316,7 +316,7 @@ final class DictationHistoryWindowController: NSWindowController,
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
         tableView.headerView = nil
-        tableView.rowHeight = 60
+        tableView.dtBindRowHeight(base: 60)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .regular
         tableView.usesAutomaticRowHeights = false
@@ -413,9 +413,8 @@ final class DictationHistoryWindowController: NSWindowController,
         playbackBar.addSubview(playbackTimeLabel)
         playbackBar.addSubview(noAudioLabel)
 
+        playbackBar.dtBindHeight(base: 42)
         NSLayoutConstraint.activate([
-            playbackBar.heightAnchor.constraint(equalToConstant: 42),
-
             playPauseButton.leadingAnchor.constraint(equalTo: playbackBar.leadingAnchor, constant: 10),
             playPauseButton.centerYAnchor.constraint(equalTo: playbackBar.centerYAnchor),
             playPauseButton.widthAnchor.constraint(equalToConstant: 32),
