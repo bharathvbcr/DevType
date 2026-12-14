@@ -43,7 +43,7 @@ public enum MarkdownRichTextCompiler {
     /// contents, or generated values containing asterisks/brackets cannot break surrounding
     /// template formatting.
     private static let escapableCharacters: Set<Character> = [
-        "\\", "*", "_", "`", "[", "]", "~"
+        "\\", "*", "_", "`", "[", "]", "(", ")", "~"
     ]
 
     /// Escapes Markdown metacharacters within `literalRanges` (UTF-16 ranges in `text`).
@@ -463,7 +463,7 @@ public enum MarkdownRichTextCompiler {
             plain += slice
 
             let intent = run.inlinePresentationIntent ?? []
-            let link = run.link
+            let link = run.link.flatMap { MarkdownLinkPolicy.isAllowed($0) ? $0 : nil }
 
             let isCode = intent.contains(.code)
             let isStrong = intent.contains(.stronglyEmphasized)
