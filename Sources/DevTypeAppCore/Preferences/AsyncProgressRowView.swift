@@ -177,8 +177,12 @@ final class AsyncProgressRowView: PreferenceRowView {
     }
 
     private func updateContainerColors() {
-        layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.045).cgColor
-        layer?.borderColor = DevTypeTheme.hairline.cgColor
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.045).cgColor
+            layer?.borderColor = DevTypeTheme.hairline.cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     private func applyCurrentOperation() {

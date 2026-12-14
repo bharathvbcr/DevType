@@ -86,6 +86,7 @@ extension SnippetEditorController {
         markdownPreviewView.isRichText = true
         markdownPreviewView.isEditable = false
         markdownPreviewView.isSelectable = true
+        markdownPreviewView.delegate = self
         markdownPreviewView.drawsBackground = false
         markdownPreviewView.backgroundColor = .clear
         markdownPreviewView.textColor = DevTypeTheme.textPrimary
@@ -110,6 +111,11 @@ extension SnippetEditorController {
         return scroll
     }
 
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard textView === markdownPreviewView else { return false }
+        return !MarkdownLinkPolicy.isAllowed(link: link)
+    }
+
     func updateMarkdownBarVisibility() {
         let showMarkdown = !(plainChip?.isOn ?? true)
         markdownBar?.isHidden = !showMarkdown
@@ -129,39 +135,32 @@ extension SnippetEditorController {
         markdownPreviewScroll?.isHidden = !showPreview
         replacementScroll?.isHidden = showPreview
         if showPreview {
-            refreshMarkdownPreviewContent()
+            refreshPreview()
         }
         rebuildKeyViewLoop()
     }
 
-    func refreshMarkdownPreviewContent() {
-        guard isMarkdownPreviewActive, !(plainChip?.isOn ?? true) else { return }
-        let source = replacementView.string
-        let lookup: (String) -> String? = { abbreviation in
-            SnippetStore.shared.allSnippets.first(where: { $0.triggerKeyword == abbreviation })?.replacementText
-        }
+    func resolveMarkdownPreviewInput(
+        for source: String,
+        preResolvedStage: String? = nil,
+        lookup: @escaping (String) -> String?
+    ) -> (markdown: String, literalRanges: [NSRange]) {
         let expanded = MacroRenderer.expand(
             content: source,
             fillValues: [:],
             lookup: lookup
         )
-        let resolvedMarkdown: String
-        let literalRanges: [NSRange]
         if expanded.needsFillIn || expanded.failure != nil {
-            let nested = MacroParser.resolveNested(source, lookup: lookup)
-            resolvedMarkdown = MacroPreview.render(nested)
-            literalRanges = []
-        } else {
-            resolvedMarkdown = expanded.text
-            literalRanges = expanded.literalRanges
+            let resolvedStage: String
+            if let preResolvedStage {
+                resolvedStage = preResolvedStage
+            } else {
+                let nested = MacroParser.resolveNested(source, lookup: lookup)
+                resolvedStage = MacroPreview.render(nested)
+            }
+            return (resolvedStage, [])
         }
-        let compiled = MarkdownRichTextCompiler.compile(
-            resolvedMarkdown,
-            literalRanges: literalRanges,
-            baseFont: DevTypeTheme.font(.callout),
-            textColor: DevTypeTheme.textPrimary
-        )
-        markdownPreviewView.textStorage?.setAttributedString(compiled.attributedString)
+        return (expanded.text, expanded.literalRanges)
     }
 
     @objc func toggleMarkdownPreview(_ sender: Any?) {
@@ -193,7 +192,6 @@ extension SnippetEditorController {
         if !isMarkdownPreviewActive {
             view.window?.makeFirstResponder(replacementView)
         }
-        refreshPreview()
     }
 }
 
@@ -297,6 +295,7 @@ final class MarkdownPreviewToggleButton: NSButton {
     private var hovering = false { didSet { needsDisplay = true } }
     private let focusRing = DevTypeFocusRing()
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    func setHoveringForTesting(_ value: Bool) { hovering = value }
     var isOn: Bool = false {
         didSet {
             setAccessibilityValue(isOn ? 1 : 0)
@@ -375,7 +374,7 @@ final class MarkdownPreviewToggleButton: NSButton {
             path.lineWidth = 1
             path.stroke()
         } else if hovering {
-            NSColor.white.withAlphaComponent(0.08).setFill()
+            DevTypeTheme.subtleControlFillHover.setFill()
             path.fill()
             DevTypeTheme.hairline.setStroke()
             path.lineWidth = 1

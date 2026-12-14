@@ -6,18 +6,39 @@ import ExpanderEngine
 
 /// Shared window-level keyboard navigation helpers for manager windows.
 enum KeyboardNavigation {
+    /// Chord-forming modifier flags. Unlike `.deviceIndependentFlagsMask`, this excludes
+    /// Caps Lock, `.numericPad`, and `.function`, so shortcuts and unmodified action keys
+    /// keep working when Caps Lock is active or when using Forward Delete / Numpad Enter / arrows.
+    static let chordModifierMask: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+
+    /// Returns only the chord-forming modifiers present on `event`.
+    static func chordModifiers(of event: NSEvent) -> NSEvent.ModifierFlags {
+        event.modifierFlags.intersection(chordModifierMask)
+    }
+
+    /// Returns `true` when `event` has no chord-forming modifiers (Caps Lock, `.numericPad`,
+    /// and `.function` are ignored).
+    static func hasNoChordModifiers(_ event: NSEvent) -> Bool {
+        chordModifiers(of: event).isEmpty
+    }
+
     /// Returns `true` when `event` is a pure Command-modified keystroke matching `character`
     /// (with `keyCode` fallback when `charactersIgnoringModifiers` is unavailable).
     static func matchesCommandKey(_ event: NSEvent, character: String, keyCode: Int) -> Bool {
         // Only the chord-forming modifiers count: `.deviceIndependentFlagsMask` also carries
         // Caps Lock (and the numeric-pad / function bits), so ⌘F with Caps Lock on would
         // otherwise stop matching.
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard modifiers == .command else { return false }
+        guard chordModifiers(of: event) == .command else { return false }
         if let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty {
             return chars == character.lowercased()
         }
         return Int(event.keyCode) == keyCode
+    }
+
+    /// Returns `true` when `event` has no chord modifiers and matches one of `keyCodes`.
+    static func matchesUnmodifiedKey(_ event: NSEvent, keyCodes: [Int]) -> Bool {
+        guard hasNoChordModifiers(event) else { return false }
+        return keyCodes.contains(Int(event.keyCode))
     }
 
     /// Focuses `searchField` in its window and selects its current text so typing replaces it.
@@ -38,6 +59,16 @@ enum KeyboardNavigation {
         return true
     }
 
+    /// Returns `true` when `event` matches `Command-A`.
+    static func isSelectAllShortcut(_ event: NSEvent) -> Bool {
+        matchesCommandKey(event, character: "a", keyCode: kVK_ANSI_A)
+    }
+
+    /// Returns `true` when `event` matches `Command-D`.
+    static func isDuplicateShortcut(_ event: NSEvent) -> Bool {
+        matchesCommandKey(event, character: "d", keyCode: kVK_ANSI_D)
+    }
+
     /// Returns `true` when `event` matches `Command-N`.
     static func isNewItemShortcut(_ event: NSEvent) -> Bool {
         matchesCommandKey(event, character: "n", keyCode: kVK_ANSI_N)
@@ -46,6 +77,21 @@ enum KeyboardNavigation {
     /// Returns `true` when `event` matches `Command-C`.
     static func isCopyShortcut(_ event: NSEvent) -> Bool {
         matchesCommandKey(event, character: "c", keyCode: kVK_ANSI_C)
+    }
+
+    /// Returns `true` when `event` is unmodified Delete or Forward Delete.
+    static func isDeleteKey(_ event: NSEvent) -> Bool {
+        matchesUnmodifiedKey(event, keyCodes: [kVK_Delete, kVK_ForwardDelete])
+    }
+
+    /// Returns `true` when `event` is unmodified Return or Numpad Enter.
+    static func isConfirmKey(_ event: NSEvent) -> Bool {
+        matchesUnmodifiedKey(event, keyCodes: [kVK_Return, kVK_ANSI_KeypadEnter])
+    }
+
+    /// Returns `true` when `event` is unmodified Space.
+    static func isSpaceKey(_ event: NSEvent) -> Bool {
+        matchesUnmodifiedKey(event, keyCodes: [kVK_Space])
     }
 }
 
@@ -60,17 +106,20 @@ final class SearchFieldTableHandoffDelegate: NSObject, NSSearchFieldDelegate {
     private weak var tableView: NSTableView?
     private let onFlushPendingFilter: (() -> Void)?
     private let onClearSearch: (() -> Void)?
+    private let onEmptyEscape: (() -> Void)?
 
     init(
         searchField: NSSearchField,
         tableView: NSTableView,
         onFlushPendingFilter: (() -> Void)? = nil,
-        onClearSearch: (() -> Void)? = nil
+        onClearSearch: (() -> Void)? = nil,
+        onEmptyEscape: (() -> Void)? = nil
     ) {
         self.searchField = searchField
         self.tableView = tableView
         self.onFlushPendingFilter = onFlushPendingFilter
         self.onClearSearch = onClearSearch
+        self.onEmptyEscape = onEmptyEscape
         super.init()
     }
 
@@ -108,6 +157,10 @@ final class SearchFieldTableHandoffDelegate: NSObject, NSSearchFieldDelegate {
         if !searchField.stringValue.isEmpty {
             searchField.stringValue = ""
             onClearSearch?()
+            return true
+        }
+        if let onEmptyEscape {
+            onEmptyEscape()
             return true
         }
         if let tableView {

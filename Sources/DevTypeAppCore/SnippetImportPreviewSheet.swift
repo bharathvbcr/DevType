@@ -32,43 +32,74 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case translated = 3
     }
 
+    private static let presenter = ModalSheetPresenter(context: "SnippetImportPreview")
+
+    static var isOpen: Bool { presenter.isOpen }
+
     public static func present(
         from window: NSWindow?,
         preview: SnippetStore.ImportPreview,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
+        if presenter.isOpen { return }
+
         let vc = SnippetImportPreviewSheet(
             preview: preview,
             onConfirm: onConfirm,
-            onCancel: onCancel
+            onCancel: onCancel,
+            onDismiss: { afterDismiss in
+                presenter.dismiss(afterDismiss: afterDismiss)
+            }
         )
-        let sheetWindow = NSWindow(contentViewController: vc)
-        sheetWindow.title = LocalizationManager.shared.s("import.preview.title")
+        let sheetWindow = ModalSheetWindow(contentViewController: vc)
+        sheetWindow.keyboardPolicy = .form
+        let title = LocalizationManager.shared.s("import.preview.title")
+        sheetWindow.title = title
         sheetWindow.styleMask = [.titled, .closable, .resizable]
         sheetWindow.setContentSize(NSSize(width: 700, height: 540))
         sheetWindow.minSize = NSSize(width: 560, height: 420)
-        DevTypeTheme.styleWindow(sheetWindow, title: LocalizationManager.shared.s("import.preview.title"))
-
-        if let window {
-            window.beginSheet(sheetWindow)
-        } else {
-            sheetWindow.center()
-            WindowOrdering.makeKeyAndOrderFront(sheetWindow, context: "SnippetImportPreview")
-            NSApp.activate(ignoringOtherApps: true)
+        DevTypeTheme.styleWindow(sheetWindow, title: title)
+        sheetWindow.submitHandler = { [weak vc] in
+            vc?.confirmFromKeyboard()
         }
+        sheetWindow.cancelHandler = { [weak vc] in
+            vc?.cancelFromKeyboard()
+        }
+        vc.rebuildKeyViewLoop(in: sheetWindow)
+
+        presenter.present(
+            window: sheetWindow,
+            controller: vc,
+            from: window,
+            onExternalClose: { [weak vc] in
+                vc?.finishCancelledIfNeeded()
+            },
+            initialFocus: {
+                vc.focusInitialControl()
+            }
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 
     private let preview: SnippetStore.ImportPreview
     private let onConfirm: (SnippetImportMode) -> Void
     private let onCancel: (() -> Void)?
+    private let onDismiss: (((() -> Void)?) -> Void)?
     private let loc = LocalizationManager.shared
 
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tabControl = NSSegmentedControl()
     private let filterStack = NSStackView()
-    private var filterButtons: [(filter: DiagnosticFilter, button: NSButton)] = []
+    private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)] = []
     private let tableView = NSTableView()
+    private var exportButton: CapsuleButton?
+    private var cancelButton: CapsuleButton?
+    private var confirmButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let emptyDiagnosticsLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
     private let bottomDivider = DevTypeTheme.makeHairline()
@@ -83,11 +114,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     init(
         preview: SnippetStore.ImportPreview,
         onConfirm: @escaping (SnippetImportMode) -> Void,
-        onCancel: (() -> Void)?
+        onCancel: (() -> Void)?,
+        onDismiss: (((() -> Void)?) -> Void)? = nil
     ) {
         self.preview = preview
         self.onConfirm = onConfirm
         self.onCancel = onCancel
+        self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -252,6 +285,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             action: #selector(exportReportTapped)
         )
         exportBtn.setAccessibilityLabel(loc.s("import.preview.exportReport"))
+        exportButton = exportBtn
 
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
@@ -260,6 +294,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             action: #selector(cancelTapped)
         )
         cancelBtn.keyEquivalent = "\u{1b}"
+        cancelButton = cancelBtn
 
         let confirmBtn = CapsuleButton(
             title: loc.s("import.preview.confirm"),
@@ -268,6 +303,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             action: #selector(confirmTapped)
         )
         confirmBtn.keyEquivalent = "\r"
+        confirmButton = confirmBtn
 
         let actionButtonsRow = NSStackView(views: [cancelBtn, confirmBtn])
         actionButtonsRow.orientation = .horizontal
@@ -350,7 +386,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         // #41's aggregate-notes banner sits between the stats row and the tab toolbar, so the
         // summary stays visible whichever tab is selected.
         if !preview.plan.notes.isEmpty {
-            let banner = makeWarningBanner(notes: preview.plan.notes)
+            let banner = Self.makeWarningBanner(notes: preview.plan.notes, loc: loc)
             root.addSubview(banner)
             constraints.append(contentsOf: [
                 banner.topAnchor.constraint(equalTo: statsRow.bottomAnchor, constant: 10),
@@ -396,13 +432,17 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         for (filter, label, count) in specs {
             let title = loc.s("import.preview.filter.count", label, count)
-            let btn = NSButton(title: title, target: self, action: #selector(filterChipTapped(_:)))
+            let btn = ThemedButton(
+                background: nil,
+                borderWidth: 1,
+                cornerRadius: 11
+            )
+            btn.title = title
+            btn.target = self
+            btn.action = #selector(filterChipTapped(_:))
             btn.tag = filter.rawValue
             btn.isBordered = false
-            btn.wantsLayer = true
             btn.dtBindFont(style: .caption2, weight: .semibold)
-            btn.layer?.cornerRadius = 11
-            btn.layer?.borderWidth = 1
             btn.setAccessibilityRole(.radioButton)
             btn.setAccessibilityLabel(title)
             btn.translatesAutoresizingMaskIntoConstraints = false
@@ -421,6 +461,28 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         emptyDiagnosticsLabel.isHidden = !(showingDiagnostics && filteredDiagnostics.isEmpty)
         updateFilterChipStyles()
         tableView.reloadData()
+        rebuildKeyViewLoop()
+    }
+
+    func focusInitialControl() {
+        view.window?.makeFirstResponder(tableView)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let toolbarSection: [NSView] = [tabControl] + filterButtons.map(\.button)
+        let footerSection: [NSView] = [exportButton, cancelButton, confirmButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [modePopup],
+                toolbarSection,
+                [tableView],
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: tableView
+        )
     }
 
     /// Surfaces, bars and hairlines track appearance through the shared theme primitives;
@@ -436,6 +498,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     private func applyFilterChipStyles() {
+        // swiftlint:disable no_raw_layer_cgcolor
         for (filter, btn) in filterButtons {
             let selected = (filter == activeFilter)
             btn.state = selected ? .on : .off
@@ -464,6 +527,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 )
             }
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     // MARK: - Actions
@@ -510,13 +574,16 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
     }
 
-    private func makeWarningBanner(notes: [SnippetImporter.ImportNote]) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.cornerRadius = DevTypeTheme.Radius.control
-        container.layer?.backgroundColor = DevTypeTheme.statusOrange.withAlphaComponent(0.14).cgColor
-        container.layer?.borderColor = DevTypeTheme.statusOrange.withAlphaComponent(0.32).cgColor
-        container.layer?.borderWidth = 1
+    static func makeWarningBanner(
+        notes: [SnippetImporter.ImportNote],
+        loc: LocalizationManager = .shared
+    ) -> NSView {
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.statusOrange.withAlphaComponent(0.14) },
+            border: { DevTypeTheme.statusOrange.withAlphaComponent(0.32) },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
 
         let iconView = NSImageView()
@@ -559,9 +626,23 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         return container
     }
 
+    func cancelFromKeyboard() {
+        cancelTapped()
+    }
+
+    func confirmFromKeyboard() {
+        confirmTapped()
+    }
+
     @objc private func cancelTapped() {
-        finishCancelledIfNeeded()
-        closeSheet()
+        if let onDismiss {
+            onDismiss { [weak self] in
+                self?.finishCancelledIfNeeded()
+            }
+        } else {
+            finishCancelledIfNeeded()
+            closeSheet()
+        }
     }
 
     @objc private func confirmTapped() {
@@ -572,8 +653,14 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case 2: mode = .intoNewGroup
         default: mode = .merge
         }
-        closeSheet()
-        onConfirm(mode)
+        if let onDismiss {
+            onDismiss { [onConfirm] in
+                onConfirm(mode)
+            }
+        } else {
+            closeSheet()
+            onConfirm(mode)
+        }
     }
 
     private func finishCancelledIfNeeded() {
@@ -614,10 +701,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     private func makeRowCard() -> NSTableCellView {
-        let cell = NSTableCellView()
-        cell.wantsLayer = true
-        cell.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-        cell.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        let cell = ImportRowCardCellView()
         cell.layer?.borderWidth = 1
         cell.layer?.cornerRadius = 10
         return cell
@@ -784,13 +868,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         symbolName: String,
         tint: NSColor
     ) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
+        let container = ThemedSurfaceView(
+            background: { tint.withAlphaComponent(0.16) },
+            border: { tint.withAlphaComponent(0.36) },
+            borderWidth: 1,
+            cornerRadius: 11
+        )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
-        container.layer?.borderColor = tint.withAlphaComponent(0.36).cgColor
-        container.layer?.borderWidth = 1
-        container.layer?.cornerRadius = 11
 
         let icon = NSImageView()
         icon.image = DevTypeTheme.tintedSymbol(symbolName, size: 11, weight: .semibold, color: tint)
@@ -839,5 +923,35 @@ private final class AppearanceAwareView: ThemedSurfaceView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange()
+    }
+}
+
+private final class ImportRowCardCellView: NSTableCellView, ThemeReactive {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        ThemeEngine.shared.register(self, applyImmediately: false)
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        applyColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        // swiftlint:disable no_raw_layer_cgcolor
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
+            layer?.borderColor = DevTypeTheme.hairline.cgColor
+        }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 }
