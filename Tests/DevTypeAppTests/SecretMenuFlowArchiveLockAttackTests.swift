@@ -237,7 +237,7 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         guard let release = holdLease(backing) else { return }
         defer { release.signal() }
 
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         let started = Date()
         SecretMenuFlow.resolve(
             secret.snippetAdapter, secretStore: store, libraryStore: library,
@@ -254,7 +254,7 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         XCTAssertNil(result, "the secret must not surface while the lease is still held")
         release.signal()
         XCTAssertTrue(pumpUntil({ result != nil }, timeout: 2))
-        XCTAssertEqual(result, .success(secretValue))
+        XCTAssertEqual(result, .success(.secret(secretValue)))
         XCTAssertTrue(Thread.isMainThread)
     }
 
@@ -264,19 +264,19 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         let library = try library(secret)
         let (store, _, _) = try archiveStore(secret)
 
-        var ungated: Result<String, SecretMenuFlow.ResolveFailure>?
+        var ungated: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(
             secret.snippetAdapter, secretStore: store, libraryStore: library, preferenceEnabled: false
         ) { ungated = $0 }
-        XCTAssertEqual(ungated, .success(secretValue), "an uncontended read must finish before resolve returns")
+        XCTAssertEqual(ungated, .success(.secret(secretValue)), "an uncontended read must finish before resolve returns")
 
-        var gated: Result<String, SecretMenuFlow.ResolveFailure>?
+        var gated: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         SecretMenuFlow.resolve(
             secret.snippetAdapter, secretStore: store, libraryStore: library,
             gate: BiometricGate(authenticator: InlineAuthorizer()), preferenceEnabled: true
         ) { gated = $0 }
         XCTAssertEqual(
-            gated, .success(secretValue),
+            gated, .success(.secret(secretValue)),
             "an inline .authorized gate must finish the uncontended read before resolve returns"
         )
     }
@@ -347,7 +347,7 @@ final class SecretMenuFlowArchiveLockAttackTests: XCTestCase {
         let fd = try holdExternalFileLock(archiveURL: url)
         defer { flock(fd, LOCK_UN); close(fd) }
 
-        var result: Result<String, SecretMenuFlow.ResolveFailure>?
+        var result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
         let started = Date()
         SecretMenuFlow.resolve(
             secret.snippetAdapter, secretStore: store, libraryStore: library,
