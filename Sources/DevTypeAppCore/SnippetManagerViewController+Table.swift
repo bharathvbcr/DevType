@@ -10,7 +10,7 @@ private final class SnippetRowView: NSView {
 
     let enableSwitch = NSSwitch()
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
-    private let previewLabel = MarqueeLabel(font: DevTypeTheme.font(.caption2), color: DevTypeTheme.textSecondary)
+    private let previewLabel = MarqueeLabel(style: .caption2, color: DevTypeTheme.textSecondary)
     private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
     private let usageLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
     private let textStack = NSStackView()

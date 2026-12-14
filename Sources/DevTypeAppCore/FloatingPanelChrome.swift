@@ -419,7 +419,10 @@ enum FloatingPanelChrome {
 private var dtWindowSizeLockKey: UInt8 = 0
 
 @MainActor
-private final class WindowContentSizeLock: ThemeReactive {
+final class WindowContentSizeLock: ThemeReactive {
+    /// Internal test hook to simulate compact displays without depending on host screen size.
+    static var visibleFrameOverride: NSRect?
+
     private weak var window: NSWindow?
     private let baseSize: NSSize
     private let widthConstraint: NSLayoutConstraint
@@ -439,19 +442,38 @@ private final class WindowContentSizeLock: ThemeReactive {
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
         guard let window else { return }
-        var target = NSSize(
+        let scaled = NSSize(
             width: snapshot.scaled(baseSize.width),
             height: snapshot.scaled(baseSize.height)
         )
-        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
-            target.width = min(target.width, max(baseSize.width, visible.width - 32))
-            target.height = min(target.height, max(baseSize.height, visible.height - 32))
+        var target = scaled
+        let scrollContainer = window.contentView.flatMap(Self.findSheetScrollContainer(in:))
+        if let visible = Self.visibleFrameOverride ?? (window.screen ?? NSScreen.main)?.visibleFrame {
+            let maxWidth = max(baseSize.width, visible.width - 32)
+            let maxHeight = scrollContainer != nil
+                ? max(240, visible.height - 32)
+                : max(baseSize.height, visible.height - 32)
+            target.width = min(target.width, maxWidth)
+            target.height = min(target.height, maxHeight)
         }
         widthConstraint.constant = target.width
         heightConstraint.constant = target.height
         window.contentMinSize = target
         window.contentMaxSize = target
         window.setContentSize(target)
+        scrollContainer?.setClamped(target.height < scaled.height - 0.5)
+    }
+
+    private static func findSheetScrollContainer(in view: NSView) -> ThemedSheetScrollContainer? {
+        if let container = view as? ThemedSheetScrollContainer {
+            return container
+        }
+        for subview in view.subviews {
+            if let found = findSheetScrollContainer(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }
 
