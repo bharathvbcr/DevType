@@ -405,7 +405,9 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         let stubCorrector = StubCorrector(
             id: VoiceSessionSnapshotFactory.ProviderID.deterministicCorrector,
             privacyRoute: .onDeviceOnly,
-            behavior: .transform { raw in "Polished: \(raw)" }
+            // A proofread the CorrectionValidator accepts (capitalised, punctuated); a prefix like
+            // "Polished: " adds more than maxAdditionRatio and is rejected back to raw.
+            behavior: .transform { raw in raw.prefix(1).uppercased() + raw.dropFirst() + "." }
         )
         await correctionRegistry.register(stubCorrector)
 
@@ -432,12 +434,12 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
             VoiceSessionSnapshotFactory.correctionPolicy(tone: .email, verbatim: false)
         )
         XCTAssertEqual(result.rawTranscript.text, "retranscribed raw text")
-        XCTAssertEqual(result.finalTranscript.text, "Polished: retranscribed raw text")
+        XCTAssertEqual(result.finalTranscript.text, "Retranscribed raw text.")
 
         // Verify persisted files: raw & final updated; manifest & delivery-receipt byte-identical.
         let reloaded = try XCTUnwrap(service.session(id: sessionID, baseDirectory: base))
         XCTAssertEqual(reloaded.rawTranscript?.text, "retranscribed raw text")
-        XCTAssertEqual(reloaded.finalTranscript?.text, "Polished: retranscribed raw text")
+        XCTAssertEqual(reloaded.finalTranscript?.text, "Retranscribed raw text.")
         XCTAssertTrue(reloaded.isDelivered)
 
         let afterManifestData = try Data(
