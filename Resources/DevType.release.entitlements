@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+      Provisioned Developer ID release entitlements for iCloud Keychain Vault Sync.
+
+      DevType remains NON-SANDBOXED (com.apple.security.app-sandbox is deliberately
+      absent because CGEventTap requires an unsandboxed Developer ID process).
+
+      keychain-access-groups enables the macOS Data Protection Keychain with
+      kSecAttrSynchronizable for com.devtype.masterkey when the user opts into
+      Vault Sync. This profile MUST ONLY be embedded when signing with a Developer ID
+      certificate paired with a valid provisioning profile; local self-signed and
+      ad-hoc builds use Resources/DevType.entitlements so AMFI never SIGKILLs them.
+    -->
+    <key>keychain-access-groups</key>
+    <array>
+        <string>$(AppIdentifierPrefix)com.devtype.app.vault</string>
+    </array>
+</dict>
+</plist>

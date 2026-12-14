@@ -25,6 +25,8 @@ public struct MacroExpansionResult: Equatable {
     /// UTF-16 offset from start (DevType caret style).
     public let cursorOffset: Int?
     public let trailingKeys: [String]
+    /// True when any `%key:` token appeared before trailing position during rendering.
+    public let hasInlineKey: Bool
     public let fillFields: [FillField]
     public let needsFillIn: Bool
     public let failure: MacroRenderFailure?
@@ -40,11 +42,13 @@ public struct MacroExpansionResult: Equatable {
         fillFields: [FillField],
         needsFillIn: Bool,
         failure: MacroRenderFailure? = nil,
-        literalRanges: [NSRange] = []
+        literalRanges: [NSRange] = [],
+        hasInlineKey: Bool = false
     ) {
         self.text = text
         self.cursorOffset = cursorOffset
         self.trailingKeys = trailingKeys
+        self.hasInlineKey = hasInlineKey
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
         self.failure = failure
@@ -58,18 +62,27 @@ public final class MacroRenderContext {
     public let operationID: UUID
     public let now: Date
     public let clipboardText: String
+    public let captures: [String: String]
     public let environment: MacroEnvironment
     private let compileLock = NSLock()
     private var compiled: (source: String, tokens: Result<[MacroToken], MacroRenderFailure>)?
 
-    public init(clipboardText: String, now: Date = Date(), environment: MacroEnvironment = .default) {
+    public init(
+        clipboardText: String,
+        now: Date = Date(),
+        environment: MacroEnvironment = .default,
+        captures: [String: String] = [:]
+    ) {
         let id = UUID()
         operationID = id
         self.now = now
         self.clipboardText = clipboardText
+        let resolvedCaptures = captures.isEmpty ? environment.regexCaptures : captures
+        self.captures = resolvedCaptures
         var scoped = environment
         scoped.memoSalt = id.uuidString
         scoped.volatileValues = MacroVolatileStore()
+        scoped.regexCaptures = resolvedCaptures
         self.environment = scoped
     }
     func tokens(for source: String, lookup: (String) -> String?) -> Result<[MacroToken], MacroRenderFailure> {
@@ -120,7 +133,8 @@ public enum MacroRenderer {
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> MacroExpansionResult {
         expand(
             content: content,
@@ -131,7 +145,8 @@ public enum MacroRenderer {
             templateEngine: templateEngine,
             environment: .default,
             context: context,
-            caseShape: caseShape
+            caseShape: caseShape,
+            captures: captures
         )
     }
 
@@ -146,14 +161,17 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> MacroExpansionResult {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return MacroExpansionResult(text: "", cursorOffset: nil, trailingKeys: [], fillFields: [], needsFillIn: false, failure: .sizeLimit)
         }
         let context = context ?? MacroRenderContext(
             clipboardText: clipboardText ?? (NSPasteboard.general.string(forType: .string) ?? ""),
-            now: now, environment: environment
+            now: now,
+            environment: environment,
+            captures: captures
         )
         let clipboardSnapshot = context.clipboardText
         let now = context.now
@@ -193,7 +211,8 @@ public enum MacroRenderer {
             fillFields: fields,
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure,
-            literalRanges: document.failure == nil ? document.literals : []
+            literalRanges: document.failure == nil ? document.literals : [],
+            hasInlineKey: document.failure == nil ? teResult.hasInlineKey : false
         )
     }
 
@@ -209,7 +228,8 @@ public enum MacroRenderer {
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> FillInPreview {
         preview(
             content: content,
@@ -220,7 +240,8 @@ public enum MacroRenderer {
             templateEngine: templateEngine,
             environment: .default,
             context: context,
-            caseShape: caseShape
+            caseShape: caseShape,
+            captures: captures
         )
     }
 
@@ -233,7 +254,8 @@ public enum MacroRenderer {
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment,
         context: MacroRenderContext? = nil,
-        caseShape: TriggerCaseShape = .asWritten
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) -> FillInPreview {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
             return FillInPreview(text: "", failure: .sizeLimit)
@@ -241,7 +263,8 @@ public enum MacroRenderer {
         let context = context ?? MacroRenderContext(
             clipboardText: clipboardText ?? "",
             now: now,
-            environment: environment
+            environment: environment,
+            captures: captures
         )
         let tokens: [MacroToken]
         switch context.tokens(for: content, lookup: lookup) {
@@ -252,6 +275,8 @@ public enum MacroRenderer {
 
         var previewEnvironment = context.environment
         previewEnvironment.peekCounters = true
+        previewEnvironment.scriptResolver = nil
+        previewEnvironment.rendersScriptPlaceholders = true
 
         let teResult = MacroParser.renderDocument(
             tokens: tokens,

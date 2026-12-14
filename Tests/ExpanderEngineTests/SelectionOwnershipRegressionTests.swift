@@ -151,7 +151,7 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
             let result = PasteboardBroker.readObservedCopy(
                 expectedChangeCount: 10, currentChangeCount: { 10 },
                 boundaryFailure: { nil }, readString: { text })
-            XCTAssertEqual(result, text.map(PasteboardBroker.CopyCaptureOutcome.captured) ?? .noStringOnBoard)
+            XCTAssertEqual(result, text.map { .captured($0) } ?? .noStringOnBoard)
         }
     }
 

@@ -1,0 +1,342 @@
+import AppKit
+import ExpanderEngine
+
+// MARK: - Vault health condition
+
+/// User-facing projection of the highest-priority secret vault issue.
+///
+/// Mirrors `LibraryCondition` in `LibraryHealth.swift`: value-free by construction so no secret
+/// text, snippet title, or raw UUID account can ever enter logs, banners, or tooltips.
+enum VaultCondition: Equatable {
+    /// `com.devtype.masterkey` exists in Keychain but cannot be read silently (ACL mismatch).
+    case masterKeyACLMismatch(pendingAuthorizations: Int, quarantinedCount: Int)
+    /// The live `secrets.enc` archive on disk could not be decoded or safely opened.
+    case unreadableLiveArchive(quarantinedCount: Int)
+    /// One or more quarantined `secrets.enc.unreadable*` archive copies exist for forensics.
+    case quarantinedArchives([QuarantinedVaultArchive])
+    /// Legacy Keychain accounts are waiting for the one-time interactive migration pass.
+    case pendingLegacyAccounts(count: Int)
+
+    static func from(snapshot: VaultHealthSnapshot) -> VaultCondition? {
+        if snapshot.masterKeyACLMismatch {
+            return .masterKeyACLMismatch(
+                pendingAuthorizations: max(1, snapshot.totalAccountsNeedingAuthorization),
+                quarantinedCount: snapshot.quarantinedArchives.count
+            )
+        }
+        if snapshot.unreadableLiveArchive {
+            return .unreadableLiveArchive(quarantinedCount: snapshot.quarantinedArchives.count)
+        }
+        if !snapshot.quarantinedArchives.isEmpty {
+            return .quarantinedArchives(snapshot.quarantinedArchives)
+        }
+        if snapshot.pendingLegacyAccountCount > 0 {
+            return .pendingLegacyAccounts(count: snapshot.pendingLegacyAccountCount)
+        }
+        return nil
+    }
+
+    var isBlocking: Bool {
+        switch self {
+        case .masterKeyACLMismatch, .unreadableLiveArchive:
+            return true
+        case .quarantinedArchives, .pendingLegacyAccounts:
+            return false
+        }
+    }
+
+    func bannerText(loc: LocalizationManager = .shared) -> String {
+        switch self {
+        case .masterKeyACLMismatch:
+            return loc.s("vault.banner.masterKeyACL")
+        case .unreadableLiveArchive:
+            return loc.s("vault.banner.unreadableArchive")
+        case .quarantinedArchives(let archives):
+            return loc.s("vault.banner.quarantined", "\(archives.count)")
+        case .pendingLegacyAccounts(let count):
+            return loc.s("vault.banner.pendingLegacy", "\(count)")
+        }
+    }
+}
+
+// MARK: - Vault health monitor
+
+/// Continuously tracks secret vault health off the main thread and publishes changes to UI
+/// observers on the main queue.
+///
+/// Modeled on `LibraryHealthMonitor`: every directory scan and silent Keychain probe runs on a
+/// background `.utility` queue so `securityd` or filesystem stalls never block the main thread.
+final class VaultHealthMonitor {
+    static let shared = VaultHealthMonitor()
+
+    private let store: SecretStore
+    private let probeQueue: DispatchQueue
+    private let workspaceNotificationCenter: NotificationCenter
+    private let stateLock = NSLock()
+    private var observers: [UUID: (VaultCondition?) -> Void] = [:]
+    private var quarantineToken: UUID?
+    private var wakeObserver: NSObjectProtocol?
+    private var started = false
+    private var probeGeneration: UInt64 = 0
+
+    /// Latest value-free vault health snapshot. Updated on the main queue.
+    private(set) var snapshot: VaultHealthSnapshot = .healthy
+
+    /// Latest primary vault health condition, or `nil` when healthy. Updated on the main queue.
+    private(set) var condition: VaultCondition?
+
+    init(
+        store: SecretStore = .shared,
+        probeQueue: DispatchQueue = DispatchQueue(label: "com.devtype.vaultHealth", qos: .utility),
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
+    ) {
+        self.store = store
+        self.probeQueue = probeQueue
+        self.workspaceNotificationCenter = workspaceNotificationCenter
+    }
+
+    deinit {
+        if let quarantineToken {
+            store.removeQuarantineListener(quarantineToken)
+        }
+        if let wakeObserver {
+            workspaceNotificationCenter.removeObserver(wakeObserver)
+        }
+    }
+
+    /// Starts observing quarantine events and system wake notifications, then triggers an initial
+    /// background health probe.
+    func start() {
+        guard !started else { return }
+        started = true
+
+        quarantineToken = store.addQuarantineListener { [weak self] _ in
+            self?.refresh()
+        }
+        wakeObserver = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.refresh()
+        }
+
+        refresh()
+    }
+
+    /// Runs a silent vault health probe on the background utility queue and delivers updated state
+    /// to observers on the main queue.
+    func refresh(completion: ((VaultHealthSnapshot, VaultCondition?) -> Void)? = nil) {
+        stateLock.lock()
+        probeGeneration &+= 1
+        let generation = probeGeneration
+        stateLock.unlock()
+
+        probeQueue.async { [weak self] in
+            guard let self else { return }
+            let nextSnapshot = self.store.probeVaultHealth()
+            let nextCondition = VaultCondition.from(snapshot: nextSnapshot)
+
+            DevTypeLog.store.notice(
+                "[VaultHealth] probe masterKeyACL=\(nextSnapshot.masterKeyACLMismatch, privacy: .public) unreadableLive=\(nextSnapshot.unreadableLiveArchive, privacy: .public) quarantined=\(nextSnapshot.quarantinedArchives.count, privacy: .public) legacy=\(nextSnapshot.pendingLegacyAccountCount, privacy: .public) authNeeded=\(nextSnapshot.totalAccountsNeedingAuthorization, privacy: .public) locked=\(nextSnapshot.keychainLocked, privacy: .public)"
+            )
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.stateLock.lock()
+                let isCurrent = generation == self.probeGeneration
+                self.stateLock.unlock()
+                guard isCurrent else {
+                    completion?(self.snapshot, self.condition)
+                    return
+                }
+                self.snapshot = nextSnapshot
+                self.condition = nextCondition
+                for observer in self.observers.values {
+                    observer(nextCondition)
+                }
+                completion?(nextSnapshot, nextCondition)
+            }
+        }
+    }
+
+    /// Updates monitor state directly for deterministic tests without hitting disk or Keychain.
+    func applySnapshotForTesting(_ nextSnapshot: VaultHealthSnapshot) {
+        assertMainThread()
+        stateLock.lock()
+        probeGeneration &+= 1
+        stateLock.unlock()
+        snapshot = nextSnapshot
+        condition = VaultCondition.from(snapshot: nextSnapshot)
+        for observer in observers.values {
+            observer(condition)
+        }
+    }
+
+    @discardableResult
+    func addObserver(_ observer: @escaping (VaultCondition?) -> Void) -> UUID {
+        let token = UUID()
+        observers[token] = observer
+        observer(condition)
+        return token
+    }
+
+    func removeObserver(_ token: UUID) {
+        observers.removeValue(forKey: token)
+    }
+
+    /// Builds a value-free diagnostic report safe to copy to the clipboard.
+    /// Never includes secret values, snippet titles, full filesystem paths, or raw UUID accounts.
+    func sanitizedDiagnosticsReport() -> String {
+        let current = snapshot
+        var lines: [String] = [
+            "DevType Vault Health Diagnostics (Sanitized)",
+            "storage: \(store.storageDescription())",
+            "master_key_acl_mismatch: \(current.masterKeyACLMismatch)",
+            "unreadable_live_archive: \(current.unreadableLiveArchive)",
+            "quarantined_archives_count: \(current.quarantinedArchives.count)",
+            "pending_legacy_accounts: \(current.pendingLegacyAccountCount)",
+            "accounts_needing_authorization: \(current.totalAccountsNeedingAuthorization)",
+            "keychain_locked: \(current.keychainLocked)"
+        ]
+        if !current.quarantinedArchives.isEmpty {
+            let iso = ISO8601DateFormatter()
+            lines.append("quarantined_archives:")
+            for archive in current.quarantinedArchives {
+                let modified = archive.modificationDate.map { iso.string(from: $0) } ?? "unknown"
+                lines.append("  - file=\(archive.fileName) bytes=\(archive.byteSize) modified=\(modified)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - Degraded-vault banner
+
+/// Non-modal warning strip hosted in `SecretManagerViewController` while the vault is degraded.
+/// Mirrors `LibraryHealthBannerView`: collapses to zero height when hidden, pairs an SF Symbol
+/// with semantic tint, and exposes a single VoiceOver group.
+final class VaultHealthBannerView: NSView {
+    private let iconView = NSImageView()
+    private let messageLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption, weight: .semibold,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    private let actionButton: CapsuleButton
+    private var onAction: (() -> Void)?
+    private var heightConstraint: NSLayoutConstraint?
+    private var currentTint: NSColor?
+
+    var messageTextForTesting: String { messageLabel.stringValue }
+    var actionButtonForTesting: NSButton { actionButton }
+
+    override init(frame frameRect: NSRect) {
+        let loc = LocalizationManager.shared
+        actionButton = CapsuleButton(
+            title: loc.s("vault.banner.recover"),
+            symbol: "wrench.and.screwdriver",
+            style: .primary,
+            target: nil,
+            action: nil
+        )
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = DevTypeTheme.Radius.control
+        layer?.borderWidth = 1
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
+        messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.maximumNumberOfLines = 2
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        actionButton.target = self
+        actionButton.action = #selector(actionTapped)
+        actionButton.setContentHuggingPriority(.required, for: .horizontal)
+        actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        addSubview(iconView)
+        addSubview(messageLabel)
+        addSubview(actionButton)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 16),
+            iconView.heightAnchor.constraint(equalToConstant: 16),
+
+            messageLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            messageLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -10),
+
+            actionButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            actionButton.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        let height = heightAnchor.constraint(equalToConstant: 0)
+        height.priority = .defaultHigh
+        height.isActive = true
+        heightConstraint = height
+
+        dtApplyAccessibility(role: NSAccessibility.Role.group)
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTintAppearance()
+    }
+
+    private func applyTintAppearance() {
+        guard let tint = currentTint else { return }
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
+            layer?.borderColor = tint.withAlphaComponent(0.42).cgColor
+        }
+    }
+
+    func apply(
+        _ condition: VaultCondition?,
+        loc: LocalizationManager = .shared,
+        onAction: @escaping () -> Void
+    ) {
+        guard let condition else {
+            currentTint = nil
+            isHidden = true
+            heightConstraint?.constant = 0
+            setAccessibilityElement(false)
+            return
+        }
+        self.onAction = onAction
+        isHidden = false
+        heightConstraint?.constant = 44
+        setAccessibilityElement(true)
+
+        let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
+        currentTint = tint
+        applyTintAppearance()
+
+        iconView.image = DevTypeTheme.tintedSymbol(
+            "exclamationmark.shield.fill",
+            size: 13,
+            weight: .bold,
+            color: tint
+        )
+        let text = condition.bannerText(loc: loc)
+        messageLabel.stringValue = text
+        messageLabel.textColor = DevTypeTheme.textPrimary
+        actionButton.title = loc.s("vault.banner.recover")
+        setAccessibilityLabel(text)
+        setAccessibilityRole(NSAccessibility.Role.group)
+    }
+
+    @objc private func actionTapped() {
+        onAction?()
+    }
+}

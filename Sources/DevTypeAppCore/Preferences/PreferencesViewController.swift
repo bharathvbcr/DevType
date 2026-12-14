@@ -12,10 +12,14 @@ final class PreferencesViewController: NSViewController {
 
     private let loc = LocalizationManager.shared
     private let store = SnippetStore.shared
+    private let operationCenter: AsyncOperationCenter
+    private var operationObserverToken: UUID?
+    private var hadLocalizationBlockingOperation = false
+    private let notifyBlockingOperationEnded: (() -> Void)?
     private weak var hotkeyManager: HotkeyManager?
 
-    private var navRows: [SidebarNavRow] = []
-    private var selectedTab: PreferencesTab = .home
+    private(set) var navRows: [SidebarNavRow] = []
+    private(set) var selectedTab: PreferencesTab = .home
     private var panes: [PreferencesTab: NSView] = [:]
     /// Host every pane is pinned into. Retained so panes can be built on first selection
     /// rather than all at once: General, Snippets, Hotkeys, Voice (a 639-line builder), AI,
@@ -39,13 +43,13 @@ final class PreferencesViewController: NSViewController {
 
     // Tab controllers are created with the host, as their controls always were; each one's view
     // is built only when its tab is first selected.
-    private let general = GeneralPreferencesViewController()
-    private let snippets = SnippetsPreferencesViewController()
+    private let general: GeneralPreferencesViewController
+    private let snippets: SnippetsPreferencesViewController
     private let stats = StatsPreferencesViewController()
     private let hotkeys = HotkeysPreferencesViewController()
     private let voice: VoicePreferencesViewController
     private let ai = AIPreferencesViewController()
-    private let advanced = AdvancedPreferencesViewController()
+    private let advanced: AdvancedPreferencesViewController
     /// Cleared immediately after first view load so an unsaved credential draft is not retained
     /// in a second long-lived String after it has been restored to the secure field.
     private var restorationState: PreferencesLocalizationState?
@@ -54,19 +58,42 @@ final class PreferencesViewController: NSViewController {
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+        speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
+        operationCenter: AsyncOperationCenter = .shared
     ) {
+        self.operationCenter = operationCenter
+        self.notifyBlockingOperationEnded = onLocalizationBlockingOperationDidEnd
         self.restorationState = restorationState
-        voice = VoicePreferencesViewController(
+        self.general = GeneralPreferencesViewController(operationCenter: operationCenter)
+        self.snippets = SnippetsPreferencesViewController(operationCenter: operationCenter)
+        self.voice = VoicePreferencesViewController(
+            operationCenter: operationCenter,
             onLocalizationBlockingOperationDidEnd: onLocalizationBlockingOperationDidEnd,
             speechSynthesizer: speechSynthesizer
         )
+        self.advanced = AdvancedPreferencesViewController(operationCenter: operationCenter)
         super.init(nibName: nil, bundle: nil)
         refreshHotkeyManager(hotkeyManager)
         // Resetting the library replaces what the Snippets and Statistics tabs show.
         advanced.onLibraryReset = { [weak self] in
             self?.snippets.reload()
             self?.stats.reload()
+        }
+        hadLocalizationBlockingOperation = operationCenter.hasPreferencesLocalizationBlockingOperation
+        operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
+            guard let self else { return }
+            let isBlocking = self.operationCenter.hasPreferencesLocalizationBlockingOperation
+            let ended = self.hadLocalizationBlockingOperation && !isBlocking
+            self.hadLocalizationBlockingOperation = isBlocking
+            if ended {
+                self.notifyBlockingOperationEnded?()
+            }
+        }
+    }
+
+    deinit {
+        if let operationObserverToken {
+            operationCenter.removeObserver(operationObserverToken)
         }
     }
 
@@ -83,6 +110,7 @@ final class PreferencesViewController: NSViewController {
 
     var blocksLocalizationReplacement: Bool {
         voice.blocksLocalizationReplacement
+            || operationCenter.hasPreferencesLocalizationBlockingOperation
     }
 
     @available(*, unavailable)
@@ -101,6 +129,10 @@ final class PreferencesViewController: NSViewController {
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
         )
+        voice.stopSpeechPreview()
+    }
+
+    func stopSpeechPreview() {
         voice.stopSpeechPreview()
     }
 
@@ -130,6 +162,10 @@ final class PreferencesViewController: NSViewController {
         for (index, tab) in PreferencesTab.visibleCases.enumerated() {
             let row = SidebarNavRow(tab: tab, index: index, target: self, action: #selector(navRowTapped(_:)))
             row.isSelectedRow = tab == selectedTab
+            row.onNavigate = { [weak self, weak row] direction in
+                guard let self, let row else { return }
+                self.navigateSidebar(from: row, direction: direction)
+            }
             navRows.append(row)
             navStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: navStack.widthAnchor).isActive = true
@@ -255,6 +291,7 @@ final class PreferencesViewController: NSViewController {
         ])
 
         view = root
+        rebuildKeyViewLoop()
     }
 
     override func viewDidLoad() {
@@ -272,6 +309,37 @@ final class PreferencesViewController: NSViewController {
 
     @objc private func navRowTapped(_ sender: SidebarNavRow) {
         applyTabSelection(sender.tab, animated: true)
+    }
+
+    private func navigateSidebar(from row: SidebarNavRow, direction: SidebarNavDirection) {
+        guard !navRows.isEmpty,
+              let currentIndex = navRows.firstIndex(where: { $0 === row }) else { return }
+        let targetIndex: Int
+        switch direction {
+        case .previous:
+            targetIndex = (currentIndex - 1 + navRows.count) % navRows.count
+        case .next:
+            targetIndex = (currentIndex + 1) % navRows.count
+        case .first:
+            targetIndex = 0
+        case .last:
+            targetIndex = navRows.count - 1
+        }
+        let targetRow = navRows[targetIndex]
+        applyTabSelection(targetRow.tab, animated: true)
+        view.window?.makeFirstResponder(targetRow)
+    }
+
+    func rebuildKeyViewLoop() {
+        let paneViews: [NSView]
+        if let controller = paneController(for: selectedTab) {
+            paneViews = controller.keyViewChain()
+        } else if let homePane = panes[selectedTab] {
+            paneViews = PreferencesPaneViewController.collectFocusableViews(in: homePane)
+        } else {
+            paneViews = []
+        }
+        KeyViewLoop.connect(navRows + paneViews)
     }
 
     /// Returns the pane for `tab`, building and installing it on first use.
@@ -359,6 +427,7 @@ final class PreferencesViewController: NSViewController {
             reload(tab)
         }
         paneController(for: tab)?.didSelect()
+        rebuildKeyViewLoop()
         // Reloading controls (especially popups) can make AppKit reveal their
         // row. Reset after all pane work so first presentation still starts at
         // the page header rather than at the last selected action.
