@@ -1,6 +1,7 @@
 import AppKit
-import XCTest
+import ExpanderEngine
 import SourceTreeTestSupport
+import XCTest
 @testable import DevTypeAppCore
 
 /// Regression coverage for permission UI defects that are otherwise only visible after the
@@ -111,5 +112,334 @@ final class PermissionRecoveryLayoutTests: XCTestCase {
                 "UI symbol does not render on the deployment system: \(symbol)"
             )
         }
+    }
+
+    @MainActor
+    func testCoordinatorStatusUpdatesVisibleRecoveryWithoutReprobing() {
+        _ = NSApplication.shared
+        let missingSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let missingStatus = PermissionCoordinator.Status(
+            snapshot: missingSnapshot,
+            tapRunning: false,
+            recommendsRelaunchForAX: true
+        )
+        var refreshCalls = 0
+        var snapshotCalls = 0
+        let controller = PermissionRecoveryController(
+            refreshCoordinatorStatus: { _ in
+                refreshCalls += 1
+                return missingStatus
+            },
+            latestCoordinatorStatusProvider: { missingStatus },
+            snapshotProvider: {
+                snapshotCalls += 1
+                return missingSnapshot
+            },
+            engineStateProvider: {
+                PermissionRecoveryController.EngineState(
+                    isEnabled: true,
+                    isSecureInputActive: false,
+                    hasAttemptedTapStart: true
+                )
+            }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+
+        let delegate = AppDelegate()
+        delegate.permissionWindowController = NSWindowController(window: window)
+        XCTAssertTrue(delegate.isPermissionRecoveryVisible)
+
+        // Reset counters after initial loadView/viewDidAppear.
+        refreshCalls = 0
+        snapshotCalls = 0
+
+        let grantedSnapshot = PermissionSnapshot(
+            canListenTap: true,
+            canUseAX: true,
+            canPostEvents: true
+        )
+        let grantedStatus = PermissionCoordinator.Status(
+            snapshot: grantedSnapshot,
+            tapRunning: true,
+            recommendsRelaunchForAX: false
+        )
+
+        delegate.handleCoordinatorStatus(grantedStatus)
+
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(refreshCalls, 0, "handleCoordinatorStatus must not call refreshCoordinatorStatus")
+        XCTAssertEqual(snapshotCalls, 0, "handleCoordinatorStatus must not run PermissionProbe().snapshot()")
+        XCTAssertEqual(controller.accessibilityStatusTextForTesting, loc.s("recovery.status.granted"))
+        XCTAssertEqual(controller.inputMonitoringStatusTextForTesting, loc.s("recovery.status.granted"))
+        XCTAssertEqual(controller.postEventStatusTextForTesting, loc.s("recovery.status.granted"))
+        XCTAssertEqual(controller.accessibilityRequestButtonForTesting?.isEnabled, false)
+        XCTAssertEqual(controller.inputMonitoringRequestButtonForTesting?.isEnabled, false)
+        XCTAssertEqual(controller.postEventRequestButtonForTesting?.isEnabled, false)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, .secondary)
+        XCTAssertEqual(controller.relaunchButtonForTesting?.title, loc.s("recovery.relaunch"))
+        XCTAssertTrue(
+            controller.summaryTextForTesting.contains(
+                EngineDisplayPresentation.statusName(for: .active, urgentInject: false, loc: loc)
+            )
+        )
+        XCTAssertEqual(
+            controller.lastDiagnosticsEvidenceForTesting?.injectHealth,
+            loc.s("recovery.health.full")
+        )
+    }
+
+    @MainActor
+    func testApplyCoordinatorStatusDeduplicatesUnchangedSignature() {
+        _ = NSApplication.shared
+        let initialStatus = PermissionCoordinator.Status(
+            snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false),
+            tapRunning: false,
+            recommendsRelaunchForAX: false
+        )
+        let controller = PermissionRecoveryController(
+            refreshCoordinatorStatus: { _ in initialStatus },
+            latestCoordinatorStatusProvider: { initialStatus },
+            snapshotProvider: { initialStatus.snapshot },
+            engineStateProvider: {
+                PermissionRecoveryController.EngineState(
+                    isEnabled: true,
+                    isSecureInputActive: false,
+                    hasAttemptedTapStart: false
+                )
+            }
+        )
+        _ = controller.view
+
+        let countAfterLoad = controller.renderCountForTesting
+        XCTAssertGreaterThanOrEqual(countAfterLoad, 1)
+
+        // Identical status delivery must stay a no-op.
+        controller.applyCoordinatorStatus(initialStatus)
+        XCTAssertEqual(controller.renderCountForTesting, countAfterLoad)
+
+        // Changing relaunch recommendation must trigger a re-render.
+        let relaunchStatus = PermissionCoordinator.Status(
+            snapshot: initialStatus.snapshot,
+            tapRunning: false,
+            recommendsRelaunchForAX: true
+        )
+        controller.applyCoordinatorStatus(relaunchStatus)
+        XCTAssertEqual(controller.renderCountForTesting, countAfterLoad + 1)
+
+        // Repeating the same relaunch status must be a no-op.
+        controller.applyCoordinatorStatus(relaunchStatus)
+        XCTAssertEqual(controller.renderCountForTesting, countAfterLoad + 1)
+
+        // Changing requestInFlight must trigger a re-render.
+        controller.setRequestInFlightForTesting(true)
+        controller.applyCoordinatorStatus(relaunchStatus)
+        XCTAssertEqual(controller.renderCountForTesting, countAfterLoad + 2)
+    }
+
+    @MainActor
+    func testSettingsFallbackLabelClearsWhenTargetOrAllCapabilitiesGranted() {
+        _ = NSApplication.shared
+        let initialStatus = PermissionCoordinator.Status(
+            snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false),
+            tapRunning: false,
+            recommendsRelaunchForAX: false
+        )
+        let controller = PermissionRecoveryController(
+            refreshCoordinatorStatus: { _ in initialStatus },
+            latestCoordinatorStatusProvider: { initialStatus },
+            snapshotProvider: { initialStatus.snapshot },
+            engineStateProvider: {
+                PermissionRecoveryController.EngineState(
+                    isEnabled: true,
+                    isSecureInputActive: false,
+                    hasAttemptedTapStart: false
+                )
+            }
+        )
+        _ = controller.view
+
+        // Show fallback guidance for Accessibility.
+        controller.showSettingsFallbackForTesting(kind: .accessibility, text: "Open Accessibility settings")
+        XCTAssertFalse(controller.settingsFallbackLabelForTesting.isHidden)
+        XCTAssertFalse(controller.settingsFallbackLabelForTesting.stringValue.isEmpty)
+
+        // Granting an unrelated capability keeps the Accessibility fallback visible.
+        controller.applyCoordinatorStatus(
+            PermissionCoordinator.Status(
+                snapshot: PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false),
+                tapRunning: false,
+                recommendsRelaunchForAX: false
+            )
+        )
+        XCTAssertFalse(controller.settingsFallbackLabelForTesting.isHidden)
+        XCTAssertEqual(controller.settingsFallbackLabelForTesting.stringValue, "Open Accessibility settings")
+
+        // Granting the targeted capability clears and hides settingsFallbackLabel.
+        controller.applyCoordinatorStatus(
+            PermissionCoordinator.Status(
+                snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false),
+                tapRunning: true,
+                recommendsRelaunchForAX: false
+            )
+        )
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.isHidden)
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.stringValue.isEmpty)
+
+        // Generic fallback (no specific target) clears when all capabilities become granted.
+        controller.showSettingsFallbackForTesting(kind: nil, text: "Grant remaining permissions")
+        controller.applyCoordinatorStatus(
+            PermissionCoordinator.Status(
+                snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
+                tapRunning: true,
+                recommendsRelaunchForAX: false
+            )
+        )
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.isHidden)
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.stringValue.isEmpty)
+    }
+
+    @MainActor
+    func testDragCompanionGrantRefreshesRecoveryWithoutAppActivation() {
+        _ = NSApplication.shared
+        var currentSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        var refreshAlertFlags: [Bool] = []
+        let companion = PermissionDragCompanionController(
+            probe: { currentSnapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        defer { companion.dismiss() }
+
+        let controller = PermissionRecoveryController(
+            refreshCoordinatorStatus: { presentAlert in
+                refreshAlertFlags.append(presentAlert)
+                return PermissionCoordinator.Status(
+                    snapshot: currentSnapshot,
+                    tapRunning: !currentSnapshot.blocksDefaultEventTap,
+                    recommendsRelaunchForAX: false
+                )
+            },
+            latestCoordinatorStatusProvider: {
+                PermissionCoordinator.Status(
+                    snapshot: currentSnapshot,
+                    tapRunning: !currentSnapshot.blocksDefaultEventTap,
+                    recommendsRelaunchForAX: false
+                )
+            },
+            snapshotProvider: { currentSnapshot },
+            engineStateProvider: {
+                PermissionRecoveryController.EngineState(
+                    isEnabled: true,
+                    isSecureInputActive: false,
+                    hasAttemptedTapStart: true
+                )
+            },
+            dragCompanion: companion
+        )
+        _ = controller.view
+        refreshAlertFlags.removeAll()
+
+        controller.showSettingsFallbackForTesting(kind: .accessibility, text: "Drag DevType into Accessibility")
+        companion.show(for: .accessibility)
+        XCTAssertTrue(companion.isVisible)
+
+        currentSnapshot = PermissionSnapshot(
+            canListenTap: true,
+            canUseAX: true,
+            canPostEvents: true
+        )
+        companion.pollPermissionsOnce()
+
+        let loc = LocalizationManager.shared
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(refreshAlertFlags, [false])
+        XCTAssertEqual(controller.accessibilityStatusTextForTesting, loc.s("recovery.status.granted"))
+        XCTAssertEqual(controller.relaunchButtonForTesting?.buttonStyle, .secondary)
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.isHidden)
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.stringValue.isEmpty)
+    }
+
+    @MainActor
+    func testApplicationDidBecomeActiveSkipsClosedRecoveryAndOnboardingWindows() {
+        _ = NSApplication.shared
+        let missingSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        let missingStatus = PermissionCoordinator.Status(
+            snapshot: missingSnapshot,
+            tapRunning: false,
+            recommendsRelaunchForAX: false
+        )
+
+        var recoveryRefreshCalls = 0
+        var recoveryLatestStatusCalls = 0
+        var recoverySnapshotCalls = 0
+        let recoveryController = PermissionRecoveryController(
+            refreshCoordinatorStatus: { _ in
+                recoveryRefreshCalls += 1
+                return missingStatus
+            },
+            latestCoordinatorStatusProvider: {
+                recoveryLatestStatusCalls += 1
+                return nil
+            },
+            snapshotProvider: {
+                recoverySnapshotCalls += 1
+                return missingSnapshot
+            }
+        )
+        let recoveryWindow = NSWindow(contentViewController: recoveryController)
+        recoveryWindow.isReleasedWhenClosed = false
+        recoveryWindow.close()
+
+        var onboardingSnapshotCalls = 0
+        let onboardingController = PermissionOnboardingController(
+            permissionSnapshotProvider: {
+                onboardingSnapshotCalls += 1
+                return missingSnapshot
+            },
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
+        )
+        let onboardingWindow = NSWindow(contentViewController: onboardingController)
+        onboardingWindow.isReleasedWhenClosed = false
+        onboardingWindow.close()
+
+        let delegate = AppDelegate()
+        delegate.permissionWindowController = NSWindowController(window: recoveryWindow)
+        delegate.onboardingWindowController = NSWindowController(window: onboardingWindow)
+        XCTAssertFalse(delegate.isPermissionRecoveryVisible)
+        XCTAssertFalse(delegate.isOnboardingVisible)
+
+        // Reset counters after window/controller initialization.
+        recoveryRefreshCalls = 0
+        recoveryLatestStatusCalls = 0
+        recoverySnapshotCalls = 0
+        onboardingSnapshotCalls = 0
+
+        delegate.applicationDidBecomeActive(
+            Notification(name: NSApplication.didBecomeActiveNotification)
+        )
+
+        XCTAssertEqual(recoveryRefreshCalls, 0)
+        XCTAssertEqual(recoveryLatestStatusCalls, 0)
+        XCTAssertEqual(recoverySnapshotCalls, 0)
+        XCTAssertEqual(onboardingSnapshotCalls, 0)
     }
 }

@@ -124,7 +124,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertTrue(controller.isVisible)
         XCTAssertFalse(controller.isGrantedForTesting)
 
-        // Turning Input Monitoring on triggers auto-dismiss (delay == 0 dismisses synchronously).
+        // Turning Input Monitoring on triggers callback and auto-dismiss (delay == 0 dismisses synchronously).
         currentSnapshot = PermissionSnapshot(
             canListenTap: true,
             canUseAX: false,
@@ -132,6 +132,43 @@ final class PermissionDragCompanionTests: XCTestCase {
         )
         controller.pollPermissionsOnce()
         XCTAssertFalse(controller.isVisible)
+    }
+
+    func testPollingInvokesOnPermissionGrantedCallbackWithKindAndSnapshot() {
+        var currentSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: false,
+            canPostEvents: false
+        )
+        var grantedEvents: [(PermissionKind, PermissionSnapshot)] = []
+        let controller = PermissionDragCompanionController(
+            probe: { currentSnapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0,
+            onPermissionGranted: { kind, snapshot in
+                grantedEvents.append((kind, snapshot))
+            }
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        controller.pollPermissionsOnce()
+        XCTAssertTrue(grantedEvents.isEmpty)
+
+        let grantedSnapshot = PermissionSnapshot(
+            canListenTap: false,
+            canUseAX: true,
+            canPostEvents: false
+        )
+        currentSnapshot = grantedSnapshot
+        controller.pollPermissionsOnce()
+
+        XCTAssertEqual(grantedEvents.count, 1)
+        XCTAssertEqual(grantedEvents.first?.0, .accessibility)
+        XCTAssertEqual(grantedEvents.first?.1, grantedSnapshot)
     }
 
     func testCloseButtonDismissesPanelCleanly() {

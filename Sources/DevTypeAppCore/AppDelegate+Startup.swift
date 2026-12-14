@@ -161,6 +161,10 @@ extension AppDelegate {
                 "[Permission] deferred onboarding promoted to completed after live status refresh"
             )
         }
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+            recovery.applyCoordinatorStatus(status)
+        }
         refreshStatusItemUI()
     }
 

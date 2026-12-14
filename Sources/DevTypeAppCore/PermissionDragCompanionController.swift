@@ -28,6 +28,7 @@ final class PermissionDragCompanionController {
     private let pollInterval: TimeInterval
     private let autoDismissDelay: TimeInterval
     private let loc: LocalizationManager
+    var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
@@ -53,7 +54,8 @@ final class PermissionDragCompanionController {
         revealInFinder: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
         pollInterval: TimeInterval = defaultPollInterval,
         autoDismissDelay: TimeInterval = defaultAutoDismissDelay,
-        loc: LocalizationManager = .shared
+        loc: LocalizationManager = .shared,
+        onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)? = nil
     ) {
         self.probe = probe
         self.isPackagedProvider = isPackagedProvider
@@ -62,6 +64,7 @@ final class PermissionDragCompanionController {
         self.pollInterval = pollInterval
         self.autoDismissDelay = autoDismissDelay
         self.loc = loc
+        self.onPermissionGranted = onPermissionGranted
     }
 
     deinit {
@@ -188,6 +191,7 @@ final class PermissionDragCompanionController {
             resizeAndPosition(activePanel)
         }
         DevTypeAccessibility.announce(grantedStatusText(for: kind))
+        onPermissionGranted?(kind, snapshot)
         scheduleAutoDismiss()
     }
 
