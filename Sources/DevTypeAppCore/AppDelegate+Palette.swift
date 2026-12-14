@@ -80,6 +80,10 @@ extension AppDelegate {
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
+        case .togglePauseSpeaking:
+            togglePauseSpeaking(nil)
+            sourceApp?.activate()
+
         case .stopSpeaking:
             speechSelectionGeneration &+= 1
             speechController.stop()
@@ -278,7 +282,7 @@ extension AppDelegate {
         sourceApp?.activate()
     }
 
-    private func runPaletteSpeakSelection(
+    func runPaletteSpeakSelection(
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
@@ -286,14 +290,13 @@ extension AppDelegate {
         switch selection {
         case .selection(let resolved):
             sourceApp?.activate()
-            guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-            speechController.speak(resolved.text)
+            speakAdmittedSelection(resolved)
 
         case .failure(.noFocusedElement):
             guard let sourceApp else {
-                ToastPanel.show(
+                speakSelectionToastPresenter(
                     SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                    symbol: "exclamationmark.triangle.fill"
+                    "exclamationmark.triangle.fill"
                 )
                 return
             }
@@ -302,21 +305,21 @@ extension AppDelegate {
 
         case .failure(let failure):
             sourceApp?.activate()
-            ToastPanel.show(
+            speakSelectionToastPresenter(
                 failure.message(loc: loc),
-                symbol: "exclamationmark.triangle.fill"
+                "exclamationmark.triangle.fill"
             )
         }
     }
 
-    private func retryPaletteSpeechSelectionAfterFocus(
+    func retryPaletteSpeechSelectionAfterFocus(
         sourceApp: NSRunningApplication,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
     ) {
         let generation = speechSelectionGeneration
         switch SelectionReader.sourceFocusRetryDecision(
             sourcePID: sourceApp.processIdentifier,
-            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            frontmostPID: frontmostPIDProvider(),
             sourceTerminated: sourceApp.isTerminated,
             remainingPolls: remainingPolls
         ) {
@@ -332,24 +335,15 @@ extension AppDelegate {
             }
 
         case .read:
-            SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+            speakSelectionReader { [weak self] outcome in
                 guard let self, self.speechSelectionGeneration == generation else { return }
-                switch outcome {
-                case .selection(let resolved):
-                    guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-                    self.speechController.speak(resolved.text)
-                case .failure(let failure):
-                    ToastPanel.show(
-                        failure.message(loc: self.loc),
-                        symbol: "exclamationmark.triangle.fill"
-                    )
-                }
+                self.handleSpeakSelectionOutcome(outcome)
             }
 
         case .fail:
-            ToastPanel.show(
+            speakSelectionToastPresenter(
                 SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                symbol: "exclamationmark.triangle.fill"
+                "exclamationmark.triangle.fill"
             )
         }
     }

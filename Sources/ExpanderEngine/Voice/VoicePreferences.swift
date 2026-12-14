@@ -23,6 +23,7 @@ public enum VoicePreferences {
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
     public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
+    public static let ttsAutoDetectLanguageKey = "devtype.voice.tts.autoDetectLanguage"
     public static let ttsRateKey = "devtype.voice.tts.rate"
     public static let ttsPitchKey = "devtype.voice.tts.pitch"
     public static let ttsVolumeKey = "devtype.voice.tts.volume"
@@ -30,6 +31,7 @@ public enum VoicePreferences {
     /// one pitch and one volume, so what Preferences shows is what `SpeechSynthesisCoordinator`
     /// speaks with. The ranges and defaults below match `speechSynthesis*` exactly.
     public static let speechVoiceIdentifierKey = ttsVoiceIdentifierKey
+    public static let speechAutoDetectLanguageKey = ttsAutoDetectLanguageKey
     public static let speechRateKey = ttsRateKey
     public static let speechPitchKey = ttsPitchKey
     public static let speechVolumeKey = ttsVolumeKey
@@ -539,26 +541,50 @@ public enum VoicePreferences {
         }
     }
 
-    public static var speechSynthesisVoiceIdentifier: String? {
+    /// Allows high-confidence on-device language detection to temporarily switch away from a
+    /// pinned single-language voice when speaking foreign-language snippets. Defaults to `true`.
+    public static var isAutoDetectSpeechLanguageEnabled: Bool {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: ttsVoiceIdentifierKey) else {
-                return nil
+            if UserDefaults.standard.object(forKey: ttsAutoDetectLanguageKey) == nil {
+                return true
             }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return UserDefaults.standard.bool(forKey: ttsAutoDetectLanguageKey)
         }
         set {
-            if let newValue {
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
-                } else {
-                    UserDefaults.standard.set(trimmed, forKey: ttsVoiceIdentifierKey)
-                }
-            } else {
-                UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
-            }
+            UserDefaults.standard.set(newValue, forKey: ttsAutoDetectLanguageKey)
         }
+    }
+
+    public static var speechSynthesisVoiceIdentifier: String? {
+        get {
+            validatedStoredSpeechVoiceIdentifier(forKey: ttsVoiceIdentifierKey)
+        }
+        set {
+            storeValidatedSpeechVoiceIdentifier(newValue, forKey: ttsVoiceIdentifierKey)
+        }
+    }
+
+    private static func validatedStoredSpeechVoiceIdentifier(forKey key: String) -> String? {
+        guard let raw = UserDefaults.standard.string(forKey: key) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func storeValidatedSpeechVoiceIdentifier(_ identifier: String?, forKey key: String) {
+        guard let trimmed = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        UserDefaults.standard.set(trimmed, forKey: key)
     }
 
     public static var speechSynthesisRate: Float {
@@ -638,19 +664,10 @@ public enum VoicePreferences {
     /// Preferred macOS speech synthesis voice identifier, or `nil` for System Default.
     public static var speechVoiceIdentifier: String? {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: speechVoiceIdentifierKey) else {
-                return nil
-            }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            validatedStoredSpeechVoiceIdentifier(forKey: speechVoiceIdentifierKey)
         }
         set {
-            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if trimmed.isEmpty {
-                UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
-            } else {
-                UserDefaults.standard.set(trimmed, forKey: speechVoiceIdentifierKey)
-            }
+            storeValidatedSpeechVoiceIdentifier(newValue, forKey: speechVoiceIdentifierKey)
         }
     }
 
@@ -696,6 +713,7 @@ public enum VoicePreferences {
     /// Restores speech output voice and cadence preferences to their defaults.
     public static func resetSpeechOutputDefaults() {
         UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: speechAutoDetectLanguageKey)
         UserDefaults.standard.removeObject(forKey: speechRateKey)
         UserDefaults.standard.removeObject(forKey: speechPitchKey)
         UserDefaults.standard.removeObject(forKey: speechVolumeKey)
@@ -724,6 +742,7 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
         UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: ttsAutoDetectLanguageKey)
         UserDefaults.standard.removeObject(forKey: ttsRateKey)
         UserDefaults.standard.removeObject(forKey: ttsPitchKey)
         UserDefaults.standard.removeObject(forKey: ttsVolumeKey)
