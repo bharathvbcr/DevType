@@ -352,6 +352,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.requireWordBoundary == rhs.requireWordBoundary
             && lhs.delimiterModeOverride == rhs.delimiterModeOverride
             && lhs.isPlainText == rhs.isPlainText
+            && lhs.contentFormat == rhs.contentFormat
             && lhs.enabled == rhs.enabled
             && lhs.imagePath == rhs.imagePath
             && lhs.createdAt == rhs.createdAt
@@ -375,6 +376,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(requireWordBoundary)
         hasher.combine(delimiterModeOverride)
         hasher.combine(isPlainText)
+        hasher.combine(contentFormat)
         hasher.combine(enabled)
         hasher.combine(imagePath)
         hasher.combine(createdAt)

@@ -347,6 +347,8 @@
 "export.title" = "Export Snippets";
 "export.prompt" = "Export";
 "export.format" = "Format";
+"export.archive" = "DevType Archive (.devtypelib)";
+"export.archive.file" = "devtype-library.devtypelib";
 "export.json" = "DevType JSON";
 "export.espansoDirectory" = "Espanso Folder (one file per group)";
 "export.espansoDirectory.file" = "devtype-espanso-match";
@@ -360,9 +362,14 @@
 "export.failed.access" = "%@ could not be saved at the selected location. Choose a location you can edit and try again.";
 "export.failed.space" = "There is not enough available storage to save %@. Free some space or choose another location.";
 "export.failed.encoding" = "DevType could not prepare %@. Choose another export format and try again.";
+"export.failed.imageUnavailable" = "DevType could not prepare %@ because one or more attached images are missing or unavailable.";
 "export.failed.generic" = "DevType could not finish the %@ export. Check the selected location and try again.";
 "export.done.title" = "Export Complete";
 "export.done.body" = "Wrote %d snippets as %@.";
+"export.notice.jsonImages" = "Plain JSON does not bundle image files. Use DevType Archive (.devtypelib) to include images.";
+"export.notice.espansoYAML" = "Espanso YAML omits DevType-only settings (such as AI transforms and group policies) and does not bundle image files.";
+"export.notice.espansoDirectory" = "Espanso Folder omits DevType-only settings such as AI transforms and group policies.";
+"export.notice.csv" = "CSV omits image files and DevType-only settings such as AI transforms, Markdown formatting, case propagation, and group policies.";
 "manager.snippet.new" = "New Snippet";
 "manager.context.duplicate" = "Duplicate";
 "manager.context.delete" = "Delete";
