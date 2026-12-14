@@ -1,0 +1,320 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class MacOSTextReplacementImporterTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private func makeTempDir(_ label: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-macos-tr-\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func removeTempDir(_ dir: URL) {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func writePlist(
+        _ object: Any,
+        format: PropertyListSerialization.PropertyListFormat,
+        to url: URL
+    ) throws {
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: object,
+            format: format,
+            options: 0
+        )
+        try data.write(to: url)
+    }
+
+    // MARK: - XML and Binary Export Arrays
+
+    func testXMLPlistArrayImportPreservesFlagsAndDefaults() throws {
+        let dir = try makeTempDir("xml-array")
+        defer { removeTempDir(dir) }
+
+        let entries: [[String: Any]] = [
+            ["shortcut": "omw", "phrase": "On my way!"],
+            ["shortcut": ";sig", "phrase": "Best regards,\nAlex", "on": 1],
+            ["shortcut": ";old", "phrase": "Legacy signature", "on": 0],
+            ["shortcut": ";booloff", "phrase": "Disabled bool", "on": false]
+        ]
+        let url = dir.appendingPathComponent("Text Substitutions.plist")
+        try writePlist(entries, format: .xml, to: url)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: url), .macOSTextReplacement)
+
+        let plan = try SnippetImporter.prepareImport(from: url)
+        XCTAssertEqual(plan.kind, .macOSTextReplacement)
+        XCTAssertEqual(plan.kind.rawValue, "macOS Text Replacements")
+        XCTAssertEqual(plan.snippetCount, 4)
+        XCTAssertTrue(plan.notes.isEmpty)
+        XCTAssertTrue(plan.diagnostics.isEmpty)
+
+        let group = try XCTUnwrap(plan.groups.first)
+        XCTAssertEqual(group.name, "Text Substitutions")
+
+        let omw = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "omw" })
+        XCTAssertEqual(omw.replacementText, "On my way!")
+        XCTAssertTrue(omw.isPlainText)
+        XCTAssertTrue(omw.requireWordBoundary)
+        XCTAssertFalse(omw.isCaseSensitive)
+        XCTAssertTrue(omw.enabled)
+
+        let sig = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == ";sig" })
+        XCTAssertTrue(sig.enabled)
+
+        let old = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == ";old" })
+        XCTAssertFalse(old.enabled)
+
+        let boolOff = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == ";booloff" })
+        XCTAssertFalse(boolOff.enabled)
+    }
+
+    func testBinaryPlistArrayImportDecodesCleanly() throws {
+        let dir = try makeTempDir("binary-array")
+        defer { removeTempDir(dir) }
+
+        let entries: [[String: Any]] = [
+            ["shortcut": ";addr", "phrase": "42 Infinite Loop", "on": true],
+            ["shortcut": ";brb", "phrase": "Be right back", "on": 0]
+        ]
+        let url = dir.appendingPathComponent("property list.plist")
+        try writePlist(entries, format: .binary, to: url)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: url), .macOSTextReplacement)
+
+        let plan = try SnippetImporter.prepareImport(from: url)
+        XCTAssertEqual(plan.kind, .macOSTextReplacement)
+        XCTAssertEqual(plan.snippetCount, 2)
+
+        let group = try XCTUnwrap(plan.groups.first)
+        XCTAssertEqual(group.name, "property list")
+        XCTAssertEqual(group.snippets.first { $0.triggerKeyword == ";addr" }?.enabled, true)
+        XCTAssertEqual(group.snippets.first { $0.triggerKeyword == ";brb" }?.enabled, false)
+    }
+
+    // MARK: - Global Preferences Dictionaries
+
+    func testGlobalPreferencesDictionarySupportsModernAndLegacyKeys() throws {
+        let dir = try makeTempDir("global-prefs")
+        defer { removeTempDir(dir) }
+
+        let modernDict: [String: Any] = [
+            "AppleLanguages": ["en-US"],
+            "NSUserDictionaryReplacementItems": [
+                ["replace": "tyvm", "with": "Thank you very much!", "on": 1],
+                ["replace": "np", "with": "No problem", "on": 0]
+            ]
+        ]
+        let modernURL = dir.appendingPathComponent(".GlobalPreferences.plist")
+        try writePlist(modernDict, format: .binary, to: modernURL)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: modernURL), .macOSTextReplacement)
+        let modernPlan = try SnippetImporter.prepareImport(from: modernURL)
+        XCTAssertEqual(modernPlan.kind, .macOSTextReplacement)
+        XCTAssertEqual(modernPlan.groups.first?.name, MacOSTextReplacementImporter.defaultGroupName)
+        XCTAssertEqual(modernPlan.snippetCount, 2)
+        XCTAssertEqual(modernPlan.groups.first?.snippets.first { $0.triggerKeyword == "tyvm" }?.enabled, true)
+        XCTAssertEqual(modernPlan.groups.first?.snippets.first { $0.triggerKeyword == "np" }?.enabled, false)
+
+        let legacyDict: [String: Any] = [
+            "NSUserReplacementItems": [
+                ["replace": "shrug", "with": "¯\\_(ツ)_/¯"]
+            ]
+        ]
+        let legacyURL = dir.appendingPathComponent("LegacyPrefs.plist")
+        try writePlist(legacyDict, format: .xml, to: legacyURL)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: legacyURL), .macOSTextReplacement)
+        let legacyPlan = try SnippetImporter.prepareImport(from: legacyURL)
+        XCTAssertEqual(legacyPlan.snippetCount, 1)
+        XCTAssertEqual(legacyPlan.groups.first?.snippets.first?.replacementText, "¯\\_(ツ)_/¯")
+    }
+
+    // MARK: - Unrelated and Malformed Plists
+
+    func testUnrelatedAndCorruptPlistsAreRejectedAppropriately() throws {
+        let dir = try makeTempDir("reject")
+        defer { removeTempDir(dir) }
+
+        let infoPlist: [String: Any] = [
+            "CFBundleIdentifier": "com.example.App",
+            "CFBundleName": "ExampleApp",
+            "CFBundleShortVersionString": "1.0"
+        ]
+        let infoURL = dir.appendingPathComponent("Info.plist")
+        try writePlist(infoPlist, format: .xml, to: infoURL)
+
+        XCTAssertNil(SnippetImporter.detectKind(at: infoURL))
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: infoURL)) { error in
+            guard case SnippetImporter.ImportError.unrecognizedSource = error else {
+                return XCTFail("Expected unrecognizedSource, got \(error)")
+            }
+        }
+
+        let corruptURL = dir.appendingPathComponent("corrupt.plist")
+        try Data("not a valid plist <<<".utf8).write(to: corruptURL)
+
+        XCTAssertNil(SnippetImporter.detectKind(at: corruptURL))
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: corruptURL)) { error in
+            guard case SnippetImporter.ImportError.malformedSource = error else {
+                return XCTFail("Expected malformedSource, got \(error)")
+            }
+        }
+    }
+
+    // MARK: - Diagnostics, Skipping, and Resource Limits
+
+    func testMissingTriggersAndOversizedEntriesAreSkippedWithNotesAndDiagnostics() throws {
+        let dir = try makeTempDir("diagnostics")
+        defer { removeTempDir(dir) }
+
+        let hugeTrigger = String(repeating: "a", count: SnippetImporter.SnippetImportLimits.maxTriggerCharacters + 10)
+        let hugePhrase = String(repeating: "b", count: SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 10)
+
+        let entries: [[String: Any]] = [
+            ["shortcut": "ok", "phrase": "Valid replacement"],
+            ["shortcut": "   ", "phrase": "Blank trigger"],
+            ["phrase": "Missing shortcut key"],
+            ["shortcut": hugeTrigger, "phrase": "Oversized trigger"],
+            ["shortcut": "hugebody", "phrase": hugePhrase]
+        ]
+        let url = dir.appendingPathComponent("Mixed.plist")
+        try writePlist(entries, format: .xml, to: url)
+
+        let plan = try SnippetImporter.prepareImport(from: url)
+        XCTAssertEqual(plan.snippetCount, 1)
+        XCTAssertEqual(plan.skippedOversized, 2)
+        XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(2)))
+        XCTAssertTrue(plan.notes.contains(.oversizedItemSkipped(2)))
+
+        let missingDiags = plan.diagnostics.filter { $0.reason == .missingTrigger }
+        let oversizedDiags = plan.diagnostics.filter { $0.reason == .oversizedItem }
+        XCTAssertEqual(missingDiags.count, 2)
+        XCTAssertEqual(oversizedDiags.count, 2)
+        XCTAssertTrue(plan.diagnostics.allSatisfy { $0.severity == .skipped })
+
+        let report = SnippetImporter.formatMigrationReport(for: plan)
+        XCTAssertTrue(report.contains("macOS Text Replacements"))
+        XCTAssertFalse(report.contains(dir.path))
+        XCTAssertFalse(report.contains(url.path))
+    }
+
+    func testResourceLimitsRejectExcessiveSnippetsAndBytes() throws {
+        let dir = try makeTempDir("limits")
+        defer { removeTempDir(dir) }
+
+        let entries: [[String: Any]] = (0..<5).map { idx in
+            ["shortcut": "t\(idx)", "phrase": "Replacement \(idx)"]
+        }
+        let url = dir.appendingPathComponent("Many.plist")
+        try writePlist(entries, format: .xml, to: url)
+
+        let snippetCap = SnippetImporter.ResourceLimits(
+            maxFileCount: 10,
+            maxAggregateBytes: 1_000_000,
+            maxSnippetCount: 3
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: url, limits: snippetCap)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.snippetCount))
+        }
+
+        let byteCap = SnippetImporter.ResourceLimits(
+            maxFileCount: 10,
+            maxAggregateBytes: 16,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: url, limits: byteCap)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+    }
+
+    // MARK: - Live Import and Store Commit Modes
+
+    func testLiveImportReadsGlobalDomainAndFallsBackToGlobalPreferencesFile() throws {
+        let dir = try makeTempDir("live")
+        defer { removeTempDir(dir) }
+
+        let domain: [String: Any] = [
+            "NSUserDictionaryReplacementItems": [
+                ["replace": "omw", "with": "On my way!", "on": 1],
+                ["replace": "ttyl", "with": "Talk to you later", "on": 0]
+            ]
+        ]
+
+        let detected = MacOSTextReplacementImporter.detectGlobalPreferencesURL(
+            domainProvider: { domain },
+            homeDirectory: dir
+        )
+        XCTAssertEqual(detected, MacOSTextReplacementImporter.globalPreferencesURL(homeDirectory: dir))
+
+        let livePlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            domainProvider: { domain }
+        )
+        XCTAssertEqual(livePlan.kind, .macOSTextReplacement)
+        XCTAssertEqual(livePlan.snippetCount, 2)
+        XCTAssertEqual(livePlan.sourcePath, MacOSTextReplacementImporter.liveSourceIdentifier)
+
+        // Fallback to .GlobalPreferences.plist when persistent domain is empty.
+        let fallbackURL = MacOSTextReplacementImporter.globalPreferencesURL(homeDirectory: dir)
+        try FileManager.default.createDirectory(
+            at: fallbackURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try writePlist(domain, format: .binary, to: fallbackURL)
+
+        let fallbackPlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            domainProvider: { nil },
+            globalPreferencesURL: fallbackURL
+        )
+        XCTAssertEqual(fallbackPlan.kind, .macOSTextReplacement)
+        XCTAssertEqual(fallbackPlan.snippetCount, 2)
+        XCTAssertEqual(fallbackPlan.sourcePath, MacOSTextReplacementImporter.liveSourceIdentifier)
+    }
+
+    func testPreparedPlanCommitsCleanlyInAllThreeImportModes() throws {
+        let dir = try makeTempDir("commit-modes")
+        defer { removeTempDir(dir) }
+
+        let entries: [[String: Any]] = [
+            ["shortcut": "omw", "phrase": "On my way! (updated)"],
+            ["shortcut": "ty", "phrase": "Thank you!"]
+        ]
+        let url = dir.appendingPathComponent("macOS Text Replacements.plist")
+        try writePlist(entries, format: .xml, to: url)
+
+        let plan = try SnippetImporter.prepareImport(from: url)
+        let baseline = [
+            SnippetGroup(name: "macOS Text Replacements", snippets: [
+                SnippetModel(title: "Existing", triggerKeyword: "omw", replacementText: "On my way!")
+            ])
+        ]
+
+        for mode in [SnippetStore.ImportMode.merge, .skipConflicts, .intoNewGroup] {
+            let store = SnippetStore(fileURL: dir.appendingPathComponent("store-\(mode).json"))
+            XCTAssertEqual(store.saveGroups(baseline), .saved)
+
+            let (result, summary) = store.commitImport(plan, mode: mode)
+            XCTAssertEqual(result.kind, .macOSTextReplacement)
+            XCTAssertEqual(summary.outcome, .saved)
+
+            switch mode {
+            case .merge:
+                XCTAssertEqual(summary.snippetsAdded, 1)
+                XCTAssertEqual(summary.snippetsUpdated, 1)
+            case .skipConflicts:
+                XCTAssertEqual(summary.snippetsAdded, 1)
+                XCTAssertEqual(summary.snippetsUpdated, 0)
+            case .intoNewGroup:
+                XCTAssertEqual(summary.snippetsAdded, 2)
+                XCTAssertEqual(store.loadGroups().count, 2)
+            case .replaceGroup:
+                break
+            }
+        }
+    }
+}

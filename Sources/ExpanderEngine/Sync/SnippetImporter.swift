@@ -77,6 +77,7 @@ public enum SnippetImporter {
         case raycastJSON = "Raycast JSON"
         case csv = "CSV"
         case alfred = "Alfred"
+        case macOSTextReplacement = "macOS Text Replacements"
     }
 
     /// Structured, content-free import detail. Formatting belongs to the UI so
@@ -324,7 +325,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, or an Alfred .alfredsnippets archive."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -519,6 +520,9 @@ public enum SnippetImporter {
             .map { DetectedSource(kind: .textExpander, url: $0) }
         sources.append(contentsOf: EspansoImporter.detectConfigRoots()
             .map { DetectedSource(kind: .espanso, url: $0) })
+        if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL() {
+            sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
+        }
         return sources
     }
 
@@ -547,6 +551,8 @@ public enum SnippetImporter {
                 return .alfred
             case "json":
                 return try sniffJSONKind(at: url, budget: budget)
+            case "plist":
+                return try sniffPlistKind(at: url, budget: budget)
             default:
                 return nil
             }
@@ -621,7 +627,61 @@ public enum SnippetImporter {
         return nil
     }
 
+    /// Bounded content sniffing for `.plist` files to recognize macOS Text Replacement
+    /// exports and global-preferences dictionaries while rejecting unrelated property lists.
+    private static func sniffPlistKind(at url: URL, budget: ResourceBudget) throws -> SourceKind? {
+        guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+            throw ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+        try budget.consumeBytes(data.count, from: url)
+
+        let parsed: Any
+        do {
+            parsed = try PropertyListSerialization.propertyList(
+                from: data,
+                options: [],
+                format: nil
+            )
+        } catch {
+            throw ImportError.malformedSource(url.path)
+        }
+
+        return MacOSTextReplacementImporter.canImport(propertyList: parsed)
+            ? .macOSTextReplacement
+            : nil
+    }
+
     // MARK: - Import
+
+    /// Prepares an immutable import plan directly from live macOS Text Replacements
+    /// in the local global preferences domain (falling back to `.GlobalPreferences.plist`).
+    public static func prepareLiveMacOSTextReplacementImport(
+        domainProvider: () -> [String: Any]? = {
+            UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
+        },
+        globalPreferencesURL: URL? = nil,
+        imageStore: ImageAttachmentStore = .shared,
+        limits: ResourceLimits = .production
+    ) throws -> ImportPlan {
+        let budget = ResourceBudget(limits: limits)
+        let rawResult = try MacOSTextReplacementImporter.importLive(
+            domainProvider: domainProvider,
+            globalPreferencesURL: globalPreferencesURL,
+            budget: budget
+        )
+        let importResult = addingKeyMacroDiagnostics(
+            to: makeMacOSTextReplacementImportResult(from: rawResult)
+        )
+        let plan = ImportPlan(
+            result: importResult,
+            stagedAttachments: [],
+            imageStore: imageStore
+        )
+        guard plan.snippetCount > 0 else {
+            throw ImportError.noImportableSnippets(importResult.sourcePath)
+        }
+        return plan
+    }
 
     /// Parses the source exactly once and freezes the result that preview and
     /// commit must share. Empty sources are refused before presenting a success-
@@ -966,7 +1026,36 @@ public enum SnippetImporter {
                 diagnostics: [],
                 skippedOversized: result.skippedOversized
             ), [])
+
+        case .macOSTextReplacement:
+            let result = try MacOSTextReplacementImporter.importFile(url, budget: budget)
+            return (makeMacOSTextReplacementImportResult(from: result), [])
         }
+    }
+
+    private static func makeMacOSTextReplacementImportResult(
+        from result: MacOSTextReplacementImporter.ImportResult
+    ) -> ImportResult {
+        var notes: [ImportNote] = []
+        if result.skippedEmptyTrigger > 0 {
+            notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+        }
+        if result.skippedMalformedEntries > 0 {
+            notes.append(.unsupportedMatchSkipped(result.skippedMalformedEntries))
+        }
+        if result.skippedOversized > 0 {
+            notes.append(.oversizedItemSkipped(result.skippedOversized))
+        }
+        return ImportResult(
+            kind: .macOSTextReplacement,
+            groups: result.groups,
+            snippetCount: result.snippetCount,
+            imageCount: 0,
+            sourcePath: result.sourcePath,
+            notes: notes,
+            diagnostics: result.diagnostics,
+            skippedOversized: result.skippedOversized
+        )
     }
 
     // MARK: - Sanitized Migration Report

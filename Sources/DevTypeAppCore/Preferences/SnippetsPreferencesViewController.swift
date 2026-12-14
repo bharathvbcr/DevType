@@ -78,7 +78,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 symbol: "square.and.arrow.down",
                 style: .secondary,
                 target: self,
-                action: #selector(importLibrary)
+                action: #selector(importLibrary(_:))
             ),
             CapsuleButton(
                 title: loc.s("manager.export"),
@@ -790,8 +790,12 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         LibraryExporter.present(from: view.window, store: store)
     }
 
-    @objc private func importLibrary() {
-        SnippetImportFlow.present(from: view.window) { [weak self] in
+    @objc private func importLibrary(_ sender: Any?) {
+        SnippetImportFlow.presentImportMenu(
+            from: sender as? NSView,
+            window: view.window,
+            store: store
+        ) { [weak self] in
             self?.reload()
         }
     }

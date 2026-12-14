@@ -396,7 +396,7 @@ final class HomeViewController: NSViewController {
             symbol: "square.and.arrow.down",
             style: .secondary,
             target: self,
-            action: #selector(importTapped)
+            action: #selector(importTapped(_:))
         )
 
         let primaryRow = NSStackView(views: [newBtn, openSnippetsBtn, openVaultBtn])
@@ -859,8 +859,12 @@ final class HomeViewController: NSViewController {
         openSnippet(row.snippetID)
     }
 
-    @objc private func importTapped() {
-        SnippetImportFlow.present(from: view.window, store: store) { [weak self] in
+    @objc private func importTapped(_ sender: Any?) {
+        SnippetImportFlow.presentImportMenu(
+            from: sender as? NSView,
+            window: view.window,
+            store: store
+        ) { [weak self] in
             self?.refresh()
         }
     }

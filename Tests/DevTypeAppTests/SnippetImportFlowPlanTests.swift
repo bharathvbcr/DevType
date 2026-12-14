@@ -9,6 +9,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
 
         XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: url)"))
+        XCTAssertTrue(source.contains("SnippetImporter.prepareLiveMacOSTextReplacementImport()"))
         XCTAssertTrue(source.contains("store.previewImportAllModes(plan)"))
         XCTAssertTrue(source.contains("store.commitImport(preview.plan, mode: mode)"))
         XCTAssertFalse(
