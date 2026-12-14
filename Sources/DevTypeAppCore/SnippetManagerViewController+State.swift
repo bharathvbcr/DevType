@@ -142,7 +142,7 @@ extension SnippetManagerViewController {
             if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
             if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
         }
-        KeyViewLoop.connect(chain)
+        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: tableView)
     }
 
     @objc func filterChipTapped(_ sender: NSButton) {
@@ -276,11 +276,9 @@ extension SnippetManagerViewController {
         }
         // Selection survives the reload: refining a search after selecting rows for a bulk
         // operation used to silently drop the selection, because `reloadData()` clears it.
-        let previousSelectedRows = tableView.selectedRowIndexes
-        let anchorRow = previousSelectedRows.first
-        let selectedIDs = Set(previousSelectedRows.compactMap {
-            snippets.indices.contains($0) ? snippets[$0].id : nil
-        })
+        let selectionSnapshot = listErgonomics.captureSelection(in: tableView) { row in
+            snippets.indices.contains(row) ? snippets[row].id : nil
+        }
         snippets = sorted(filtered)
         tableView.sortDescriptors = sortMode.sortDescriptor.map { [$0] } ?? []
         let active = all.filter(\.enabled).count
@@ -326,42 +324,21 @@ extension SnippetManagerViewController {
             emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
         }
         tableView.reloadData()
-        restoreSelection(
-            ids: selectedIDs,
-            anchorRow: anchorRow,
+        listErgonomics.restoreSelection(
+            in: tableView,
+            snapshot: selectionSnapshot,
+            newIDs: snippets.map(\.id),
             clampWhenRemoved: clampSelectionOnRemoval
         )
+        rebuildKeyViewLoop()
         updateBulkBar()
         if hasCompletedInitialLoad {
-            if let emptyAnnouncement {
-                announcementCoordinator.announceCoalesced(emptyAnnouncement)
-            } else {
-                announcementCoordinator.announceCoalesced(
-                    VoiceOverAnnouncementCoordinator.resultsCountMessage(snippets.count, localization: loc)
-                )
-            }
+            listErgonomics.announceListUpdate(
+                count: snippets.count,
+                emptyAnnouncement: emptyAnnouncement,
+                localization: loc
+            )
         }
-    }
-
-    /// Re-selects the rows still present after a filter, sort, or mutation reload.
-    ///
-    /// When `clampWhenRemoved` is `true` (after mutations such as Delete, Move, or Disable),
-    /// selection clamps to the nearest surviving row (`min(anchorRow, count - 1)`). When
-    /// `false` (search filtering), removed rows leave selection empty.
-    private func restoreSelection(
-        ids: Set<UUID>,
-        anchorRow: Int?,
-        clampWhenRemoved: Bool
-    ) {
-        let rows = TableSelectionRestoration.restoredSelection(
-            previousIDs: ids,
-            anchorRow: anchorRow,
-            newIDs: snippets.map(\.id),
-            clampWhenRemoved: clampWhenRemoved
-        )
-        guard !rows.isEmpty else { return }
-        tableView.selectRowIndexes(rows, byExtendingSelection: false)
-        if let first = rows.first { tableView.scrollRowToVisible(first) }
     }
 
     /// Snippet IDs in a trigger conflict, cached against the library revision.
@@ -396,14 +373,14 @@ extension SnippetManagerViewController {
         if hasCompletedInitialLoad {
             if count > 1 {
                 if wasHidden {
-                    announcementCoordinator.announceImmediate(
+                    listErgonomics.announceImmediate(
                         loc.s("ax.announce.bulkModeEntered", count)
                     )
                 } else if selectedCountLabel.stringValue != previousLabel {
-                    announcementCoordinator.announceImmediate(selectedCountLabel.stringValue)
+                    listErgonomics.announceImmediate(selectedCountLabel.stringValue)
                 }
             } else if !wasHidden {
-                announcementCoordinator.announceImmediate(
+                listErgonomics.announceImmediate(
                     loc.s("ax.announce.bulkModeExited")
                 )
             }

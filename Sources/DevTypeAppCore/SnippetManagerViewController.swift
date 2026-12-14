@@ -70,7 +70,8 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     var scrollView = NSScrollView()
     var filterField = NSSearchField()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
-    let announcementCoordinator = VoiceOverAnnouncementCoordinator()
+    let listErgonomics = ManagerListErgonomics()
+    var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
     var keyLoopSecretsButton: NSView?
@@ -764,7 +765,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
 
     deinit {
         filterDebounce?.cancel()
-        announcementCoordinator.reset()
+        listErgonomics.resetAnnouncements()
         if let token = listenerToken {
             listenerStore?.removeListener(token: token)
         }

@@ -1040,4 +1040,247 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertEqual(openPreferencesCount, 1)
         XCTAssertNil(manager.protectionPopoverControllerForTesting)
     }
+
+    // MARK: - SecretAccessCoordinator lock transitions & recovery
+
+    func testSecretAccessCoordinatorPurgesUnmodifiedEditorSecretOnInvalidateAndReuseWindowExpiry() throws {
+        let suite = "SecretManagementTests.coordinator.lock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let gate = BiometricGate(authenticator: stub, clock: { now }, defaults: defaults)
+        var fireExpiry: (() -> Void)?
+        let coordinator = SecretAccessCoordinator(
+            gate: gate,
+            clock: { now },
+            scheduleExpiry: { _, block in
+                fireExpiry = block
+                return { fireExpiry = nil }
+            }
+        )
+
+        let secret = SecretModel(title: "Prod API key")
+        var reads = 0
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                reads += 1
+                gate.authorize(reason: "reveal") { outcome in
+                    switch outcome {
+                    case .authorized:
+                        completion(.success("synthetic-stored-value"))
+                    case .cancelled:
+                        completion(.failure(.authenticationCancelled))
+                    case .failed(let reason):
+                        completion(.failure(.authenticationFailed(reason)))
+                    }
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        // Initial reveal authenticates and caches the stored value.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(stub.evaluateCount, 1)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+
+        // BiometricGate.invalidate() notifies coordinator -> conceals and purges unmodified value.
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertEqual(editor.secretValue, "")
+        let editableAfterInvalidate = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editableAfterInvalidate.count, 3)
+        XCTAssertTrue(editableAfterInvalidate.contains { $0 is NSSecureTextField })
+
+        // Clicking Show again must force fresh Touch ID authentication.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(stub.evaluateCount, 2)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+        XCTAssertNotNil(fireExpiry)
+
+        // Reuse-window expiry notifies coordinator -> conceals and purges unmodified value again.
+        now = now.addingTimeInterval(BiometricGate.reuseWindow + 1)
+        fireExpiry?()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertEqual(editor.secretValue, "")
+
+        // Next Show click forces another fresh Touch ID prompt.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(stub.evaluateCount, 3)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+    }
+
+    func testEditorPreservesUnsavedUserEditsOnLockWhileConcealing() throws {
+        let suite = "SecretManagementTests.coordinator.edits.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let coordinator = SecretAccessCoordinator(gate: gate)
+
+        let secret = SecretModel(title: "Work login")
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                gate.authorize(reason: "reveal") { _ in
+                    completion(.success("synthetic-original"))
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        editor.revealedField.stringValue = "synthetic-user-edited"
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "synthetic-user-edited")
+        XCTAssertEqual(editor.secretValue, "synthetic-user-edited")
+        let editable = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editable.count, 3)
+        XCTAssertTrue(editable.contains { $0 is NSSecureTextField })
+    }
+
+    func testEditorRecoveryButtonInvokesSecretAccessCoordinatorAndRetriesReveal() throws {
+        let secret = SecretModel(title: "Locked login")
+        let cases: [(SecretMenuFlow.ResolveFailure, String)] = [
+            (.keychainLocked, LocalizationManager.shared.s("secret.keychainLocked.unlock")),
+            (.migrationRequired(pendingCount: 2), LocalizationManager.shared.s("secret.migrate.continue"))
+        ]
+
+        for (failure, expectedTitle) in cases {
+            var unlockCalls = 0
+            var migrationCalls: [(UUID, Int)] = []
+            var revealAttempts = 0
+            let coordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                offerKeychainUnlock: { retry in
+                    unlockCalls += 1
+                    retry()
+                },
+                offerSecretMigration: { snippet, pendingCount, retry in
+                    migrationCalls.append((snippet.id, pendingCount))
+                    retry()
+                }
+            )
+            let editor = SecretEditorController(
+                existing: secret,
+                store: try store(secrets: [secret]),
+                resources: Values().access,
+                revealStoredValue: { _, completion in
+                    revealAttempts += 1
+                    if revealAttempts == 1 {
+                        completion(.failure(failure))
+                    } else {
+                        completion(.success("synthetic-recovered"))
+                    }
+                },
+                announce: { _, _ in },
+                secretAccessCoordinator: coordinator,
+                onDismiss: {}
+            )
+            _ = editor.view
+
+            try revealButton(editor).performClick(nil)
+            let recovery = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+                .first { $0.identifier?.rawValue == "secret.recovery" })
+            XCTAssertFalse(recovery.isHidden)
+            XCTAssertEqual(recovery.title, expectedTitle)
+
+            recovery.performClick(nil)
+            XCTAssertEqual(revealAttempts, 2)
+            XCTAssertEqual(editor.revealedField.stringValue, "synthetic-recovered")
+            XCTAssertTrue(recovery.isHidden)
+            if case .keychainLocked = failure {
+                XCTAssertEqual(unlockCalls, 1)
+                XCTAssertTrue(migrationCalls.isEmpty)
+            } else {
+                XCTAssertEqual(unlockCalls, 0)
+                XCTAssertEqual(migrationCalls.count, 1)
+                XCTAssertEqual(migrationCalls.first?.0, secret.id)
+                XCTAssertEqual(migrationCalls.first?.1, 2)
+            }
+            let editable = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+            XCTAssertEqual(editable.count, 3)
+        }
+    }
+
+    func testSecretAccessCoordinatorRoutesCopyAndSearchRecoveryAndRetriesAutomatically() {
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+
+        // Locked keychain recovery + retry
+        var unlockAttempts = 0
+        var unlockResolveCalls = 0
+        let unlockCoordinator = SecretAccessCoordinator(
+            gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+            resolver: { _, _, _, _, _, completion in
+                unlockResolveCalls += 1
+                completion(unlockResolveCalls == 1 ? .failure(.keychainLocked) : .success("unlocked-token"))
+            },
+            offerKeychainUnlock: { retry in
+                unlockAttempts += 1
+                retry()
+            }
+        )
+        let delegate = AppDelegate()
+        delegate.secretAccessCoordinator = unlockCoordinator
+        var unlockResult: Result<String, SecretMenuFlow.ResolveFailure>?
+        delegate.resolveWithSecretCoordinator(secret) { unlockResult = $0 }
+        XCTAssertEqual(unlockAttempts, 1)
+        XCTAssertEqual(unlockResolveCalls, 2)
+        XCTAssertEqual(unlockResult, .success("unlocked-token"))
+
+        // Legacy migration recovery + retry
+        var migrationAttempts: [(UUID, Int)] = []
+        var migrationResolveCalls = 0
+        let migrationCoordinator = SecretAccessCoordinator(
+            gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+            resolver: { _, _, _, _, _, completion in
+                migrationResolveCalls += 1
+                completion(
+                    migrationResolveCalls == 1
+                        ? .failure(.migrationRequired(pendingCount: 3))
+                        : .success("migrated-token")
+                )
+            },
+            offerSecretMigration: { snippet, pendingCount, retry in
+                migrationAttempts.append((snippet.id, pendingCount))
+                retry()
+            }
+        )
+        delegate.secretAccessCoordinator = migrationCoordinator
+        var migrationResult: Result<String, SecretMenuFlow.ResolveFailure>?
+        delegate.resolveWithSecretCoordinator(secret) { migrationResult = $0 }
+        XCTAssertEqual(migrationAttempts.count, 1)
+        XCTAssertEqual(migrationAttempts.first?.0, secret.id)
+        XCTAssertEqual(migrationAttempts.first?.1, 3)
+        XCTAssertEqual(migrationResolveCalls, 2)
+        XCTAssertEqual(migrationResult, .success("migrated-token"))
+
+        // Binding an unconfigured coordinator wires AppDelegate's single recovery doorways.
+        let freshDelegate = AppDelegate()
+        let freshCoordinator = SecretAccessCoordinator(gate: BiometricGate(authenticator: StubBiometricAuthenticator()))
+        freshDelegate.secretAccessCoordinator = freshCoordinator
+        XCTAssertFalse(freshCoordinator.hasConfiguredRecovery)
+        freshDelegate.bindSecretAccessCoordinator()
+        XCTAssertTrue(freshCoordinator.hasConfiguredRecovery)
+    }
 }

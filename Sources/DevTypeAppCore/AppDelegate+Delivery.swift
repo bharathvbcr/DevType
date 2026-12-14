@@ -101,9 +101,9 @@ extension AppDelegate {
         // `MacroRenderer`: a password containing `{{` or `%` is not a template, and expanding
         // one would corrupt it silently — or resolve a nested `{{snippet:…}}` inside it.
         if snippet.isSecret {
-            // Same gate as the copy path, and the same reason for it being in the resolver
-            // rather than here: a second surface reading secrets is a second place to forget.
-            SecretMenuFlow.resolve(snippet, loc: loc) { [weak self] result in
+            // Same gate and recovery coordinator as the copy path: a second surface reading
+            // secrets cannot drift on Touch ID, unlock, or migration recovery.
+            resolveWithSecretCoordinator(snippet) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success(.secret(let value)):
@@ -124,15 +124,7 @@ extension AppDelegate {
                     // it and never drop the request silently.
                     DevTypeLog.inject.error("[Secret] search expansion refused — resolver returned plain text for a secret")
                     self.applyCopyResult(.failure(.secretUnavailable), for: snippet)
-                case .failure(.migrationRequired(let pendingCount)):
-                    self.offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
-                        self?.expandFromSearch(snippet, sourceApp: sourceApp)
-                    }
-                case .failure(.keychainLocked):
-                    self.offerKeychainUnlock { [weak self] in
-                        self?.expandFromSearch(snippet, sourceApp: sourceApp)
-                    }
-                case .failure(.authenticationCancelled):
+                case .failure(.migrationRequired), .failure(.keychainLocked), .failure(.authenticationCancelled):
                     break
                 case .failure(.selectionChanged):
                     self.applyCopyResult(.failure(.selectionChanged), for: snippet)
