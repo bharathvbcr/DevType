@@ -459,7 +459,7 @@ extension AppDelegate {
         let credits = NSAttributedString(
             string: loc.s("menu.help.about.credits"),
             attributes: [
-                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                .font: DevTypeTheme.font(.caption2),
                 .foregroundColor: NSColor.secondaryLabelColor
             ]
         )
