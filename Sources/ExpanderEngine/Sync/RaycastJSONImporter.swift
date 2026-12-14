@@ -10,6 +10,7 @@ public enum RaycastJSONImporter {
         public var skippedEmptyKeyword: Int
         public var dynamicPlaceholderCount: Int
         public var skippedOversized: Int
+        public var diagnostics: [SnippetImporter.ImportDiagnostic]
     }
 
     private struct RaycastSnippet: Decodable {
@@ -50,31 +51,63 @@ public enum RaycastJSONImporter {
         var dynamicPlaceholderCount = 0
         var skippedOversized = 0
         var snippets: [SnippetModel] = []
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
 
         for entry in entries {
+            let title = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let trigger = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trigger.isEmpty else {
                 skippedEmptyKeyword += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: title,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
                 continue
             }
 
+            let resolvedTitle = title.isEmpty ? trigger : title
             let adapted = DynamicPlaceholderAdapter.adapt(entry.text)
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trigger,
                 replacement: adapted.text
             ) {
                 skippedOversized += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
 
             try budget.consumeSnippets(1)
             if adapted.hasUnadaptedDynamicPlaceholder {
                 dynamicPlaceholderCount += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .dynamicPlaceholderNotAdapted
+                ))
+            }
+            if adapted.didAdaptPlaceholder {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .variableTranslated
+                ))
             }
 
-            let title = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             snippets.append(SnippetModel(
-                title: title.isEmpty ? trigger : title,
+                title: resolvedTitle,
                 triggerKeyword: trigger,
                 replacementText: adapted.text,
                 isCaseSensitive: false,
@@ -91,7 +124,8 @@ public enum RaycastJSONImporter {
             sourcePath: url.path,
             skippedEmptyKeyword: skippedEmptyKeyword,
             dynamicPlaceholderCount: dynamicPlaceholderCount,
-            skippedOversized: skippedOversized
+            skippedOversized: skippedOversized,
+            diagnostics: diagnostics
         )
     }
 }

@@ -250,6 +250,37 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertTrue(result.notes.contains(.secretSnippetSkipped(1)))
         XCTAssertTrue(result.notes.contains(.externalImageCleared(2)))
 
+        XCTAssertEqual(result.diagnostics.count, 3)
+        XCTAssertTrue(result.diagnostics.contains {
+            $0.severity == .skipped
+                && $0.reason == .secretSnippetSkipped
+                && $0.title == "API Key"
+                && $0.trigger.isEmpty
+        })
+        XCTAssertTrue(result.diagnostics.contains {
+            $0.severity == .downgraded
+                && $0.reason == .externalImageCleared
+                && $0.trigger == ";mixed"
+                && $0.title == "Mixed"
+                && $0.groupName == "Imported"
+        })
+        XCTAssertTrue(result.diagnostics.contains {
+            $0.severity == .skipped
+                && $0.reason == .externalImageCleared
+                && $0.trigger == ";img"
+                && $0.title == "ImageOnly"
+                && $0.groupName == "Imported"
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: result.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: result.diagnostics)
+        )
+
+        let report = SnippetImporter.formatMigrationReport(for: result, loc: LocalizationManager())
+        XCTAssertFalse(report.contains("/etc/passwd"))
+        XCTAssertFalse(report.contains("secret.png"))
+        XCTAssertFalse(report.contains(dir.path))
+
         let snippets = result.groups.flatMap(\.snippets)
         XCTAssertTrue(snippets.allSatisfy { !$0.isSecret && $0.imagePath.isEmpty })
         XCTAssertNil(snippets.first { $0.triggerKeyword == ";img" })
@@ -330,6 +361,32 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertEqual(plan.groups.first?.name, "Raycast")
         XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(1)))
         XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
+
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.trigger == ":standup"
+                && $0.title == "Daily Standup"
+                && $0.groupName == "Raycast"
+                && $0.severity == .translated
+                && $0.reason == .variableTranslated
+        })
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.trigger == ":due"
+                && $0.title == "Tomorrow Note"
+                && $0.groupName == "Raycast"
+                && $0.severity == .downgraded
+                && $0.reason == .dynamicPlaceholderNotAdapted
+        })
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.trigger.isEmpty
+                && $0.title == "No Keyword"
+                && $0.groupName == "Raycast"
+                && $0.severity == .skipped
+                && $0.reason == .missingTrigger
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
 
         let snippets = plan.groups.flatMap(\.snippets)
         let standup = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":standup" })
@@ -483,6 +540,25 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertEqual(plan.groups.first?.name, "WorkSnippets")
         XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(1)))
 
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.trigger == "!hi;"
+                && $0.title == "Greeting"
+                && $0.groupName == "WorkSnippets"
+                && $0.severity == .translated
+                && $0.reason == .variableTranslated
+        })
+        XCTAssertTrue(plan.diagnostics.contains {
+            $0.trigger == "!today;"
+                && $0.title == "Date Note"
+                && $0.groupName == "WorkSnippets"
+                && $0.severity == .downgraded
+                && $0.reason == .dynamicPlaceholderNotAdapted
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+
         let snippets = plan.groups.flatMap(\.snippets)
         let greeting = try XCTUnwrap(snippets.first { $0.title == "Greeting" })
         XCTAssertEqual(greeting.triggerKeyword, "!hi;")
@@ -546,6 +622,198 @@ final class UnifiedImportersTests: XCTestCase {
         )
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: manyURL, limits: tightFileLimits)) { error in
             XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.fileCount))
+        }
+    }
+
+    // MARK: - Diagnostics & Note Parity
+
+    func testCSVImporterEmitsDiagnosticsAcrossSchemasAndMaintainsNoteParity() throws {
+        let dir = try makeTempDir("csv-diagnostics")
+        defer { removeTempDir(dir) }
+
+        let oversizedBody = String(repeating: "a", count: SnippetImportLimits.maxReplacementLength + 10)
+        let devTypeCSV = [
+            "group,title,label,trigger,replacement,case_sensitive,word_boundary,plain_text,enabled,tags,include_apps,exclude_apps,image_path",
+            "Ops,Valid,,;ok,Hello,false,true,true,true,,,,",
+            "Ops,NoTrigger,,,Missing trigger body,false,true,true,true,,,,",
+            "Ops,TooBig,,;big,\(oversizedBody),false,true,true,true,,,,",
+            "Ops,MixedImage,,;mixed,Keep text,false,true,true,true,,,,/private/var/secret.png",
+            "Ops,ImageOnly,,;img,,false,true,true,true,,,,/private/var/only.png"
+        ].joined(separator: "\n") + "\n"
+        let devTypeURL = dir.appendingPathComponent("devtype.csv")
+        try devTypeCSV.write(to: devTypeURL, atomically: true, encoding: .utf8)
+
+        let devTypePlan = try SnippetImporter.prepareImport(from: devTypeURL)
+        XCTAssertEqual(devTypePlan.kind, .csv)
+        XCTAssertEqual(devTypePlan.snippetCount, 2)
+        XCTAssertTrue(devTypePlan.notes.contains(.missingAbbreviationSkipped(1)))
+        XCTAssertTrue(devTypePlan.notes.contains(.oversizedItemSkipped(1)))
+        XCTAssertTrue(devTypePlan.notes.contains(.externalImageCleared(2)))
+        XCTAssertTrue(devTypePlan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "NoTrigger"
+        })
+        XCTAssertTrue(devTypePlan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .oversizedItem && $0.trigger == ";big"
+        })
+        XCTAssertTrue(devTypePlan.diagnostics.contains {
+            $0.severity == .downgraded && $0.reason == .externalImageCleared && $0.trigger == ";mixed"
+        })
+        XCTAssertTrue(devTypePlan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .externalImageCleared && $0.trigger == ";img"
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: devTypePlan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: devTypePlan.diagnostics)
+        )
+
+        let report = SnippetImporter.formatMigrationReport(for: devTypePlan, loc: LocalizationManager())
+        XCTAssertFalse(report.contains("/private/var/secret.png"))
+        XCTAssertFalse(report.contains("/private/var/only.png"))
+
+        // Generic CSV with missing keyword
+        let genericCSV = """
+        keyword,snippet,name,group
+        :ok,Hello,Greeting,Daily
+        ,No keyword body,EmptyRow,Daily
+        """
+        let genericURL = dir.appendingPathComponent("generic.csv")
+        try genericCSV.write(to: genericURL, atomically: true, encoding: .utf8)
+        let genericPlan = try SnippetImporter.prepareImport(from: genericURL)
+        XCTAssertEqual(genericPlan.snippetCount, 1)
+        XCTAssertTrue(genericPlan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "EmptyRow"
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: genericPlan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: genericPlan.diagnostics)
+        )
+
+        // Headerless TextExpander CSV with missing trigger
+        let headerlessCSV = ";ok,Hello,Valid\n,No trigger,Missing\n"
+        let headerlessURL = dir.appendingPathComponent("TextExpander.csv")
+        try headerlessCSV.write(to: headerlessURL, atomically: true, encoding: .utf8)
+        let headerlessPlan = try SnippetImporter.prepareImport(from: headerlessURL)
+        XCTAssertEqual(headerlessPlan.snippetCount, 1)
+        XCTAssertTrue(headerlessPlan.diagnostics.contains {
+            $0.severity == .skipped && $0.reason == .missingTrigger && $0.title == "Missing"
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: headerlessPlan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: headerlessPlan.diagnostics)
+        )
+    }
+
+    func testWarningNotesStayInParityWithDiagnosticsAcrossAllFormats() throws {
+        let dir = try makeTempDir("all-format-parity")
+        defer { removeTempDir(dir) }
+
+        var plans: [SnippetImporter.ImportPlan] = []
+
+        // 1. TextExpander (.textexpandersettings)
+        let teDir = dir.appendingPathComponent("Sample.textexpandersettings", isDirectory: true)
+        try FileManager.default.createDirectory(at: teDir, withIntermediateDirectories: true)
+        let tePlist: [String: Any] = [
+            "uuidString": UUID().uuidString,
+            "name": "TE Group",
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";ok",
+                    "plainText": "Hello",
+                    "label": "OK",
+                    "snippetType": 0,
+                    "abbreviationMode": 0
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";rich",
+                    "plainText": "Styled",
+                    "label": "Rich",
+                    "snippetType": 1,
+                    "abbreviationMode": 0
+                ]
+            ]
+        ]
+        try PropertyListSerialization.data(fromPropertyList: tePlist, format: .xml, options: 0)
+            .write(to: teDir.appendingPathComponent("group_1.xml"))
+        plans.append(try SnippetImporter.prepareImport(from: teDir))
+
+        // 2. Espanso (.yml)
+        let espansoURL = dir.appendingPathComponent("espanso.yml")
+        try """
+        matches:
+          - trigger: ":ok"
+            replace: "Hello"
+          - regex: ":re(?=foo)"
+            replace: "Unsupported lookahead"
+        """.write(to: espansoURL, atomically: true, encoding: .utf8)
+        plans.append(try SnippetImporter.prepareImport(from: espansoURL))
+
+        // 3. DevType Archive (.devtypelib)
+        let archiveDoc = SnippetDocument(
+            groups: [SnippetGroup(name: "Archived", snippets: [
+                SnippetModel(title: "Public", triggerKeyword: ";pub", replacementText: "Hello"),
+                SnippetModel(title: "Secret", triggerKeyword: ";sec", replacementText: "top-secret", isSecret: true),
+                SnippetModel(title: "Mixed", triggerKeyword: ";mix", replacementText: "Text", imagePath: "/etc/secret.png")
+            ])]
+        )
+        let archiveManifest = Data(#"{"formatVersion":1}"#.utf8)
+        let archiveZip = try buildZipArchive(entries: [
+            (name: "manifest.json", data: archiveManifest, compress: false),
+            (name: "library.json", data: try JSONEncoder().encode(archiveDoc), compress: false)
+        ])
+        let archiveURL = dir.appendingPathComponent("sample.devtypelib")
+        try archiveZip.write(to: archiveURL)
+        plans.append(try SnippetImporter.prepareImport(from: archiveURL))
+
+        // 4. DevType JSON
+        let devTypeJSONURL = dir.appendingPathComponent("sample.json")
+        try JSONEncoder().encode(archiveDoc).write(to: devTypeJSONURL)
+        plans.append(try SnippetImporter.prepareImport(from: devTypeJSONURL))
+
+        // 5. Raycast JSON
+        let raycastURL = dir.appendingPathComponent("raycast.json")
+        try #"[{"name":"Due","text":"{date +1d}","keyword":":due"},{"name":"NoKey","text":"Skip","keyword":""}]"#
+            .write(to: raycastURL, atomically: true, encoding: .utf8)
+        plans.append(try SnippetImporter.prepareImport(from: raycastURL))
+
+        // 6. CSV
+        let csvURL = dir.appendingPathComponent("sample.csv")
+        try ";ok,Hello,OK\n,NoTrigger,Missing\n".write(to: csvURL, atomically: true, encoding: .utf8)
+        plans.append(try SnippetImporter.prepareImport(from: csvURL))
+
+        // 7. Alfred (.alfredsnippets)
+        let alfredEntry = Data(#"{"alfredsnippet":{"snippet":"Today {date:short}","uid":"1","name":"Today","keyword":"td"}}"#.utf8)
+        let alfredBad = Data("{not valid json".utf8)
+        let alfredZip = try buildZipArchive(entries: [
+            (name: "Today [1].json", data: alfredEntry, compress: false),
+            (name: "Broken [2].json", data: alfredBad, compress: false)
+        ])
+        let alfredURL = dir.appendingPathComponent("sample.alfredsnippets")
+        try alfredZip.write(to: alfredURL)
+        plans.append(try SnippetImporter.prepareImport(from: alfredURL))
+
+        let expectedKinds: Set<SnippetImporter.SourceKind> = [
+            .textExpander,
+            .espanso,
+            .devTypeArchive,
+            .devTypeJSON,
+            .raycastJSON,
+            .csv,
+            .alfred
+        ]
+        XCTAssertEqual(Set(plans.map(\.kind)), expectedKinds)
+        for plan in plans {
+            XCTAssertFalse(plan.diagnostics.isEmpty, "Expected diagnostics for \(plan.kind)")
+            XCTAssertEqual(
+                SnippetImporter.warningNoteItemCount(in: plan.notes),
+                SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics),
+                "Warning note count must match warning diagnostic count for \(plan.kind)"
+            )
+            let report = SnippetImporter.formatMigrationReport(for: plan, loc: LocalizationManager())
+            XCTAssertFalse(report.contains("top-secret"), "Secret value must never leak for \(plan.kind)")
+            XCTAssertFalse(report.contains("/etc/secret.png"), "External image path must never leak for \(plan.kind)")
+            XCTAssertFalse(report.contains(dir.path), "Private directory path must never leak for \(plan.kind)")
         }
     }
 }

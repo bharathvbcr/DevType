@@ -285,16 +285,47 @@ enum SnippetImportFlow {
         operationGate.finish()
     }
 
-    private typealias ImportOutcome = Result<
+    internal typealias ImportOutcome = Result<
         (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
         Error
     >
 
-    private static func report(
+    #if DEBUG
+    static var exportReportOverride: ((_ result: SnippetImporter.ImportResult, _ window: NSWindow?, _ loc: LocalizationManager) -> Void)?
+    static var tagImportedLibraryOverride: ((_ window: NSWindow?, _ loc: LocalizationManager) -> Void)?
+    #endif
+
+    private static func exportMigrationReport(
+        for result: SnippetImporter.ImportResult,
+        window: NSWindow?,
+        loc: LocalizationManager
+    ) {
+        #if DEBUG
+        if let exportReportOverride {
+            exportReportOverride(result, window, loc)
+            return
+        }
+        #endif
+        SnippetImportPreviewSheet.presentExportReportPanel(for: result, from: window, loc: loc)
+    }
+
+    private static func runTagImportedLibrary(window: NSWindow?, loc: LocalizationManager) {
+        #if DEBUG
+        if let tagImportedLibraryOverride {
+            tagImportedLibraryOverride(window, loc)
+            return
+        }
+        #endif
+        tagImportedLibrary(window: window, loc: loc)
+    }
+
+    internal static func report(
         _ outcome: ImportOutcome,
         window: NSWindow?,
         loc: LocalizationManager,
-        completion: (() -> Void)?
+        completion: (() -> Void)?,
+        tagSuggesterActive: Bool? = nil,
+        eligibleForTagging: Int? = nil
     ) {
         switch outcome {
         case .success(let (result, summary)):
@@ -349,11 +380,36 @@ enum SnippetImportFlow {
             // An import is the one moment a whole library arrives untagged: unless the source
             // carried `search_terms`, none of it is findable by tag or visible to the Tagged
             // filter. Offered rather than done — it spends real model time per snippet.
-            let eligible = SnippetStore.shared.loadGroups()
+            let isTagSuggesterActive = tagSuggesterActive ?? SnippetTagSuggester.isActive
+            let eligible = eligibleForTagging ?? SnippetStore.shared.loadGroups()
                 .flatMap(\.snippets)
                 .filter(SnippetLibraryTagger.isEligible)
                 .count
-            if SnippetTagSuggester.isActive, eligible > 0 {
+            let offerTagging = isTagSuggesterActive && eligible > 0
+            let hasDiagnostics = !result.diagnostics.isEmpty
+
+            if offerTagging, hasDiagnostics {
+                DevTypeAlert.present(
+                    title: loc.s("alert.import.title"),
+                    message: body + "\n\n" + loc.p("alert.import.tagOffer", count: eligible, eligible),
+                    style: .informational,
+                    buttons: [
+                        loc.s("alert.import.tagOffer.confirm"),
+                        loc.s("import.preview.exportReport"),
+                        loc.s("common.notNow")
+                    ],
+                    window: window
+                ) { index in
+                    switch index {
+                    case 0:
+                        runTagImportedLibrary(window: window, loc: loc)
+                    case 1:
+                        exportMigrationReport(for: result, window: window, loc: loc)
+                    default:
+                        break
+                    }
+                }
+            } else if offerTagging {
                 DevTypeAlert.confirm(
                     title: loc.s("alert.import.title"),
                     message: body + "\n\n" + loc.p("alert.import.tagOffer", count: eligible, eligible),
@@ -362,7 +418,22 @@ enum SnippetImportFlow {
                     style: .informational,
                     window: window
                 ) {
-                    tagImportedLibrary(window: window, loc: loc)
+                    runTagImportedLibrary(window: window, loc: loc)
+                }
+            } else if hasDiagnostics {
+                DevTypeAlert.present(
+                    title: loc.s("alert.import.title"),
+                    message: body,
+                    style: .informational,
+                    buttons: [
+                        loc.s("common.ok"),
+                        loc.s("import.preview.exportReport")
+                    ],
+                    window: window
+                ) { index in
+                    if index == 1 {
+                        exportMigrationReport(for: result, window: window, loc: loc)
+                    }
                 }
             } else {
                 DevTypeAlert.info(
@@ -443,40 +514,7 @@ enum SnippetImportFlow {
         _ note: SnippetImporter.ImportNote,
         loc: LocalizationManager
     ) -> String {
-        switch note {
-        case .richTextDowngraded(let count):
-            return loc.p("alert.import.note.richText", count: count, count)
-        case .scriptImportedLiterally(let count):
-            return loc.p("alert.import.note.script", count: count, count)
-        case .missingAbbreviationSkipped(let count):
-            return loc.p("alert.import.note.missingAbbreviation", count: count, count)
-        case .disabledGroupPreserved(let count):
-            return loc.p("alert.import.note.disabledGroup", count: count, count)
-        case .wordBoundaryPreserved(let count):
-            return loc.p("alert.import.note.wordBoundary", count: count, count)
-        case .oversizedItemSkipped(let count):
-            return loc.p("alert.import.note.oversized", count: count, count)
-        case .imageMatchImported(let count):
-            return loc.p("alert.import.note.imageImported", count: count, count)
-        case .imageMatchSkipped(let count):
-            return loc.p("alert.import.note.imageSkipped", count: count, count)
-        case .markdownImportedLiterally(let count):
-            return loc.p("alert.import.note.markdown", count: count, count)
-        case .appScopePreserved(let count):
-            return loc.p("alert.import.note.appScope", count: count, count)
-        case .uppercaseStyleNotAdapted(let count):
-            return loc.p("alert.import.note.uppercaseStyle", count: count, count)
-        case .unsupportedMatchSkipped(let count):
-            return loc.p("alert.import.note.unsupported", count: count, count)
-        case .secretSnippetSkipped(let count):
-            return loc.p("alert.import.note.secretSkipped", count: count, count)
-        case .externalImageCleared(let count):
-            return loc.p("alert.import.note.externalImageCleared", count: count, count)
-        case .dynamicPlaceholderNotAdapted(let count):
-            return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
-        case .executableSnippetsRequireApproval(let count):
-            return loc.p("alert.import.note.executableReview", count: count, count)
-        }
+        note.localizedDescription(using: loc)
     }
 
     /// A prepared plan is not an imported library until its serialized store commit reaches disk.

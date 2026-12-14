@@ -11,6 +11,7 @@ public enum AlfredImporter {
         public var dynamicPlaceholderCount: Int
         public var skippedOversized: Int
         public var skippedMalformedEntries: Int
+        public var diagnostics: [SnippetImporter.ImportDiagnostic]
     }
 
     private struct AlfredSnippetEnvelope: Decodable {
@@ -66,6 +67,7 @@ public enum AlfredImporter {
         var dynamicPlaceholderCount = 0
         var skippedOversized = 0
         var skippedMalformedEntries = 0
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
 
         for entry in entries {
             guard isSnippetJSON(entry.name) else { continue }
@@ -75,16 +77,33 @@ public enum AlfredImporter {
                 payload = try decoder.decode(AlfredSnippetEnvelope.self, from: entry.data).alfredsnippet
             } catch {
                 skippedMalformedEntries += 1
+                let entryName = entry.name.split(separator: "/").last.map(String.init) ?? entry.name
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: entryName,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .malformedImportFile
+                ))
                 continue
             }
 
+            let title = (payload.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeyword = (payload.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawKeyword.isEmpty else {
                 skippedEmptyKeyword += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: title,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
                 continue
             }
 
             let trigger = keywordPrefix + rawKeyword + keywordSuffix
+            let resolvedTitle = title.isEmpty ? trigger : title
             let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet)
 
             if SnippetImporter.SnippetImportLimits.isOversized(
@@ -92,18 +111,40 @@ public enum AlfredImporter {
                 replacement: adapted.text
             ) {
                 skippedOversized += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
 
             try budget.consumeSnippets(1)
             if adapted.hasUnadaptedDynamicPlaceholder {
                 dynamicPlaceholderCount += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .dynamicPlaceholderNotAdapted
+                ))
+            }
+            if adapted.didAdaptPlaceholder {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .variableTranslated
+                ))
             }
 
-            let title = (payload.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let enabled = !(payload.dontautoexpand ?? false)
             snippets.append(SnippetModel(
-                title: title.isEmpty ? trigger : title,
+                title: resolvedTitle,
                 triggerKeyword: trigger,
                 replacementText: adapted.text,
                 isCaseSensitive: false,
@@ -121,7 +162,8 @@ public enum AlfredImporter {
             skippedEmptyKeyword: skippedEmptyKeyword,
             dynamicPlaceholderCount: dynamicPlaceholderCount,
             skippedOversized: skippedOversized,
-            skippedMalformedEntries: skippedMalformedEntries
+            skippedMalformedEntries: skippedMalformedEntries,
+            diagnostics: diagnostics
         )
     }
 

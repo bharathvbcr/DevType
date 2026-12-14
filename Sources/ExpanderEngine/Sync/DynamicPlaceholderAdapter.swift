@@ -9,6 +9,7 @@ internal enum DynamicPlaceholderAdapter {
     struct Result: Equatable {
         let text: String
         let hasUnadaptedDynamicPlaceholder: Bool
+        let didAdaptPlaceholder: Bool
     }
 
     /// Known dynamic placeholder prefixes used by Raycast and Alfred.
@@ -21,13 +22,14 @@ internal enum DynamicPlaceholderAdapter {
 
     static func adapt(_ input: String) -> Result {
         guard input.contains("{") else {
-            return Result(text: input, hasUnadaptedDynamicPlaceholder: false)
+            return Result(text: input, hasUnadaptedDynamicPlaceholder: false, didAdaptPlaceholder: false)
         }
 
         let chars = Array(input)
         var output = ""
         output.reserveCapacity(input.count)
         var hasUnadapted = false
+        var didAdapt = false
         var index = 0
 
         while index < chars.count {
@@ -62,11 +64,13 @@ internal enum DynamicPlaceholderAdapter {
                         let normalized = inner.trimmingCharacters(in: .whitespaces).lowercased()
                         if normalized == "cursor" {
                             output.append("{{cursor}}")
+                            didAdapt = true
                             index = end + 1
                             continue
                         }
                         if normalized == "clipboard" {
                             output.append("{{clipboard}}")
+                            didAdapt = true
                             index = end + 1
                             continue
                         }
@@ -81,7 +85,11 @@ internal enum DynamicPlaceholderAdapter {
             index += 1
         }
 
-        return Result(text: output, hasUnadaptedDynamicPlaceholder: hasUnadapted)
+        return Result(
+            text: output,
+            hasUnadaptedDynamicPlaceholder: hasUnadapted,
+            didAdaptPlaceholder: didAdapt
+        )
     }
 
     private static func isKnownDynamicPlaceholder(_ normalizedInner: String) -> Bool {

@@ -328,7 +328,10 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .matchReferenceTranslated,
             .caseAdaptationPreserved,
             .regexTriggerTranslated,
-            .executableRequiresApproval
+            .executableRequiresApproval,
+            .secretSnippetSkipped,
+            .externalImageCleared,
+            .dynamicPlaceholderNotAdapted
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -404,6 +407,151 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         duplicated[0].snippets.append(target)
         XCTAssertEqual(merge.apply(to: &duplicated), .init(applied: 0, stale: 1))
         XCTAssertTrue(duplicated[0].snippets.allSatisfy(\.tags.isEmpty))
+    }
+
+    func testPostCommitReportOffersExportReportWhenDiagnosticsExist() throws {
+        let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
+        defer {
+            if let savedLanguage {
+                UserDefaults.standard.set(savedLanguage, forKey: LocalizationManager.deviceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: LocalizationManager.deviceKey)
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePostCommitReport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let loc = LocalizationManager()
+        loc.language = .en
+
+        let sourceWithDiagnostics = dir.appendingPathComponent("raycast-private-export.json")
+        try #"[{"name":"Due","text":"Due {date +1d}","keyword":":due"},{"name":"Skip","text":"SecretValue123","keyword":""}]"#
+            .write(to: sourceWithDiagnostics, atomically: true, encoding: .utf8)
+        let planWithDiagnostics = try SnippetImporter.prepareImport(from: sourceWithDiagnostics)
+        let store = SnippetStore(fileURL: dir.appendingPathComponent("store.json"))
+        let (resultWithDiagnostics, summaryWithDiagnostics) = store.commitImport(planWithDiagnostics, mode: .merge)
+        XCTAssertFalse(resultWithDiagnostics.diagnostics.isEmpty)
+
+        defer {
+            DevTypeAlert.presenterOverride = nil
+            SnippetImportFlow.exportReportOverride = nil
+            SnippetImportFlow.tagImportedLibraryOverride = nil
+        }
+
+        // Case 1: Diagnostics present, tag suggester inactive -> [OK, Export Report…]
+        var presentedButtons: [String] = []
+        var presentedMessage = ""
+        var exportedResults: [SnippetImporter.ImportResult] = []
+        var tagCalls = 0
+        SnippetImportFlow.exportReportOverride = { result, _, _ in
+            exportedResults.append(result)
+        }
+        SnippetImportFlow.tagImportedLibraryOverride = { _, _ in
+            tagCalls += 1
+        }
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            presentedMessage = message
+            presentedButtons = buttons
+            handler?(1)
+        }
+
+        SnippetImportFlow.report(
+            .success((result: resultWithDiagnostics, summary: summaryWithDiagnostics)),
+            window: nil,
+            loc: loc,
+            completion: nil,
+            tagSuggesterActive: false,
+            eligibleForTagging: 0
+        )
+
+        XCTAssertEqual(presentedButtons, [loc.s("common.ok"), loc.s("import.preview.exportReport")])
+        XCTAssertFalse(presentedMessage.contains(dir.path))
+        XCTAssertFalse(presentedMessage.contains("SecretValue123"))
+        XCTAssertEqual(exportedResults, [resultWithDiagnostics])
+        XCTAssertEqual(tagCalls, 0)
+
+        let exportedText = SnippetImporter.formatMigrationReport(for: try XCTUnwrap(exportedResults.first), loc: loc)
+        XCTAssertTrue(exportedText.contains(":due"))
+        XCTAssertFalse(exportedText.contains(dir.path))
+        XCTAssertFalse(exportedText.contains("SecretValue123"))
+
+        // Case 2: Diagnostics present, tag suggester active -> [Tag Confirm, Export Report…, Not Now]
+        exportedResults.removeAll()
+        tagCalls = 0
+        var tapIndex = 0
+        DevTypeAlert.presenterOverride = { _, _, _, buttons, _, handler in
+            presentedButtons = buttons
+            handler?(tapIndex)
+        }
+
+        tapIndex = 0
+        SnippetImportFlow.report(
+            .success((result: resultWithDiagnostics, summary: summaryWithDiagnostics)),
+            window: nil,
+            loc: loc,
+            completion: nil,
+            tagSuggesterActive: true,
+            eligibleForTagging: 2
+        )
+        XCTAssertEqual(
+            presentedButtons,
+            [
+                loc.s("alert.import.tagOffer.confirm"),
+                loc.s("import.preview.exportReport"),
+                loc.s("common.notNow")
+            ]
+        )
+        XCTAssertEqual(tagCalls, 1)
+        XCTAssertTrue(exportedResults.isEmpty)
+
+        tapIndex = 1
+        SnippetImportFlow.report(
+            .success((result: resultWithDiagnostics, summary: summaryWithDiagnostics)),
+            window: nil,
+            loc: loc,
+            completion: nil,
+            tagSuggesterActive: true,
+            eligibleForTagging: 2
+        )
+        XCTAssertEqual(tagCalls, 1)
+        XCTAssertEqual(exportedResults, [resultWithDiagnostics])
+
+        tapIndex = 2
+        SnippetImportFlow.report(
+            .success((result: resultWithDiagnostics, summary: summaryWithDiagnostics)),
+            window: nil,
+            loc: loc,
+            completion: nil,
+            tagSuggesterActive: true,
+            eligibleForTagging: 2
+        )
+        XCTAssertEqual(tagCalls, 1)
+        XCTAssertEqual(exportedResults.count, 1)
+
+        // Case 3: No diagnostics -> no Export Report button
+        let cleanSource = dir.appendingPathComponent("clean.json")
+        try #"[{"name":"Clean","text":"Plain text","keyword":":clean"}]"#
+            .write(to: cleanSource, atomically: true, encoding: .utf8)
+        let cleanPlan = try SnippetImporter.prepareImport(from: cleanSource)
+        let (cleanResult, cleanSummary) = store.commitImport(cleanPlan, mode: .merge)
+        XCTAssertTrue(cleanResult.diagnostics.isEmpty)
+
+        DevTypeAlert.presenterOverride = { _, _, _, buttons, _, handler in
+            presentedButtons = buttons
+            handler?(0)
+        }
+        SnippetImportFlow.report(
+            .success((result: cleanResult, summary: cleanSummary)),
+            window: nil,
+            loc: loc,
+            completion: nil,
+            tagSuggesterActive: false,
+            eligibleForTagging: 0
+        )
+        XCTAssertEqual(presentedButtons, [loc.s("common.ok")])
     }
 }
 
