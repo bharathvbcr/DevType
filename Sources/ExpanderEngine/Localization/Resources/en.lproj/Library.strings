@@ -718,3 +718,35 @@
 "editor.script.revoke" = "Revoke";
 "editor.script.testRun" = "Test Run";
 "editor.script.testing" = "Running…";
+
+/* Group Tree, Pinned Favorites & Bulk Tag Management */
+"manager.sidebar.section.smartViews" = "Smart Views";
+"manager.sidebar.section.tags" = "Tags";
+"manager.sidebar.pinned" = "Pinned";
+"manager.group.addSubgroup" = "New Subgroup…";
+"manager.snippet.pin" = "Pin Snippet";
+"manager.snippet.unpin" = "Unpin Snippet";
+"manager.undo.pin" = "Pin Snippet";
+"manager.undo.unpin" = "Unpin Snippet";
+"ax.snippetRow.pin" = "Pin %@";
+"ax.snippetRow.unpin" = "Unpin %@";
+"ax.pinned" = "Pinned";
+"ax.notPinned" = "Not pinned";
+"manager.bulk.pin" = "Pin";
+"manager.bulk.unpin" = "Unpin";
+"manager.bulk.manageTags" = "Manage Tags…";
+"manager.bulk.tags.title" = "Manage Tags";
+"manager.bulk.tags.subtitle" = "Add or remove comma-separated tags across the selected snippets.";
+"manager.bulk.tags.addLabel" = "Add tags";
+"manager.bulk.tags.addPlaceholder" = "e.g. work, template";
+"manager.bulk.tags.removeLabel" = "Remove tags";
+"manager.bulk.tags.removePlaceholder" = "e.g. draft, legacy";
+"manager.bulk.tags.existing" = "Existing tags: %@";
+"manager.bulk.tags.apply.one" = "Apply to %d Snippet";
+"manager.bulk.tags.apply.other" = "Apply to %d Snippets";
+"manager.bulk.tags.applyDisabled" = "Apply";
+"manager.bulk.tags.summary.one" = "%d snippet will be updated.";
+"manager.bulk.tags.summary.other" = "%d snippets will be updated.";
+"manager.bulk.tags.noChanges" = "No snippets will change.";
+"manager.bulk.tags.ax.add" = "Tags to add";
+"manager.bulk.tags.ax.remove" = "Tags to remove";

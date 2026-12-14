@@ -113,6 +113,7 @@ enum InlineSearchPanel {
     enum SnippetAction: Equatable {
         case expand
         case copy
+        case togglePin
         case edit
         case duplicate
         case delete
@@ -127,9 +128,9 @@ enum InlineSearchPanel {
             return mode.copiesSelection ? [.copy] : [.expand, .copy]
         }
         if mode.copiesSelection {
-            return [.copy, .edit, .duplicate, .delete]
+            return [.copy, .togglePin, .edit, .duplicate, .delete]
         }
-        return [.expand, .copy, .edit, .duplicate, .delete]
+        return [.expand, .copy, .togglePin, .edit, .duplicate, .delete]
     }
 
     /// Result of committing a palette row.
@@ -1156,12 +1157,12 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private func openActionPopover(for snippet: SnippetModel) {
         let actions = InlineSearchPanel.availableActions(for: snippet, mode: mode)
         guard !actions.isEmpty else { return }
-        actionPopover.configure(actions: actions, mode: mode, loc: loc)
+        actionPopover.configure(actions: actions, isPinned: snippet.isPinned, mode: mode, loc: loc)
         actionPopover.isHidden = false
         actionsButton.isPopoverOpen = true
         view.window?.makeFirstResponder(actionPopover)
         if let selected = actionPopover.selectedAction {
-            let actionTitle = PaletteActionPopoverView.title(for: selected, loc: loc)
+            let actionTitle = PaletteActionPopoverView.title(for: selected, isPinned: snippet.isPinned, loc: loc)
             announcementCoordinator.announceImmediate(
                 loc.s("ax.announce.actionsOpened", actions.count, actionTitle)
             )
@@ -1189,7 +1190,11 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     func moveActionPopoverSelection(by delta: Int) {
         if let action = actionPopover.moveSelection(delta: delta) {
             announcementCoordinator.announceImmediate(
-                PaletteActionPopoverView.title(for: action, loc: loc)
+                PaletteActionPopoverView.title(
+                    for: action,
+                    isPinned: selectedSnippet?.isPinned ?? false,
+                    loc: loc
+                )
             )
         }
     }
@@ -1609,6 +1614,7 @@ private final class PaletteActionPopoverView: NSView {
 
     func configure(
         actions: [InlineSearchPanel.SnippetAction],
+        isPinned: Bool,
         mode: InlineSearchPanel.Mode,
         loc: LocalizationManager
     ) {
@@ -1632,8 +1638,8 @@ private final class PaletteActionPopoverView: NSView {
             }
             let row = PaletteActionRowView(
                 action: action,
-                title: Self.title(for: action, loc: loc),
-                symbol: Self.symbol(for: action),
+                title: Self.title(for: action, isPinned: isPinned, loc: loc),
+                symbol: Self.symbol(for: action, isPinned: isPinned),
                 shortcut: Self.shortcut(for: action, mode: mode),
                 isDestructive: action == .delete,
                 onClick: { [weak self] in self?.onSelect(action) },
@@ -1670,20 +1676,26 @@ private final class PaletteActionPopoverView: NSView {
         }
     }
 
-    static func title(for action: InlineSearchPanel.SnippetAction, loc: LocalizationManager) -> String {
+    static func title(
+        for action: InlineSearchPanel.SnippetAction,
+        isPinned: Bool = false,
+        loc: LocalizationManager
+    ) -> String {
         switch action {
         case .expand: return loc.s("palette.action.run")
         case .copy: return loc.s("palette.action.copy")
+        case .togglePin: return loc.s(isPinned ? "palette.action.unpin" : "palette.action.pin")
         case .edit: return loc.s("palette.action.edit")
         case .duplicate: return loc.s("palette.action.duplicate")
         case .delete: return loc.s("palette.action.delete")
         }
     }
 
-    private static func symbol(for action: InlineSearchPanel.SnippetAction) -> String {
+    private static func symbol(for action: InlineSearchPanel.SnippetAction, isPinned: Bool) -> String {
         switch action {
         case .expand: return "play.fill"
         case .copy: return "doc.on.doc"
+        case .togglePin: return isPinned ? "pin.slash" : "pin"
         case .edit: return "pencil"
         case .duplicate: return "plus.square.on.square"
         case .delete: return "trash"
@@ -1694,6 +1706,7 @@ private final class PaletteActionPopoverView: NSView {
         switch action {
         case .expand: return "↩"
         case .copy: return mode.copiesSelection ? "↩" : "⌘↩"
+        case .togglePin: return ""
         case .edit: return "⌘E"
         case .duplicate: return "⌘D"
         case .delete: return "⌘⌫"
@@ -1737,6 +1750,7 @@ private final class PaletteActionRowView: NSButton, ThemeReactive {
         self.label = DevTypeTheme.makeLabel(title, style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
         self.keyCap = KeyCapView(shortcut)
         super.init(frame: .zero)
+        keyCap.isHidden = shortcut.isEmpty
 
         isBordered = false
         self.title = ""
