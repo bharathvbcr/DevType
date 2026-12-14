@@ -225,7 +225,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         voiceLifecycleObserver = VoiceSystemLifecycleObserver { [weak self] in
             VoiceDictationController.shared.cancelDictation()
-            VoiceSpeechController.shared.stop()
             DispatchQueue.main.async {
                 self?.speechSelectionGeneration &+= 1
                 self?.speechController.stop()

@@ -238,7 +238,9 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: delegate)
         XCTAssertTrue(launchBody.contains("VoiceSystemLifecycleObserver"))
         XCTAssertTrue(launchBody.contains("VoiceDictationController.shared.cancelDictation()"))
-        XCTAssertTrue(launchBody.contains("VoiceSpeechController.shared.stop()"))
+        // speechController is VoiceSpeechController.shared in production (#150); a second direct
+        // VoiceSpeechController.shared.stop() would stop the same controller twice.
+        XCTAssertFalse(launchBody.contains("VoiceSpeechController.shared.stop()"))
         XCTAssertTrue(launchBody.contains("DispatchQueue.main.async"))
         XCTAssertTrue(launchBody.contains("speechSelectionGeneration &+= 1"))
         XCTAssertTrue(launchBody.contains("speechController.stop()"))

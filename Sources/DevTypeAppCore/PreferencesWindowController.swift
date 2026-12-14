@@ -153,7 +153,11 @@ final class PreferencesWindowController: NSWindowController {
 
     /// Internal rather than private so tests can open a window of their own instead of sharing the
     /// singleton's state; production code goes through `shared`.
-    init(speechSynthesizerFactory: @escaping () -> SpeechSynthesizing = { AVSpeechOutputService() }) {
+    init(
+        speechSynthesizerFactory: @escaping () -> SpeechSynthesizing = {
+            VoiceSpeechController.shared.makePreviewSynthesizer()
+        }
+    ) {
         self.speechSynthesizerFactory = speechSynthesizerFactory
         super.init(window: nil)
         sheetEndObserver = NotificationCenter.default.addObserver(

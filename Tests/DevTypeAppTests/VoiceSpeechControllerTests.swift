@@ -714,6 +714,38 @@ final class VoiceSpeechControllerTests: XCTestCase {
         )
     }
 
+    func testStopForTerminationNotifiesObserversAndClearsAccessibilityPlayback() async {
+        _ = NSApplication.shared
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
+        var observedStates: [Bool] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer {
+            speechController.removeStateObserver(token)
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        }
+
+        await speechController.speak("Reading when the app quits").value
+        await yieldMainActor(for: 0.05)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(observedStates, [true])
+        DevTypeAccessibility.setSpeechPlaybackActive(true, source: "voiceSpeechController")
+
+        XCTAssertTrue(speechController.stopForTermination(timeout: 1.0) {})
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(observedStates, [true, false], "Quitting must clear the menu-bar speaking status")
+        XCTAssertFalse(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "Quitting mid-speech must not leave VoiceOver announcements suppressed"
+        )
+    }
+
     func testSystemLifecycleObserverStopsActiveVoiceSpeechOnSleepAndLock() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()

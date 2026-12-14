@@ -1930,6 +1930,16 @@ final class SourceContractTests: XCTestCase {
             "PreferencesViewController must default to the coordinator-backed HUD-suppressed preview synthesizer"
         )
 
+        let preferencesWindow = try source("Sources/DevTypeAppCore/PreferencesWindowController.swift")
+        XCTAssertTrue(
+            preferencesWindow.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "PreferencesWindowController must hand the Preferences pane the HUD-suppressed preview synthesizer"
+        )
+        XCTAssertFalse(
+            preferencesWindow.contains("AVSpeechOutputService()"),
+            "A bare AVSpeechOutputService preview bypasses VoiceSpeechController's HUD suppression and observers"
+        )
+
         let voicePrefs = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferencesViewController.swift")
         XCTAssertTrue(
             voicePrefs.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),

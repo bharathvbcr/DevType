@@ -313,10 +313,13 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isActivePlayback = false
             activeGeneration = nil
             activeText = ""
+            suppressHUDForActiveUtterance = false
             return active
         }
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
         if wasActive {
             hudProvider()?.hide()
+            notifyStateObservers(false)
         }
 
         let semaphore = DispatchSemaphore(value: 0)
