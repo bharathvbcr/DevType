@@ -3130,6 +3130,21 @@ final class EmptyStateView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                ctaButton.nextKeyView = nil
+            }
+        }
+    }
+
+    /// The call-to-action button when both the empty state and its CTA are visible and
+    /// keyboard-focusable, or `nil` when hidden.
+    var focusableCTAButton: NSView? {
+        guard !isHidden, !ctaButton.isHidden else { return nil }
+        return ctaButton
+    }
+
     /// `ctaTitle == nil` hides the call to action. That is the difference between "you have
     /// none yet", which should offer to make one, and "none matched your search", which should
     /// not answer a question the user did not ask.
@@ -3150,6 +3165,7 @@ final class EmptyStateView: NSView {
             ctaButton.isHidden = false
         } else {
             ctaButton.isHidden = true
+            ctaButton.nextKeyView = nil
         }
     }
 }

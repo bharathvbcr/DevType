@@ -135,6 +135,9 @@ extension SnippetEditorController {
             return policy.delimiterMode
         }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
+            return .keepDelimiter
+        }
         if let first = trigger.first, !AbbreviationMatcher.isWordCharacter(first) {
             return .immediate
         }

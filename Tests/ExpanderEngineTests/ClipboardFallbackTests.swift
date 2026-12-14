@@ -27,7 +27,8 @@ final class ClipboardFallbackTests: XCTestCase {
         // VS Code copy-a-line-you-never-selected case.
         let never: [SelectionReader.Failure] = [
             .emptySelection, .accessibilityUntrusted, .secureInputActive,
-            .appMuted("com.example"), .noSourceSelection, .selectionTooLarge(1),
+            .concealedSelection, .appMuted("com.example"), .noSourceSelection,
+            .selectionTooLarge(1)
         ]
         for failure in never {
             XCTAssertFalse(
@@ -91,6 +92,7 @@ final class ClipboardFallbackTests: XCTestCase {
         let failures: [SelectionReader.Failure] = [
             .accessibilityUntrusted,
             .secureInputActive,
+            .concealedSelection,
             .appMuted("muted.example"),
             .noFocusedElement,
             .noSourceSelection,
@@ -274,8 +276,9 @@ final class ClipboardFallbackTests: XCTestCase {
 
         let outcomes: [PasteboardBroker.CopyCaptureOutcome] = [
             .captured("x"), .boardUnchanged, .noStringOnBoard, .postFailed,
-            .sourceAppChanged, .secureInputActive, .clipboardChanged,
+            .sourceAppChanged, .secureInputActive, .clipboardChanged, .concealedPayload
         ]
+        XCTAssertEqual(PasteboardBroker.CopyCaptureOutcome.concealedPayload.diagnosticLabel, "concealed")
         XCTAssertEqual(Set(outcomes.map(\.diagnosticLabel)).count, outcomes.count)
     }
 
@@ -475,7 +478,279 @@ final class ClipboardFallbackTests: XCTestCase {
         )
     }
 
+    func testConcealedCopyIsRefusedClearedAndRestoresPriorUserClipboard() {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("user's prior clipboard", forType: .string)
+
+        let broker = PasteboardBroker()
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                let item = NSPasteboardItem()
+                item.setData(Data(), forType: PasteboardBroker.concealedType)
+                item.setString("super-secret-password", forType: .string)
+                pasteboard.writeObjects([item])
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .concealedPayload)
+        XCTAssertEqual(
+            pasteboard.string(forType: .string), "user's prior clipboard",
+            "The concealed copy must be cleared and the user's prior non-concealed clipboard restored."
+        )
+        XCTAssertFalse(PasteboardBroker.hasConcealedPayload(on: pasteboard))
+    }
+
+    func testConcealedCopyOnSecondaryItemOfMultiItemBoardIsRefused() {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("user's prior clipboard", forType: .string)
+
+        let broker = PasteboardBroker()
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                let first = NSPasteboardItem()
+                first.setString("super-secret-password", forType: .string)
+                let second = NSPasteboardItem()
+                second.setData(Data(), forType: PasteboardBroker.concealedType)
+                pasteboard.writeObjects([first, second])
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .concealedPayload)
+        XCTAssertEqual(pasteboard.string(forType: .string), "user's prior clipboard")
+        XCTAssertFalse(PasteboardBroker.hasConcealedPayload(on: pasteboard))
+    }
+
+    func testConcealedCopyWithEmptyOrConcealedPriorClipboardRestoresToEmpty() {
+        let pasteboard = makePasteboard()
+        let priorSecret = NSPasteboardItem()
+        priorSecret.setData(Data(), forType: PasteboardBroker.concealedType)
+        priorSecret.setString("prior-secret", forType: .string)
+        pasteboard.writeObjects([priorSecret])
+
+        let broker = PasteboardBroker()
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                let item = NSPasteboardItem()
+                item.setData(Data(), forType: PasteboardBroker.concealedType)
+                item.setString("new-secret", forType: .string)
+                pasteboard.writeObjects([item])
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .concealedPayload)
+        XCTAssertNil(
+            pasteboard.string(forType: .string),
+            "A prior concealed clipboard must never be adopted or restored, and the new concealed copy must be cleared."
+        )
+    }
+
+    func testConcealedCopyAbandonsRestoreWhenAnotherWriterSupersedesTheBoard() {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("user's prior clipboard", forType: .string)
+
+        var postRan = false
+        var secureChecksAfterPost = 0
+        let broker = PasteboardBroker()
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: {
+                if postRan {
+                    secureChecksAfterPost += 1
+                    // Call 1: poll loop check; call 2: post-loop check; call 3: inside
+                    // readObservedCopy after `afterCopy` has been recorded.
+                    if secureChecksAfterPost == 3 {
+                        pasteboard.clearContents()
+                        pasteboard.setString("superseding writer", forType: .string)
+                    }
+                }
+                return false
+            },
+            postCopy: {
+                postRan = true
+                pasteboard.clearContents()
+                let item = NSPasteboardItem()
+                item.setData(Data(), forType: PasteboardBroker.concealedType)
+                item.setString("super-secret-password", forType: .string)
+                pasteboard.writeObjects([item])
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .clipboardChanged)
+        XCTAssertEqual(
+            pasteboard.string(forType: .string), "superseding writer",
+            "When another writer supersedes the board, restore must be abandoned so their data is preserved."
+        )
+    }
+
+    func testReadObservedCopyDoesNotInvokeReadStringWhenConcealedBeforeRead() {
+        var readStringCalled = false
+        let outcome = PasteboardBroker.readObservedCopy(
+            expectedChangeCount: 10,
+            currentChangeCount: { 10 },
+            boundaryFailure: { nil },
+            hasConcealedType: {
+                PasteboardBroker.hasConcealedPayload(
+                    types: [.string, PasteboardBroker.concealedType]
+                )
+            },
+            readString: {
+                readStringCalled = true
+                return "secret-must-not-be-read"
+            }
+        )
+
+        XCTAssertEqual(outcome, .concealedPayload)
+        XCTAssertFalse(
+            readStringCalled,
+            "readObservedCopy must never invoke readString when org.nspasteboard.ConcealedType is already present."
+        )
+    }
+
+    func testReadObservedCopyRefusesWhenLazyProviderAddsConcealedTypeDuringRead() {
+        var concealed = false
+        var readStringCalled = false
+        let outcome = PasteboardBroker.readObservedCopy(
+            expectedChangeCount: 10,
+            currentChangeCount: { 10 },
+            boundaryFailure: { nil },
+            hasConcealedType: { concealed },
+            readString: {
+                readStringCalled = true
+                concealed = true
+                return "lazy-secret"
+            }
+        )
+
+        XCTAssertTrue(readStringCalled)
+        XCTAssertEqual(outcome, .concealedPayload)
+    }
+
     // MARK: - Reader integration
+
+    private func makeNoFocusChecker() -> AXContextChecker {
+        AXContextChecker(
+            settle: AXSettleRetry(
+                delay: 0,
+                isMainThread: { false },
+                sleep: { _ in },
+                scheduleOnMain: { _, work in work() }
+            ),
+            focusProbes: { _ in
+                .init(candidates: [], summary: "systemWide:noValue appScoped:noValue chain:noValue")
+            },
+            manualAccessibilityWrite: { _ in .attributeUnsupported }
+        )
+    }
+
+    private func makeExternalPlatform(pid: pid_t = 4_242) -> SelectionReader.Platform {
+        SelectionReader.Platform(
+            frontmostApp: { .init(pid: pid, bundleID: "com.example.password-manager") },
+            isAXTrusted: { _ in true },
+            canPostEvents: { true },
+            isSecureInputActive: { false },
+            isElementSecure: { _, _ in false },
+            isProcessFrontmost: { $0 == pid }
+        )
+    }
+
+    func testReadExplicitUserActionFailsClosedOnConcealedClipboardCapture() {
+        let diagnostics = AIDiagnosticsStore()
+        let monitor = SelectionMonitor(
+            defaults: UserDefaults(suiteName: "ClipboardFallbackTests.user.\(UUID().uuidString)")!,
+            environment: .fixed()
+        )
+        let muteStore = AppMuteStore(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("clipboard-fallback-mute-\(UUID().uuidString).json")
+        )
+        let delivered = expectation(description: "explicit user action delivered")
+        var outcome: SelectionReader.Outcome?
+        SelectionReader.readExplicitUserAction(
+            checker: makeNoFocusChecker(),
+            muteStore: muteStore,
+            monitor: monitor,
+            now: Date(),
+            diagnostics: diagnostics,
+            clipboardCapture: { .concealedPayload },
+            platform: makeExternalPlatform(),
+            completion: {
+                outcome = $0
+                delivered.fulfill()
+            }
+        )
+        wait(for: [delivered], timeout: SelectionReader.readBudgetSeconds + 5)
+
+        XCTAssertEqual(outcome?.failure, .concealedSelection)
+        XCTAssertNil(outcome?.result)
+        let record = diagnostics.recentSelectionReads().last
+        XCTAssertEqual(record?.outcome, "concealedSelection")
+        XCTAssertEqual(record?.characters, 0)
+        XCTAssertEqual(record?.probeSummary.contains("clipboard:concealed"), true)
+    }
+
+    func testReadExplicitAIActionFailsClosedOnConcealedClipboardCapture() {
+        let diagnostics = AIDiagnosticsStore()
+        let monitor = SelectionMonitor(
+            defaults: UserDefaults(suiteName: "ClipboardFallbackTests.ai.\(UUID().uuidString)")!,
+            environment: .fixed()
+        )
+        let muteStore = AppMuteStore(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("clipboard-fallback-mute-\(UUID().uuidString).json")
+        )
+        let delivered = expectation(description: "explicit AI action delivered")
+        var outcome: SelectionReader.Outcome?
+        SelectionReader.readExplicitAIAction(
+            checker: makeNoFocusChecker(),
+            muteStore: muteStore,
+            monitor: monitor,
+            now: Date(),
+            diagnostics: diagnostics,
+            clipboardCapture: { .concealedPayload },
+            platform: makeExternalPlatform(),
+            completion: {
+                outcome = $0
+                delivered.fulfill()
+            }
+        )
+        wait(for: [delivered], timeout: SelectionReader.readBudgetSeconds + 5)
+
+        XCTAssertEqual(outcome?.failure, .concealedSelection)
+        XCTAssertNil(outcome?.result)
+        let record = diagnostics.recentSelectionReads().last
+        XCTAssertEqual(record?.outcome, "concealedSelection")
+        XCTAssertEqual(record?.characters, 0)
+        XCTAssertEqual(record?.probeSummary.contains("clipboard:concealed"), true)
+    }
 
     /// End-to-end through `readSelection`'s fallback branch is not reachable headless (it needs
     /// a frontmost app that is not the test runner and live AX). What is checkable is the
