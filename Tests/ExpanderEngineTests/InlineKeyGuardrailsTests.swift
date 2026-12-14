@@ -171,6 +171,17 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertFalse(skippedAfterKey.hasInlineKey)
     }
 
+    func testBackToBackKeyMacrosParseAsSeparateTokens() {
+        XCTAssertEqual(MacroParser.parse("%key:tab%%key:enter%"), [.key("tab"), .key("enter")])
+        XCTAssertEqual(MacroParser.parse("Hi%key:tab%%clipboard%"), [.text("Hi"), .key("tab"), .clipboard])
+        XCTAssertEqual(MacroParser.parse("%key:left%%key:backspace%"), [.key("left"), .key("backspace")])
+        // Bodies other than a key name still read `%%` as an escaped percent.
+        XCTAssertEqual(
+            MacroParser.parse("%filltext:name=rate:default=50%% off%"),
+            [.fillText(name: "rate", defaultValue: "50% off")]
+        )
+    }
+
     /// The import diagnostic (`MacroParser.hasInlineKey(in:)`) and the runtime refusal
     /// (`MacroRenderer.expand(...).hasInlineKey`) must agree on every snippet without optional
     /// fill parts, including tokens that render empty this time.

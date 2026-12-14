@@ -189,7 +189,8 @@ public enum MacroParser {
     private static func scanBody(
         _ rest: Substring,
         from bodyStart: Substring.Index,
-        allowance: inout Int
+        allowance: inout Int,
+        honorsEscapes: Bool = true
     ) -> ScannedBody? {
         var body = ""
         var index = bodyStart
@@ -199,7 +200,7 @@ public enum MacroParser {
             let character = rest[index]
             if character == "%" {
                 let next = rest.index(after: index)
-                if next < rest.endIndex, rest[next] == "%" {
+                if honorsEscapes, next < rest.endIndex, rest[next] == "%" {
                     body.append("%")
                     index = rest.index(after: next)
                     continue
@@ -244,7 +245,15 @@ public enum MacroParser {
             let prefix = "%\(keyword):"
             guard rest.hasPrefix(prefix) else { continue }
             let bodyStart = rest.index(rest.startIndex, offsetBy: prefix.count)
-            guard let scanned = scanBody(rest, from: bodyStart, allowance: &allowance) else { return nil }
+            // A key name never contains `%`, and TextExpander writes consecutive macros back to
+            // back (`%key:tab%%key:enter%`, `%key:tab%%clipboard%`). Reading `%%` as an
+            // escaped percent there swallowed the next macro into the key name.
+            guard let scanned = scanBody(
+                rest,
+                from: bodyStart,
+                allowance: &allowance,
+                honorsEscapes: keyword != "key"
+            ) else { return nil }
             guard let token = makeToken(keyword: keyword, body: scanned.text) else { return nil }
             return (token, scanned.consumed)
         }
