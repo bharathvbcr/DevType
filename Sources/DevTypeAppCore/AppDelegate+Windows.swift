@@ -98,6 +98,18 @@ extension AppDelegate {
             DevTypeTheme.styleWindow(window, title: loc.s("window.recovery"))
             window.dtRestoreFrame(named: "DevTypePermissionRecoveryWindow")
             window.isReleasedWhenClosed = false
+            if let permissionRecoveryCloseObserver {
+                NotificationCenter.default.removeObserver(permissionRecoveryCloseObserver)
+            }
+            permissionRecoveryCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentCrashReporterIfNeeded()
+                }
+            }
             permissionWindowController = NSWindowController(window: window)
         }
 
@@ -173,6 +185,9 @@ extension AppDelegate {
                         self?.openPreferences(nil, tab: .home)
                     }
                 }
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentCrashReporterIfNeeded()
+                }
             }
             onboardingWindowController = NSWindowController(window: window)
         }
@@ -180,5 +195,48 @@ extension AppDelegate {
         WindowOrdering.makeKeyAndOrderFront(onboardingWindowController?.window, context: "Onboarding")
         NSApp.activate(ignoringOtherApps: true)
         onboardingPresentationInFlight = false
+    }
+
+    /// Presents the Crash Reporter window once per newly detected crash incident.
+    /// Defers automatically while Setup or Permission Recovery is open and resumes when closed.
+    func presentCrashReporterIfNeeded() {
+        guard let incident = deferredCrashIncident ?? UncleanExitSentinel.pendingCrashIncident() else {
+            return
+        }
+        if isOnboardingVisible || onboardingPresentationInFlight || isPermissionRecoveryVisible {
+            deferredCrashIncident = incident
+            DevTypeLog.app.info(
+                "[Diagnostics] deferring Crash Reporter while Setup or Permission Recovery is open"
+            )
+            return
+        }
+        deferredCrashIncident = nil
+        UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)
+        openCrashReporter(for: incident)
+    }
+
+    func openCrashReporter(for incident: CrashIncidentRecord) {
+        if let existing = crashReporterWindowController,
+           existing.incident.id == incident.id,
+           let window = existing.window {
+            WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let controller = CrashReporterWindowController(incident: incident) { [weak self] dismissedID in
+            UncleanExitSentinel.markPendingCrashIncidentHandled(id: dismissedID)
+            if self?.crashReporterWindowController?.incident.id == dismissedID {
+                self?.crashReporterWindowController = nil
+            }
+        }
+        crashReporterWindowController = controller
+        guard let window = controller.window else { return }
+        WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            WindowOrdering.makeKeyAndOrderFront(window, context: "CrashReporter")
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
