@@ -42,7 +42,10 @@ final class AITransformBenchmarkTests: XCTestCase {
         kind: AITransformKind,
         input: String
     ) async throws -> (output: String, run: AIDiagnosticsStore.TransformRun) {
-        AIDiagnosticsStore.shared.reset()
+        // `AIDiagnosticsStore.shared` is process-global: never reset it here (another test may
+        // be recording into it), and pick this call's run by what identifies it rather than by
+        // `.last`, which a concurrent transform can overtake.
+        let startedAt = Date()
         let result: Result<String, AITransformError> = await withCheckedContinuation { continuation in
             _ = transformer.transformStreaming(
                 kind: kind,
@@ -56,8 +59,13 @@ final class AITransformBenchmarkTests: XCTestCase {
         switch result {
         case .success(let output):
             let run = try XCTUnwrap(
-                AIDiagnosticsStore.shared.recentTransformRuns().last,
-                "Expected AITextTransformer to record a TransformRun"
+                AIDiagnosticsStore.shared.recentTransformRuns().last { run in
+                    run.kind == kind.rawValue
+                        && run.outcome == "success"
+                        && run.inputCharacters == input.count
+                        && run.at >= startedAt
+                },
+                "Expected AITextTransformer to record a TransformRun for \(kind.rawValue)"
             )
             return (output, run)
         case .failure(.deferredBySystem):
@@ -76,7 +84,6 @@ final class AITransformBenchmarkTests: XCTestCase {
         try requireBenchAndLiveModel()
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return }
-        defer { AIDiagnosticsStore.shared.reset() }
 
         let input = "Can you send me teh report by tommorow morning? its urgent."
         let rounds = 3
@@ -187,7 +194,6 @@ final class AITransformBenchmarkTests: XCTestCase {
         try requireBenchAndLiveModel()
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return }
-        defer { AIDiagnosticsStore.shared.reset() }
 
         let input = "first paragrah has a typo.\n\n\nsecond one to.\nand a third line here"
         let rounds = 2
