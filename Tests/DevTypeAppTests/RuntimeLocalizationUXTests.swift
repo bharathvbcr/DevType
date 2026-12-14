@@ -115,6 +115,12 @@ final class RuntimeLocalizationUXTests: XCTestCase {
             "import.preview.status.update",
             "import.preview.status.conflict",
             "import.preview.status.skipped",
+            "import.preview.stat.skipped",
+            "import.preview.stat.newGroups.other",
+            "import.preview.stat.conflict.other",
+            "import.preview.confirm.merge.other",
+            "import.preview.confirm.skip.other",
+            "import.preview.confirm.duplicate.other",
             "ai.palette.quick",
             "ai.palette.empty",
             "ai.palette.emptyHint",
@@ -126,7 +132,9 @@ final class RuntimeLocalizationUXTests: XCTestCase {
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
             for key in requiredKeys {
-                XCTAssertNotNil(table[key], "\(language.rawValue) is missing \(key)")
+                let value = table[key]
+                XCTAssertNotNil(value, "\(language.rawValue) is missing \(key)")
+                XCTAssertFalse(value?.isEmpty ?? true, "\(language.rawValue) has empty \(key)")
             }
         }
 
