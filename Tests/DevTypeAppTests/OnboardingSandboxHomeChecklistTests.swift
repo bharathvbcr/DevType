@@ -700,4 +700,89 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
+
+    func testExpansionLabConfirmedSuccessPersistsChecklistAndUpdatesDoneSandboxBadge() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-lab-checklist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let setupSuite = "com.devtype.tests.labChecklist.inSetup.\(UUID().uuidString)"
+        let setupDefaults = try XCTUnwrap(UserDefaults(suiteName: setupSuite))
+        defer { setupDefaults.removePersistentDomain(forName: setupSuite) }
+        let setupChecklist = OnboardingChecklistStore(defaults: setupDefaults, notificationCenter: .default)
+
+        let controller = PermissionOnboardingController(
+            store: store,
+            checklistStore: setupChecklist,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+            },
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxInactiveBadgeForTesting.isHidden)
+
+        // Unverified or mismatched outcomes must not mark the checklist complete.
+        XCTAssertFalse(
+            TestExpansionLab.evaluateInjectionResult(
+                actual: "hello",
+                expected: "hello",
+                outcome: .postedUnverified,
+                checklistStore: setupChecklist,
+                inSetup: true
+            )
+        )
+        XCTAssertFalse(setupChecklist.isLiveExpansionCompleted)
+        XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
+
+        // Confirmed success from Step 4 records inSetup: true and switches the sandbox badge to verified.
+        XCTAssertTrue(
+            TestExpansionLab.evaluateInjectionResult(
+                actual: "hello",
+                expected: "hello",
+                outcome: .degradedAXOnly,
+                checklistStore: setupChecklist,
+                inSetup: true
+            )
+        )
+        XCTAssertTrue(setupChecklist.isLiveExpansionCompleted)
+        XCTAssertTrue(setupChecklist.isLiveExpansionCompletedInSetup)
+        XCTAssertFalse(controller.sandboxVerifiedBadgeForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxInactiveBadgeForTesting.isHidden)
+
+        // Non-onboarding callers record inSetup: false.
+        let standaloneSuite = "com.devtype.tests.labChecklist.standalone.\(UUID().uuidString)"
+        let standaloneDefaults = try XCTUnwrap(UserDefaults(suiteName: standaloneSuite))
+        defer { standaloneDefaults.removePersistentDomain(forName: standaloneSuite) }
+        let standaloneChecklist = OnboardingChecklistStore(
+            defaults: standaloneDefaults,
+            notificationCenter: NotificationCenter()
+        )
+        XCTAssertTrue(
+            TestExpansionLab.evaluateInjectionResult(
+                actual: "hello",
+                expected: "hello",
+                outcome: .succeeded,
+                checklistStore: standaloneChecklist,
+                inSetup: false
+            )
+        )
+        XCTAssertTrue(standaloneChecklist.isLiveExpansionCompleted)
+        XCTAssertFalse(standaloneChecklist.isLiveExpansionCompletedInSetup)
+
+        // Source contract: onboarding passes inSetup: true while TestExpansionLab defaults to false.
+        let onboardingSource = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
+        XCTAssertTrue(onboardingSource.contains("checklistStore: checklistStore"))
+        XCTAssertTrue(onboardingSource.contains("inSetup: true"))
+    }
 }

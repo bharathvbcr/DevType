@@ -518,4 +518,272 @@ final class PermissionOnboardingUXTests: XCTestCase {
             }
         }
     }
+
+    func testDoneMissingAccessibilityShowsInlineRecoveryHidesTestExpansionAndShowsBack() {
+        _ = NSApplication.shared
+        let missingAX = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var openedKinds: [PermissionKind] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { missingAX },
+            isTapRunningProvider: { false },
+            openSettingsHandler: { openedKinds.append($0) },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let loc = LocalizationManager.shared
+        XCTAssertFalse(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertEqual(controller.permissionActionBarForTesting.targetKind, .accessibility)
+        XCTAssertFalse(controller.sandboxRequestPermissionButtonForTesting.isHidden)
+        XCTAssertEqual(
+            controller.sandboxRequestPermissionButtonForTesting.title,
+            loc.s("onboarding.requestAccessibility")
+        )
+        XCTAssertFalse(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertEqual(
+            controller.sandboxOpenSettingsButtonForTesting.title,
+            loc.s("onboarding.openAccessibility")
+        )
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
+        XCTAssertTrue(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(
+            controller.sandboxHintLabelForTesting.stringValue,
+            loc.s("onboarding.sandbox.blockedAXHint")
+        )
+
+        let visibleTestExpansionButtons = descendants(of: controller.view)
+            .compactMap { $0 as? NSButton }
+            .filter { !$0.isHidden && $0.title == loc.s("onboarding.testExpansion") }
+        XCTAssertTrue(visibleTestExpansionButtons.isEmpty)
+
+        controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        XCTAssertEqual(openedKinds, [.accessibility])
+    }
+
+    func testDoneInlineRequestAccessibilityIsSingleFlightShowsLimitedModeAndEnablesFinishOnGrant() {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var requestedKinds: [PermissionKind] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            requestPermissionHandler: { requestedKinds.append($0) },
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        let loc = LocalizationManager.shared
+        let requestButton = controller.sandboxRequestPermissionButtonForTesting
+        XCTAssertTrue(requestButton.isEnabled)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        // Rapid double-click and programmatic re-entry must be single-flight: only one request fires while settling.
+        requestButton.performClick(nil)
+        requestButton.performClick(nil)
+        controller.permissionActionBarForTesting.onRequest?(.accessibility)
+        XCTAssertEqual(requestedKinds, [.accessibility])
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertFalse(requestButton.isEnabled)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        // Wait for settle while Accessibility remains denied -> reveals limited-mode deferral.
+        let deniedSettled = expectation(description: "Accessibility request settles while denied")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            deniedSettled.fulfill()
+        }
+        wait(for: [deniedSettled], timeout: 1.0)
+
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertTrue(requestButton.isEnabled)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeTextForTesting, loc.s("onboarding.ax.limitedModeNote"))
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.openHomeLimitedMode"))
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.ax.stillMissing")))
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, false)
+
+        // Second request succeeds before settle -> Finish unlocks and bar pivots to Input Monitoring.
+        requestButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.accessibility, .accessibility])
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+
+        let grantedSettled = expectation(description: "Accessibility request settles after grant")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            grantedSettled.fulfill()
+        }
+        wait(for: [grantedSettled], timeout: 1.0)
+
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.isEnabled, true)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.permissionActionBarForTesting.targetKind, .inputMonitoring)
+        XCTAssertEqual(requestButton.title, loc.s("onboarding.requestInputMonitoring"))
+    }
+
+    func testDoneSingleTestExpansionOwnerAcrossPermissionStates() {
+        _ = NSApplication.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        var tapRunning = false
+        var requestedKinds: [PermissionKind] = []
+        var openedKinds: [PermissionKind] = []
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            openSettingsHandler: { openedKinds.append($0) },
+            requestPermissionHandler: { requestedKinds.append($0) },
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        let loc = LocalizationManager.shared
+
+        // State 1: canUseAX && !canListenTap -> Request Input Monitoring + Open Settings + 1 Test Expansion in sandbox.
+        XCTAssertFalse(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertEqual(controller.permissionActionBarForTesting.targetKind, .inputMonitoring)
+        XCTAssertEqual(
+            controller.sandboxRequestPermissionButtonForTesting.title,
+            loc.s("onboarding.requestInputMonitoring")
+        )
+        XCTAssertEqual(
+            controller.sandboxOpenSettingsButtonForTesting.title,
+            loc.s("onboarding.openSettings")
+        )
+        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+
+        controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        controller.sandboxRequestPermissionButtonForTesting.performClick(nil)
+        XCTAssertEqual(openedKinds, [.inputMonitoring])
+        XCTAssertEqual(requestedKinds, [.inputMonitoring])
+
+        // State 2: canUseAX && canListenTap && !tap -> 1 Test Expansion (sandbox) + Relaunch; Request/Open hidden.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        tapRunning = false
+        controller.renderForTesting()
+
+        XCTAssertTrue(controller.permissionActionBarForTesting.isHidden)
+        XCTAssertNil(controller.permissionActionBarForTesting.targetKind)
+        XCTAssertTrue(controller.sandboxRequestPermissionButtonForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxOpenSettingsButtonForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+        XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.utilityButtonForTesting?.title, loc.s("onboarding.relaunch"))
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, false)
+
+        // State 3: canUseAX && canListenTap && tap -> footer owns the sole Test Expansion button, Back hides.
+        tapRunning = true
+        controller.renderForTesting()
+
+        XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxTestExpansionButtonForTesting.isHidden)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, false)
+        XCTAssertEqual(controller.secondaryButtonForTesting?.title, loc.s("onboarding.testExpansion"))
+        XCTAssertEqual(controller.backButtonForTesting?.isHidden, true)
+    }
+
+    func testOpenSettingsHintOmitsImThenAXOnDoneStep() {
+        let missingBoth = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let (controller, _) = makeControllerInWindow(snapshotProvider: { missingBoth })
+        let loc = LocalizationManager.shared
+
+        let step2Hint = controller.openSettingsHintForTesting(
+            for: .inputMonitoring,
+            didOpen: true,
+            snapshot: missingBoth,
+            step: .inputMonitoring
+        )
+        XCTAssertTrue(step2Hint.contains(loc.s("onboarding.hint.imThenAX")))
+
+        let doneHint = controller.openSettingsHintForTesting(
+            for: .inputMonitoring,
+            didOpen: true,
+            snapshot: missingBoth,
+            step: .done
+        )
+        XCTAssertFalse(doneHint.contains(loc.s("onboarding.hint.imThenAX")))
+    }
+
+    func testDoneInlineRecoveryStatesFitAtFixed620x640GeometryAcrossLanguages() {
+        let scenarios: [(name: String, snapshot: PermissionSnapshot, tapRunning: Bool, attemptedAX: Bool)] = [
+            ("missingAX", PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, false),
+            ("missingAXLimitedMode", PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false), false, true),
+            ("missingInputMonitoring", PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false), false, false),
+            ("tapStopped", PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false), false, false)
+        ]
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            for scenario in scenarios {
+                _ = NSApplication.shared
+                let controller = PermissionOnboardingController(
+                    permissionSnapshotProvider: { scenario.snapshot },
+                    isTapRunningProvider: { scenario.tapRunning },
+                    onFinished: { _ in }
+                )
+                let window = NSWindow(contentViewController: controller)
+                window.styleMask = [.titled, .closable, .miniaturizable]
+                window.setContentSize(NSSize(width: 620, height: 640))
+                controller.setStepForTesting(.done)
+                if scenario.attemptedAX {
+                    controller.setDidAttemptAccessibilityRequestForTesting(true)
+                }
+                window.contentView?.layoutSubtreeIfNeeded()
+                controller.view.layoutSubtreeIfNeeded()
+
+                let visibleLabels = descendants(of: controller.view)
+                    .compactMap { $0 as? NSTextField }
+                    .filter { !$0.isHidden && !$0.stringValue.isEmpty && !$0.isEditable }
+
+                for label in visibleLabels where label.cell?.wraps == true {
+                    let width = max(1, label.bounds.width)
+                    let required = ceil(label.attributedStringValue.boundingRect(
+                        with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading]
+                    ).height)
+                    let cellDecoration = (label.font?.pointSize ?? 11) + 4
+                    XCTAssertGreaterThanOrEqual(
+                        label.bounds.height + cellDecoration,
+                        required,
+                        "[\(language.rawValue)] Done (\(scenario.name)) label clipped (width=\(width), height=\(label.bounds.height), required=\(required)): \(label.stringValue)"
+                    )
+                }
+
+                let actionButtons = [
+                    controller.sandboxRequestPermissionButtonForTesting,
+                    controller.sandboxOpenSettingsButtonForTesting,
+                    controller.sandboxTestExpansionButtonForTesting
+                ].filter { !$0.isHidden }
+                for button in actionButtons {
+                    let frameInRoot = button.convert(button.bounds, to: controller.view)
+                    XCTAssertGreaterThanOrEqual(
+                        frameInRoot.minX,
+                        0,
+                        "[\(language.rawValue)] Done (\(scenario.name)) button overflows leading edge: \(button.title)"
+                    )
+                    XCTAssertLessThanOrEqual(
+                        frameInRoot.maxX,
+                        controller.view.bounds.width,
+                        "[\(language.rawValue)] Done (\(scenario.name)) button overflows trailing edge: \(button.title)"
+                    )
+                }
+            }
+        }
+    }
 }
