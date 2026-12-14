@@ -280,6 +280,39 @@ public final class ImageAttachmentStore {
         return PreparedImage(data: data, preferredExtension: normalized)
     }
 
+    /// Validates an in-memory attachment payload (such as an entry extracted from a
+    /// `.devtypelib` archive) without touching the persistent image directory.
+    internal func prepareImage(
+        data: Data,
+        preferredExtension: String,
+        sourceDescription: String = "archive image"
+    ) throws -> PreparedImage {
+        try prepareImage(
+            data: data,
+            preferredExtension: preferredExtension,
+            sourceDescription: sourceDescription,
+            inspectMetadata: Self.defaultInspectMetadata,
+            decode: Self.defaultDecodeImage
+        )
+    }
+
+    internal func prepareImage(
+        data: Data,
+        preferredExtension: String,
+        sourceDescription: String = "archive image",
+        inspectMetadata: (Data, String) throws -> Void,
+        decode: (Data) -> NSImage?
+    ) throws -> PreparedImage {
+        let normalized = try acceptImagePayload(
+            data,
+            preferredExtension: preferredExtension,
+            sourceDescription: sourceDescription,
+            inspectMetadata: inspectMetadata,
+            decode: decode
+        )
+        return PreparedImage(data: data, preferredExtension: normalized)
+    }
+
     @discardableResult
     internal func save(prepared: PreparedImage) throws -> String {
         // The ceiling is mutable and can drop between prepare and commit. Refuse the

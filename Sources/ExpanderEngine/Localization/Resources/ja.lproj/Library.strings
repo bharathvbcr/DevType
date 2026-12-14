@@ -402,6 +402,8 @@
 "export.title" = "スニペットを書き出す";
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
+"export.archive" = "DevType アーカイブ (.devtypelib)";
+"export.archive.file" = "devtype-library.devtypelib";
 "export.json" = "DevType JSON";
 "export.espansoDirectory" = "Espanso フォルダ（グループごとに1ファイル）";
 "export.espansoDirectory.file" = "devtype-espanso-match";
@@ -415,9 +417,14 @@
 "export.failed.access" = "選択した場所に %@ を保存できませんでした。編集可能な場所を選択して再試行してください。";
 "export.failed.space" = "%@ を保存する空き容量がありません。空き容量を増やすか、別の場所を選択してください。";
 "export.failed.encoding" = "%@ を準備できませんでした。別の書き出し形式を選択して再試行してください。";
+"export.failed.imageUnavailable" = "添付画像が見つからないか利用できないため、%@ を準備できませんでした。";
 "export.failed.generic" = "%@ の書き出しを完了できませんでした。選択した場所を確認して再試行してください。";
 "export.done.title" = "書き出し完了";
 "export.done.body" = "%d 件のスニペットを %@ 形式で保存しました。";
+"export.notice.jsonImages" = "JSON には画像ファイルが含まれません。画像を含めるには DevType アーカイブ (.devtypelib) を使用してください。";
+"export.notice.espansoYAML" = "Espanso YAML では AI 変換やグループポリシーなど DevType 独自の設定が省略され、画像ファイルは含まれません。";
+"export.notice.espansoDirectory" = "Espanso フォルダでは AI 変換やグループポリシーなど DevType 独自の設定が省略されます。";
+"export.notice.csv" = "CSV では画像ファイルと、AI 変換・Markdown 書式・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。";
 "manager.snippet.new" = "新しいスニペット";
 "manager.context.duplicate" = "複製";
 "manager.context.delete" = "削除";

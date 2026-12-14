@@ -72,6 +72,7 @@ public enum SnippetImporter {
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case devTypeArchive = "DevType Archive"
         case devTypeJSON = "DevType JSON"
         case raycastJSON = "Raycast JSON"
         case csv = "CSV"
@@ -315,7 +316,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, or an Alfred .alfredsnippets archive."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, or an Alfred .alfredsnippets archive."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -532,6 +533,8 @@ public enum SnippetImporter {
                 return .espanso
             case "csv":
                 return .csv
+            case "devtypelib":
+                return .devTypeArchive
             case "alfredsnippets":
                 return .alfred
             case "json":
@@ -809,6 +812,43 @@ public enum SnippetImporter {
             }
             return (ImportResult(
                 kind: .espanso,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: result.imageCount,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                diagnostics: result.diagnostics,
+                skippedOversized: result.skippedOversized
+            ), result.stagedAttachments)
+
+        case .devTypeArchive:
+            let result = try DevTypeArchiveImporter.importArchive(
+                url,
+                imageStore: imageStore,
+                budget: budget,
+                stageAttachments: stageAttachments
+            )
+            var notes: [ImportNote] = []
+            if result.imageCount > 0 {
+                notes.append(.imageMatchImported(result.imageCount))
+            }
+            if result.skippedImage > 0 {
+                notes.append(.imageMatchSkipped(result.skippedImage))
+            }
+            if result.skippedSecrets > 0 {
+                notes.append(.secretSnippetSkipped(result.skippedSecrets))
+            }
+            if result.clearedImagePaths > 0 {
+                notes.append(.externalImageCleared(result.clearedImagePaths))
+            }
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .devTypeArchive,
                 groups: result.groups,
                 snippetCount: result.snippetCount,
                 imageCount: result.imageCount,
