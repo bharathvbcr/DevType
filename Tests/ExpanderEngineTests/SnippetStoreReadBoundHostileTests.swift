@@ -422,8 +422,9 @@ final class SnippetStoreReadBoundHostileTests: XCTestCase {
         defer { empty.cleanup() }
         try Data().write(to: empty.library)
         let loaded = empty.load(maximumBytes: 0)
-        XCTAssertTrue(loaded.decodeSucceeded)
+        XCTAssertFalse(loaded.decodeSucceeded)
         XCTAssertNil(loaded.hardFailure)
+        XCTAssertNotNil(loaded.blocked)
         XCTAssertEqual(loaded.loadIssue, .emptyFile(path: empty.library.path))
         XCTAssertTrue(loaded.groups.isEmpty)
         XCTAssertEqual(try SnippetStore.coordinatedRead(at: empty.library, maximumBytes: 0), Data())

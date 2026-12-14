@@ -195,11 +195,14 @@ extension SnippetStore {
         out.digest = .sha(sha256(of: raw))
 
         if isBlankLibraryPayload(raw) {
-            // An empty file is a legitimate (if suspicious) empty library — never
-            // a reason to write demo snippets. Surface it instead. `isBlank` also
-            // holds orphan-secret cleanup until a load reads a real document.
+            // An empty file is never a reason to write demo snippets or allow
+            // ordinary saves to overwrite it. Surface it as `.emptyFile` (not a
+            // hard failure, so the empty-file alert stays distinct from readBlocked),
+            // block ordinary saves, keep any existing in-memory cache intact on
+            // reload, and hold orphan-secret cleanup until a load reads a real document.
             out.loadIssue = out.loadIssue ?? .emptyFile(path: url.path)
-            out.decodeSucceeded = true
+            out.decodeSucceeded = false
+            out.blocked = .failed("Library file at \(url.path) is empty")
             out.isBlank = true
             return out
         }

@@ -44,6 +44,8 @@ public enum MacroToken: Equatable {
     case counter(name: String, step: Int)
     case caseStart(TextCaseTransform)
     case caseEnd
+    case shell(command: String)
+    case script(command: String)
 }
 
 /// A fill-in field presented to the user before expansion.
@@ -87,6 +89,8 @@ public enum MacroParser {
         "filltext", "fillarea", "fillpopup", "fillpart", "snippet", "key", "date",
         // §3.5
         "random", "counter", "case", "uuid",
+        // Opt-in approved shell & script macros
+        "shell", "script",
     ]
 
     /// Keywords using the bare `%keyword%` shape (no body).
@@ -281,6 +285,10 @@ public enum MacroParser {
         case "case":
             guard let transform = TextCaseTransform.named(body) else { return nil }
             return .caseStart(transform)
+        case "shell":
+            return .shell(command: body)
+        case "script":
+            return .script(command: body)
         case "filltext", "fillarea", "fillpopup", "fillpart":
             var name = ""
             var defaultValue = ""
@@ -450,18 +458,32 @@ public enum MacroParser {
             return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform): return "%case:\(transform.rawValue)%"
         case .caseEnd: return "%caseend%"
+        case .shell(let command): return "%shell:\(command)%"
+        case .script(let command): return "%script:\(command)%"
         }
     }
 
     // MARK: - Fill-in fields
 
-    private enum FillFieldNamespace: Hashable {
-        case value
-        case part
+    /// Repeated fill-ins share one field only when both the name and the kind (text, area, popup,
+    /// part) agree; repeated popups still share the first one's options, as #147 intends. A name
+    /// reused with another kind is a different question for the user: collapsing it let the first
+    /// occurrence win, so a popup reusing a text field's name lost its options.
+    private enum FillFieldKindClass: Hashable {
+        case text, area, popup, part
+
+        init(_ kind: FillField.Kind) {
+            switch kind {
+            case .text: self = .text
+            case .area: self = .area
+            case .popup: self = .popup
+            case .part: self = .part
+            }
+        }
     }
 
     private struct FillFieldKey: Hashable {
-        let namespace: FillFieldNamespace
+        let kind: FillFieldKindClass
         let name: String
     }
 
@@ -477,23 +499,23 @@ public enum MacroParser {
         var canonicalIDByKey: [FillFieldKey: Int] = [:]
 
         for (index, token) in tokens.enumerated() {
-            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String, namespace: FillFieldNamespace)
+            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String)
             switch token {
             case .fillText(let name, let def):
-                descriptor = (name, .text, def, .value)
+                descriptor = (name, .text, def)
             case .fillArea(let name, let def):
-                descriptor = (name, .area, def, .value)
+                descriptor = (name, .area, def)
             case .fillPopup(let name, let options, let def):
-                descriptor = (name, .popup(options: options), def, .value)
+                descriptor = (name, .popup(options: options), def)
             case .fillPartStart(let name, let on):
-                descriptor = (name, .part, on ? "yes" : "no", .part)
+                descriptor = (name, .part, on ? "yes" : "no")
             default:
                 continue
             }
 
             let trimmedName = descriptor.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedName.isEmpty {
-                let key = FillFieldKey(namespace: descriptor.namespace, name: trimmedName)
+                let key = FillFieldKey(kind: FillFieldKindClass(descriptor.kind), name: trimmedName)
                 if let existingID = canonicalIDByKey[key] {
                     tokenFieldIDs[index] = existingID
                     continue
@@ -553,7 +575,7 @@ public enum MacroParser {
         case .text(let s):
             return !s.isEmpty
         case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
-             .cursor, .date, .uuid, .random, .counter:
+             .cursor, .date, .uuid, .random, .counter, .shell, .script:
             return true
         case .key, .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
             return false
@@ -702,6 +724,36 @@ public enum MacroParser {
             case .caseEnd:
                 guard let open = caseStack.popLast() else { break }
                 out.addCase(open.transform, from: open.start)
+            case .shell(let command):
+                guard let resolver = environment.scriptResolver else {
+                    if environment.rendersScriptPlaceholders {
+                        out.append("%shell:\(command)%", literal: true)
+                    } else {
+                        out.failure = .scriptExecutionFailed
+                    }
+                    break
+                }
+                switch resolver(.shell, command) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure:
+                    out.failure = .scriptExecutionFailed
+                }
+            case .script(let command):
+                guard let resolver = environment.scriptResolver else {
+                    if environment.rendersScriptPlaceholders {
+                        out.append("%script:\(command)%", literal: true)
+                    } else {
+                        out.failure = .scriptExecutionFailed
+                    }
+                    break
+                }
+                switch resolver(.script, command) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure:
+                    out.failure = .scriptExecutionFailed
+                }
             case .fillPartStart, .fillPartEnd:
                 break
             }

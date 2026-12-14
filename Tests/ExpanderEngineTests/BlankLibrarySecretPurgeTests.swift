@@ -1,18 +1,16 @@
 import XCTest
 @testable import ExpanderEngine
 
-/// A blank `snippets.json` (zero bytes, or only whitespace) loads as an empty library with an
-/// `.emptyFile` issue. That is the contract: it is not a read failure, and saving is allowed.
+/// A blank `snippets.json` (zero bytes, or only whitespace) surfaces an `.emptyFile` issue,
+/// blocks ordinary saves, and keeps any already-loaded in-memory library intact on external
+/// reload without setting a hard read failure (so the empty-file alert stays distinct from
+/// `.readBlocked`). Explicit recovery writes (`restoreLibrary(fromBackup:)` and
+/// `forceOverwriteLibrary(with:)`) remain allowed.
 ///
-/// An empty library also means no snippet references any keychain secret, so orphan cleanup
-/// used to delete every stored secret on the next launch or reload. A blank file is far more
-/// often a truncated sync or an editor accident than a deliberate wipe, and a deleted secret
-/// cannot be restored from a library backup. While the last library read from disk was blank,
-/// cleanup therefore keeps every secret except those this session introduced and then
-/// dropped, and resumes fully once a load reads a real document.
-///
-/// Adapted from audit/ft-d612c083-blank-library, whose contract (blank = hard read failure)
-/// was not taken. Its contract-neutral cases are kept unchanged.
+/// A blank file is far more often a truncated sync or an editor accident than a deliberate wipe,
+/// and a deleted secret cannot be restored from a library backup. While the last library read
+/// from disk was blank, orphan cleanup keeps every secret except those this session introduced
+/// and then dropped, and resumes fully once a load reads a real document.
 final class BlankLibrarySecretPurgeTests: XCTestCase {
     private struct Fixture {
         let support: URL
@@ -101,7 +99,8 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
         ]
     }()
 
-    /// A reload onto a blank file adopts the empty library, and cleanup keeps every secret.
+    /// A reload onto a blank file blocks ordinary saves, keeps the cached library intact,
+    /// and cleanup keeps every secret.
     func testBlankAndWhitespaceLibrariesLoadEmptyAndDoNotPurgeSecrets() throws {
         for (label, payload) in Self.blankPayloads {
             let fixture = try makeLoadedLibrary()
@@ -111,8 +110,10 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
                 .init(fileURL: fixture.file, expectsExistingLibrary: true),
                 backups: LibraryBackupStore(directory: fixture.support.appendingPathComponent("Backups"))
             )
-            XCTAssertTrue(loaded.decodeSucceeded, label)
+            XCTAssertFalse(loaded.decodeSucceeded, label)
             XCTAssertNil(loaded.hardFailure, label)
+            XCTAssertNotNil(loaded.blocked, label)
+            XCTAssertTrue(loaded.isBlank, label)
             XCTAssertEqual(loaded.loadIssue, .emptyFile(path: fixture.file.path), label)
             XCTAssertTrue(loaded.groups.isEmpty, label)
 
@@ -120,7 +121,16 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
             fixture.store.reloadFromDisk()
 
             XCTAssertFalse(fixture.store.isLibraryReadFailed, label)
-            XCTAssertTrue(fixture.store.loadSnippets().isEmpty, label)
+            XCTAssertNotNil(fixture.store.lastSaveFailure, label)
+            XCTAssertEqual(
+                fixture.store.loadSnippets().map(\.id).sorted(),
+                [fixture.snippetID, fixture.secretID].sorted(),
+                "an external blank-file reload must preserve cached groups: \(label)"
+            )
+            XCTAssertFalse(
+                fixture.store.saveGroups([]).didSave,
+                "ordinary saves must be refused on a blank file: \(label)"
+            )
             XCTAssertEqual(try Data(contentsOf: fixture.file), payload, label)
             XCTAssertTrue(corruptedCopies(in: fixture.support).isEmpty, label)
 
@@ -158,8 +168,15 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
         fixture.store.reloadFromDisk()
 
         let kept = SnippetModel(title: "B", triggerKeyword: ":b", replacementText: "new")
-        XCTAssertTrue(fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [kept])]).didSave)
-        XCTAssertEqual(fixture.store.retryOrphanSecretCleanup().removed, 0, "a save does not lift the hold")
+        XCTAssertFalse(
+            fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [kept])]).didSave,
+            "an ordinary save must be refused while the file on disk is blank"
+        )
+        XCTAssertTrue(
+            fixture.store.forceOverwriteLibrary(with: [SnippetGroup(name: "General", snippets: [kept])]).didSave,
+            "an explicit force overwrite must still be allowed on a blank file"
+        )
+        XCTAssertEqual(fixture.store.retryOrphanSecretCleanup().removed, 0, "a recovery write does not lift the hold")
         fixture.store.reloadFromDisk()
         XCTAssertEqual(fixture.store.retryOrphanSecretCleanup().removed, 0, "DevType's own file does not lift it")
         XCTAssertEqual(fixture.backing.accounts(), [fixture.secretID.uuidString])
@@ -394,11 +411,53 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
         try payload.write(to: fixture.file)
         fixture.store.reloadFromDisk()
         XCTAssertFalse(fixture.store.isLibraryReadFailed)
-        XCTAssertTrue(fixture.store.loadSnippets().isEmpty)
+        XCTAssertEqual(
+            fixture.store.loadSnippets().map(\.id).sorted(),
+            [fixture.snippetID, fixture.secretID].sorted()
+        )
+        XCTAssertFalse(fixture.store.saveGroups([]).didSave)
         XCTAssertTrue(corruptedCopies(in: fixture.support).isEmpty)
         XCTAssertEqual(try Data(contentsOf: fixture.file), payload)
         XCTAssertEqual(fixture.store.retryOrphanSecretCleanup().removed, 0)
         XCTAssertEqual(fixture.backing.accounts(), [fixture.secretID.uuidString])
+    }
+
+    /// #237 latches a blank file so ordinary saves are refused. The recovery the empty-file and
+    /// read-blocked alerts offer ("Overwrite", `LibraryHealthPresenter.confirmOverwrite`) calls
+    /// `forceOverwriteLibrary(with:)`; it must bypass that latch and leave ordinary saves working
+    /// afterwards. (A blank file has no content to keep, so no pre-overwrite backup is required.)
+    func testOverwriteRecoveryBypassesTheBlankFileLatchAtColdInit() throws {
+        for (label, payload) in Self.blankPayloads {
+            let support = FileManager.default.temporaryDirectory
+                .appendingPathComponent("DevTypeBlankOverwrite-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: support) }
+            let file = support.appendingPathComponent("snippets.json")
+            try payload.write(to: file)
+
+            let store = SnippetStore(
+                location: .init(fileURL: file, expectsExistingLibrary: true),
+                localSupportDirectory: support,
+                watcherFactory: { _ in nil }
+            )
+            XCTAssertFalse(store.saveGroups([]).didSave, "precondition: the blank latch refuses saves: \(label)")
+
+            let defaults = [SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: store.defaultSnippets())]
+            let overwrite = store.forceOverwriteLibrary(with: defaults)
+            XCTAssertTrue(overwrite.didSave, "Overwrite must bypass the blank-file latch: \(label)")
+            XCTAssertNil(store.lastSaveFailure, label)
+            XCTAssertEqual(
+                try SnippetStore.decodeDocument(from: Data(contentsOf: file)).snippets.map(\.triggerKeyword),
+                store.defaultSnippets().map(\.triggerKeyword),
+                label
+            )
+
+            let next = SnippetModel(title: "After", triggerKeyword: ":after", replacementText: "ok")
+            XCTAssertTrue(
+                store.saveGroups([SnippetGroup(name: "General", snippets: [next])]).didSave,
+                "ordinary saves work again once Overwrite replaced the blank file: \(label)"
+            )
+        }
     }
 
     /// A launch onto a blank file, with secrets already in the keychain from an earlier session.
@@ -432,6 +491,7 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
             XCTAssertFalse(store.isLibraryReadFailed, label)
             XCTAssertEqual(store.lastLoadIssue, .emptyFile(path: file.path), label)
             XCTAssertTrue(store.loadSnippets().isEmpty, label)
+            XCTAssertFalse(store.saveGroups([]).didSave, "ordinary saves must be refused on a cold-init blank file: \(label)")
             XCTAssertEqual(try Data(contentsOf: file), payload, label)
             XCTAssertTrue(corruptedCopies(in: support).isEmpty, label)
 
@@ -460,6 +520,8 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
         let drop = SnippetModel(title: "Drop", triggerKeyword: ";d", replacementText: "", isSecret: true)
         secrets.store("keep-me", for: keep.id)
         secrets.store("delete-me", for: drop.id)
+        XCTAssertFalse(fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [keep, drop])]).didSave)
+        XCTAssertTrue(fixture.store.forceOverwriteLibrary(with: []).didSave)
         XCTAssertTrue(fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [keep, drop])]).didSave)
         XCTAssertTrue(fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [keep])]).didSave)
 

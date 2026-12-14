@@ -227,7 +227,7 @@ extension SnippetStore {
                 )
                 if trigger.isEmpty {
                     empties.append(entry)
-                } else {
+                } else if !snippet.isRegexTrigger {
                     byFolded[trigger.lowercased(), default: []].append(entry)
                     all.append(entry)
                 }
@@ -417,6 +417,7 @@ extension SnippetStore {
                 guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                 if let excludingID, snippet.id == excludingID { continue }
                 guard snippet.id != candidate.id else { continue }
+                guard snippet.isRegexTrigger == candidate.isRegexTrigger else { continue }
 
                 let trigger = snippet.triggerKeyword
                 guard !trigger.isEmpty else { continue }
@@ -436,6 +437,9 @@ extension SnippetStore {
                     // Equal folded keys are never strict extensions of each other.
                     continue
                 }
+
+                // Regex triggers do not participate in literal prefix-shadowing.
+                guard !candidate.isRegexTrigger else { continue }
 
                 // Only track prefix shadows while no higher-priority conflict has been found.
                 guard duplicateIDs.isEmpty, !hasOppositeCaseInFolded else { continue }

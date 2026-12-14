@@ -734,6 +734,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     }
 
     private var listenerToken: UUID?
+    private var imageMaterializationObserver: NSObjectProtocol?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -741,6 +742,19 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             listenerStore = library
             listenerToken = library.addGroupListener { [weak self] _ in
                 DispatchQueue.main.async { self?.reloadGroups() }
+            }
+        }
+        if imageMaterializationObserver == nil {
+            imageMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: ImageAttachmentStore.didMaterializeImageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      let path = notification.userInfo?["path"] as? String,
+                      !path.isEmpty else { return }
+                SnippetThumbnailCache.shared.invalidate(path: path)
+                self.tableView.reloadData()
             }
         }
         // §0.3: subscribe to library health so the banner reflects a blocked
@@ -768,6 +782,9 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         listErgonomics.resetAnnouncements()
         if let token = listenerToken {
             listenerStore?.removeListener(token: token)
+        }
+        if let imageMaterializationObserver {
+            NotificationCenter.default.removeObserver(imageMaterializationObserver)
         }
         if let healthToken {
             LibraryHealthMonitor.shared.removeObserver(healthToken)

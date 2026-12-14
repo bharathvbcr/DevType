@@ -327,4 +327,24 @@ final class FillInLivePreviewAndBuilderTests: XCTestCase {
             XCTAssertEqual(error as? FillInBuilder.BuilderError, .contentNotRepresentable)
         }
     }
+
+    /// #147 shares one field between repeated fill-ins with the same name. Keyed on the name alone
+    /// within text/area/popup, a later popup reusing a text field's name was folded into the text
+    /// field: its options vanished and it rendered the typed text. Same name and same kind still
+    /// share a field; a different kind gets its own.
+    func testFillInNameReusedWithAnotherKindKeepsItsOwnField() {
+        let context = MacroRenderContext(clipboardText: "")
+        let template = "%filltext:name=Tier:default=x% / %fillpopup:name=Tier:free:pro:default=pro% / %filltext:name=Tier:default=y%"
+        let fields = MacroParser.fillFields(in: MacroParser.parse(template))
+        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields.map(\.kind), [.text, .popup(options: ["free", "pro"])])
+
+        let expanded = MacroRenderer.expand(
+            content: template,
+            fillValues: [0: "typed", 1: "free"],
+            context: context
+        )
+        XCTAssertNil(expanded.failure)
+        XCTAssertEqual(expanded.text, "typed / free / typed")
+    }
 }
