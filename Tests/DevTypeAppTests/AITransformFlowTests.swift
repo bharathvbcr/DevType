@@ -263,6 +263,17 @@ final class AITransformFlowTests: XCTestCase {
     }
 
     func testPresentFromSandboxOpensActionPanelByDefaultWhenUnset() {
+        // An earlier test's "AI Is Off" toast may still be fading out (ToastPanel.dismiss
+        // animates); the assertion below is about this call, so start from a clear screen.
+        let loc = LocalizationManager.shared
+        let deadline = Date().addingTimeInterval(3)
+        while visibleToast(message: loc.s("ai.alert.disabled.title")) != nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertNil(
+            visibleToast(message: loc.s("ai.alert.disabled.title")),
+            "precondition: no earlier AI-off toast still on screen"
+        )
         let saved = UserDefaults.standard.object(forKey: AIPreferences.enabledKey)
         UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
         defer {
@@ -277,7 +288,6 @@ final class AITransformFlowTests: XCTestCase {
 
         AITransformFlow.presentFromSandbox(input: "**hello** sandbox") { _ in }
 
-        let loc = LocalizationManager.shared
         XCTAssertTrue(AIActionPanel.isOpen, "Fresh installs must open AIActionPanel from Home sandbox without an AI Is Off block")
         XCTAssertNil(visibleToast(message: loc.s("ai.alert.disabled.title")))
     }
