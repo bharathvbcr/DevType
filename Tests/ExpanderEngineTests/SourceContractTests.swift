@@ -1382,6 +1382,7 @@ final class SourceContractTests: XCTestCase {
         let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
         let applyBody = try SourceTree.functionBody("func applyCopyResult(", in: appDelegate)
         let paletteBody = try SourceTree.functionBody("func openCopyPalette(", in: appDelegate)
+        let copyCommandBody = try SourceTree.functionBody("func handleCopyPaletteCommand(", in: appDelegate)
 
         XCTAssertTrue(
             applyBody.contains("clipboardCopyRouter.copy(.secret("),
@@ -1396,7 +1397,11 @@ final class SourceContractTests: XCTestCase {
             "Image snippet copies must route through ClipboardCopyRouter as .userImage."
         )
         XCTAssertTrue(
-            paletteBody.contains("clipboardCopyRouter.copy(.userText("),
+            paletteBody.contains("handleCopyPaletteCommand("),
+            "Copy palette command picks must delegate to handleCopyPaletteCommand."
+        )
+        XCTAssertTrue(
+            copyCommandBody.contains("clipboardCopyRouter.copy(.userText("),
             "Copy palette command text must route through ClipboardCopyRouter as .userText."
         )
         let searchExpansion = try SourceTree.functionBody("func expandFromSearch(", in: appDelegate)
@@ -1438,8 +1443,8 @@ final class SourceContractTests: XCTestCase {
             (searchResidualArm.components(separatedBy: "case .").first ?? "").contains("applyCopyResult(result"),
             "Search expansion must surface an unrecovered keychain-locked / migration failure, not drop it."
         )
-        let paletteCopy = try XCTUnwrap(paletteBody.range(of: "clipboardCopyRouter.copy(.userText("))
-        let paletteUsage = try XCTUnwrap(paletteBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
+        let paletteCopy = try XCTUnwrap(copyCommandBody.range(of: "clipboardCopyRouter.copy(.userText("))
+        let paletteUsage = try XCTUnwrap(copyCommandBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
         XCTAssertLessThan(
             paletteCopy.lowerBound,
             paletteUsage.lowerBound,
