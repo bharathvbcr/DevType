@@ -74,6 +74,8 @@ public struct RenderResult: Equatable {
     /// Key names (e.g. "enter") to press after inserting the text.
     public var trailingKeys: [String]
     public var failure: MacroRenderFailure? = nil
+    /// True when any `%key:` token appeared before trailing position (preceding text or cursor).
+    public var hasInlineKey: Bool = false
 }
 
 public enum MacroParser {
@@ -187,7 +189,8 @@ public enum MacroParser {
     private static func scanBody(
         _ rest: Substring,
         from bodyStart: Substring.Index,
-        allowance: inout Int
+        allowance: inout Int,
+        honorsEscapes: Bool = true
     ) -> ScannedBody? {
         var body = ""
         var index = bodyStart
@@ -197,7 +200,7 @@ public enum MacroParser {
             let character = rest[index]
             if character == "%" {
                 let next = rest.index(after: index)
-                if next < rest.endIndex, rest[next] == "%" {
+                if honorsEscapes, next < rest.endIndex, rest[next] == "%" {
                     body.append("%")
                     index = rest.index(after: next)
                     continue
@@ -242,7 +245,15 @@ public enum MacroParser {
             let prefix = "%\(keyword):"
             guard rest.hasPrefix(prefix) else { continue }
             let bodyStart = rest.index(rest.startIndex, offsetBy: prefix.count)
-            guard let scanned = scanBody(rest, from: bodyStart, allowance: &allowance) else { return nil }
+            // A key name never contains `%`, and TextExpander writes consecutive macros back to
+            // back (`%key:tab%%key:enter%`, `%key:tab%%clipboard%`). Reading `%%` as an
+            // escaped percent there swallowed the next macro into the key name.
+            guard let scanned = scanBody(
+                rest,
+                from: bodyStart,
+                allowance: &allowance,
+                honorsEscapes: keyword != "key"
+            ) else { return nil }
             guard let token = makeToken(keyword: keyword, body: scanned.text) else { return nil }
             return (token, scanned.consumed)
         }
@@ -533,6 +544,42 @@ public enum MacroParser {
         }
     }
 
+    /// The one owner of "this token puts content (or the caret) where a `%key:` would no
+    /// longer be trailing". Decided by the token's kind, never by what it rendered to: a
+    /// `%clipboard%` or a fill field after a key is inline whether or not it happens to be empty
+    /// this time, so the import diagnostic and the runtime refusal cannot disagree on it.
+    static func placesContentAfterKey(_ token: MacroToken) -> Bool {
+        switch token {
+        case .text(let s):
+            return !s.isEmpty
+        case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+             .cursor, .date, .uuid, .random, .counter:
+            return true
+        case .key, .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
+            return false
+        }
+    }
+
+    /// Returns `true` when any `.key` token precedes a content-producing token in `tokens`.
+    /// Keys appearing only at the end of the token stream (followed at most by other `.key`
+    /// tokens or structural markers) are trailing and return `false`.
+    ///
+    /// Static, so it cannot know which optional fill parts the user will switch off: content
+    /// inside a `%fillpart%` counts here, while the render path (`renderDocument`) skips a part
+    /// that is off. The import diagnostic is therefore a superset of runtime refusals, never
+    /// a subset. Every other token is judged by `placesContentAfterKey` on both paths.
+    public static func hasInlineKey(in tokens: [MacroToken]) -> Bool {
+        var sawKey = false
+        for token in tokens {
+            if case .key = token {
+                sawKey = true
+            } else if sawKey, placesContentAfterKey(token) {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - Rendering
 
     public static func render(
@@ -562,20 +609,23 @@ public enum MacroParser {
             document.text.count - (document.text as NSString).substring(to: $0).count
         } ?? 0
         return RenderResult(text: document.failure == nil ? document.text : "", cursorOffsetFromEnd: offset,
-                            trailingKeys: prepared.trailingKeys, failure: document.failure)
+                            trailingKeys: prepared.trailingKeys, failure: document.failure,
+                            hasInlineKey: prepared.hasInlineKey)
     }
 
     static func renderDocument(
         tokens: [MacroToken], fillValues: [Int: String], clipboard: String, now: Date,
         environment: MacroEnvironment
-    ) -> (document: MacroDocument, trailingKeys: [String]) {
+    ) -> (document: MacroDocument, trailingKeys: [String], hasInlineKey: Bool) {
         var out = MacroDocument()
         guard tokens.count <= MacroDocument.maximumOperations else {
             out.failure = .workLimit
-            return (out, [])
+            return (out, [], false)
         }
         let fieldPlan = fillFieldPlan(in: tokens)
         var trailingKeys: [String] = []
+        var sawKey = false
+        var hasInlineKey = false
         var skipDepth = 0
         var activePartStack: [(fieldID: Int, start: Int)] = []
         var volatileOccurrence = 0
@@ -611,6 +661,9 @@ public enum MacroParser {
             if skipDepth > 0 {
                 continue
             }
+            if sawKey, placesContentAfterKey(token) {
+                hasInlineKey = true
+            }
             switch token {
             case .text(let s):
                 out.append(s)
@@ -624,6 +677,7 @@ public enum MacroParser {
                 out.append(clipboard, literal: true)
             case .key(let k):
                 trailingKeys.append(k)
+                sawKey = true
             case .cursor:
                 out.cursor()
             case .date(let format):
@@ -656,6 +710,6 @@ public enum MacroParser {
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
-        return (out, trailingKeys)
+        return (out, trailingKeys, hasInlineKey)
     }
 }

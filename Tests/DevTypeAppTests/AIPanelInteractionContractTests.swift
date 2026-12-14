@@ -6,6 +6,14 @@ import XCTest
 
 @MainActor
 final class AIPanelInteractionContractTests: XCTestCase {
+    private final class MarkedTextStubView: NSTextView {
+        var simulatedHasMarkedText = false
+
+        override func hasMarkedText() -> Bool {
+            simulatedHasMarkedText
+        }
+    }
+
     private var previousLanguage: AppLanguage = .system
 
     override func setUp() {
@@ -15,12 +23,14 @@ final class AIPanelInteractionContractTests: XCTestCase {
         LocalizationManager.shared.language = .en
         AIPreviewPanel.close()
         AIActionPanel.close()
+        InlineSearchPanel.close()
         ToastPanel.dismiss()
     }
 
     override func tearDown() {
         AIPreviewPanel.close()
         AIActionPanel.close()
+        InlineSearchPanel.close()
         ToastPanel.dismiss()
         LocalizationManager.shared.language = previousLanguage
         super.tearDown()
@@ -37,11 +47,33 @@ final class AIPanelInteractionContractTests: XCTestCase {
         }
     }
 
-    private func openKeyablePanel() throws -> NSPanel {
+    private func keyEvent(
+        keyCode: UInt16,
+        characters: String,
+        modifiers: NSEvent.ModifierFlags = [],
+        windowNumber: Int = 0
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    private func openFormKeyablePanel() throws -> FormKeyablePanel {
         try XCTUnwrap(
             NSApp.windows
-                .compactMap { $0 as? NSPanel }
-                .first { $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView }
+                .compactMap { $0 as? FormKeyablePanel }
+                .first { $0.isVisible && $0.canBecomeKey && ($0.contentView is GlassContainerView || $0.contentView is AdaptivePanelContainer) }
         )
     }
 
@@ -53,191 +85,348 @@ final class AIPanelInteractionContractTests: XCTestCase {
         )
     }
 
-    // MARK: - Shared key router
+    private func assertClosedKeyViewLoop(startingAt initial: NSView) {
+        var visited: [ObjectIdentifier] = []
+        var current: NSView? = initial
+        while let view = current {
+            let id = ObjectIdentifier(view)
+            if visited.contains(id) {
+                XCTAssertEqual(id, ObjectIdentifier(initial), "Key-view loop must close back to initial view")
+                break
+            }
+            XCTAssertFalse(view.isHiddenOrHasHiddenAncestor, "Key-view loop must exclude hidden views")
+            if let control = view as? NSControl {
+                XCTAssertTrue(control.isEnabled, "Key-view loop must exclude disabled controls")
+            }
+            visited.append(id)
+            current = view.nextKeyView
+            XCTAssertLessThan(visited.count, 64, "Key-view loop must terminate")
+        }
+        XCTAssertGreaterThan(visited.count, 1, "Key-view loop should include multiple visible controls")
+    }
 
-    func testSharedKeyRouterIgnoresCapsLockAcrossPreviewAndActionPanels() {
+    // MARK: - Unified ModalSheetKeyboardPolicy floating-panel contracts
+
+    func testUnifiedPolicyIgnoresCapsLockAndNumericPadAcrossFloatingPanels() throws {
         XCTAssertEqual(
-            FloatingPanelKeyRouter.normalizedModifiers([.command, .capsLock, .numericPad]),
+            ModalSheetKeyboardPolicy.normalizedModifiers([.command, .capsLock, .numericPad]),
             .command
         )
         XCTAssertTrue(
-            FloatingPanelKeyRouter.normalizedModifiers([.capsLock, .function]).isEmpty
+            ModalSheetKeyboardPolicy.normalizedModifiers([.capsLock, .function]).isEmpty
+        )
+
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+
+        var triggeredShortcuts: [ModalSheetShortcut] = []
+        var submittedCount = 0
+        let previewHandlers = ModalSheetKeyboardHandlers(
+            submitWithEvent: { _ in
+                submittedCount += 1
+                return true
+            },
+            shortcut: { shortcut, _ in
+                triggeredShortcuts.append(shortcut)
+                return true
+            }
         )
 
         XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_ANSI_R),
-                charactersIgnoringModifiers: "R",
-                modifierFlags: [.command, .capsLock],
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: false,
-                isActivableControlFocused: false
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_ANSI_R), characters: "R", modifiers: [.command, .capsLock]),
+                in: panel,
+                handlers: previewHandlers
             ),
-            .retry
+            .handled
         )
         XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_ANSI_C),
-                charactersIgnoringModifiers: "C",
-                modifierFlags: [.command, .capsLock],
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: false,
-                isActivableControlFocused: false
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_ANSI_C), characters: "C", modifiers: [.command, .capsLock]),
+                in: panel,
+                handlers: previewHandlers
             ),
-            .copyAll
+            .handled
         )
         XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_Return),
-                charactersIgnoringModifiers: "\r",
-                modifierFlags: [.capsLock],
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: false,
-                isActivableControlFocused: false
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r", modifiers: [.capsLock]),
+                in: panel,
+                handlers: previewHandlers
             ),
-            .replace([])
+            .handled
         )
         XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_ANSI_KeypadEnter),
-                charactersIgnoringModifiers: "\r",
-                modifierFlags: [.option, .capsLock, .numericPad],
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: false,
-                isActivableControlFocused: false
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(
+                    keyCode: UInt16(kVK_ANSI_KeypadEnter),
+                    characters: "\r",
+                    modifiers: [.option, .capsLock, .numericPad]
+                ),
+                in: panel,
+                handlers: previewHandlers
             ),
-            .replaceAndCopy(.option)
+            .handled
+        )
+        XCTAssertEqual(triggeredShortcuts, [.retry, .copyAll, .replaceAndCopy])
+        XCTAssertEqual(submittedCount, 1)
+
+        var actionShortcuts: [ModalSheetShortcut] = []
+        var actionSubmits = 0
+        let actionHandlers = ModalSheetKeyboardHandlers(
+            submit: { actionSubmits += 1 },
+            shortcut: { shortcut, _ in
+                actionShortcuts.append(shortcut)
+                return true
+            },
+            isEditingTextField: { false }
         )
         XCTAssertEqual(
-            FloatingPanelKeyRouter.actionPanelAction(
-                keyCode: UInt16(kVK_Return),
-                charactersIgnoringModifiers: "\r",
-                modifierFlags: [.capsLock],
-                filteredActionCount: 5,
-                isEditingInstructionField: false,
-                hasMarkedText: false,
-                isSaveSelectionButtonFocused: false
+            ModalSheetKeyboardPolicy.aiActionPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r", modifiers: [.capsLock]),
+                in: panel,
+                handlers: actionHandlers
             ),
-            .confirmReturn
+            .handled
         )
         XCTAssertEqual(
-            FloatingPanelKeyRouter.actionPanelAction(
-                keyCode: UInt16(kVK_ANSI_2),
-                charactersIgnoringModifiers: "2",
-                modifierFlags: [.capsLock],
-                filteredActionCount: 5,
-                isEditingInstructionField: false,
-                hasMarkedText: false,
-                isSaveSelectionButtonFocused: false
+            ModalSheetKeyboardPolicy.aiActionPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_ANSI_2), characters: "2", modifiers: [.capsLock]),
+                in: panel,
+                handlers: actionHandlers
             ),
-            .quickPick(1)
+            .handled
         )
+        XCTAssertEqual(actionSubmits, 1)
+        XCTAssertEqual(actionShortcuts, [.quickPick(1)])
     }
 
-    func testPreviewKeyRouterRespectsFocusedButtonsAndTextViewSelection() {
-        XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_Return),
-                charactersIgnoringModifiers: "\r",
-                modifierFlags: [],
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: false,
-                isActivableControlFocused: true
-            ),
-            .activateFocusedControl
+    func testPreviewPolicyRespectsActivableControlsIncludingSegmentedControlAndPopup() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
         )
-        XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_ANSI_C),
-                charactersIgnoringModifiers: "c",
-                modifierFlags: .command,
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: true,
-                isActivableControlFocused: false
-            ),
-            .passThrough
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let segmented = NSSegmentedControl(labels: ["Unified", "Split"], trackingMode: .selectOne, target: nil, action: nil)
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.addItem(withTitle: "Default")
+        let button = NSButton(title: "Diff", target: nil, action: nil)
+        container.addSubview(segmented)
+        container.addSubview(popup)
+        container.addSubview(button)
+        panel.contentView = container
+
+        XCTAssertTrue(ModalSheetKeyboardPolicy.isActivableControl(segmented))
+        XCTAssertTrue(ModalSheetKeyboardPolicy.isActivableControl(popup))
+        XCTAssertTrue(ModalSheetKeyboardPolicy.isActivableControl(button))
+
+        var submitCount = 0
+        var activatedControls: [NSControl] = []
+        let handlers = ModalSheetKeyboardHandlers(
+            submitWithEvent: { _ in
+                submitCount += 1
+                return true
+            },
+            willActivateControl: { control, _ in
+                activatedControls.append(control)
+            }
         )
+
+        let plainReturn = try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r")
+
+        panel.makeFirstResponder(segmented)
         XCTAssertEqual(
-            FloatingPanelKeyRouter.previewAction(
-                keyCode: UInt16(kVK_ANSI_C),
-                charactersIgnoringModifiers: "c",
-                modifierFlags: .command,
-                isRetryEnabled: true,
-                isCopyEnabled: true,
-                isReplaceAndCopyEnabled: true,
-                isReplaceEnabled: true,
-                hasTextSelection: false,
-                isActivableControlFocused: false
-            ),
-            .copyAll
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(plainReturn, in: panel, handlers: handlers),
+            .deferToTextInput
         )
+        XCTAssertEqual(submitCount, 0)
+
+        panel.makeFirstResponder(popup)
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(plainReturn, in: panel, handlers: handlers),
+            .deferToTextInput
+        )
+        XCTAssertEqual(submitCount, 0)
+
+        panel.makeFirstResponder(button)
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(plainReturn, in: panel, handlers: handlers),
+            .handled
+        )
+        XCTAssertEqual(submitCount, 0)
+        XCTAssertEqual(activatedControls.count, 1)
+        XCTAssertTrue(activatedControls.first === button)
     }
 
-    func testActionPanelKeyRouterRespectsIMEMarkedTextAndFocusedSaveSelectionButton() {
-        for keyCode in [
-            UInt16(kVK_UpArrow),
-            UInt16(kVK_DownArrow),
-            UInt16(kVK_Return),
-            UInt16(kVK_ANSI_KeypadEnter)
+    func testActionPalettePolicyRespectsIMEMarkedTextAndRestrictsBareDigitsWhileEditing() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = MarkedTextStubView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        textView.isEditable = true
+        textView.simulatedHasMarkedText = true
+        panel.contentView = textView
+        panel.makeFirstResponder(textView)
+
+        var picked: [Int] = []
+        var moves: [Int] = []
+        var submits = 0
+        var cancels = 0
+        let handlers = ModalSheetKeyboardHandlers(
+            submit: { submits += 1 },
+            cancel: { cancels += 1 },
+            shortcut: { shortcut, _ in
+                if case .quickPick(let idx) = shortcut {
+                    picked.append(idx)
+                    return true
+                }
+                return false
+            },
+            moveSelection: { delta in
+                moves.append(delta)
+                return true
+            },
+            isEditingTextField: { true }
+        )
+
+        for (code, chars) in [
+            (UInt16(kVK_UpArrow), ""),
+            (UInt16(kVK_DownArrow), ""),
+            (UInt16(kVK_Return), "\r"),
+            (UInt16(kVK_ANSI_KeypadEnter), "\r"),
+            (UInt16(kVK_Escape), "\u{1b}"),
+            (UInt16(kVK_ANSI_1), "1")
         ] {
             XCTAssertEqual(
-                FloatingPanelKeyRouter.actionPanelAction(
-                    keyCode: keyCode,
-                    charactersIgnoringModifiers: nil,
-                    modifierFlags: [],
-                    filteredActionCount: 5,
-                    isEditingInstructionField: false,
-                    hasMarkedText: true,
-                    isSaveSelectionButtonFocused: false
+                ModalSheetKeyboardPolicy.aiActionPalette.resolveKeyEquivalent(
+                    try keyEvent(keyCode: code, characters: chars),
+                    in: panel,
+                    handlers: handlers
                 ),
-                .passThrough
+                .deferToTextInput
             )
         }
+        XCTAssertTrue(picked.isEmpty)
+        XCTAssertTrue(moves.isEmpty)
+        XCTAssertEqual(submits, 0)
+        XCTAssertEqual(cancels, 0)
+
+        // Without marked text, bare digits must still pass through while editing searchField/customField,
+        // whereas Command+1..9 still quick-picks.
+        textView.simulatedHasMarkedText = false
         XCTAssertEqual(
-            FloatingPanelKeyRouter.actionPanelAction(
-                keyCode: UInt16(kVK_ANSI_1),
-                charactersIgnoringModifiers: "1",
-                modifierFlags: [],
-                filteredActionCount: 5,
-                isEditingInstructionField: false,
-                hasMarkedText: true,
-                isSaveSelectionButtonFocused: false
+            ModalSheetKeyboardPolicy.aiActionPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_ANSI_3), characters: "3"),
+                in: panel,
+                handlers: handlers
             ),
-            .passThrough
+            .passthrough
         )
+        XCTAssertTrue(picked.isEmpty)
+
         XCTAssertEqual(
-            FloatingPanelKeyRouter.actionPanelAction(
-                keyCode: UInt16(kVK_Return),
-                charactersIgnoringModifiers: "\r",
-                modifierFlags: [],
-                filteredActionCount: 5,
-                isEditingInstructionField: false,
-                hasMarkedText: false,
-                isSaveSelectionButtonFocused: true
+            ModalSheetKeyboardPolicy.aiActionPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: UInt16(kVK_ANSI_3), characters: "3", modifiers: .command),
+                in: panel,
+                handlers: handlers
             ),
-            .activateSaveSelection
+            .handled
         )
+        XCTAssertEqual(picked, [2])
     }
 
-    // MARK: - AIPreviewPanel focus, streaming indicator, and VoiceOver announcements
+    /// Ported from #223's removed FloatingPanelKeyRouter test: with a text selection in the
+    /// result, ⌘C belongs to the text system (copy the selection), not to "copy all".
+    func testPreviewCommandCWithActiveTextSelectionPassesThroughAndCopiesAllOtherwise() throws {
+        AIPreviewPanel.present(
+            input: "**bold text**",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            onReplace: { _, _ in }
+        )
+        let panel = try openFormKeyablePanel()
+        spin(0.05)
+        let copyButton = try button(action: "copyTapped", in: panel)
+        XCTAssertTrue(copyButton.isEnabled, "A finished local transform must enable Copy")
+        let resultView = try XCTUnwrap(
+            descendants(of: try XCTUnwrap(panel.contentView))
+                .compactMap { $0 as? NSTextView }
+                .first { !$0.isHiddenOrHasHiddenAncestor && !$0.string.isEmpty }
+        )
+        XCTAssertTrue(panel.makeFirstResponder(resultView))
+        let commandC = try keyEvent(
+            keyCode: UInt16(kVK_ANSI_C),
+            characters: "c",
+            modifiers: .command,
+            windowNumber: panel.windowNumber
+        )
+        let handler = try XCTUnwrap(panel.shortcutHandler)
+
+        let pasteboard = NSPasteboard.general
+        let savedString = pasteboard.string(forType: .string)
+        defer {
+            pasteboard.clearContents()
+            if let savedString { pasteboard.setString(savedString, forType: .string) }
+        }
+        let sentinel = "sentinel-\(UUID().uuidString)"
+        pasteboard.clearContents()
+        pasteboard.setString(sentinel, forType: .string)
+
+        resultView.setSelectedRange(NSRange(location: 0, length: 4))
+        XCTAssertFalse(
+            handler(.copyAll, commandC),
+            "⌘C with an active text selection must pass through to the text system"
+        )
+        XCTAssertEqual(pasteboard.string(forType: .string), sentinel, "Declining ⌘C must not copy anything")
+
+        resultView.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(handler(.copyAll, commandC), "⌘C without a selection must copy the whole result")
+        spin(0.05)
+        XCTAssertNotEqual(pasteboard.string(forType: .string), sentinel)
+    }
+
+    /// #223's FormKeyablePanel resolves the keyboard policy in both performKeyEquivalent and
+    /// keyDown. A key the policy handles must still run its handler exactly once when it is
+    /// delivered through AppKit's full event path.
+    func testFormKeyablePanelRunsAHandledShortcutOncePerKeyEvent() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        panel.keyboardPolicy = .aiActionPalette
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        let table = NSTableView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        root.addSubview(table)
+        panel.contentView = root
+        var picks: [Int] = []
+        panel.shortcutHandler = { shortcut, _ in
+            guard case .quickPick(let index) = shortcut else { return false }
+            picks.append(index)
+            return true
+        }
+        defer { panel.close() }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(panel.makeFirstResponder(table))
+
+        let digit = try keyEvent(keyCode: UInt16(kVK_ANSI_3), characters: "3", windowNumber: panel.windowNumber)
+        NSApp.sendEvent(digit)
+        spin(0.02)
+        XCTAssertEqual(picks, [2], "A bare digit with the table focused must quick-pick exactly once")
+    }
+
+    // MARK: - AIPreviewPanel focus, key-view loop, streaming indicator, and VoiceOver announcements
 
     func testPreviewPanelSetsInitialFirstResponderOnOpen() throws {
         AIPreviewPanel.present(
@@ -247,9 +436,56 @@ final class AIPanelInteractionContractTests: XCTestCase {
             onReplace: { _, _ in }
         )
 
-        let panel = try openKeyablePanel()
+        let panel = try openFormKeyablePanel()
+        XCTAssertEqual(panel.keyboardPolicy, .aiPreview)
+        XCTAssertFalse(panel.autorecalculatesKeyViewLoop)
         XCTAssertNotNil(panel.firstResponder)
         XCTAssertTrue(panel.firstResponder is NSTextView)
+        if let initial = panel.initialFirstResponder {
+            assertClosedKeyViewLoop(startingAt: initial)
+        } else {
+            XCTFail("Expected initialFirstResponder to be set by KeyViewLoopCoordinator")
+        }
+    }
+
+    func testPreviewPanelFocusesVisibleControlDuringAsyncGenerationAndDiffModeReturnDoesNotReplace() throws {
+        var deliverCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+        var replaceCount = 0
+
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            onReplace: { _, _ in replaceCount += 1 },
+            generationRunner: { _, _, _, _, _, _, completion in
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openFormKeyablePanel()
+        let firstResponderView = try XCTUnwrap(panel.firstResponder as? NSView)
+        XCTAssertFalse(
+            firstResponderView.isHiddenOrHasHiddenAncestor,
+            "Opening AIPreviewPanel during async generation must focus a visible control, not hidden textView"
+        )
+        assertClosedKeyViewLoop(startingAt: try XCTUnwrap(panel.initialFirstResponder))
+
+        try XCTUnwrap(deliverCompletion)(.success("Updated output text"))
+        spin(0.05)
+
+        let diffButton = try button(action: "diffTapped", in: panel)
+        diffButton.performClick(nil)
+
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let diffModeControl = try XCTUnwrap(views.compactMap { $0 as? NSSegmentedControl }.first)
+        XCTAssertFalse(diffModeControl.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(panel.makeFirstResponder(diffModeControl))
+
+        let handled = panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r"))
+        XCTAssertFalse(handled, "Return on focused diffModeControl must defer natively instead of triggering Replace")
+        XCTAssertEqual(replaceCount, 0)
+        XCTAssertTrue(AIPreviewPanel.isOpen)
     }
 
     func testPreviewPanelKeepsStreamingIndicatorVisibleAfterFirstPartialAndHidesOnCompletion() throws {
@@ -268,7 +504,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
             }
         )
 
-        let panel = try openKeyablePanel()
+        let panel = try openFormKeyablePanel()
         let views = descendants(of: try XCTUnwrap(panel.contentView))
         let indicators = views.compactMap { $0 as? NSProgressIndicator }
         let primarySpinner = try XCTUnwrap(indicators.first)
@@ -317,7 +553,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
             loc.s("ai.preview.announce.started", loc.s(AITransformKind.rewrite.localizationKey))
         )
 
-        let panel = try openKeyablePanel()
+        let panel = try openFormKeyablePanel()
         try XCTUnwrap(deliverCompletion)(.success("Updated output text"))
         spin(0.05)
 
@@ -373,7 +609,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
         XCTAssertEqual(announcements.last?.1, .high)
     }
 
-    // MARK: - AIActionPanel availability, focus rings, and row accessibility
+    // MARK: - AIActionPanel availability, key-view loop, digit guard, and VoiceOver announcements
 
     func testActionPanelShowsSpecificAvailabilityReasonDefaultFocusRingsAndGroupedRowAccessibility() throws {
         let loc = LocalizationManager.shared
@@ -386,7 +622,9 @@ final class AIPanelInteractionContractTests: XCTestCase {
         )
 
         spin(0.05)
-        let panel = try openKeyablePanel()
+        let panel = try openFormKeyablePanel()
+        XCTAssertEqual(panel.keyboardPolicy, .aiActionPalette)
+        XCTAssertFalse(panel.autorecalculatesKeyViewLoop)
         let content = try XCTUnwrap(panel.contentView)
         content.layoutSubtreeIfNeeded()
         let views = descendants(of: content)
@@ -400,6 +638,7 @@ final class AIPanelInteractionContractTests: XCTestCase {
 
         let searchField = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
         XCTAssertEqual(searchField.focusRingType, .default)
+        assertClosedKeyViewLoop(startingAt: searchField)
 
         let customField = try XCTUnwrap(
             views.compactMap { $0 as? NSTextField }
@@ -420,5 +659,135 @@ final class AIPanelInteractionContractTests: XCTestCase {
                 "Row descendants must be hidden from AX so VoiceOver reads one grouped row"
             )
         }
+    }
+
+    func testActionPanelDoesNotQuickPickDigitsWhileEditingSearchFieldAndPostsVoiceOverAnnouncements() throws {
+        let loc = LocalizationManager.shared
+        var pickedActions: [AIActionSelection] = []
+        var announcements: [String] = []
+
+        AIActionPanel.present(
+            input: "Some selected text",
+            source: .live,
+            loc: loc,
+            onPick: { selection, _ in pickedActions.append(selection) },
+            onAnnouncement: { message, _ in announcements.append(message) }
+        )
+
+        spin(0.05)
+        let panel = try openFormKeyablePanel()
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let searchField = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+        XCTAssertTrue(panel.makeFirstResponder(searchField))
+
+        // Bare digit while searchField has an active field editor must NOT fire quick-pick.
+        XCTAssertFalse(
+            panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_ANSI_1), characters: "1"))
+        )
+        XCTAssertTrue(pickedActions.isEmpty)
+        XCTAssertTrue(AIActionPanel.isOpen)
+
+        // Filtering posts coalesced result count and empty-state announcements.
+        searchField.stringValue = "zzzz-no-match-1234"
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: searchField)
+        spin(0.35)
+        XCTAssertTrue(
+            announcements.contains { $0.contains(loc.s("ai.palette.empty")) },
+            "Empty filter state must post a VoiceOver announcement"
+        )
+
+        announcements.removeAll()
+        searchField.stringValue = "proof"
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: searchField)
+        spin(0.35)
+        XCTAssertFalse(
+            announcements.isEmpty,
+            "Matching filter results must post a VoiceOver result-count announcement"
+        )
+    }
+
+    // MARK: - InlineSearchPanel popover Return activation, key trapping, and AX attributes
+
+    func testInlineSearchPanelActionsButtonReturnOpensPopoverTrapsKeysAndExposesAXStates() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-inline-search-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        _ = store.saveGroups([
+            SnippetGroup(
+                name: "General",
+                snippets: [
+                    SnippetModel(title: "Greeting", triggerKeyword: ":hi", replacementText: "Hello!")
+                ]
+            )
+        ])
+
+        var picks: [InlineSearchPanel.Pick] = []
+        InlineSearchPanel.open(store: store, mode: .insert) { pick, _, _ in
+            picks.append(pick)
+        }
+        let deadline = Date().addingTimeInterval(SelectionReader.readBudgetSeconds + 2)
+        while !InlineSearchPanel.isOpen, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        spin(0.05)
+
+        let panel = try openFormKeyablePanel()
+        XCTAssertEqual(panel.keyboardPolicy, .inlineSearchPalette)
+        XCTAssertFalse(panel.autorecalculatesKeyViewLoop)
+
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let searchField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable }
+        )
+        // With an empty query the command section leads the list (ties keep the canonical
+        // commands-first order), so the first selectable row is a command and the snippet
+        // actions button stays hidden. Search for the snippet so it is the selected row.
+        searchField.stringValue = "Greeting"
+        let searchDelegate = try XCTUnwrap(searchField.delegate as? NSControlTextEditingDelegate)
+        searchDelegate.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: searchField))
+        spin(0.05)
+
+        let actionsButton = try button(action: "toggleActionPopover", in: panel)
+        XCTAssertFalse(actionsButton.isHidden)
+        XCTAssertFalse(actionsButton.isAccessibilityExpanded())
+        assertClosedKeyViewLoop(startingAt: searchField)
+
+        // Pressing Return on focused actionsButton opens actionPopover instead of committing snippet.
+        XCTAssertTrue(panel.makeFirstResponder(actionsButton))
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_Return), characters: "\r")))
+        XCTAssertTrue(picks.isEmpty, "Return on focused actionsButton must open popover, not expand snippet")
+        XCTAssertTrue(actionsButton.isAccessibilityExpanded())
+
+        let popover = try XCTUnwrap(
+            descendants(of: try XCTUnwrap(panel.contentView)).first { $0.accessibilityRole() == .menu }
+        )
+        XCTAssertFalse(popover.isHidden)
+        XCTAssertFalse((popover.accessibilityLabel() ?? "").isEmpty)
+
+        let menuItems = descendants(of: popover).filter { $0.accessibilityRole() == .menuItem }
+        guard menuItems.count >= 2 else {
+            return XCTFail("Expected at least two action rows in the popover, found \(menuItems.count)")
+        }
+        XCTAssertTrue(menuItems[0].isAccessibilitySelected())
+        XCTAssertFalse(menuItems[1].isAccessibilitySelected())
+
+        // Unhandled keys must be trapped while popover is open and must not reach searchField.
+        let queryBefore = searchField.stringValue
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_ANSI_A), characters: "a")))
+        XCTAssertEqual(searchField.stringValue, queryBefore)
+
+        // Down arrow moves selection inside popover and updates AX selected states.
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_DownArrow), characters: "")))
+        XCTAssertFalse(menuItems[0].isAccessibilitySelected())
+        XCTAssertTrue(menuItems[1].isAccessibilitySelected())
+
+        // Escape closes popover without dismissing the panel.
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: UInt16(kVK_Escape), characters: "\u{1b}")))
+        XCTAssertTrue(popover.isHidden)
+        XCTAssertFalse(actionsButton.isAccessibilityExpanded())
+        XCTAssertTrue(InlineSearchPanel.isOpen)
     }
 }

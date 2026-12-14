@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import ExpanderEngine
 @testable import DevTypeAppCore
 
 /// Verifies that `DevTypeTheme` semantic tokens resolve to distinct Light/Dark values,
@@ -68,6 +69,14 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         view.frame = NSRect(x: 0, y: 0, width: 320, height: 240)
         window.contentView = view
         return window
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        var result: [NSView] = [view]
+        for subview in view.subviews {
+            result.append(contentsOf: descendants(of: subview))
+        }
+        return result
     }
 
     private func postDisplayOptionsDidChange() {
@@ -296,5 +305,228 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertNil(weakHairline, "HairlineView must not leak via display options observer")
         XCTAssertNil(weakContainer, "GlassContainerView must not leak via display options observer")
         XCTAssertNil(weakCard, "GlassCardView must not leak via display options observer")
+    }
+
+    // MARK: - Migrated AppCore surfaces
+
+    @MainActor
+    func testFillInPanelPreviewBoxAndVerticalDividerUpdateOnAppearanceAndIncreaseContrast() throws {
+        _ = NSApplication.shared
+        DevTypeAccessibility.increaseContrastOverride = false
+
+        let template = "Hi %filltext:name=Name:default=Ada%."
+        let context = MacroRenderContext(clipboardText: "")
+        let probe = MacroRenderer.expand(content: template, context: context)
+        let panel = FillInPanel.present(
+            title: "Greeting",
+            fields: probe.fillFields,
+            preview: { values in
+                MacroRenderer.preview(content: template, fillValues: values, context: context)
+            },
+            completion: { _ in }
+        )
+        defer { panel.close() }
+
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let previewBox = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("fillin.previewBox") } as? ThemedSurfaceView
+        )
+        let divider = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("fillin.verticalDivider") } as? HairlineView
+        )
+
+        panel.appearance = NSAppearance(named: .aqua)
+        let lightBG = try resolved(previewBox.layer?.backgroundColor)
+        let lightBorder = try resolved(previewBox.layer?.borderColor)
+        let lightDivider = try resolved(divider.layer?.backgroundColor)
+
+        panel.appearance = NSAppearance(named: .darkAqua)
+        let darkBG = try resolved(previewBox.layer?.backgroundColor)
+        let darkBorder = try resolved(previewBox.layer?.borderColor)
+        let darkDivider = try resolved(divider.layer?.backgroundColor)
+
+        XCTAssertNotEqual(lightBG, darkBG, "FillInPanel previewBox background must update on appearance change")
+        XCTAssertNotEqual(lightBorder, darkBorder, "FillInPanel previewBox border must update on appearance change")
+        XCTAssertNotEqual(lightDivider, darkDivider, "FillInPanel verticalDivider must update on appearance change")
+        XCTAssertEqual(lightBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .aqua))
+        XCTAssertEqual(darkBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .darkAqua))
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        postDisplayOptionsDidChange()
+        let highContrastBorder = try resolved(previewBox.layer?.borderColor)
+        let highContrastDivider = try resolved(divider.layer?.backgroundColor)
+        XCTAssertGreaterThan(highContrastBorder.a, darkBorder.a)
+        XCTAssertGreaterThan(highContrastDivider.a, darkDivider.a)
+    }
+
+    @MainActor
+    func testFillInBuilderSheetContainersUpdateOnAppearanceAndIncreaseContrast() throws {
+        _ = NSApplication.shared
+        DevTypeAccessibility.increaseContrastOverride = false
+
+        let controller = FillInBuilderController(
+            initial: FillInSpec(kind: .area, name: "Notes", defaultValue: "Hello"),
+            isEditing: false,
+            onSave: { _ in },
+            onCancel: {}
+        )
+        let window = hostInWindow(controller.view)
+        let views = descendants(of: controller.view)
+
+        let previewBox = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("fillin.builder.previewBox") } as? ThemedSurfaceView
+        )
+        let areaBox = try XCTUnwrap(controller.defaultAreaView.enclosingScrollView?.superview as? ThemedSurfaceView)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let previewLightBG = try resolved(previewBox.layer?.backgroundColor)
+        let areaLightBG = try resolved(areaBox.layer?.backgroundColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let previewDarkBG = try resolved(previewBox.layer?.backgroundColor)
+        let previewDarkBorder = try resolved(previewBox.layer?.borderColor)
+        let areaDarkBG = try resolved(areaBox.layer?.backgroundColor)
+        let areaDarkBorder = try resolved(areaBox.layer?.borderColor)
+
+        XCTAssertNotEqual(previewLightBG, previewDarkBG)
+        XCTAssertNotEqual(areaLightBG, areaDarkBG)
+        XCTAssertEqual(previewLightBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .aqua))
+        XCTAssertEqual(areaDarkBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .darkAqua))
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        postDisplayOptionsDidChange()
+        XCTAssertGreaterThan(try resolved(previewBox.layer?.borderColor).a, previewDarkBorder.a)
+        XCTAssertGreaterThan(try resolved(areaBox.layer?.borderColor).a, areaDarkBorder.a)
+    }
+
+    func testExpansionStageDelimiterChipsUpdateOnAppearanceAndIncreaseContrast() throws {
+        DevTypeAccessibility.increaseContrastOverride = false
+
+        let stage = ExpansionStageView(frame: NSRect(x: 0, y: 0, width: 480, height: 60))
+        stage.updateTrigger(":sig", delimiterMode: .keepDelimiter, delimiterSet: .allNonWord)
+        stage.updatePreview("Best regards", fillInsText: nil)
+        let window = hostInWindow(stage)
+
+        let views = descendants(of: stage)
+        let delimiterChip = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("editor.stage.delimiterChip") } as? ThemedSurfaceView
+        )
+        let keptDelimiterChip = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("editor.stage.keptDelimiterChip") } as? ThemedSurfaceView
+        )
+
+        window.appearance = NSAppearance(named: .aqua)
+        let delimiterLightBG = try resolved(delimiterChip.layer?.backgroundColor)
+        let keptLightBG = try resolved(keptDelimiterChip.layer?.backgroundColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let delimiterDarkBG = try resolved(delimiterChip.layer?.backgroundColor)
+        let delimiterDarkBorder = try resolved(delimiterChip.layer?.borderColor)
+        let keptDarkBG = try resolved(keptDelimiterChip.layer?.backgroundColor)
+        let keptDarkBorder = try resolved(keptDelimiterChip.layer?.borderColor)
+
+        XCTAssertNotEqual(delimiterLightBG, delimiterDarkBG)
+        XCTAssertNotEqual(keptLightBG, keptDarkBG)
+        XCTAssertEqual(delimiterLightBG, try resolved(DevTypeTheme.subtleControlFill, appearance: .aqua))
+        XCTAssertEqual(keptDarkBG, try resolved(DevTypeTheme.subtleControlFill, appearance: .darkAqua))
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        postDisplayOptionsDidChange()
+        XCTAssertGreaterThan(try resolved(delimiterChip.layer?.borderColor).a, delimiterDarkBorder.a)
+        XCTAssertGreaterThan(try resolved(keptDelimiterChip.layer?.borderColor).a, keptDarkBorder.a)
+    }
+
+    func testMarkdownPreviewToggleButtonUsesDynamicHoverFill() throws {
+        let button = MarkdownPreviewToggleButton(title: "Preview", symbol: "eye", target: nil, action: nil)
+        let window = hostInWindow(button)
+        button.frame = NSRect(x: 0, y: 0, width: 96, height: 20)
+        button.setHoveringForTesting(true)
+
+        let lightHover = try resolved(DevTypeTheme.subtleControlFillHover, appearance: .aqua)
+        let darkHover = try resolved(DevTypeTheme.subtleControlFillHover, appearance: .darkAqua)
+        XCTAssertNotEqual(lightHover, darkHover)
+        XCTAssertEqual(lightHover.r, 0, "Light Mode hover fill should use dark ink overlay, not white")
+        XCTAssertGreaterThan(lightHover.a, 0)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let lightRep = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+        button.cacheDisplay(in: button.bounds, to: lightRep)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let darkRep = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+        button.cacheDisplay(in: button.bounds, to: darkRep)
+
+        XCTAssertNotEqual(
+            lightRep.tiffRepresentation,
+            darkRep.tiffRepresentation,
+            "MarkdownPreviewToggleButton hover rendering must adapt between Light Mode and Dark Mode"
+        )
+    }
+
+    @MainActor
+    func testVoiceHUDControlsUpdateOnAppearanceAndIncreaseContrast() throws {
+        _ = NSApplication.shared
+        DevTypeAccessibility.increaseContrastOverride = false
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        let views = descendants(of: try XCTUnwrap(hud.contentView))
+        let cancelButton = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("voice.hud.cancel") } as? ThemedButton
+        )
+        let lockButton = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("voice.hud.lock") } as? ThemedButton
+        )
+        let escHint = try XCTUnwrap(
+            views.first { $0.identifier == NSUserInterfaceItemIdentifier("voice.hud.escHint") } as? ThemedSurfaceView
+        )
+
+        hud.appearance = NSAppearance(named: .aqua)
+        let cancelLightBG = try resolved(cancelButton.layer?.backgroundColor)
+        let lockLightBG = try resolved(lockButton.layer?.backgroundColor)
+        let lockLightBorder = try resolved(lockButton.layer?.borderColor)
+        let escLightBG = try resolved(escHint.layer?.backgroundColor)
+        let escLightBorder = try resolved(escHint.layer?.borderColor)
+
+        hud.appearance = NSAppearance(named: .darkAqua)
+        let cancelDarkBG = try resolved(cancelButton.layer?.backgroundColor)
+        let lockDarkBG = try resolved(lockButton.layer?.backgroundColor)
+        let lockDarkBorder = try resolved(lockButton.layer?.borderColor)
+        let escDarkBG = try resolved(escHint.layer?.backgroundColor)
+        let escDarkBorder = try resolved(escHint.layer?.borderColor)
+
+        XCTAssertNotEqual(cancelLightBG, cancelDarkBG, "VoiceHUD cancel button fill must update on appearance change")
+        XCTAssertNotEqual(lockLightBG, lockDarkBG, "VoiceHUD lock button fill must update on appearance change")
+        XCTAssertNotEqual(lockLightBorder, lockDarkBorder, "VoiceHUD lock button border must update on appearance change")
+        XCTAssertNotEqual(escLightBG, escDarkBG, "VoiceHUD Esc hint fill must update on appearance change")
+        XCTAssertNotEqual(escLightBorder, escDarkBorder, "VoiceHUD Esc hint border must update on appearance change")
+
+        DevTypeAccessibility.increaseContrastOverride = true
+        postDisplayOptionsDidChange()
+        XCTAssertGreaterThan(
+            try resolved(escHint.layer?.borderColor).a,
+            escDarkBorder.a,
+            "VoiceHUD Esc hint border must strengthen live under Increase Contrast"
+        )
+    }
+
+    func testImportWarningBannerUpdatesOnAppearanceChange() throws {
+        let banner = SnippetImportPreviewSheet.makeWarningBanner(notes: [.richTextDowngraded(1)])
+        XCTAssertTrue(banner is ThemedSurfaceView)
+        let window = hostInWindow(banner)
+
+        window.appearance = NSAppearance(named: .aqua)
+        let lightBG = try resolved(banner.layer?.backgroundColor)
+        let lightBorder = try resolved(banner.layer?.borderColor)
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        let darkBG = try resolved(banner.layer?.backgroundColor)
+        let darkBorder = try resolved(banner.layer?.borderColor)
+
+        XCTAssertNotEqual(lightBG, darkBG, "Import warning banner fill must update on appearance change")
+        XCTAssertNotEqual(lightBorder, darkBorder, "Import warning banner border must update on appearance change")
+        XCTAssertEqual(lightBG, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.14), appearance: .aqua))
+        XCTAssertEqual(darkBG, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.14), appearance: .darkAqua))
+        XCTAssertEqual(lightBorder, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.32), appearance: .aqua))
+        XCTAssertEqual(darkBorder, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.32), appearance: .darkAqua))
     }
 }
