@@ -179,4 +179,120 @@ final class ClipboardCopyUXTests: XCTestCase {
             .map(\.stringValue)
         XCTAssertFalse(labels.contains(LocalizationManager.shared.s("voice.hud.copied")))
     }
+
+    func testToastRemainsVisibleAcrossApplicationActivationNotifications() {
+        ToastPanel.dismiss()
+        let message = "Survives focus handoff"
+        ToastPanel.show(message, duration: 5.0)
+        XCTAssertNotNil(visibleToast(message: message))
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertNotNil(
+            visibleToast(message: message),
+            "App activation handoffs must not dismiss an active toast."
+        )
+    }
+
+    func testToastStacksBelowVisibleActivityHUDAndRepositionsOnHide() throws {
+        let previousReduceMotion = DevTypeAccessibility.reduceMotionOverride
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = previousReduceMotion }
+
+        ToastPanel.dismiss()
+        let center = AsyncOperationCenter()
+        let hud = ActivityStatusHUDPanel(operationCenter: center)
+        defer { hud.orderOut(nil) }
+
+        let opID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running Proofread…",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+
+        let message = "Stacked below HUD"
+        ToastPanel.show(message, duration: 5.0)
+        let toast = try XCTUnwrap(visibleToast(message: message, excluding: hud))
+
+        if let screen = hud.screen {
+            let expectedStacked = ToastPanel.targetOrigin(
+                for: toast.frame.size,
+                in: screen.visibleFrame,
+                below: hud.frame
+            )
+            XCTAssertEqual(toast.frame.origin.y, expectedStacked.y, accuracy: 1.0)
+            XCTAssertLessThanOrEqual(
+                toast.frame.maxY,
+                hud.frame.minY - ToastPanel.hudStackSpacing + 1.0
+            )
+
+            center.finish(id: opID)
+            let expectedTopRight = ToastPanel.targetOrigin(
+                for: toast.frame.size,
+                in: screen.visibleFrame,
+                below: nil
+            )
+            XCTAssertEqual(toast.frame.origin.y, expectedTopRight.y, accuracy: 1.0)
+        } else {
+            center.finish(id: opID)
+        }
+    }
+
+    func testToastTargetOriginClampsToBottomMarginWhenHUDIsTall() {
+        let visibleFrame = NSRect(x: 0, y: 40, width: 1_280, height: 700)
+        let toastSize = NSSize(width: 380, height: 64)
+
+        let normalHUD = NSRect(x: 944, y: 608, width: 320, height: 120)
+        let stacked = ToastPanel.targetOrigin(for: toastSize, in: visibleFrame, below: normalHUD)
+        XCTAssertEqual(stacked.x, visibleFrame.maxX - toastSize.width - 16, accuracy: 0.01)
+        XCTAssertEqual(stacked.y, normalHUD.minY - toastSize.height - ToastPanel.hudStackSpacing, accuracy: 0.01)
+
+        let tallHUD = NSRect(x: 944, y: 80, width: 320, height: 648)
+        let clamped = ToastPanel.targetOrigin(for: toastSize, in: visibleFrame, below: tallHUD)
+        XCTAssertEqual(clamped.y, visibleFrame.minY + 12, accuracy: 0.01)
+
+        let unstacked = ToastPanel.targetOrigin(for: toastSize, in: visibleFrame, below: nil)
+        XCTAssertEqual(unstacked.y, visibleFrame.maxY - toastSize.height - 12, accuracy: 0.01)
+    }
+
+    func testToastErrorAndSuccessTonesApplyDistinctSemanticColors() throws {
+        ToastPanel.dismiss()
+        let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        func resolve(_ color: NSColor) -> NSColor? {
+            var resolved: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = color.usingColorSpace(.sRGB)
+            }
+            return resolved
+        }
+
+        ToastPanel.show("Failure feedback", symbol: "xmark.circle.fill", tone: .error, preempt: true)
+        let errorToast = try XCTUnwrap(visibleToast(message: "Failure feedback"))
+        let errorGlass = try XCTUnwrap(errorToast.contentView as? GlassContainerView)
+        let errorIcon = try XCTUnwrap(
+            descendants(of: errorGlass.contentView).compactMap { $0 as? NSImageView }.first
+        )
+        let errorTint = try XCTUnwrap(errorIcon.contentTintColor)
+
+        ToastPanel.show("Success feedback", symbol: "checkmark.circle.fill", tone: .success, preempt: true)
+        let successToast = try XCTUnwrap(visibleToast(message: "Success feedback"))
+        let successGlass = try XCTUnwrap(successToast.contentView as? GlassContainerView)
+        let successIcon = try XCTUnwrap(
+            descendants(of: successGlass.contentView).compactMap { $0 as? NSImageView }.first
+        )
+        let successTint = try XCTUnwrap(successIcon.contentTintColor)
+
+        let resolvedError = try XCTUnwrap(resolve(errorTint))
+        let resolvedSuccess = try XCTUnwrap(resolve(successTint))
+        XCTAssertNotEqual(resolvedError, resolvedSuccess)
+        XCTAssertEqual(resolvedError, resolve(DevTypeTheme.accentBright))
+        XCTAssertEqual(resolvedSuccess, resolve(DevTypeTheme.statusGreen))
+        XCTAssertEqual(resolve(ToastPanel.Tone.warning.accentColor), resolve(DevTypeTheme.statusOrange))
+        XCTAssertEqual(resolve(ToastPanel.Tone.info.accentColor), resolve(DevTypeTheme.accent))
+    }
 }

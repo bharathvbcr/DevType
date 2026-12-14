@@ -16,6 +16,19 @@
 "menu.recent" = "最近の展開";
 "menu.recent.empty" = "最近の展開なし";
 "menu.recent.unavailable" = "その最近のスニペットは利用できなくなりました。";
+"menu.recentDictations" = "最近の音声入力";
+"menu.recentDictations.empty" = "最近の音声入力なし";
+"menu.recentDictations.clear" = "最近の音声入力を消去";
+"menu.recentDictations.cleared" = "配信済みの音声入力を消去しました";
+"menu.recentDictations.clear.confirm.title" = "配信済みの音声入力を消去しますか？";
+"menu.recentDictations.clear.confirm.message" = "配信済みのすべての音声入力の音声と文字起こしが完全に削除されます。未配信の音声入力は保持されます。";
+"menu.recentDictations.clear.confirm.action" = "消去";
+"menu.recentDictations.copied" = "音声入力をコピーしました";
+"menu.recentDictations.unavailable" = "その音声入力は利用できなくなりました。";
+"menu.recentDictations.review" = "確認";
+"menu.recentDictations.state.delivered" = "配信済み";
+"menu.recentDictations.state.undelivered" = "未配信";
+"menu.recentDictations.itemTooltip" = "クリックして文字起こしをコピー。Optionキーを押しながらクリックで確認・再挿入・削除できます。";
 "menu.openAtLogin" = "ログイン時に開く";
 "menu.language" = "言語";
 "menu.troubleshooting" = "トラブルシューティング";
@@ -235,6 +248,8 @@
 "activity.library.emptyFile.details" = "DevTypeは空のファイルを有効なライブラリとして扱わず、現在のスニペットを保持しました。";
 "activity.library.saveFailed.title" = "ライブラリを保存できませんでした";
 "activity.library.saveFailed.details" = "最新のライブラリ変更はディスクに書き込まれていません。管理画面を開いて再試行してください。";
+"activity.library.backupFailed.title" = "ライブラリのバックアップに失敗しました";
+"activity.library.backupFailed.details" = "最新のライブラリ変更は保存されましたが、事前のバックアップを作成できませんでした。";
 "activity.library.conflicts.title" = "スニペットの競合を確認してください";
 "activity.library.conflicts.details" = "%d件の競合するスニペットを管理画面で確認してください。";
 "activity.library.restored.title" = "ライブラリを復元しました";
@@ -258,6 +273,10 @@
 "activity.recovery.activityDetails" = "%d 文字 · %@ に録音";
 "activity.recovery.title" = "復元された音声入力";
 "activity.recovery.subtitle" = "未配信の音声セッションを確認";
+"activity.recovery.subtitle.delivered" = "最近の音声入力を確認";
+"activity.recovery.insertPreviousApp" = "前のアプリに挿入";
+"activity.recovery.inserted" = "前のアプリに音声入力を挿入しました";
+"activity.recovery.noPreviousApp" = "挿入先の前のアプリが見つかりません。代わりに文字起こしをコピーしてください。";
 "activity.recovery.guidance" = "この音声入力は %d 文字で、%@ に録音されました。削除するまで、テキストは保持された音声セッションに残ります。";
 "activity.recovery.transcript" = "復元された音声入力の文字起こし";
 "activity.recovery.copied" = "復元された音声入力をコピーしました";
@@ -285,7 +304,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "選択テキストを読み上げ";
+"menu.pauseSpeaking" = "読み上げを一時停止";
+"menu.resumeSpeaking" = "読み上げを再開";
 "home.hotkeys.speakSelection" = "選択テキストを読み上げ";
+"home.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -295,6 +317,7 @@
 "activity.op.ai.running" = "%@を実行中…";
 "activity.op.whisper.title" = "ローカルWhisperモデル";
 "activity.op.whisper.downloading" = "ダウンロード中…";
+"activity.op.whisper.downloadingModel" = "%@ をダウンロード中…";
 "activity.op.whisper.progress" = "ダウンロード中… %d%%";
 "activity.op.appleSpeech.title" = "Apple音声モデル";
 "activity.op.appleSpeech.installing" = "オンデバイス音声アセットをインストール中…";
@@ -313,3 +336,47 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"menu.transcriptionStudio" = "文字起こしスタジオ…";
+
+/* Crash Reporter & Local Crash History */
+"crash.window.title" = "DevType クラッシュレポーター";
+"crash.header.title" = "DevType が予期せず終了しました";
+"crash.header.subtitle" = "内容を確認し、必要に応じてローカル診断バンドルを書き出せます。";
+"crash.summary.title" = "クラッシュの概要";
+"crash.meta.detected" = "検出日時: %@";
+"crash.meta.version" = "バージョン: %@";
+"crash.meta.macOS" = "macOS: %@";
+"crash.meta.exception" = "例外: %@";
+"crash.meta.queue" = "障害キュー: %@";
+"crash.meta.ips" = "クラッシュレポート: %@";
+"crash.value.uncleanExit" = "異常終了";
+"crash.value.unknown" = "不明";
+"crash.value.unavailable" = "利用不可";
+"crash.value.none" = "なし";
+"crash.sections.title" = "含める診断セクション";
+"crash.toggle.identity" = "バイナリ識別情報と権限状態を含める";
+"crash.toggle.logs" = "最近の診断ログ（OSLog とミラー）を含める";
+"crash.toggle.ips" = "検証済み .ips クラッシュレポートを含める";
+"crash.toggle.ips.named" = "検証済み .ips クラッシュレポートを含める（%@）";
+"crash.toggle.ips.unavailable" = "検証済み .ips クラッシュレポートを含める（利用不可）";
+"crash.privacy.note" = "データは自動送信されません。書き出した .zip バンドルを GitHub Issue に添付しない限り、すべての記録はこの Mac 内に留まります。";
+"crash.preview.title" = "バンドル内容のプレビュー";
+"crash.preview.loading" = "診断プレビューを読み込み中…";
+"crash.status.ready" = "含めるセクションを選んで .zip バンドルを書き出すか、このウィンドウを閉じてください。";
+"crash.status.exporting" = "診断バンドルを書き出し中…";
+"crash.status.exported" = "%@ を書き出しました。Finder で表示するか、GitHub Issue に添付できます。";
+"crash.status.exportFailed" = "診断バンドルを書き出せませんでした。フォルダの権限を確認してもう一度お試しください。";
+"crash.action.export" = "バンドルを書き出す…";
+"crash.action.reveal" = "Finder で表示";
+"crash.action.reportIssue" = "問題を報告";
+"crash.action.dismiss" = "閉じる";
+"crash.export.panel.title" = "クラッシュ診断バンドルを書き出す";
+"crash.export.panel.prompt" = "書き出す";
+"crash.export.panel.message" = "サニタイズ済みの .zip クラッシュ診断バンドルの保存先を選択してください。";
+"diagnostics.crashes.title" = "クラッシュ履歴";
+"diagnostics.crashes.hint" = "この Mac にローカル保存された最近の異常終了です。インシデントを選択して詳細確認や診断バンドルの書き出しができます。";
+"diagnostics.crashes.empty" = "ローカルに記録されたクラッシュはありません。";
+"diagnostics.crashes.selector" = "記録されたクラッシュインシデント";
+"diagnostics.crashes.item" = "%@ — %@ (%@)";
+"diagnostics.crashes.export" = "バンドルを書き出す…";
+"diagnostics.crashes.inspect" = "詳細確認と報告…";

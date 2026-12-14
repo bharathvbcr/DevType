@@ -341,5 +341,144 @@ final class CoreUXRegressionTests: XCTestCase {
                 isVoiceCaptureActive: true
             )
         )
+        XCTAssertFalse(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Copied!",
+                priority: .medium,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+        XCTAssertFalse(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Speaking",
+                priority: .low,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Speaking",
+                priority: .low,
+                allowDuringSpeechPlayback: true,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                "Failed. Speech unavailable",
+                priority: .high,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+    }
+
+    func testAccessibilitySpeechPlaybackTracksIndependentSources() {
+        let primarySource = "test.speech.primary"
+        let auditionSource = "test.speech.audition"
+        defer {
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: primarySource)
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: auditionSource)
+        }
+
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        DevTypeAccessibility.setSpeechPlaybackActive(true, source: primarySource)
+        DevTypeAccessibility.setSpeechPlaybackActive(true, source: auditionSource)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        // Stopping one playback source must not clear suppression while another source is still active.
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: auditionSource)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: primarySource)
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+    }
+
+    func testVoiceHUDAnnouncesSpeakingAndPausedTransitionsAndClearsFlagOnHide() {
+        _ = NSApplication.shared
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel, allowDuringSpeechPlayback: Bool)] = []
+        let hud = VoiceHUDPanel(announcerWithSpeechOverride: { message, priority, allowDuringSpeechPlayback in
+            announcements.append((message, priority, allowDuringSpeechPlayback))
+        })
+        defer { hud.hide() }
+
+        let loc = LocalizationManager.shared
+        let text = "Hello offline speech"
+
+        // Word-progress updates while `.speaking` must deduplicate to a single `.low` announcement
+        // with `allowDuringSpeechPlayback: true`.
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: text.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: text.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.hud.status.speaking"))
+        XCTAssertEqual(announcements[0].priority, .low)
+        XCTAssertTrue(announcements[0].allowDuringSpeechPlayback)
+
+        // Transitioning to `.paused` clears the HUD playback flag and announces once at `.medium`.
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: text.utf16.count),
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: text.utf16.count),
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements[1].message, loc.s("voice.hud.status.paused"))
+        XCTAssertEqual(announcements[1].priority, .medium)
+        XCTAssertFalse(announcements[1].allowDuringSpeechPlayback)
+
+        // Resuming playback re-enables suppression and announces `.speaking` again.
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 14, utf16Length: 6, totalUTF16Length: text.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements[2].message, loc.s("voice.hud.status.speaking"))
+        XCTAssertEqual(announcements[2].priority, .low)
+        XCTAssertTrue(announcements[2].allowDuringSpeechPlayback)
+
+        // Hiding the HUD clears the speech playback flag and resets deduplication for the next session.
+        hud.hide()
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: text.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+        XCTAssertEqual(announcements.count, 4)
+        XCTAssertEqual(announcements[3].message, loc.s("voice.hud.status.speaking"))
+        XCTAssertEqual(announcements[3].priority, .low)
+        XCTAssertTrue(announcements[3].allowDuringSpeechPlayback)
     }
 }

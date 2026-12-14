@@ -178,7 +178,7 @@ set_staged_plist_entry "DTPlatformVersion" "${DT_PLATFORM_VER}"
 
 # §7.5: signing assets live in Resources/ for discoverability but must not be copied
 # into the shipped bundle.
-RESOURCE_EXCLUDES=("Info.plist" "DevType.entitlements")
+RESOURCE_EXCLUDES=("Info.plist" "DevType.entitlements" "DevType.release.entitlements")
 is_excluded_resource() {
   local name="$1" ex
   for ex in "${RESOURCE_EXCLUDES[@]}"; do
@@ -186,7 +186,23 @@ is_excluded_resource() {
   done
   return 1
 }
-ENTITLEMENTS="${ROOT}/Resources/DevType.entitlements"
+PROVISIONING_PROFILE="${DEVTYPE_PROVISIONING_PROFILE:-}"
+ENTITLEMENTS="$(devtype_select_entitlements "${SIGN_KIND}" "${ROOT}" "${PROVISIONING_PROFILE}")"
+USES_RELEASE_ENTITLEMENTS=0
+if [[ "${ENTITLEMENTS}" == "${ROOT}/Resources/DevType.release.entitlements" ]]; then
+  # The release profile is a template; sign the copy rendered against this profile's team.
+  USES_RELEASE_ENTITLEMENTS=1
+  PROFILE_DECODED="$(mktemp -t devtype-profile)"
+  ENTITLEMENTS_RENDERED="$(mktemp -t devtype-release-entitlements)"
+  trap 'rm -f "${PLIST_STAGED}" "${PROFILE_DECODED}" "${ENTITLEMENTS_RENDERED}"' EXIT
+  if ! security cms -D -i "${PROVISIONING_PROFILE}" > "${PROFILE_DECODED}" 2>/dev/null; then
+    echo "error: could not decode provisioning profile ${PROVISIONING_PROFILE}" >&2
+    exit 1
+  fi
+  devtype_render_release_entitlements \
+    "${ROOT}/Resources/DevType.release.entitlements" "${PROFILE_DECODED}" "${ENTITLEMENTS_RENDERED}"
+  ENTITLEMENTS="${ENTITLEMENTS_RENDERED}"
+fi
 
 # codesign prints several lines; piping it into a consumer that exits early (awk exit,
 # head) SIGPIPEs codesign, and under `set -o pipefail` that non-zero status propagates
@@ -336,6 +352,30 @@ if [[ -n "${OLD_SOURCE_HASH}" && "${NEW_SOURCE_HASH}" == "${OLD_SOURCE_HASH}" ]]
   BINARY_UNCHANGED=1
 fi
 
+# Embedded whisper.framework (PR #186). When the executable links it, a missing copy is fatal:
+# the packaged app would otherwise die in dyld at launch.
+WHISPER_FW_SRC="${PRODUCT_DIR}/whisper.framework"
+WHISPER_FW_HASH_STAMP="${APP_BUNDLE}.whisper-framework-sha256"
+REQUIRE_WHISPER_FW=0
+if devtype_binary_links_whisper_framework "${BINARY}"; then
+  REQUIRE_WHISPER_FW=1
+fi
+NEW_WHISPER_FW_HASH=""
+if [[ -d "${WHISPER_FW_SRC}" ]]; then
+  NEW_WHISPER_FW_HASH="$(devtype_whisper_framework_hash "${WHISPER_FW_SRC}")"
+elif [[ "${REQUIRE_WHISPER_FW}" -eq 1 ]]; then
+  echo "error: ${BINARY} links whisper.framework but ${WHISPER_FW_SRC} is missing" >&2
+  exit 1
+fi
+OLD_WHISPER_FW_HASH=""
+if [[ -f "${WHISPER_FW_HASH_STAMP}" ]]; then
+  OLD_WHISPER_FW_HASH="$(tr -d '[:space:]' < "${WHISPER_FW_HASH_STAMP}")"
+fi
+WHISPER_FW_UNCHANGED=0
+if [[ "${NEW_WHISPER_FW_HASH}" == "${OLD_WHISPER_FW_HASH}" ]]; then
+  WHISPER_FW_UNCHANGED=1
+fi
+
 ENTITLEMENTS_CURRENT=0
 if devtype_entitlements_are_current \
     "${ENTITLEMENTS}" "${ENTITLEMENTS_HASH_STAMP}" "${APP_BUNDLE}"; then
@@ -448,7 +488,8 @@ SKIP_RESIGN=0
 if [[ "${BINARY_UNCHANGED}" -eq 1 \
    && "${IDENTITY_SUPPORT_UNCHANGED}" -eq 1 \
    && "${BINARY_ALIGN_OK}" -eq 1 \
-   && "${ENTITLEMENTS_CURRENT}" -eq 1 ]] \
+   && "${ENTITLEMENTS_CURRENT}" -eq 1 \
+   && "${WHISPER_FW_UNCHANGED}" -eq 1 ]] \
    && bundle_codesign_ok "${APP_BUNDLE}" \
    && devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
   SKIP_RESIGN=1
@@ -511,8 +552,33 @@ else
     rm -f "${RELEASE_NOTES_DST}"
   fi
 
+  # Embed dynamic frameworks produced by SwiftPM binary targets (e.g. whisper.framework)
+  # so the packaged .app launches without relying on .build/ rpaths.
+  FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
+  if [[ -d "${WHISPER_FW_SRC}" ]]; then
+    mkdir -p "${FRAMEWORKS_DIR}"
+    rm -rf "${FRAMEWORKS_DIR}/whisper.framework"
+    cp -R "${WHISPER_FW_SRC}" "${FRAMEWORKS_DIR}/whisper.framework"
+    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
+    fi
+  fi
+
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"
+
+  # Embed the provisioning profile only when signing a provisioned Developer ID build
+  # with Data Protection Keychain entitlements; remove any stale profile on local builds.
+  if [[ "${USES_RELEASE_ENTITLEMENTS}" -eq 1 && -f "${PROVISIONING_PROFILE}" ]]; then
+    cp "${PROVISIONING_PROFILE}" "${CONTENTS}/embedded.provisionprofile"
+  else
+    rm -f "${CONTENTS}/embedded.provisionprofile"
+  fi
+
+  # The nested whisper.framework is signed first, on its own (same runtime policy as the bundle).
+  if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
+    devtype_sign_whisper_framework "${SIGN_ARG}" "${HARDENED}" "${FRAMEWORKS_DIR}/whisper.framework"
+  fi
 
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
   # Only runs when SPM binary or identity support changed (or prior signature invalid).
@@ -609,11 +675,18 @@ if ! codesign --verify --strict "${APP_BUNDLE}" >/dev/null 2>&1; then
   exit 1
 fi
 if ! devtype_signed_entitlements_match "${ENTITLEMENTS}" "${APP_BUNDLE}"; then
-  echo "error: embedded entitlements do not match Resources/DevType.entitlements" >&2
+  echo "error: embedded entitlements do not match ${ENTITLEMENTS}" >&2
+  exit 1
+fi
+if [[ "${SIGN_KIND}" != "developer-id" ]] && devtype_entitlements_has_data_protection_keychain "${ENTITLEMENTS}"; then
+  echo "error: non-Developer-ID build (${SIGN_KIND}) must not embed Data Protection Keychain entitlements" >&2
   exit 1
 fi
 if ! devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
   echo "error: packaged Hardened Runtime state does not match effective policy ${HARDENED}" >&2
+  exit 1
+fi
+if ! devtype_verify_whisper_framework "${APP_BUNDLE}" "${REQUIRE_WHISPER_FW}" "${HARDENED}"; then
   exit 1
 fi
 
@@ -621,6 +694,11 @@ fi
 # (Cannot compare MacOS/DevType sha256 to SPM — codesign rewrites the Mach-O signature blob.)
 printf '%s\n' "${NEW_SOURCE_HASH}" > "${SOURCE_HASH_STAMP}"
 printf '%s\n' "${NEW_ENTITLEMENTS_HASH}" > "${ENTITLEMENTS_HASH_STAMP}"
+if [[ -n "${NEW_WHISPER_FW_HASH}" ]]; then
+  printf '%s\n' "${NEW_WHISPER_FW_HASH}" > "${WHISPER_FW_HASH_STAMP}"
+else
+  rm -f "${WHISPER_FW_HASH_STAMP}"
+fi
 
 CDHASH="$(awk -F= '/^CDHash=/{print $2; exit}' <<<"${SIGNED_INFO}")"
 # The designated requirement is what TCC stores; print it so a CDHash-pinned bundle

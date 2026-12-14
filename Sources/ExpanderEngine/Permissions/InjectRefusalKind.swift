@@ -76,6 +76,11 @@ public enum InjectRefusalKind: String, Equatable, Sendable, CaseIterable {
     /// beside the original — the duplicate this refusal exists to prevent.
     case selectionReplaceUnconfirmed
 
+    /// The snippet put a `%key:` before its text or caret. DevType presses keys only after the
+    /// whole expansion, so it refuses rather than typing the text and pressing the key at the end.
+    /// A property of the snippet, not of the engine: restarting cannot change it.
+    case inlineKeyMacro
+
     case unknown
 
     /// Whether restarting the event tap could plausibly change this outcome.
@@ -127,6 +132,8 @@ public enum InjectRefusalKind: String, Equatable, Sendable, CaseIterable {
             return "recovery.refuse.selectionSource"
         case .selectionReplaceUnconfirmed:
             return "recovery.refuse.selectionReplace"
+        case .inlineKeyMacro:
+            return "recovery.refuse.inlineKey"
         case .unknown:
             return "recovery.refuse.generic"
         }
@@ -159,6 +166,9 @@ public struct InjectRefusal: Equatable, Sendable {
 }
 
 extension InjectRefusalKind {
+    /// Pipeline path every inline-`%key:` refusal is recorded under (pipeline and event tap).
+    public static let inlineKeyRefusalPath = "inlineKeyMacro"
+
     /// The single owner of (raw reason, pipeline path) → meaning.
     ///
     /// Raw refusal prose can contain attachment paths or text-mismatch evidence, so the sentence
@@ -257,6 +267,11 @@ extension InjectRefusalKind {
             return InjectRefusal(
                 kind: .selectionReplaceUnconfirmed,
                 sentence: known ? reason : SelectionReplacementGuard.Refusal.selectionChanged.reason
+            )
+        case InjectRefusalKind.inlineKeyRefusalPath:
+            return InjectRefusal(
+                kind: .inlineKeyMacro,
+                sentence: "Inline key macro refused — only trailing %key: macros are supported"
             )
         case "aiResultPlanRefused", "searchExpansionPlanRefused":
             return reason.localizedCaseInsensitiveContains("post events")

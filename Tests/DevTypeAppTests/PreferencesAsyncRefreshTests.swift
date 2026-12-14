@@ -354,6 +354,48 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         XCTAssertFalse(managed.isModelButtonEnabled)
     }
 
+    func testWhisperModelManagerPresentationStates() {
+        let checking = WhisperModelManagerPresentation.resolve(
+            modelStatus: nil,
+            isDownloading: false,
+            hasFileOnDisk: false
+        )
+        XCTAssertEqual(checking.engineStatusKey, "status.checking")
+        XCTAssertTrue(checking.isDownloadButtonHidden)
+        XCTAssertTrue(checking.isDeleteButtonHidden)
+
+        let missing = WhisperModelManagerPresentation.resolve(
+            modelStatus: .missing,
+            isDownloading: false,
+            hasFileOnDisk: false
+        )
+        XCTAssertEqual(missing.engineStatusKey, "prefs.voice.speechModels.status.needsModel")
+        XCTAssertFalse(missing.isDownloadButtonHidden)
+        XCTAssertTrue(missing.isDownloadButtonEnabled)
+        XCTAssertEqual(missing.downloadButtonTitleKey, "prefs.voice.whisper.download")
+        XCTAssertTrue(missing.isDeleteButtonHidden)
+
+        let downloading = WhisperModelManagerPresentation.resolve(
+            modelStatus: .missing,
+            isDownloading: true,
+            hasFileOnDisk: false
+        )
+        XCTAssertEqual(downloading.engineStatusKey, "prefs.voice.whisper.downloading")
+        XCTAssertEqual(downloading.downloadButtonTitleKey, "common.cancel")
+        XCTAssertTrue(downloading.isDownloadButtonEnabled)
+        XCTAssertFalse(downloading.isModelPopupEnabled)
+
+        let corrupt = WhisperModelManagerPresentation.resolve(
+            modelStatus: .digestMismatch,
+            isDownloading: false,
+            hasFileOnDisk: true
+        )
+        XCTAssertEqual(corrupt.engineStatusKey, "prefs.voice.speechModels.status.modelCorrupt")
+        XCTAssertEqual(corrupt.downloadButtonTitleKey, "prefs.voice.whisper.redownload")
+        XCTAssertFalse(corrupt.isDeleteButtonHidden)
+        XCTAssertTrue(corrupt.isDeleteButtonEnabled)
+    }
+
     func testPreferencesUsesGenerationGatesAtBothAsyncEndpointCallSites() throws {
         let source = try PreferencesSource.read()
 
@@ -362,14 +404,10 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         XCTAssertTrue(source.contains("geminiKeyValidationLifecycle.claim("))
         XCTAssertTrue(source.contains("prepareForLocalizationReplacement()"))
         XCTAssertTrue(source.contains("invalidateGeminiKeyValidation(resetPresentation: true)"))
-        XCTAssertTrue(source.contains("whisperActionLifecycle.claimCompletion("))
         XCTAssertTrue(source.contains("operationCenter.startWhisperModelDownload("))
-        XCTAssertTrue(source.contains("whisperActionLifecycle.begin(.serverStart)"))
-        XCTAssertTrue(source.contains("WhisperControlsPresentation.resolve("))
-        XCTAssertTrue(source.contains("WhisperServerToggleDecision.resolve("))
+        XCTAssertTrue(source.contains("WhisperModelManagerPresentation.resolve("))
         XCTAssertTrue(source.contains("operationCenter.hasPreferencesLocalizationBlockingOperation"))
-        XCTAssertTrue(source.contains("whisperServerStartTask = Task { @MainActor [weak self] in"))
-        XCTAssertTrue(source.contains("WhisperServerSetup.detect(endpoint: endpoint)"))
+        XCTAssertTrue(source.contains("WhisperServerSetup.inspectModel(selectedModelID)"))
         XCTAssertTrue(source.contains("applyWhisperReadinessPresentation()"))
         XCTAssertTrue(
             source.contains("guard !geminiKeyValidationLifecycle.isActive else { return }"),
@@ -381,7 +419,7 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         )
         XCTAssertTrue(
             source.contains("current.blocksLocalizationReplacement"),
-            "Controller replacement must wait while its Gemini, Whisper, or coordinator-owned operation owns the UI."
+            "Controller replacement must wait while its Gemini or coordinator-owned operation owns the UI."
         )
         XCTAssertTrue(
             source.contains("retryDeferredLocalizationRefresh()"),
@@ -389,35 +427,8 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         )
         XCTAssertEqual(
             source.components(separatedBy: "onLocalizationBlockingOperationDidEnd?()").count - 1,
-            6,
-            "Gemini, Whisper server start, and coordinator-owned download/install completion paths must all release the deferred rebuild."
-        )
-
-        let toggleStart = try XCTUnwrap(source.range(of: "@objc private func toggleWhisperServer()"))
-        let invalidationStart = try XCTUnwrap(
-            source.range(
-                of: "func invalidateWhisperActions()",
-                range: toggleStart.upperBound..<source.endIndex
-            )
-        )
-        let toggleBody = source[toggleStart.lowerBound..<invalidationStart.lowerBound]
-        let cancelPending = try XCTUnwrap(toggleBody.range(of: "cancelPendingWhisperServerStart()"))
-        let stop = try XCTUnwrap(toggleBody.range(of: "controller.stop()"))
-        XCTAssertLessThan(
-            cancelPending.lowerBound,
-            stop.lowerBound,
-            "Stop must retire the active startup request before terminating its child."
-        )
-        let startRequest = try XCTUnwrap(toggleBody.range(of: "begin(.serverStart)"))
-        let startTask = try XCTUnwrap(toggleBody.range(of: "whisperServerStartTask = Task"))
-        let pendingStartPresentation = toggleBody[startRequest.lowerBound..<startTask.lowerBound]
-        XCTAssertTrue(
-            pendingStartPresentation.contains("applyWhisperReadinessPresentation()"),
-            "The initial pending state must use the same cancelable projection as later readiness reloads."
-        )
-        XCTAssertFalse(
-            pendingStartPresentation.contains("whisperServerButton.isEnabled = false"),
-            "Starting the server must not disable its only Cancel action."
+            3,
+            "Gemini validation and coordinator-owned download/install completion paths must all release the deferred rebuild."
         )
 
         // The Voice pane owns its operations; the host's teardown retires them.
@@ -480,5 +491,81 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
             source.contains("Self(statusKey: \"prefs.advanced.copyFailed\", tintRole: .failure)"),
             "A refused pasteboard write must surface a localized failure instead of success."
         )
+
+        let repairStart = try XCTUnwrap(
+            source.range(of: "@objc private func repairSecretStorage()", range: collectStart.upperBound..<source.endIndex)
+        )
+        let collectBody = source[collectStart.lowerBound..<repairStart.lowerBound]
+        XCTAssertTrue(
+            collectBody.contains("store.collectOrphanedImagesAsync(dryRun: true)"),
+            "Orphan cleanup must preview candidates with a checked dry run first, off the main thread."
+        )
+        XCTAssertTrue(
+            collectBody.contains("DevTypeAlert.confirm(") && collectBody.contains("destructive: true"),
+            "Orphan cleanup must require destructive confirmation before deleting image files."
+        )
+        XCTAssertTrue(
+            collectBody.contains("self.store.collectOrphanedImagesAsync(dryRun: false)"),
+            "Confirmed orphan cleanup must re-verify store health and digest before deleting, off the main thread."
+        )
+        XCTAssertTrue(
+            collectBody.contains("OrphanImageCleanupPresentation.resolve(result)"),
+            "Orphan cleanup must project typed outcomes through OrphanImageCleanupPresentation."
+        )
+        XCTAssertTrue(
+            collectBody.contains("LibraryHealthMonitor.shared.refresh()"),
+            "Refused orphan cleanup must refresh library health surfacing."
+        )
+    }
+
+    func testOrphanImageCleanupPresentationMapsAllCheckedOutcomes() {
+        let none = OrphanImageCleanupPresentation.resolve(.completed(.init()))
+        XCTAssertEqual(none.statusKey, "prefs.advanced.orphans.none")
+        XCTAssertNil(none.count)
+        XCTAssertEqual(none.tintRole, .success)
+        XCTAssertFalse(none.refreshesLibraryHealth)
+
+        let removed = OrphanImageCleanupPresentation.resolve(.completed(.init(removed: ["a.png", "b.png"])))
+        XCTAssertEqual(removed.statusKey, "prefs.advanced.orphans.result")
+        XCTAssertEqual(removed.count, 2)
+        XCTAssertEqual(removed.tintRole, .success)
+        XCTAssertFalse(removed.refreshesLibraryHealth)
+
+        let deferred = OrphanImageCleanupPresentation.resolve(.deferredRemoteChange)
+        XCTAssertEqual(deferred.statusKey, "manager.action.stale.message")
+        XCTAssertNil(deferred.count)
+        XCTAssertEqual(deferred.tintRole, .warning)
+        XCTAssertFalse(deferred.refreshesLibraryHealth)
+
+        let refused = OrphanImageCleanupPresentation.resolve(.refusedUnhealthy)
+        XCTAssertEqual(refused.statusKey, "prefs.advanced.orphans.blocked")
+        XCTAssertNil(refused.count)
+        XCTAssertEqual(refused.tintRole, .warning)
+        XCTAssertTrue(refused.refreshesLibraryHealth)
+
+        let protectedOnly = OrphanImageCleanupPresentation.resolve(
+            .completed(.init(removed: [], protectedByBackups: ["kept.png"]))
+        )
+        XCTAssertEqual(protectedOnly.statusKey, "prefs.advanced.orphans.protectedOnly")
+        XCTAssertNil(protectedOnly.count)
+        XCTAssertEqual(protectedOnly.protectedCount, 1)
+        XCTAssertEqual(protectedOnly.tintRole, .success)
+
+        let withProtected = OrphanImageCleanupPresentation.resolve(
+            .completed(.init(removed: ["a.png", "b.png"], protectedByBackups: ["kept.png"]))
+        )
+        XCTAssertEqual(withProtected.statusKey, "prefs.advanced.orphans.resultWithProtected")
+        XCTAssertEqual(withProtected.count, 2)
+        XCTAssertEqual(withProtected.protectedCount, 1)
+
+        let unreadable = OrphanImageCleanupPresentation.resolve(.refusedUnreadableBackup)
+        XCTAssertEqual(unreadable.statusKey, "prefs.advanced.orphans.skippedUnreadable")
+        XCTAssertEqual(unreadable.tintRole, .warning)
+        XCTAssertFalse(unreadable.refreshesLibraryHealth,
+                       "An unreadable backup is not a library-health failure and must not say so.")
+
+        let unsupported = OrphanImageCleanupPresentation.resolve(.refusedUnsupportedBackup)
+        XCTAssertEqual(unsupported.statusKey, "prefs.advanced.orphans.skippedUnsupported")
+        XCTAssertEqual(unsupported.tintRole, .warning)
     }
 }

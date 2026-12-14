@@ -110,6 +110,59 @@ devtype_effective_hardened_runtime() {
   esac
 }
 
+devtype_select_entitlements() {
+  local sign_kind="$1"
+  local root_dir="$2"
+  local provisioning_profile="${3:-}"
+
+  # Data Protection Keychain entitlements (keychain-access-groups) require a provisioning
+  # profile and Developer ID signing; AMFI SIGKILLs self-signed or ad-hoc binaries that
+  # claim them. Fall back to the local entitlement profile whenever either is absent.
+  if [[ "${sign_kind}" == "developer-id" && -n "${provisioning_profile}" && -f "${provisioning_profile}" ]]; then
+    printf '%s\n' "${root_dir}/Resources/DevType.release.entitlements"
+  else
+    printf '%s\n' "${root_dir}/Resources/DevType.entitlements"
+  fi
+}
+
+devtype_entitlements_has_data_protection_keychain() {
+  local plist="$1"
+  # At least one keychain-access-groups element. plutil ships with macOS; no python3 needed.
+  plutil -extract keychain-access-groups.0 raw -o /dev/null "${plist}" >/dev/null 2>&1
+}
+
+# Resources/DevType.release.entitlements is a template: `$(AppIdentifierPrefix)` is an Xcode
+# build setting that codesign never expands, so signing the file as-is would claim a literal
+# "$(AppIdentifierPrefix)com.devtype.app.vault" group the profile does not grant. Render it
+# against the *decoded* provisioning profile (`security cms -D -i <profile>`): substitute the
+# profile's TeamIdentifier, and copy the application / team identifier entitlements the profile
+# itself grants, when it grants them. Fails (non-zero) rather than emitting an unexpanded template.
+devtype_render_release_entitlements() {
+  local template="$1"
+  local profile_plist="$2"
+  local out="$3"
+  local team key value
+  team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "${profile_plist}" 2>/dev/null)" || team=""
+  if [[ ! "${team}" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "error: provisioning profile has no valid TeamIdentifier" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016 # the literal Xcode setting "$(AppIdentifierPrefix)" is the match
+  sed -e 's/\$(AppIdentifierPrefix)/'"${team}"'./g' "${template}" > "${out}"
+  # shellcheck disable=SC2016 # a literal "$(" means an unexpanded build setting
+  if grep -Fq '$(' "${out}"; then
+    echo "error: ${template} still has an unexpanded build setting after rendering" >&2
+    return 1
+  fi
+  for key in com.apple.application-identifier com.apple.developer.team-identifier; do
+    if value="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:${key}" "${profile_plist}" 2>/dev/null)"; then
+      /usr/libexec/PlistBuddy -c "Delete :${key}" "${out}" >/dev/null 2>&1 || true
+      /usr/libexec/PlistBuddy -c "Add :${key} string ${value}" "${out}" >/dev/null
+    fi
+  done
+  plutil -lint "${out}" >/dev/null
+}
+
 devtype_bundle_hardened_runtime_matches() {
   local signed_target="$1"
   local required="$2"
@@ -127,4 +180,79 @@ devtype_bundle_hardened_runtime_matches() {
       return 1
       ;;
   esac
+}
+
+# --- Embedded whisper.framework (SwiftPM binary target, PR #186) -------------------------------
+
+devtype_whisper_framework_path() {
+  printf '%s\n' "$1/Contents/Frameworks/whisper.framework"
+}
+
+# 0 when the Mach-O links whisper.framework (so the packaged app dies in dyld without it).
+devtype_binary_links_whisper_framework() {
+  local binary="$1"
+  otool -L "${binary}" 2>/dev/null | grep -q 'whisper\.framework/'
+}
+
+# Content fingerprint of a framework tree (relative paths + file bytes, symlink targets). A changed
+# framework must force the re-sign path even when the DevType binary itself is unchanged.
+devtype_whisper_framework_hash() {
+  local framework="$1"
+  [[ -d "${framework}" && ! -L "${framework}" ]] || return 1
+  (
+    cd "${framework}" || exit 1
+    find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r entry; do
+      if [[ -L "${entry}" ]]; then
+        printf 'L %s -> %s\n' "${entry}" "$(readlink "${entry}")"
+      else
+        printf 'F %s %s\n' "${entry}" "$(shasum -a 256 "${entry}" | awk '{print $1}')"
+      fi
+    done
+  ) | shasum -a 256 | awk '{print $1}'
+}
+
+# Signs the nested framework before the bundle (no --deep), with the bundle's runtime policy.
+devtype_sign_whisper_framework() {
+  local sign_arg="$1"
+  local hardened="$2"
+  local framework="$3"
+  local extra=()
+  if [[ "${hardened}" == "1" ]]; then
+    extra+=(--options runtime --timestamp)
+  fi
+  codesign --force --sign "${sign_arg}" ${extra[@]+"${extra[@]}"} "${framework}" >/dev/null
+}
+
+# Packaged-bundle check: the framework must be a real directory (never a symlink out of the
+# bundle), pass a strict signature check, and match the bundle's Hardened Runtime state.
+# required=1 (the executable links it) turns absence into a failure.
+devtype_verify_whisper_framework() {
+  local app="$1"
+  local required="${2:-0}"
+  local hardened="${3:-}"
+  local framework
+  framework="$(devtype_whisper_framework_path "${app}")"
+
+  if [[ ! -e "${framework}" && ! -L "${framework}" ]]; then
+    if [[ "${required}" == "1" ]]; then
+      echo "error: ${app} links whisper.framework but Contents/Frameworks/whisper.framework is missing" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [[ -L "${framework}" || ! -d "${framework}" ]]; then
+    echo "error: ${framework} must be a regular directory inside the bundle" >&2
+    return 1
+  fi
+  if ! codesign --verify --strict "${framework}" >/dev/null 2>&1; then
+    echo "error: ${framework} failed codesign --verify --strict" >&2
+    return 1
+  fi
+  if [[ -n "${hardened}" ]]; then
+    if ! devtype_bundle_hardened_runtime_matches "${framework}" "${hardened}"; then
+      echo "error: ${framework} Hardened Runtime state does not match ${hardened}" >&2
+      return 1
+    fi
+  fi
+  return 0
 }
