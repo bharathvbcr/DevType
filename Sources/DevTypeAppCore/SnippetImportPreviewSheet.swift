@@ -814,8 +814,14 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         restoreExcludedSnippets()
     }
 
+    /// The report the Export Report button writes: the plan as it would be committed now,
+    /// with the user's exclusions and quick-fix remediations applied.
+    var exportReportResult: SnippetImporter.ImportResult {
+        currentPlan.result
+    }
+
     @objc private func exportReportTapped() {
-        Self.presentExportReportPanel(for: preview.plan.result, from: view.window, loc: loc)
+        Self.presentExportReportPanel(for: exportReportResult, from: view.window, loc: loc)
     }
 
     static func presentExportReportPanel(

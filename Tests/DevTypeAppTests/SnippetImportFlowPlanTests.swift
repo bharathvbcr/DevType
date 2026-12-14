@@ -687,4 +687,43 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
         XCTAssertNil(host.attachedSheet)
         XCTAssertFalse(presentation.isVisible)
     }
+
+    @MainActor
+    func testExportReportWritesTheRemediatedPlanNotTheParsedOne() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewExport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let payload = """
+        [
+          { "name": "Selection Snippet", "text": "Wrap {selection}", "keyword": ":sel" },
+          { "name": "Second Snippet", "text": "Plain text", "keyword": ":plain" }
+        ]
+        """
+        let source = directory.appendingPathComponent("Raycast.json")
+        try payload.write(to: source, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: [])
+        let sheet = SnippetImportPreviewSheet(
+            previewSet: previewSet,
+            recomputePreviewSet: { SnippetStore.previewImportAllModes($0, against: []) },
+            onConfirmPlan: { _, _ in },
+            onCancel: nil
+        )
+        _ = sheet.view
+
+        let snippets = plan.groups.flatMap(\.snippets)
+        let sel = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":sel" })
+        let plain = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":plain" })
+        sheet.applyRemediation(.stripToken, for: sel.id, token: "{selection}")
+        sheet.toggleExcludeSnippet(plain.id)
+
+        let exported = sheet.exportReportResult
+        XCTAssertEqual(exported, sheet.currentPlan.result)
+        XCTAssertEqual(exported.snippetCount, 1, "An excluded snippet must not appear in the exported report")
+        XCTAssertFalse(exported.diagnostics.contains { $0.sourceToken == "{selection}" },
+                       "A remediated token is no longer a finding in the exported report")
+        XCTAssertNotEqual(exported, plan.result)
+    }
 }
