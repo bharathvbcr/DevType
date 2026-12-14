@@ -386,6 +386,47 @@ final class SecretVaultExportTests: XCTestCase {
 
     // MARK: - Explicit Reset Vault & Legacy v1 Compatibility
 
+    /// #243's quarantine listing and delete must cover the `.orphaned` copy #248's explicit reset
+    /// writes, not only `.unreadable` ones; otherwise the reset's forensic copy is invisible to
+    /// the recovery sheet and can never be cleaned up.
+    func testQuarantineListingAndDeleteCoverArchivesOrphanedByAnExplicitReset() throws {
+        let tier = InMemorySecretBackingStore()
+        let (store, _, archiveURL) = makeConsolidatedStore(subpath: "orphaned-listing", tier: tier)
+        XCTAssertEqual(store.set("orphaned-secret", account: UUID().uuidString), errSecSuccess)
+        XCTAssertEqual(tier.delete(account: ConsolidatedSecretBackingStore.masterKeyAccount), errSecSuccess)
+        let broken = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL, tier: tier, diagnostics: SecretAccessDiagnostics()
+        )
+        XCTAssertTrue(broken.resetVault())
+
+        let listed = broken.quarantinedArchives()
+        let orphaned = try XCTUnwrap(
+            listed.first { $0.fileName.hasPrefix("\(ConsolidatedSecretBackingStore.archiveFileName).orphaned") },
+            "The archive a reset moved aside must appear in the quarantine listing"
+        )
+        XCTAssertTrue(broken.probeVaultHealth().quarantinedArchives.contains(orphaned))
+        XCTAssertTrue(broken.deleteQuarantinedArchive(named: orphaned.fileName))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphaned.url.path))
+        XCTAssertFalse(broken.deleteQuarantinedArchive(named: ConsolidatedSecretBackingStore.archiveFileName))
+    }
+
+    /// One health model: #243's `VaultHealthSnapshot` carries #248's key-epoch state.
+    func testVaultHealthSnapshotCarriesTheKeyEpochState() throws {
+        let tier = InMemorySecretBackingStore()
+        let (store, _, archiveURL) = makeConsolidatedStore(subpath: "epoch-snapshot", tier: tier)
+        XCTAssertEqual(store.set("sealed-value", account: UUID().uuidString), errSecSuccess)
+        XCTAssertEqual(store.probeVaultHealth().keyEpoch, .healthy)
+
+        XCTAssertEqual(tier.delete(account: ConsolidatedSecretBackingStore.masterKeyAccount), errSecSuccess)
+        let broken = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL, tier: tier, diagnostics: SecretAccessDiagnostics()
+        )
+        let snapshot = broken.probeVaultHealth()
+        XCTAssertEqual(snapshot.keyEpoch, .vaultKeyMissing(sealedCount: 1))
+        XCTAssertEqual(snapshot.keyEpoch, broken.vaultHealth())
+        XCTAssertTrue(snapshot.hasIssues)
+    }
+
     func testResetVaultQuarantinesOrphanedArchiveAndMintsFreshVaultKey() throws {
         let tier = InMemorySecretBackingStore()
         let (initialStore, _, archiveURL) = makeConsolidatedStore(subpath: "reset-vault", tier: tier)

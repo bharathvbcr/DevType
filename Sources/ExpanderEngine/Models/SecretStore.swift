@@ -1765,8 +1765,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             return false
         }
         var count = 0
-        for case let url as URL in enumerator
-        where prefixes.contains(where: { url.lastPathComponent.hasPrefix($0) }) {
+        for case let url as URL in enumerator where url.lastPathComponent.hasPrefix(prefix) {
             count += 1
             guard count < Self.maximumQuarantinedArchives else {
                 diagnostics.note("archive quarantine capacity reached — preserving all copies")
@@ -1843,7 +1842,8 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             return []
         }
         var found: [QuarantinedVaultArchive] = []
-        for case let url as URL in enumerator where url.lastPathComponent.hasPrefix(prefix) {
+        for case let url as URL in enumerator
+        where prefixes.contains(where: { url.lastPathComponent.hasPrefix($0) }) {
             let values = try? url.resourceValues(
                 forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
             )
