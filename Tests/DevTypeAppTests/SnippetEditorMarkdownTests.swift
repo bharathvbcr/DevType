@@ -54,14 +54,9 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         let buttons = views.compactMap { $0 as? NSButton }
         let textViews = views.compactMap { $0 as? NSTextView }
 
-        let cancelButton = try XCTUnwrap(
-            buttons.first(where: { $0.action == NSSelectorFromString("cancelTapped") })
-        )
         defer {
-            if panel.isVisible {
-                cancelButton.performClick(nil)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            }
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
 
         let plainChip = try XCTUnwrap(
@@ -117,5 +112,146 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         settle(panel)
         XCTAssertTrue(boldButton.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(previewView.isHiddenOrHasHiddenAncestor)
+    }
+
+    func testMarkdownPreviewDelegateBlocksDisallowedURISchemes() throws {
+        let group = SnippetGroup(name: "General")
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            completion: { _, _ in .refused(.failed("test host")) }
+        )
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+            }
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: root)
+        let buttons = views.compactMap { $0 as? NSButton }
+        let textViews = views.compactMap { $0 as? NSTextView }
+
+        defer {
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let plainChip = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.plainText") })
+        )
+        let previewButton = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.markdown.preview") })
+        )
+        let replacementView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
+        )
+        let previewView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        )
+
+        let delegate = try XCTUnwrap(previewView.delegate)
+
+        let allowedLinks = [
+            "https://example.com",
+            "HTTPS://EXAMPLE.COM/path",
+            "http://example.com",
+            "mailto:user@example.com"
+        ]
+        for raw in allowedLinks {
+            let url = try XCTUnwrap(URL(string: raw))
+            let blockedURL = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: url, at: 0))
+            XCTAssertFalse(blockedURL, "Expected preview delegate to allow URL \(raw)")
+            let blockedString = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: raw, at: 0))
+            XCTAssertFalse(blockedString, "Expected preview delegate to allow string \(raw)")
+        }
+
+        let disallowedLinks = [
+            "file:///System/Applications/Calculator.app",
+            "smb://server/share",
+            "javascript:inert",
+            "data:text/html,hi",
+            "custom-marker:inert-test",
+            "//example.com/scheme-relative"
+        ]
+        for raw in disallowedLinks {
+            let blockedString = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: raw, at: 0))
+            XCTAssertTrue(blockedString, "Expected preview delegate to block string \(raw)")
+            if let url = URL(string: raw) {
+                let blockedURL = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: url, at: 0))
+                XCTAssertTrue(blockedURL, "Expected preview delegate to block URL \(raw)")
+            }
+        }
+
+        // Verify compiled preview strips unsafe links while keeping allowed links clickable.
+        plainChip.performClick(nil)
+        replacementView.string = "[Check](file:///System/Applications/Calculator.app) and [Safe](https://example.com)"
+        previewButton.performClick(nil)
+        settle(panel)
+
+        XCTAssertEqual(previewView.string, "Check and Safe")
+        let storage = try XCTUnwrap(previewView.textStorage)
+        XCTAssertNil(storage.attribute(.link, at: 0, effectiveRange: nil))
+        let safeOffset = ("Check and " as NSString).length
+        let safeLink = storage.attribute(.link, at: safeOffset, effectiveRange: nil) as? URL
+        XCTAssertEqual(safeLink?.absoluteString, "https://example.com")
+    }
+
+    func testPreviewDelegateCallbacksAreScopedToTheirOwnTextViews() throws {
+        let group = SnippetGroup(name: "General")
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            completion: { _, _ in .refused(.failed("test host")) }
+        )
+        defer {
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+            }
+        )
+        let textViews = descendants(of: try XCTUnwrap(panel.contentView)).compactMap { $0 as? NSTextView }
+        let previewView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        )
+        let controller = try XCTUnwrap(previewView.delegate as? SnippetEditorController)
+        XCTAssertTrue(controller.replacementView.delegate === controller)
+
+        // The link policy belongs to the read-only preview only. A link click reported
+        // for any other text view falls through to AppKit's default handling.
+        let blocked = "file:///System/Applications/Calculator.app"
+        XCTAssertTrue(controller.textView(previewView, clickedOnLink: blocked, at: 0))
+        XCTAssertFalse(
+            controller.textView(controller.replacementView, clickedOnLink: blocked, at: 0),
+            "The preview link policy must not answer for the replacement editor"
+        )
+
+        // Text-change bookkeeping (placeholder ranges, dirty state, debounced preview refresh)
+        // belongs to the replacement editor; a change notification from the preview is ignored.
+        controller.previewRefreshWorkItem?.cancel()
+        controller.previewRefreshWorkItem = nil
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: previewView))
+        XCTAssertNil(
+            controller.previewRefreshWorkItem,
+            "A change notification from the preview must not schedule an editor refresh"
+        )
+        controller.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.replacementView)
+        )
+        XCTAssertNotNil(controller.previewRefreshWorkItem)
+        controller.previewRefreshWorkItem?.cancel()
+        controller.previewRefreshWorkItem = nil
     }
 }

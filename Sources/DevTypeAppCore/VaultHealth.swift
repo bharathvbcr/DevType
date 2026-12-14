@@ -295,10 +295,12 @@ final class VaultHealthBannerView: NSView {
 
     private func applyTintAppearance() {
         guard let tint = currentTint else { return }
+        // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
             layer?.borderColor = tint.withAlphaComponent(0.42).cgColor
         }
+        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     func apply(
