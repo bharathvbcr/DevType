@@ -262,7 +262,21 @@ public enum CrashBundleExporter {
             entries.append(("\(rootFolder)/\(ipsFilename)", ipsData))
         }
 
-        let archiveData = try InMemoryZipWriter.archive(entries: entries)
+        guard entries.count <= Int(UInt16.max) else {
+            throw ExportError.archiveTooLarge
+        }
+        for entry in entries where !InMemoryZipReader.isSafeArchivePath(entry.name) || entry.name.hasSuffix("/") {
+            throw ExportError.invalidArchiveEntry(entry.name)
+        }
+        // One ZIP writer for the app: the shared Sync/InMemoryZipWriter (also used by SnippetExporter).
+        let archiveData: Data
+        do {
+            archiveData = try InMemoryZipWriter.writeArchive(
+                entries: entries.map { InMemoryZipWriter.Entry(name: $0.name, data: $0.data) }
+            )
+        } catch {
+            throw ExportError.archiveTooLarge
+        }
         return (archiveData, entries.map(\.name), ipsData != nil)
     }
 
@@ -401,111 +415,5 @@ public enum CrashBundleExporter {
         parts.append("")
         parts.append("=== End DevType Diagnostic Report ===")
         return parts.joined(separator: "\n")
-    }
-}
-
-/// Pure-Swift, in-memory ZIP writer using STORE (method 0) and IEEE CRC-32.
-/// Never spawns external processes and writes regular-file entries only (no symlinks).
-internal enum InMemoryZipWriter {
-    private static let localFileHeaderSignature: UInt32 = 0x0403_4b50
-    private static let centralDirectorySignature: UInt32 = 0x0201_4b50
-    private static let eocdSignature: UInt32 = 0x0605_4b50
-    private static let utf8Flag: UInt16 = 0x0800
-    private static let versionMadeByUnix: UInt16 = (3 << 8) | 20
-    private static let versionNeeded: UInt16 = 20
-    private static let regularFileExternalAttributes: UInt32 = 0o100644 << 16
-
-    static func archive(entries: [(name: String, data: Data)]) throws -> Data {
-        var archive = Data()
-        var centralDirectory = Data()
-
-        guard entries.count <= Int(UInt16.max) else {
-            throw CrashBundleExporter.ExportError.archiveTooLarge
-        }
-
-        for entry in entries {
-            guard InMemoryZipReader.isSafeArchivePath(entry.name), !entry.name.hasSuffix("/") else {
-                throw CrashBundleExporter.ExportError.invalidArchiveEntry(entry.name)
-            }
-            let nameData = Data(entry.name.utf8)
-            guard nameData.count <= Int(UInt16.max),
-                  entry.data.count <= Int(UInt32.max),
-                  archive.count <= Int(UInt32.max) else {
-                throw CrashBundleExporter.ExportError.archiveTooLarge
-            }
-
-            let localHeaderOffset = UInt32(archive.count)
-            let crc = InMemoryZipReader.crc32(of: entry.data)
-            let size = UInt32(entry.data.count)
-            let nameLength = UInt16(nameData.count)
-
-            // Local file header (30 bytes + filename)
-            appendUInt32(&archive, localFileHeaderSignature)
-            appendUInt16(&archive, versionNeeded)
-            appendUInt16(&archive, utf8Flag)
-            appendUInt16(&archive, 0) // compression method: STORE
-            appendUInt16(&archive, 0) // mod time
-            appendUInt16(&archive, 0) // mod date
-            appendUInt32(&archive, crc)
-            appendUInt32(&archive, size)
-            appendUInt32(&archive, size)
-            appendUInt16(&archive, nameLength)
-            appendUInt16(&archive, 0) // extra length
-            archive.append(nameData)
-            archive.append(entry.data)
-
-            // Central directory header (46 bytes + filename)
-            appendUInt32(&centralDirectory, centralDirectorySignature)
-            appendUInt16(&centralDirectory, versionMadeByUnix)
-            appendUInt16(&centralDirectory, versionNeeded)
-            appendUInt16(&centralDirectory, utf8Flag)
-            appendUInt16(&centralDirectory, 0) // compression method: STORE
-            appendUInt16(&centralDirectory, 0) // mod time
-            appendUInt16(&centralDirectory, 0) // mod date
-            appendUInt32(&centralDirectory, crc)
-            appendUInt32(&centralDirectory, size)
-            appendUInt32(&centralDirectory, size)
-            appendUInt16(&centralDirectory, nameLength)
-            appendUInt16(&centralDirectory, 0) // extra length
-            appendUInt16(&centralDirectory, 0) // comment length
-            appendUInt16(&centralDirectory, 0) // disk number start
-            appendUInt16(&centralDirectory, 0) // internal attributes
-            appendUInt32(&centralDirectory, regularFileExternalAttributes)
-            appendUInt32(&centralDirectory, localHeaderOffset)
-            centralDirectory.append(nameData)
-        }
-
-        guard archive.count <= Int(UInt32.max),
-              centralDirectory.count <= Int(UInt32.max) else {
-            throw CrashBundleExporter.ExportError.archiveTooLarge
-        }
-
-        let cdOffset = UInt32(archive.count)
-        let cdSize = UInt32(centralDirectory.count)
-        let entryCount = UInt16(entries.count)
-
-        archive.append(centralDirectory)
-
-        // End of central directory record (22 bytes)
-        appendUInt32(&archive, eocdSignature)
-        appendUInt16(&archive, 0) // disk number
-        appendUInt16(&archive, 0) // cd start disk
-        appendUInt16(&archive, entryCount)
-        appendUInt16(&archive, entryCount)
-        appendUInt32(&archive, cdSize)
-        appendUInt32(&archive, cdOffset)
-        appendUInt16(&archive, 0) // comment length
-
-        return archive
-    }
-
-    private static func appendUInt16(_ data: inout Data, _ value: UInt16) {
-        var littleEndian = value.littleEndian
-        withUnsafeBytes(of: &littleEndian) { data.append(contentsOf: $0) }
-    }
-
-    private static func appendUInt32(_ data: inout Data, _ value: UInt32) {
-        var littleEndian = value.littleEndian
-        withUnsafeBytes(of: &littleEndian) { data.append(contentsOf: $0) }
     }
 }
