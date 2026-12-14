@@ -22,6 +22,14 @@ jobs:
     permissions:
       contents: read
 
+  baseline-benchmark:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/baseline-benchmark.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
   # Live Apple Intelligence eval needs a registered [self-hosted, macOS, ARM64, macos-26]
   # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped, and it is
   # not in `release.needs`: a job queued for a runner that does not exist would hold every
@@ -36,7 +44,7 @@ jobs:
 
   release:
     name: Build & Publish Release
-    needs: [ci]
+    needs: [ci, baseline-benchmark]
     # Protected GitHub environment restricted to v*.*.* tag refs holding:
     #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
     #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
@@ -57,6 +65,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Download verified baseline benchmark artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-text-replacement-baseline
+          path: benchmark-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -167,6 +181,7 @@ jobs:
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
         run: |
           ./Scripts/release.sh
+          cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -216,6 +231,22 @@ jobs:
             "https://api.github.com/repos/bharathvbcr/Portfolio-VBCR/dispatches" \
             -d "${PAYLOAD}"
           echo "dispatched devtype-release-published for ${RELEASE_TAG} to bharathvbcr/Portfolio-VBCR"
+
+      - name: Commit verified benchmark summary to docs/BENCHMARKS.md
+        if: hashFiles('benchmark-artifacts/BENCHMARKS.md') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          cp benchmark-artifacts/BENCHMARKS.md docs/BENCHMARKS.md
+          if ! git diff --quiet -- docs/BENCHMARKS.md; then
+            git add docs/BENCHMARKS.md
+            git commit -m "docs(benchmarks): update macOS baseline summary for ${GITHUB_REF_NAME}"
+            git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          fi
 
       - name: Clean up signing keychain and credentials
         if: always()
