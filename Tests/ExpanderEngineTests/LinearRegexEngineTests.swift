@@ -248,6 +248,9 @@ final class LinearRegexEngineTests: XCTestCase {
           - regex: ":jira-(?P<id>\\\\d+)"
             label: "Jira Link"
             replace: "https://jira.example.com/browse/ENG-{{id}}"
+          - regex: ":(re|tk)(?P<sha>[a-f0-9]{7})"
+            label: "Commit Ref"
+            replace: "commit {{sha}}"
           - regex: ":bad(?=lookahead)"
             label: "Unsupported Lookahead"
             replace: "nope"
@@ -258,13 +261,21 @@ final class LinearRegexEngineTests: XCTestCase {
         let imageStore = ImageAttachmentStore(directory: dir.appendingPathComponent("images", isDirectory: true))
         let result = try EspansoImporter.importFrom(fileURL, imageStore: imageStore)
         let importedSnippets = result.groups.flatMap(\.snippets)
-        XCTAssertEqual(importedSnippets.count, 1)
+        XCTAssertEqual(importedSnippets.count, 2)
         XCTAssertEqual(result.skippedRegex, 1)
         XCTAssertEqual(result.diagnostics.filter { $0.reason == .regexTrigger }.count, 1)
 
-        let imported = try XCTUnwrap(importedSnippets.first)
-        XCTAssertTrue(imported.isRegexTrigger)
-        XCTAssertEqual(imported.triggerKeyword, #":jira-(?P<id>\d+)"#)
-        XCTAssertEqual(imported.replacementText, "https://jira.example.com/browse/ENG-{{id}}")
+        // A prefix + one named capture is a structured parameterized trigger (#188 translates it
+        // first); the linear engine takes only what that translation cannot express.
+        let jira = try XCTUnwrap(importedSnippets.first { $0.isParameterizedTrigger })
+        XCTAssertTrue(jira.isParameterizedTrigger)
+        XCTAssertFalse(jira.isRegexTrigger)
+        XCTAssertEqual(jira.triggerKeyword, ":jira-{id:digits}")
+        XCTAssertEqual(jira.replacementText, "https://jira.example.com/browse/ENG-{{id}}")
+
+        let imported = try XCTUnwrap(importedSnippets.first { $0.isRegexTrigger })
+        XCTAssertFalse(imported.isParameterizedTrigger)
+        XCTAssertEqual(imported.triggerKeyword, #":(re|tk)(?P<sha>[a-f0-9]{7})"#)
+        XCTAssertEqual(imported.replacementText, "commit {{sha}}")
     }
 }

@@ -245,14 +245,22 @@ final class ParameterizedTriggerTests: XCTestCase {
           - regex: ":(foo|bar)(?P<id>[a-f0-9]{7})"
             label: "Complex Regex"
             replace: "Commit {{id}}"
+          - regex: ":nope(?=x)(?P<id>[0-9]+)"
+            label: "Lookahead Regex"
+            replace: "never {{id}}"
         """
         let file = dir.appendingPathComponent("match.yml")
         try yaml.write(to: file, atomically: true, encoding: .utf8)
 
         let result = try EspansoImporter.importFrom(file)
         let snippets = result.groups.flatMap(\.snippets)
-        XCTAssertEqual(snippets.count, 2)
+        // The alternation is beyond the parameterized grammar but compiles on #179's linear
+        // engine, so it imports as a regex trigger; only the lookahead is skipped.
+        XCTAssertEqual(snippets.count, 3)
         XCTAssertEqual(result.skippedRegex, 1)
+        let complex = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":(foo|bar)(?P<id>[a-f0-9]{7})" })
+        XCTAssertTrue(complex.isRegexTrigger)
+        XCTAssertFalse(complex.isParameterizedTrigger)
 
         let pr = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":pr{num:digits}" })
         XCTAssertTrue(pr.isParameterizedTrigger)
