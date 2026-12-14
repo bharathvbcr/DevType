@@ -116,9 +116,12 @@ final class CrashReporterWindowController: NSWindowController {
             self.ipsAvailableFilename = nil
         }
 
+        // Identity (app and executable paths, which carry the user's home folder) and recent
+        // logs start unchecked: the bundle is meant for a public GitHub issue, so the user opts
+        // in to each section after reading the preview.
         self.options = CrashBundleOptions(
-            includeIdentity: true,
-            includeRecentLogs: true,
+            includeIdentity: false,
+            includeRecentLogs: false,
             includeIPSFile: hasIPS
         )
 

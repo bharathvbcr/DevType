@@ -1,14 +1,17 @@
 import Foundation
 
 /// User-controlled toggles selecting which diagnostic sections enter an exported crash bundle.
+///
+/// Identity and recent logs default to off: the bundle is written for a public issue, and the
+/// identity section carries app and executable paths (the user's home folder). Callers opt in.
 public struct CrashBundleOptions: Equatable, Sendable {
     public var includeIdentity: Bool
     public var includeRecentLogs: Bool
     public var includeIPSFile: Bool
 
     public init(
-        includeIdentity: Bool = true,
-        includeRecentLogs: Bool = true,
+        includeIdentity: Bool = false,
+        includeRecentLogs: Bool = false,
         includeIPSFile: Bool = true
     ) {
         self.includeIdentity = includeIdentity

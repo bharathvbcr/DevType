@@ -41,8 +41,11 @@ final class CrashReporterTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         window.contentView?.layoutSubtreeIfNeeded()
 
-        XCTAssertTrue(controller.options.includeIdentity)
-        XCTAssertTrue(controller.options.includeRecentLogs)
+        // Privacy default (fix(integration) for #244): identity and logs are opt-in.
+        XCTAssertFalse(controller.options.includeIdentity)
+        XCTAssertFalse(controller.options.includeRecentLogs)
+        XCTAssertEqual(controller.includeIdentityCheckbox?.state, .off)
+        XCTAssertEqual(controller.includeLogsCheckbox?.state, .off)
         XCTAssertFalse(controller.options.includeIPSFile)
         XCTAssertEqual(controller.includeIPSCheckbox?.isEnabled, false)
         XCTAssertEqual(controller.revealButton?.isEnabled, false)
@@ -53,6 +56,11 @@ final class CrashReporterTests: XCTestCase {
         XCTAssertFalse((controller.includeIPSCheckbox?.accessibilityLabel() ?? "").isEmpty)
         XCTAssertFalse((controller.previewTextView?.accessibilityLabel() ?? "").isEmpty)
 
+        controller.includeIdentityCheckbox?.state = .on
+        if let checkbox = controller.includeIdentityCheckbox {
+            controller.sectionToggleChanged(checkbox)
+        }
+        XCTAssertTrue(controller.options.includeIdentity)
         controller.includeIdentityCheckbox?.state = .off
         if let checkbox = controller.includeIdentityCheckbox {
             controller.sectionToggleChanged(checkbox)
@@ -62,6 +70,13 @@ final class CrashReporterTests: XCTestCase {
         controller.close()
         NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
         XCTAssertEqual(dismissedIDs, [incident.id])
+    }
+
+    func testCrashBundleOptionsDefaultIdentityAndLogsOff() {
+        let defaults = CrashBundleOptions()
+        XCTAssertFalse(defaults.includeIdentity, "identity carries home-folder paths; it must be opt-in")
+        XCTAssertFalse(defaults.includeRecentLogs, "recent logs must be opt-in")
+        XCTAssertTrue(defaults.includeIPSFile)
     }
 
     func testPermissionDiagnosticsControllerRendersPersistedCrashHistory() {
