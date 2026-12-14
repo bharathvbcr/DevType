@@ -231,7 +231,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.requestSettleInterval = requestSettleInterval
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
-        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController()
+        // The default helper reads the same snapshot seam as the wizard, not live TCC.
+        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.workspaceNotificationCenter = workspaceNotificationCenter
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot

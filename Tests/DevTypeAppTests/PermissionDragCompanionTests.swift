@@ -533,4 +533,30 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertTrue(recovery.contains("dragCompanion.dismiss()"))
         XCTAssertTrue(recovery.contains("dragCompanion.refreshLocalization()"))
     }
+
+    func testControllersBuildTheDefaultCompanionFromTheInjectedSnapshot() {
+        _ = NSApplication.shared
+        // Exactly one of the two states disagrees with whatever live TCC reports for the test
+        // runner, so a default companion that probes live TCC fails one of these rows.
+        for granted in [true, false] {
+            let snapshot = PermissionSnapshot(canListenTap: granted, canUseAX: granted, canPostEvents: granted)
+            let onboarding = PermissionOnboardingController(
+                permissionSnapshotProvider: { snapshot },
+                onFinished: { _ in }
+            )
+            let recovery = PermissionRecoveryController(permissionSnapshotProvider: { snapshot })
+            for (name, companion) in [
+                ("onboarding", onboarding.dragCompanionForTesting),
+                ("recovery", recovery.dragCompanionForTesting)
+            ] {
+                companion.show(for: .accessibility)
+                XCTAssertEqual(
+                    companion.isVisible,
+                    !granted,
+                    "\(name) companion must follow the injected snapshot (granted=\(granted))"
+                )
+                companion.dismiss()
+            }
+        }
+    }
 }

@@ -102,7 +102,8 @@ final class PermissionRecoveryController: NSViewController {
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.requestHandler = requestHandler
-        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController()
+        // The default helper reads the same snapshot seam as this window, not live TCC.
+        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.workspaceNotificationCenter = workspaceNotificationCenter
         self.requestSettleInterval = requestSettleInterval
         self.onStatusChanged = onStatusChanged
