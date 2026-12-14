@@ -7,10 +7,15 @@ import ExpanderEngine
 /// and trigger conflicts. Library statistics live in their own Stats pane.
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
+    private let operationCenter: AsyncOperationCenter
+    private var operationObserverToken: UUID?
+    let restoreProgressRow: AsyncProgressRowView
+
     private let requireBiometrySwitch = NSSwitch()
     private let repetitionSwitch = NSSwitch()
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
+    private(set) var restoreBackupButton: CapsuleButton?
     private var resolveConflictsButton: CapsuleButton?
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
@@ -25,11 +30,41 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
+    init(operationCenter: AsyncOperationCenter = .shared) {
+        self.operationCenter = operationCenter
+        self.restoreProgressRow = AsyncProgressRowView(
+            operationCenter: operationCenter,
+            kind: .libraryBackupRestore,
+            symbol: "clock.arrow.circlepath"
+        )
+        super.init()
+        operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
+            self?.refreshRestoreButtonState()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let operationObserverToken {
+            operationCenter.removeObserver(operationObserverToken)
+        }
+    }
+
     override func build(into stack: NSStackView) {
         buildSecretsCard(into: stack)
 
         let libraryCard = makeCard(title: loc.s("manager.title"), symbol: "square.stack.3d.up")
         libraryPathLabel.translatesAutoresizingMaskIntoConstraints = false
+        let restoreButton = CapsuleButton(
+            title: loc.s("prefs.snippets.restore"),
+            symbol: "clock.arrow.circlepath",
+            style: .secondary,
+            target: self,
+            action: #selector(restoreFromBackupClicked)
+        )
+        restoreBackupButton = restoreButton
         let ioButtons = NSStackView(views: [
             CapsuleButton(
                 title: loc.s("manager.import"),
@@ -45,17 +80,12 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 target: self,
                 action: #selector(exportLibrary)
             ),
-            CapsuleButton(
-                title: loc.s("prefs.snippets.restore"),
-                symbol: "clock.arrow.circlepath",
-                style: .secondary,
-                target: self,
-                action: #selector(restoreFromBackupClicked)
-            )
+            restoreButton
         ])
         ioButtons.orientation = .horizontal
         ioButtons.spacing = 8
         ioButtons.translatesAutoresizingMaskIntoConstraints = false
+        refreshRestoreButtonState()
 
         // Where the library lives. `SnippetStore.saveSnippetsAs` / `linkToSnippets` /
         // `stopSyncing` have always persisted the choice under `storeLocationPath` and been
@@ -97,7 +127,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         locationButtons.spacing = 8
         locationButtons.translatesAutoresizingMaskIntoConstraints = false
 
-        stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, locationNote, locationButtons])
+        stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
@@ -328,14 +358,45 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    private func refreshRestoreButtonState() {
+        restoreBackupButton?.isEnabled = !operationCenter.isRunning(.libraryBackupRestore)
+    }
+
     /// Lists the library backups (date, snippet count, why it was taken) and restores the chosen
     /// one. Listing decodes every backup, so it runs off main; so does the restore, which writes.
     @objc private func restoreFromBackupClicked() {
         let store = self.store
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let backups = store.libraryBackups()
-            DispatchQueue.main.async {
+        enumerateBackupsForRestore(
+            enumerate: { store.libraryBackups() },
+            onLoaded: { [weak self] backups in
                 self?.presentRestoreChooser(backups, store: store)
+            }
+        )
+    }
+
+    func enumerateBackupsForRestore(
+        enumerate: @escaping () -> [SnippetStore.LibraryBackup],
+        onLoaded: @escaping @MainActor ([SnippetStore.LibraryBackup]) -> Void
+    ) {
+        guard let opID = operationCenter.begin(
+            kind: .libraryBackupRestore,
+            title: loc.s("prefs.snippets.restore"),
+            progress: .indeterminate,
+            showsInFloatingHUD: false,
+            blocksPreferencesLocalization: true,
+            singleFlight: true
+        ) else {
+            return
+        }
+        refreshRestoreButtonState()
+        let center = operationCenter
+        DispatchQueue.global(qos: .userInitiated).async {
+            let backups = enumerate()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    center.finish(id: opID)
+                    onLoaded(backups)
+                }
             }
         }
     }
@@ -396,38 +457,69 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     private func restore(_ backup: SnippetStore.LibraryBackup, store: SnippetStore) {
+        performBackupRestore(backup) {
+            store.restoreLibrary(fromBackup: backup.url)
+        }
+    }
+
+    func performBackupRestore(
+        _ backup: SnippetStore.LibraryBackup,
+        presentAlerts: Bool = true,
+        runner: @escaping () -> SnippetStore.RestoreResult,
+        onFinished: (@MainActor (SnippetStore.RestoreResult) -> Void)? = nil
+    ) {
+        guard let opID = operationCenter.begin(
+            kind: .libraryBackupRestore,
+            title: loc.s("prefs.snippets.restore"),
+            progress: .indeterminate,
+            showsInFloatingHUD: false,
+            blocksPreferencesLocalization: true,
+            singleFlight: true
+        ) else {
+            return
+        }
+        refreshRestoreButtonState()
+        let center = operationCenter
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = store.restoreLibrary(fromBackup: backup.url)
+            let result = runner()
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.reload()
-                LibraryHealthMonitor.shared.refresh()
-                NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
-                guard result.didRestore else {
-                    let reason: String
-                    switch result.outcome {
-                    case .failed(let message): reason = message
-                    case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
-                    case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
-                    case .saved, .savedWithoutBackup: return
+                MainActor.assumeIsolated {
+                    center.finish(id: opID)
+                    guard let self else {
+                        onFinished?(result)
+                        return
                     }
-                    DevTypeAlert.warn(
-                        title: self.loc.s("prefs.snippets.restore.failed.title"),
-                        message: reason,
+                    self.reload()
+                    LibraryHealthMonitor.shared.refresh()
+                    NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+                    onFinished?(result)
+                    guard presentAlerts else { return }
+                    guard result.didRestore else {
+                        let reason: String
+                        switch result.outcome {
+                        case .failed(let message): reason = message
+                        case .blockedByRemoteChange: reason = self.loc.s("library.save.blockedRemote")
+                        case .blockedByNewerSchema: reason = self.loc.s("library.save.blockedSchema")
+                        case .saved, .savedWithoutBackup: return
+                        }
+                        DevTypeAlert.warn(
+                            title: self.loc.s("prefs.snippets.restore.failed.title"),
+                            message: reason,
+                            window: self.view.window
+                        )
+                        return
+                    }
+                    let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
+                    var message = self.loc.s("prefs.snippets.restore.done.body", date)
+                    if let preRestore = result.preRestoreBackupURL {
+                        message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
+                    }
+                    DevTypeAlert.info(
+                        title: self.loc.s("prefs.snippets.restore.done.title"),
+                        message: message,
                         window: self.view.window
                     )
-                    return
                 }
-                let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
-                var message = self.loc.s("prefs.snippets.restore.done.body", date)
-                if let preRestore = result.preRestoreBackupURL {
-                    message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
-                }
-                DevTypeAlert.info(
-                    title: self.loc.s("prefs.snippets.restore.done.title"),
-                    message: message,
-                    window: self.view.window
-                )
             }
         }
     }

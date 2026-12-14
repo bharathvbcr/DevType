@@ -1,64 +1,70 @@
 import AppKit
 import ExpanderEngine
 
+final class SnippetTemplateKeyablePanel: FormKeyablePanel {
+    override var canBecomeMain: Bool { false }
+}
+
 /// Sheet listing AI + general snippet templates. Selecting a row opens the editor pre-filled.
 enum SnippetTemplatePanel {
     /// Sized once here so the panel and the size lock can never disagree.
     static let panelSize = NSSize(width: 420, height: 480)
 
-    private static var activePanel: NSPanel?
-    private static var activeController: SnippetTemplateController?
+    private static let presenter = ModalSheetPresenter(context: "SnippetTemplate")
+
+    static var isOpen: Bool { presenter.isOpen }
 
     static func present(
         from hostWindow: NSWindow?,
         loc: LocalizationManager = .shared,
         onPick: @escaping (SnippetTemplate) -> Void
     ) {
-        // Same single-instance contract as MacroPalettePanel.present: a second
-        // presentation while one is up would overwrite the statics, and finishing
-        // the first would then nil them out from under the second.
-        if activePanel != nil { return }
-        let panel = KeyablePanel(
+        if presenter.isOpen { return }
+        let panel = SnippetTemplateKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .palette
         // Usually presented with `beginSheet`, so the host window stays main; taking
         // main-window status here is what the private subclass declined, and this
         // preserves it on both the sheet and the standalone path.
         panel.takesMainWindowStatus = false
         DevTypeTheme.styleFloatingPanel(panel)
+        if hostWindow != nil {
+            panel.level = .normal
+            panel.isMovableByWindowBackground = false
+        }
 
         let controller = SnippetTemplateController(
             loc: loc,
             onFinish: { template in
-                if let host = hostWindow, panel.isSheet {
-                    host.endSheet(panel)
-                }
-                panel.close()
-                activePanel = nil
-                activeController = nil
-                if let template {
-                    onPick(template)
+                presenter.dismiss {
+                    if let template {
+                        onPick(template)
+                    }
                 }
             }
         )
         panel.contentView = controller.view
         // Fixed-size sheet; template titles and hints truncate rather than resizing it.
         panel.dtLockContentSize(panelSize)
-
-        activePanel = panel
-        activeController = controller
-
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "SnippetTemplate")
-            NSApp.activate(ignoringOtherApps: true)
+        panel.submitHandler = { [weak controller] in
+            controller?.useSelectedFromKeyboard()
         }
-        controller.focusTable()
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        controller.rebuildKeyViewLoop(in: panel)
+
+        presenter.present(window: panel, controller: controller, from: hostWindow) {
+            controller.focusTable()
+        }
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 }
 
@@ -74,6 +80,9 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
     private let onFinish: (SnippetTemplate?) -> Void
     private let rows: [Row]
     private let tableView = NSTableView()
+    private var cancelButton: CapsuleButton?
+    private var useButton: CapsuleButton?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
     init(loc: LocalizationManager, onFinish: @escaping (SnippetTemplate?) -> Void) {
         self.loc = loc
@@ -157,6 +166,7 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
             target: self,
             action: #selector(cancelTapped)
         )
+        cancelButton = cancel
         let use = CapsuleButton(
             title: loc.s("manager.template.use"),
             symbol: "plus",
@@ -164,6 +174,7 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
             target: self,
             action: #selector(useSelected)
         )
+        useButton = use
         let buttons = NSStackView(views: [cancel, use])
         buttons.orientation = .horizontal
         buttons.spacing = 10
@@ -210,13 +221,30 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
         }
 
         view = glass
+        rebuildKeyViewLoop()
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let footerSection: [NSView] = [cancelButton, useButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [tableView],
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: tableView
+        )
     }
 
     func focusTable() {
-        DispatchQueue.main.async { [weak self] in
-            self?.view.window?.makeFirstResponder(self?.tableView)
-        }
+        view.window?.makeFirstResponder(tableView)
     }
+
+    func cancelFromKeyboard() { cancelTapped() }
+
+    func useSelectedFromKeyboard() { useSelected() }
 
     @objc private func cancelTapped() { onFinish(nil) }
 
@@ -274,18 +302,6 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
         let snapshot = ThemeEngine.currentSnapshot
         if case .header = rows[row] { return snapshot.rowHeight(base: 26) }
         return snapshot.rowHeight(base: 38)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76 { // Return / keypad Enter
-            useSelected()
-            return
-        }
-        if event.keyCode == 53 { // Escape
-            cancelTapped()
-            return
-        }
-        super.keyDown(with: event)
     }
 }
 
