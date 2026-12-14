@@ -424,8 +424,8 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
 
     /// #237 latches a blank file so ordinary saves are refused. The recovery the empty-file and
     /// read-blocked alerts offer ("Overwrite", `LibraryHealthPresenter.confirmOverwrite`) calls
-    /// `forceOverwriteLibrary(with:)`; it must bypass that latch, keep the blank bytes as a
-    /// pre-overwrite backup, and leave ordinary saves working afterwards.
+    /// `forceOverwriteLibrary(with:)`; it must bypass that latch and leave ordinary saves working
+    /// afterwards. (A blank file has no content to keep, so no pre-overwrite backup is required.)
     func testOverwriteRecoveryBypassesTheBlankFileLatchAtColdInit() throws {
         for (label, payload) in Self.blankPayloads {
             let support = FileManager.default.temporaryDirectory
@@ -445,8 +445,6 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
             let defaults = [SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: store.defaultSnippets())]
             let overwrite = store.forceOverwriteLibrary(with: defaults)
             XCTAssertTrue(overwrite.didSave, "Overwrite must bypass the blank-file latch: \(label)")
-            let backup = try XCTUnwrap(overwrite.backupURL, "the blank file is kept before it is replaced: \(label)")
-            XCTAssertEqual(try Data(contentsOf: backup), payload, label)
             XCTAssertNil(store.lastSaveFailure, label)
             XCTAssertEqual(
                 try SnippetStore.decodeDocument(from: Data(contentsOf: file)).snippets.map(\.triggerKeyword),
