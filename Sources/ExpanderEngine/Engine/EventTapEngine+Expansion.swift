@@ -847,6 +847,66 @@ extension EventTapEngine {
         return true
     }
 
+    /// Whether a script expansion that failed after `_isExpanding` was released puts the swallowed
+    /// delimiter back. Nothing was erased, so the trigger is still in the field and, like every
+    /// other refusal, it should end with the key the user typed. But the expansion window is
+    /// closed: keys typed since the arm reached the field already (and a hold surrender, which
+    /// needs such a key, may have put this one back), so posting it now would land out of order or
+    /// twice; and it must not go to another app or into a secure field. Those cases drop it.
+    static func scriptAbortReinjectsSwallowedKey(
+        mustReinject: Bool,
+        userTypedSinceArm: Bool,
+        secureInput: Bool,
+        armedFocusPID: pid_t?,
+        currentPID: pid_t?
+    ) -> Bool {
+        guard mustReinject, !userTypedSinceArm, !secureInput else { return false }
+        if let armedFocusPID { return currentPID == armedFocusPID }
+        return true
+    }
+
+    /// The refuse path for a script expansion after the runner started: records the drop and the
+    /// outcome like `refuseAfterSwallow`, and reinjects the swallowed key when
+    /// `scriptAbortReinjectsSwallowedKey` allows. It never calls `endExpansion` again — the
+    /// window it would close may already belong to the next expansion. Runs on `processingQueue`.
+    private func refuseScriptMacroAfterRelease(
+        reason: String,
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?
+    ) {
+        recordMatchDrop(
+            reason: MatchDropReason.renderFailed.rawValue,
+            trigger: erasePlan.expectedText,
+            bundleID: cachedFrontmostBundleID
+        )
+        let userTypedSinceArm: Bool
+        if case .abort = inputClock.decide(quiescence) {
+            userTypedSinceArm = true
+        } else {
+            userTypedSinceArm = false
+        }
+        let probe = Self.runOnMainSync { () -> (secureInput: Bool, currentPID: pid_t?) in
+            (
+                AXContextChecker.isSecureEventInputEnabledLive(),
+                NSWorkspace.shared.frontmostApplication?.processIdentifier
+            )
+        }
+        if Self.scriptAbortReinjectsSwallowedKey(
+            mustReinject: swallowed.mustReinjectOnRefuse,
+            userTypedSinceArm: userTypedSinceArm,
+            secureInput: probe.secureInput,
+            armedFocusPID: armedFocusPID,
+            currentPID: probe.currentPID
+        ) {
+            _ = pipeline.reinjectSwallowedKey(swallowed)
+        }
+        DispatchQueue.main.async {
+            PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
+        }
+    }
+
     /// Runs approved shell/script commands asynchronously off the tap and main threads without
     /// holding `_isExpanding`, then re-validates Secure Input, AX focus, and quiescence before
     /// injecting the final literal-provenance result.
@@ -876,13 +936,14 @@ extension EventTapEngine {
             guard let self else { return }
             switch result {
             case .failure(let failure):
-                self.recordMatchDrop(
-                    reason: MatchDropReason.renderFailed.rawValue,
-                    trigger: erasePlan.expectedText,
-                    bundleID: self.cachedFrontmostBundleID
-                )
-                DispatchQueue.main.async {
-                    PermissionCoordinator.shared.recordInjectOutcome(.refused(failure.localizationKey))
+                self.processingQueue.async {
+                    self.refuseScriptMacroAfterRelease(
+                        reason: failure.localizationKey,
+                        erasePlan: erasePlan,
+                        swallowed: swallowed,
+                        quiescence: quiescence,
+                        armedFocusPID: armedFocusPID
+                    )
                 }
                 self.notifyScriptMacroHint(
                     titleKey: "script.toast.failed.title",
@@ -1031,14 +1092,13 @@ extension EventTapEngine {
         )
 
         if let failure = resolved.failure {
-            recordMatchDrop(
-                reason: MatchDropReason.renderFailed.rawValue,
-                trigger: erasePlan.expectedText,
-                bundleID: cachedFrontmostBundleID
+            refuseScriptMacroAfterRelease(
+                reason: failure.message,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
             )
-            DispatchQueue.main.async {
-                PermissionCoordinator.shared.recordInjectOutcome(.refused(failure.message))
-            }
             notifyScriptMacroHint(titleKey: "script.toast.failed.title", messageKey: "script.error.nonZeroExit")
             return
         }

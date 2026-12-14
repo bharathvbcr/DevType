@@ -87,6 +87,28 @@ final class ScriptMacroTests: XCTestCase {
         XCTAssertEqual(ScriptMacroExtractor.executionPlan(ownContent: "Hi {{sig}}", nestedResolved: "Hi Me"), .none)
     }
 
+    /// A script that fails after the expansion window closed puts the swallowed delimiter back in
+    /// the field it came from, and only there: not after keys typed since, not into another app,
+    /// not into a secure field, not when the tap swallowed nothing.
+    func testScriptFailureAfterReleaseReinjectsTheDelimiterOnlyWhereItBelongs() {
+        func decide(
+            must: Bool = true, typed: Bool = false, secure: Bool = false,
+            armed: pid_t? = 42, current: pid_t? = 42
+        ) -> Bool {
+            EventTapEngine.scriptAbortReinjectsSwallowedKey(
+                mustReinject: must, userTypedSinceArm: typed, secureInput: secure,
+                armedFocusPID: armed, currentPID: current
+            )
+        }
+        XCTAssertTrue(decide())
+        XCTAssertTrue(decide(armed: nil, current: 7))
+        XCTAssertFalse(decide(must: false))
+        XCTAssertFalse(decide(typed: true))
+        XCTAssertFalse(decide(secure: true))
+        XCTAssertFalse(decide(current: 7))
+        XCTAssertFalse(decide(current: nil))
+    }
+
     // MARK: - Trust Ledger
 
     func testTrustLedgerBindsSHA256HashEnforces0600AndInvalidatesOnAnyEdit() throws {
