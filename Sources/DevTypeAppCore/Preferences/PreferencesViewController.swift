@@ -58,7 +58,7 @@ final class PreferencesViewController: NSViewController {
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService(),
+        speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
         operationCenter: AsyncOperationCenter = .shared
     ) {
         self.operationCenter = operationCenter

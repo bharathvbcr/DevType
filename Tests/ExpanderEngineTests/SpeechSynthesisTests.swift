@@ -429,4 +429,88 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
         XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
     }
+
+    // MARK: - Coordinator-Backed AVSpeechOutputService
+
+    func testAVSpeechOutputServiceFiltersThirdPartyVoicesAndRoutesThroughCoordinator() async {
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let thirdPartyVoice = SynthesisVoiceCandidate(
+            identifier: "com.thirdparty.voice.CloudVoice",
+            name: "CloudVoice",
+            language: "en-US",
+            isThirdPartyAudioUnitExtension: true
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [appleVoice, thirdPartyVoice])
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { [appleVoice, thirdPartyVoice] }
+        )
+
+        let listed = service.availableVoices()
+        XCTAssertEqual(listed.map(\.identifier), [appleVoice.identifier])
+
+        let config = SpeechOutputConfiguration(
+            voiceIdentifier: appleVoice.identifier,
+            rate: 0.65,
+            pitch: 1.2,
+            volume: 0.8
+        )
+        XCTAssertTrue(service.speak("Hello coordinator preview", configuration: config))
+        XCTAssertTrue(service.isSpeaking)
+
+        // Allow async coordinator task to start playback.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(backend.spokenCalls[0].text, "Hello coordinator preview")
+        XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, appleVoice.identifier)
+        XCTAssertEqual(backend.spokenCalls[0].rate, 0.65, accuracy: 0.001)
+        XCTAssertEqual(backend.spokenCalls[0].pitchMultiplier, 1.2, accuracy: 0.001)
+        XCTAssertEqual(backend.spokenCalls[0].volume, 0.8, accuracy: 0.001)
+
+        service.stop()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(service.isSpeaking)
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+    }
+
+    func testAVSpeechOutputServiceResetsSpeakingStateWhenAdmissionGateRefuses() async {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        let refusalExpectation = expectation(description: "speaking state resets on refusal")
+        service.onSpeakingStateChanged = { isSpeaking in
+            if !isSpeaking {
+                refusalExpectation.fulfill()
+            }
+        }
+
+        XCTAssertTrue(service.speak("Blocked during secure input", configuration: .defaults))
+        await fulfillment(of: [refusalExpectation], timeout: 2.0)
+
+        XCTAssertFalse(service.isSpeaking)
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
 }

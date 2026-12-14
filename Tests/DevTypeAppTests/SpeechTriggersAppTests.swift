@@ -4,6 +4,30 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
+private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var count = 0
+    var speakCount: Int { lock.withLock { count } }
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func availableVoices() -> [SynthesisVoiceCandidate] {
+        [SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")]
+    }
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        generation: SessionGeneration
+    ) -> Bool {
+        lock.withLock { count += 1 }
+        return true
+    }
+    func pause() -> Bool { true }
+    func resume() -> Bool { true }
+    func stopImmediately() -> Bool { true }
+}
+
 @MainActor
 final class SpeechTriggersAppTests: XCTestCase {
     private var savedSpeakSelectionDefault: Any?
@@ -173,5 +197,59 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.toggleSpeakSelection(nil)
         XCTAssertEqual(speech.stopCount, 1)
         XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testAppDelegateAndSnippetEditorDefaultToVoiceSpeechControllerShared() {
+        let delegate = AppDelegate()
+        XCTAssertTrue(delegate.speechController === VoiceSpeechController.shared)
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        XCTAssertTrue(editor.speechController === VoiceSpeechController.shared)
+    }
+
+    func testSnippetEditorAuditionThroughVoiceSpeechControllerRefusesSecureInputAndResetsButton() throws {
+        let backend = TriggerTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+        let listenButton = try XCTUnwrap(editor.listenButton)
+
+        editor.replacementView.string = "Sensitive snippet body"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.replacementView))
+        listenButton.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(backend.speakCount, 0)
+        XCTAssertFalse(editor.isAuditioningSpeech)
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
     }
 }
