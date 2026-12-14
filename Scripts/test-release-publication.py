@@ -167,6 +167,29 @@ class ReleaseWorkflowTests(unittest.TestCase):
         hygiene = (ROOT / "Scripts/ci-hygiene.sh").read_text()
         self.assertIn("ci-release-fixtures.sh", hygiene)
 
+    def test_release_workflow_enforces_signing_notarization_and_provenance(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        self.assertIn("environment: release", release_job)
+        self.assertIn("runs-on: macos-26", release_job)
+        self.assertIn("DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'", release_job)
+        self.assertIn("id-token: write", release_job)
+        self.assertIn("attestations: write", release_job)
+        self.assertNotIn("DEVTYPE_ALLOW_UNTRUSTED_RELEASE", release_job)
+        self.assertNotIn("DEVTYPE_SKIP_AUTO_CERT", release_job)
+        self.assertNotIn("DEVTYPE_SKIP_NOTARIZE", release_job)
+        self.assertIn("security create-keychain", release_job)
+        self.assertIn("security set-key-partition-list", release_job)
+        self.assertIn("xcrun notarytool store-credentials", release_job)
+        self.assertIn("if: always()", release_job)
+        self.assertIn("security delete-keychain", release_job)
+        self.assertRegex(
+            release_job,
+            r"uses:\s+actions/attest-build-provenance@[0-9a-f]{40}\b",
+        )
+        self.assertIn("dist/DevType-*.dmg", release_job)
+        self.assertIn("dist/DevType-*.dmg.sha256", release_job)
+
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
