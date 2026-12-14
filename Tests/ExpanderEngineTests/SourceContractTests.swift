@@ -1385,6 +1385,20 @@ final class SourceContractTests: XCTestCase {
             paletteBody.contains("clipboardCopyRouter.copy(.userText("),
             "Copy palette command text must route through ClipboardCopyRouter as .userText."
         )
+        let searchExpansion = try SourceTree.functionBody("func expandFromSearch(", in: appDelegate)
+        let plainTextArm = try XCTUnwrap(
+            searchExpansion.components(separatedBy: "case .success(.plainText):").dropFirst().first,
+            "expandFromSearch must handle a .plainText payload from the secret resolver explicitly."
+        )
+        let plainTextBody = plainTextArm.components(separatedBy: "case .").first ?? ""
+        XCTAssertFalse(
+            plainTextBody.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("break"),
+            "A .plainText payload for a secret is a contract violation; it must fail closed, not be dropped."
+        )
+        XCTAssertTrue(
+            plainTextBody.contains("applyCopyResult(.failure(.secretUnavailable)"),
+            "A .plainText payload for a secret must surface the secret-unavailable failure."
+        )
         let paletteCopy = try XCTUnwrap(paletteBody.range(of: "clipboardCopyRouter.copy(.userText("))
         let paletteUsage = try XCTUnwrap(paletteBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
         XCTAssertLessThan(

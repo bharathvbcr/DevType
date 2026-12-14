@@ -119,7 +119,11 @@ extension AppDelegate {
                         sourceApp: sourceApp
                     )
                 case .success(.plainText):
-                    break
+                    // Only reachable under `snippet.isSecret`: a resolver that hands back plain
+                    // text for a secret broke its contract. Fail closed and say so, never type
+                    // it and never drop the request silently.
+                    DevTypeLog.inject.error("[Secret] search expansion refused — resolver returned plain text for a secret")
+                    self.applyCopyResult(.failure(.secretUnavailable), for: snippet)
                 case .failure(.migrationRequired(let pendingCount)):
                     self.offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
                         self?.expandFromSearch(snippet, sourceApp: sourceApp)
