@@ -169,7 +169,9 @@ final class BulkOperationsAndEmptyFilterTests: XCTestCase {
             "Confirmed bulk delete should remove the selected snippets"
         )
         XCTAssertEqual(store.loadGroups()[0].snippets.map(\.id), [third.id])
-        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        // The store saves on its mutation queue; the undo entry is registered by the completion
+        // that follows on main, so wait for that rather than racing it.
+        XCTAssertTrue(waitForCondition { controller.snippetUndoManager.canUndo })
     }
 
     // MARK: - BulkTriggerEditPlan pure logic
@@ -321,7 +323,8 @@ final class BulkOperationsAndEmptyFilterTests: XCTestCase {
             "",
             "Triggerless snippet must remain empty when skip is enabled"
         )
-        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        // Saved on the mutation queue; the undo entry lands in the main-queue completion.
+        XCTAssertTrue(waitForCondition { controller.snippetUndoManager.canUndo })
 
         // Single undo restores the prior trigger.
         controller.snippetUndoManager.undo()
