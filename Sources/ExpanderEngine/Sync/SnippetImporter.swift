@@ -128,6 +128,8 @@ public enum SnippetImporter {
         case scriptImportedLiterally
         case markdownImportedLiterally
         case uppercaseStyleNotAdapted
+        case inlineKeyMacro
+        case unsupportedKeyMacro
         // Translated
         case formTranslated
         case variableTranslated
@@ -153,6 +155,8 @@ public enum SnippetImporter {
             case .scriptImportedLiterally: return "import.diagnostic.reason.scriptImportedLiterally"
             case .markdownImportedLiterally: return "import.diagnostic.reason.markdownImportedLiterally"
             case .uppercaseStyleNotAdapted: return "import.diagnostic.reason.uppercaseStyleNotAdapted"
+            case .inlineKeyMacro: return "import.diagnostic.reason.inlineKeyMacro"
+            case .unsupportedKeyMacro: return "import.diagnostic.reason.unsupportedKeyMacro"
             case .formTranslated: return "import.diagnostic.reason.formTranslated"
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
@@ -651,7 +655,80 @@ public enum SnippetImporter {
         ).result
     }
 
+    /// Every importer's result passes through here, so a key-macro problem is reported the same
+    /// way whatever the source format: TextExpander, Espanso, DevType JSON, Raycast, CSV, Alfred.
     private static func parseImport(
+        from url: URL,
+        imageStore: ImageAttachmentStore,
+        budget: ResourceBudget,
+        stageAttachments: Bool
+    ) throws -> (result: ImportResult, stagedAttachments: [StagedAttachment]) {
+        let parsed = try parseImportSource(
+            from: url,
+            imageStore: imageStore,
+            budget: budget,
+            stageAttachments: stageAttachments
+        )
+        return (addingKeyMacroDiagnostics(to: parsed.result), parsed.stagedAttachments)
+    }
+
+    /// The import-time warning for snippets that DevType will refuse to expand
+    /// (`MacroParser.hasInlineKey(in:)`, the same classifier as the runtime refusal) or whose
+    /// key it cannot press. One owner for every importer; a diagnostic an importer already
+    /// raised for the same snippet is not repeated.
+    public static func keyMacroDiagnostics(for snippet: SnippetModel, groupName: String) -> [ImportDiagnostic] {
+        guard !snippet.isSecret, snippet.replacementText.contains("%key:") else { return [] }
+        let tokens = MacroParser.parse(snippet.replacementText)
+        var diagnostics: [ImportDiagnostic] = []
+        if MacroParser.hasInlineKey(in: tokens) {
+            diagnostics.append(ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .inlineKeyMacro
+            ))
+        }
+        let hasUnsupportedKey = tokens.contains { token in
+            guard case .key(let keyName) = token else { return false }
+            return HIDKeyPoster.keyCode(forTrailingKeyName: keyName) == nil
+        }
+        if hasUnsupportedKey {
+            diagnostics.append(ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .unsupportedKeyMacro
+            ))
+        }
+        return diagnostics
+    }
+
+    static func addingKeyMacroDiagnostics(to result: ImportResult) -> ImportResult {
+        var diagnostics = result.diagnostics
+        for group in result.groups {
+            for snippet in group.snippets {
+                for diagnostic in keyMacroDiagnostics(for: snippet, groupName: group.name)
+                where !diagnostics.contains(diagnostic) {
+                    diagnostics.append(diagnostic)
+                }
+            }
+        }
+        guard diagnostics.count != result.diagnostics.count else { return result }
+        return ImportResult(
+            kind: result.kind,
+            groups: result.groups,
+            snippetCount: result.snippetCount,
+            imageCount: result.imageCount,
+            sourcePath: result.sourcePath,
+            notes: result.notes,
+            diagnostics: diagnostics,
+            skippedOversized: result.skippedOversized
+        )
+    }
+
+    private static func parseImportSource(
         from url: URL,
         imageStore: ImageAttachmentStore,
         budget: ResourceBudget,

@@ -102,11 +102,12 @@ extension SnippetManagerViewController {
         completion: SnippetManagerMutationCommitter.Outcome,
         actionName: String,
         hadStagedImages: Bool = false,
+        registerUndoOnCommit: Bool = true,
         onCommit: (() -> Void)? = nil
     ) {
         switch (result, completion) {
         case let (.saved(before, after), .committed(allowsUndo, cleanupFailures)):
-            if allowsUndo {
+            if allowsUndo && registerUndoOnCommit {
                 registerUndo(restoring: before, expectedCurrent: after, actionName: actionName)
             }
             onCommit?()
@@ -181,6 +182,13 @@ extension SnippetManagerViewController {
     ) {
         snippetUndoManager.registerUndo(withTarget: snippetUndoTarget) { target in
             guard let owner = target.owner else { return }
+            // Register the inverse action synchronously while UndoManager is still
+            // in its undoing/redoing state so it lands on the opposite stack.
+            owner.registerUndo(
+                restoring: expectedCurrent,
+                expectedCurrent: snapshot,
+                actionName: actionName
+            )
             let store = owner.library
             store.mutationQueue.async { [weak target] in
                 let result = store.replaceGroups(
@@ -195,10 +203,18 @@ extension SnippetManagerViewController {
                     }
                 )
                 DispatchQueue.main.async {
-                    target?.owner?.applyMutationCompletion(
+                    guard let owner = target?.owner else { return }
+                    switch result {
+                    case .rejected, .refused:
+                        owner.snippetUndoManager.removeAllActions(withTarget: owner.snippetUndoTarget)
+                    case .saved, .unchanged:
+                        break
+                    }
+                    owner.applyMutationCompletion(
                         result,
                         completion: completion,
-                        actionName: actionName
+                        actionName: actionName,
+                        registerUndoOnCommit: false
                     )
                 }
             }
