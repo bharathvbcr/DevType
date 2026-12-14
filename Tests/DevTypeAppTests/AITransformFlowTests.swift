@@ -614,4 +614,98 @@ final class AITransformFlowTests: XCTestCase {
             "Recent Snippets AI launch must route through AITransformFlow"
         )
     }
+
+    // MARK: - Integration: one prompt coordinator (#165 + #239)
+
+    func testFreeFormCustomInstructionsReachTheModelVerbatim() {
+        // Text typed into AIActionPanel's custom field or the Home sandbox is not a template:
+        // {{clipboard}} must not pull clipboard contents into the model request.
+        var sentInstructions: String??
+        AITransformFlow.resolvePromptAndRun(
+            input: "Hello",
+            picked: AIActionSelection(kind: .custom, customInstructions: "Mention {{clipboard}} and {{snippet:;sig}}"),
+            sourceApp: nil,
+            forcePreview: false,
+            replacing: nil,
+            nestedSnippetLookup: { _ in "Expanded" },
+            clipboardText: "SECRET-CLIPBOARD",
+            runStep: { instructions, _ in sentInstructions = .some(instructions) },
+            onInject: { _, _, _ in }
+        )
+        XCTAssertEqual(sentInstructions, .some("Mention {{clipboard}} and {{snippet:;sig}}"))
+    }
+
+    func testSavedCustomSnippetPromptIsTemplateExpanded() {
+        var sentInstructions: String??
+        AITransformFlow.resolvePromptAndRun(
+            input: "Hello",
+            picked: AIActionSelection(
+                kind: .custom,
+                customInstructions: "Mention {{clipboard}}",
+                snippetID: UUID(),
+                snippetTitle: "Saved"
+            ),
+            sourceApp: nil,
+            forcePreview: false,
+            replacing: nil,
+            nestedSnippetLookup: { _ in nil },
+            clipboardText: "RFC-42",
+            runStep: { instructions, _ in sentInstructions = .some(instructions) },
+            onInject: { _, _, _ in }
+        )
+        XCTAssertEqual(sentInstructions, .some("Mention RFC-42"))
+    }
+
+    func testSnippetUsageIsRecordedOnlyWhenAResultIsDelivered() {
+        let snippetID = UUID()
+        var used: [UUID] = []
+        var deliver: AITransformFlow.Inject?
+        var injected: [String] = []
+        AITransformFlow.resolvePromptAndRun(
+            input: "Hello",
+            picked: AIActionSelection(kind: .proofread, snippetID: snippetID, snippetTitle: "Fix"),
+            sourceApp: nil,
+            forcePreview: false,
+            replacing: nil,
+            nestedSnippetLookup: { _ in nil },
+            clipboardText: nil,
+            onSnippetUsed: { used.append($0) },
+            runStep: { _, onInject in deliver = onInject },
+            onInject: { text, _, _ in injected.append(text) }
+        )
+        XCTAssertEqual(used, [], "A run that has not delivered (cancelled preview, failed model) is not a use")
+        deliver?("Fixed", nil, nil)
+        XCTAssertEqual(used, [snippetID])
+        XCTAssertEqual(injected, ["Fixed"])
+    }
+
+    func testPresentFromSnippetExpandsSavedCustomPromptTemplates() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let snippet = SnippetModel(
+            title: "Sign off",
+            triggerKeyword: ":sign",
+            replacementText: "Rewrite and end with {{snippet:;sig}}",
+            aiTransform: AITransformKind.custom.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Hello",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+        var sentInstructions: String??
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            nestedSnippetLookup: { { name in name == ";sig" ? "Best, Sam" : nil } },
+            modelAvailability: { .available },
+            runStep: { instructions, _ in sentInstructions = .some(instructions) },
+            onInject: { _, _, _ in }
+        )
+        XCTAssertEqual(sentInstructions, .some("Rewrite and end with Best, Sam"))
+    }
 }

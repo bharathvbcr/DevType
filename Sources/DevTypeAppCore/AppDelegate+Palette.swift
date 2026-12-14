@@ -139,46 +139,9 @@ extension AppDelegate {
         }
     }
 
-    func runPaletteAISnippet(
-        _ snippet: SnippetModel,
-        sourceApp: NSRunningApplication?,
-        selection: SelectionReader.Outcome
-    ) {
-        guard !snippet.isSecret else { return }
-        guard let kind = AITransformKind.named(snippet.aiTransform) else {
-            ToastPanel.show(
-                loc.s("ai.hotkey.missing.title"),
-                detail: loc.s("ai.hotkey.missing.message"),
-                symbol: "exclamationmark.triangle.fill",
-                preempt: true
-            )
-            sourceApp?.activate()
-            return
-        }
-        let rawInstructions: String? = kind == .custom ? snippet.replacementText : nil
-        if kind == .custom, AIActionSelection.normalized(snippet.replacementText) == nil {
-            ToastPanel.show(
-                loc.s("ai.alert.failed.title"),
-                detail: loc.s("ai.typed.customInstructionsMissing"),
-                symbol: "exclamationmark.triangle.fill",
-                preempt: true
-            )
-            sourceApp?.activate()
-            return
-        }
-        runPaletteAI(
-            kind: kind,
-            customInstructions: rawInstructions,
-            snippet: snippet,
-            sourceApp: sourceApp,
-            selection: selection
-        )
-    }
-
     private func runPaletteAI(
         kind: AITransformKind,
         customInstructions: String?,
-        snippet: SnippetModel? = nil,
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
@@ -200,7 +163,6 @@ extension AppDelegate {
                 continuePaletteAI(
                     kind: kind,
                     customInstructions: customInstructions,
-                    snippet: snippet,
                     sourceApp: sourceApp,
                     selection: selection
                 )
@@ -215,7 +177,6 @@ extension AppDelegate {
                     self.continuePaletteAI(
                         kind: kind,
                         customInstructions: customInstructions,
-                        snippet: snippet,
                         sourceApp: sourceApp,
                         selection: selection
                     )
@@ -232,7 +193,6 @@ extension AppDelegate {
         continuePaletteAI(
             kind: kind,
             customInstructions: customInstructions,
-            snippet: snippet,
             sourceApp: sourceApp,
             selection: selection
         )
@@ -241,7 +201,6 @@ extension AppDelegate {
     private func continuePaletteAI(
         kind: AITransformKind,
         customInstructions: String?,
-        snippet: SnippetModel?,
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
@@ -252,7 +211,6 @@ extension AppDelegate {
                 resolved,
                 kind: kind,
                 customInstructions: customInstructions,
-                snippet: snippet,
                 sourceApp: sourceApp
             )
 
@@ -271,7 +229,6 @@ extension AppDelegate {
             retryPaletteAISelectionAfterFocus(
                 kind: kind,
                 customInstructions: customInstructions,
-                snippet: snippet,
                 sourceApp: sourceApp
             )
 
@@ -285,7 +242,6 @@ extension AppDelegate {
     private func retryPaletteAISelectionAfterFocus(
         kind: AITransformKind,
         customInstructions: String?,
-        snippet: SnippetModel? = nil,
         sourceApp: NSRunningApplication,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
     ) {
@@ -307,7 +263,6 @@ extension AppDelegate {
                 self.retryPaletteAISelectionAfterFocus(
                     kind: kind,
                     customInstructions: customInstructions,
-                    snippet: snippet,
                     sourceApp: sourceApp,
                     remainingPolls: nextRemainingPolls
                 )
@@ -322,7 +277,6 @@ extension AppDelegate {
                         resolved,
                         kind: kind,
                         customInstructions: customInstructions,
-                        snippet: snippet,
                         sourceApp: sourceApp
                     )
                 case .failure(let failure):
@@ -339,15 +293,9 @@ extension AppDelegate {
         _ resolved: SelectionReader.Result,
         kind: AITransformKind,
         customInstructions: String?,
-        snippet: SnippetModel? = nil,
         sourceApp: NSRunningApplication?
     ) {
-        let picked = AIActionSelection(
-            kind: kind,
-            customInstructions: customInstructions,
-            snippetID: snippet?.id,
-            snippetTitle: snippet?.displayTitle
-        )
+        let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
         AITransformFlow.resolvePromptAndRun(
             input: resolved.text,
             picked: picked,
@@ -356,9 +304,6 @@ extension AppDelegate {
             replacing: resolved.replacement,
             nestedSnippetLookup: nestedSnippetLookup(),
             loc: loc,
-            onSnippetUsed: { [weak self] snippetID in
-                self?.recordAISnippetUsed(snippetID: snippetID, fallback: snippet)
-            },
             onInject: { [weak self] text, app, replacing in
                 self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
             }

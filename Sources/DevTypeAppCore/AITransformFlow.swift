@@ -203,9 +203,21 @@ enum AITransformFlow {
         }
     }
 
+    /// Test seam for `resolvePromptAndRun`: receives the instructions that would reach the
+    /// model (after template expansion) and the delivery closure that would receive its result.
+    typealias PromptRunStep = (_ customInstructions: String?, _ onInject: @escaping Inject) -> Void
+
     /// Shared execution coordinator for palette picks, saved AI commands, and direct global
-    /// AI hotkeys: expands safe DevType macros and fill-in fields in custom prompt templates
-    /// before invoking `AITransformFlow.run`.
+    /// AI hotkeys: expands safe DevType macros and fill-in fields in saved custom prompt
+    /// templates before invoking `AITransformFlow.run`.
+    ///
+    /// Only a saved snippet (`picked.snippetID != nil`) is a DevType template. Free-form text
+    /// typed into `AIActionPanel`'s custom field or the Home sandbox is the user's literal
+    /// instruction: expanding `%clipboard` there would silently send clipboard contents to
+    /// the model, and `{{snippet:…}}` / date tokens would rewrite what the user typed.
+    ///
+    /// `onSnippetUsed` fires only when a result is handed to delivery, so a cancelled fill-in,
+    /// a cancelled preview or a failed model run does not count as a use.
     static func resolvePromptAndRun(
         input: String,
         picked: AIActionSelection,
@@ -214,76 +226,70 @@ enum AITransformFlow {
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
         nestedSnippetLookup: @escaping (String) -> String?,
-        clipboardText: String? = NSPasteboard.general.string(forType: .string),
+        clipboardText: @autoclosure () -> String? = NSPasteboard.general.string(forType: .string),
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         onSnippetUsed: ((UUID) -> Void)? = nil,
+        runStep: PromptRunStep? = nil,
         onInject: @escaping Inject
     ) {
         let shouldForcePreview = forcePreview || picked.requiresPreview
-        guard let rawInstructions = picked.customInstructions else {
-            if picked.kind == .custom {
-                softAlert(
-                    title: loc.s("ai.alert.failed.title"),
-                    message: loc.s("ai.error.missingInstructions"),
-                    loc: loc
-                )
-                sourceApp?.activate()
-                return
-            }
+        let deliver: Inject = { text, app, replacement in
             if let snippetID = picked.snippetID {
                 onSnippetUsed?(snippetID)
+            }
+            onInject(text, app, replacement)
+        }
+        let execute: (String?) -> Void = { instructions in
+            if let runStep {
+                runStep(instructions, deliver)
+                return
             }
             run(
                 input: input,
                 kind: picked.kind,
                 sourceApp: sourceApp,
-                customInstructions: picked.customInstructions,
+                customInstructions: instructions,
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
                 replacing: replacing,
                 loc: loc,
                 checklistStore: checklistStore,
-                onInject: onInject
+                onInject: deliver
             )
+        }
+        let refuse: (String) -> Void = { message in
+            softAlert(title: loc.s("ai.alert.failed.title"), message: message, loc: loc)
+            sourceApp?.activate()
+        }
+
+        guard let rawInstructions = picked.customInstructions else {
+            if picked.kind == .custom {
+                refuse(loc.s("ai.error.missingInstructions"))
+                return
+            }
+            execute(nil)
             return
         }
 
+        guard picked.snippetID != nil else {
+            execute(rawInstructions)
+            return
+        }
+
+        // Read once: the fill-in preview and the final render must see the same clipboard.
+        let clipboard = clipboardText()
         switch AIPromptTemplateRenderer.prepare(
             template: rawInstructions,
             lookup: nestedSnippetLookup,
-            clipboardText: clipboardText
+            clipboardText: clipboard
         ) {
         case .ready(let expandedInstructions):
-            if let snippetID = picked.snippetID {
-                onSnippetUsed?(snippetID)
-            }
-            run(
-                input: input,
-                kind: picked.kind,
-                sourceApp: sourceApp,
-                customInstructions: expandedInstructions,
-                forcePreview: shouldForcePreview,
-                restoreOnCancel: restoreOnCancel,
-                replacing: replacing,
-                loc: loc,
-                checklistStore: checklistStore,
-                onInject: onInject
-            )
+            execute(expandedInstructions)
         case .empty:
-            softAlert(
-                title: loc.s("ai.alert.failed.title"),
-                message: loc.s("ai.error.missingInstructions"),
-                loc: loc
-            )
-            sourceApp?.activate()
+            refuse(loc.s("ai.error.missingInstructions"))
         case .failed(let failure):
-            softAlert(
-                title: loc.s("ai.alert.failed.title"),
-                message: failure.message,
-                loc: loc
-            )
-            sourceApp?.activate()
+            refuse(failure.message)
         case .needsFillIn(let fields, let renderContext):
             let fillTitle = picked.snippetTitle ?? loc.s(picked.kind.localizationKey)
             let preview: ([Int: String]) -> FillInPreview = { values in
@@ -291,7 +297,7 @@ enum AITransformFlow {
                     template: rawInstructions,
                     fillValues: values,
                     lookup: nestedSnippetLookup,
-                    clipboardText: clipboardText,
+                    clipboardText: clipboard,
                     context: renderContext
                 )
             }
@@ -309,39 +315,15 @@ enum AITransformFlow {
                     template: rawInstructions,
                     fillValues: values,
                     lookup: nestedSnippetLookup,
-                    clipboardText: clipboardText,
+                    clipboardText: clipboard,
                     context: renderContext
                 ) {
                 case .ready(let expandedInstructions):
-                    if let snippetID = picked.snippetID {
-                        onSnippetUsed?(snippetID)
-                    }
-                    run(
-                        input: input,
-                        kind: picked.kind,
-                        sourceApp: sourceApp,
-                        customInstructions: expandedInstructions,
-                        forcePreview: shouldForcePreview,
-                        restoreOnCancel: restoreOnCancel,
-                        replacing: replacing,
-                        loc: loc,
-                        checklistStore: checklistStore,
-                        onInject: onInject
-                    )
+                    execute(expandedInstructions)
                 case .empty:
-                    softAlert(
-                        title: loc.s("ai.alert.failed.title"),
-                        message: loc.s("ai.error.missingInstructions"),
-                        loc: loc
-                    )
-                    sourceApp?.activate()
+                    refuse(loc.s("ai.error.missingInstructions"))
                 case .failed(let failure):
-                    softAlert(
-                        title: loc.s("ai.alert.failed.title"),
-                        message: failure.message,
-                        loc: loc
-                    )
-                    sourceApp?.activate()
+                    refuse(failure.message)
                 }
             }
         }
@@ -415,11 +397,9 @@ enum AITransformFlow {
         readLiveSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void = {
             SelectionReader.readSelectionForExplicitAIAction(completion: $0)
         },
-        runTransform: ((
-            _ resolved: SelectionReader.Result,
-            _ picked: AIActionSelection,
-            _ sourceApp: NSRunningApplication?
-        ) -> Void)? = nil,
+        nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
+        modelAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
+        runStep: PromptRunStep? = nil,
         onInject: @escaping Inject
     ) {
         let picked: AIActionSelection
@@ -441,7 +421,9 @@ enum AITransformFlow {
             )
             return
         case .ready(let selection):
-            picked = selection
+            // Carry the snippet's identity so `resolvePromptAndRun` treats a saved custom
+            // prompt as a template (macros, fill-ins, nested snippets) and titles its fill-in.
+            picked = AIActionSelection.forSnippet(snippet) ?? selection
         }
 
         guard AIPreferences.isEnabled else {
@@ -454,7 +436,7 @@ enum AITransformFlow {
         }
 
         if picked.kind.requiresModel {
-            switch AITextTransformSupport.availability {
+            switch modelAvailability() {
             case .available:
                 break
             case .unavailable(let reason):
@@ -468,19 +450,16 @@ enum AITransformFlow {
         }
 
         let execute: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, targetApp in
-            if let runTransform {
-                runTransform(resolved, picked, targetApp)
-                return
-            }
-            run(
+            resolvePromptAndRun(
                 input: resolved.text,
-                kind: picked.kind,
+                picked: picked,
                 sourceApp: targetApp,
-                customInstructions: picked.customInstructions,
                 forcePreview: picked.requiresPreview,
                 replacing: resolved.replacement,
+                nestedSnippetLookup: nestedSnippetLookup(),
                 loc: loc,
                 checklistStore: checklistStore,
+                runStep: runStep,
                 onInject: onInject
             )
         }

@@ -175,7 +175,8 @@ extension AppDelegate {
                 snippet,
                 sourceApp: sourceApp,
                 selectionSource: selectionSource,
-                loc: loc
+                loc: loc,
+                nestedSnippetLookup: { lookup }
             ) { [weak self] text, app, replacing in
                 guard let self else { return }
                 SnippetStore.shared.incrementUsage(for: snippet.id)
