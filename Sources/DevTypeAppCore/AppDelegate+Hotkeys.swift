@@ -134,7 +134,10 @@ extension AppDelegate {
             ToastPanel.show(message, symbol: "exclamationmark.triangle.fill", preempt: true)
         }
         EventTapEngine.shared.onEscapeKey = {
-            VoiceDictationController.shared.cancelActiveDictationIfNeeded()
+            if VoiceDictationController.shared.cancelActiveDictationIfNeeded() {
+                return true
+            }
+            return VoiceSpeechController.shared.cancelActiveSpeechIfNeeded()
         }
     }
 

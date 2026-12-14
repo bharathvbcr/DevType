@@ -507,4 +507,31 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertEqual(speech.spokenTexts, ["Normal selection text"])
         XCTAssertEqual(shownToasts.count, 1)
     }
+
+    func testEscapeKeyWiringPassesThroughWhenDictationAndSpeechAreIdle() throws {
+        // #154's escape chain, adapted to #150: `SpeechPlaybackController` is gone and
+        // `AppDelegate.speechController` is `VoiceSpeechController.shared`, so the chain is
+        // dictation, then `VoiceSpeechController.cancelActiveSpeechIfNeeded()`. Cancelling active
+        // speech is covered in VoiceSpeechControllerTests against an injected coordinator.
+        let savedOnExpansionSucceeded = EventTapEngine.shared.onExpansionSucceeded
+        let savedPresentFillIn = EventTapEngine.shared.presentFillIn
+        let savedPresentAITransform = EventTapEngine.shared.presentAITransform
+        let savedPresentAITransformHint = EventTapEngine.shared.presentAITransformHint
+        let savedOnEscapeKey = EventTapEngine.shared.onEscapeKey
+        defer {
+            EventTapEngine.shared.onExpansionSucceeded = savedOnExpansionSucceeded
+            EventTapEngine.shared.presentFillIn = savedPresentFillIn
+            EventTapEngine.shared.presentAITransform = savedPresentAITransform
+            EventTapEngine.shared.presentAITransformHint = savedPresentAITransformHint
+            EventTapEngine.shared.onEscapeKey = savedOnEscapeKey
+        }
+
+        let delegate = AppDelegate()
+        delegate.wireExpansionUsage()
+
+        let onEscapeKey = try XCTUnwrap(EventTapEngine.shared.onEscapeKey)
+        XCTAssertFalse(VoiceSpeechController.shared.isSpeaking)
+        XCTAssertFalse(onEscapeKey(), "Escape must pass through when dictation and speech are idle")
+        XCTAssertFalse(onEscapeKey(), "A second Escape must pass through as well")
+    }
 }
