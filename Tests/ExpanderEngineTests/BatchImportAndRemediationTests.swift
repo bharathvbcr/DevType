@@ -53,7 +53,9 @@ final class BatchImportAndRemediationTests: XCTestCase {
         ]
 
         let plan = try SnippetImporter.prepareImport(from: [fileA, fileB], existingGroups: existingLibrary)
-        XCTAssertEqual(plan.kind, .batch)
+        // Both files are Raycast JSON, so the batch keeps that single kind; .batch is only
+        // reported when the files' kinds differ (prepareImport(from: [URL]) uniqueKinds).
+        XCTAssertEqual(plan.kind, .raycastJSON)
         XCTAssertEqual(plan.snippetCount, 3)
 
         let brokenRefDiagnostics = plan.diagnostics.filter { $0.reason == .brokenSnippetReference }
@@ -124,12 +126,9 @@ final class BatchImportAndRemediationTests: XCTestCase {
 
         // Tight snippet budget of 3 should fail when combining 2 + 2 = 4 snippets across the batch.
         let tightLimits = SnippetImporter.ResourceLimits(
-            maxFiles: 10,
-            maxFileBytes: 1_000_000,
+            maxFileCount: 10,
             maxAggregateBytes: 1_000_000,
-            maxSnippets: 3,
-            maxImages: 10,
-            maxImageBytes: 1_000_000
+            maxSnippetCount: 3
         )
 
         XCTAssertThrowsError(try SnippetImporter.prepareImport(from: [fileA, fileB], limits: tightLimits)) { error in
