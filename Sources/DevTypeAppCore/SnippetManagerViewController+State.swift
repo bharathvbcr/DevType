@@ -16,7 +16,8 @@ extension SnippetManagerViewController {
             isCompactDensity: isCompactDensity,
             sortMode: sortMode,
             groupScrollOrigin: groupScroll.contentView.bounds.origin,
-            snippetScrollOrigin: scrollView.contentView.bounds.origin
+            snippetScrollOrigin: scrollView.contentView.bounds.origin,
+            sidebarSelection: sidebarSelection
         )
     }
 
@@ -26,7 +27,7 @@ extension SnippetManagerViewController {
     func showAllSnippets(filteredBy filterChip: SnippetFilterChip) {
         _ = view
         let filter = filterChip.listFilter
-        selectedGroupID = nil
+        sidebarSelection = .allSnippets
         hasResolvedInitialGroupSelection = true
         pendingRestoredSnippetIDs.removeAll()
         filterDebounce?.cancel()
@@ -35,7 +36,7 @@ extension SnippetManagerViewController {
         filterField.stringValue = ""
         activeFilter = filter
         tableView.deselectAll(nil)
-        groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        selectSidebarRow(for: .allSnippets)
         updateFilterChipStates()
         applyFilterAndReloadTable()
         if let button = filterChipButtons[filterChip] {
@@ -47,7 +48,7 @@ extension SnippetManagerViewController {
     /// and scrolls to it in the table.
     func selectSnippet(withID snippetID: UUID) {
         _ = view
-        selectedGroupID = nil
+        sidebarSelection = .allSnippets
         hasResolvedInitialGroupSelection = true
         pendingRestoredSnippetIDs.removeAll()
         filterDebounce?.cancel()
@@ -55,7 +56,7 @@ extension SnippetManagerViewController {
         pendingMutationSelectionClamp = false
         filterField.stringValue = ""
         activeFilter = .all
-        groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        selectSidebarRow(for: .allSnippets)
         updateFilterChipStates()
         reloadGroups()
         applyFilterAndReloadTable()
@@ -100,7 +101,7 @@ extension SnippetManagerViewController {
 
     @objc func densityChanged() {
         isCompactDensity = densityControl.selectedSegment == 1
-        tableView.dtBindRowHeight(base: isCompactDensity ? 38 : 52)
+        tableView.dtBindRowHeight(base: isCompactDensity ? 38 : 58)
         tableView.reloadData()
     }
 
@@ -210,33 +211,65 @@ extension SnippetManagerViewController {
         appliedReloadCount += 1
         groups = SnippetDocument(groups: snapshot.groups).groups
         groupsRevision = snapshot.revision
-        if !hasResolvedInitialGroupSelection, let first = groups.first {
-            selectedGroupID = first.id
+        if !hasResolvedInitialGroupSelection, let first = groupTree.rootGroups().first {
+            sidebarSelection = .group(first.id)
             hasResolvedInitialGroupSelection = true
+        }
+        // Validate that the active sidebar selection still exists after reload.
+        switch sidebarSelection {
+        case .allSnippets, .pinned:
+            break
+        case .group(let id):
+            if groupTree.group(for: id) == nil {
+                sidebarSelection = .allSnippets
+            }
+        case .tag(let name):
+            if !sidebarTags.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                sidebarSelection = .allSnippets
+            }
         }
         isSyncingGroupOutline = true
         groupOutline.reloadData()
-        if let id = selectedGroupID,
-           let index = groups.firstIndex(where: { $0.id == id }) {
-            groupOutline.selectRowIndexes(IndexSet(integer: index + 1), byExtendingSelection: false)
+        if !hasExpandedInitialSidebar {
+            for section in visibleSidebarSections {
+                groupOutline.expandItem(sidebarNode(for: .section(section)))
+            }
+            for group in groups where groupTree.hasChildren(group.id) {
+                groupOutline.expandItem(sidebarNode(for: .group(group.id)))
+            }
+            hasExpandedInitialSidebar = true
         } else {
-            selectedGroupID = nil
-            groupOutline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            // Ensure newly added Tags section is expanded when tags first appear.
+            if visibleSidebarSections.contains(.tags) {
+                let tagsNode = sidebarNode(for: .section(.tags))
+                if !groupOutline.isItemExpanded(tagsNode), groupOutline.row(forItem: tagsNode) >= 0 {
+                    groupOutline.expandItem(tagsNode)
+                }
+            }
         }
+        selectSidebarRow(for: sidebarSelection)
         isSyncingGroupOutline = false
         applyFilterAndReloadTable(clampSelectionOnRemoval: shouldClamp)
     }
 
     func applyFilterAndReloadTable(clampSelectionOnRemoval: Bool = false) {
         let filter = filterField.stringValue
+        let trimmedFilter = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         // Flattened once. The stats pill used to build a second copy of the whole library
         // immediately after the pool did.
         let all = groups.flatMap(\.snippets)
         let pool: [SnippetModel]
-        if let id = selectedGroupID, let group = groups.first(where: { $0.id == id }) {
-            pool = group.snippets
-        } else {
+        switch sidebarSelection {
+        case .allSnippets:
             pool = all
+        case .pinned:
+            pool = all.filter(\.isPinned)
+        case .group(let id):
+            pool = groupTree.snippets(inSubtreeOf: id)
+        case .tag(let name):
+            pool = all.filter { snippet in
+                snippet.tags.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+            }
         }
 
         var filtered = pool
@@ -265,21 +298,28 @@ extension SnippetManagerViewController {
             filtered = filtered.filter { !$0.tags.isEmpty }
         }
 
-        if !filter.isEmpty {
-            let matchingIDs = SnippetManagerFilter.matchingIDs(
+        if !trimmedFilter.isEmpty {
+            let orderedMatchingIDs = SnippetManagerFilter.matchingIDs(
                 in: groups,
                 query: filter,
                 revision: groupsRevision,
                 libraryID: SnippetManagerFilter.searchIdentity(for: library)
             )
-            filtered = filtered.filter { matchingIDs.contains($0.id) }
+            var rankByID: [UUID: Int] = [:]
+            rankByID.reserveCapacity(orderedMatchingIDs.count)
+            for (index, id) in orderedMatchingIDs.enumerated() where rankByID[id] == nil {
+                rankByID[id] = index
+            }
+            filtered = filtered
+                .filter { rankByID[$0.id] != nil }
+                .sorted { (rankByID[$0.id] ?? Int.max) < (rankByID[$1.id] ?? Int.max) }
         }
         // Selection survives the reload: refining a search after selecting rows for a bulk
         // operation used to silently drop the selection, because `reloadData()` clears it.
         let selectionSnapshot = listErgonomics.captureSelection(in: tableView) { row in
             snippets.indices.contains(row) ? snippets[row].id : nil
         }
-        snippets = sorted(filtered)
+        snippets = trimmedFilter.isEmpty ? sorted(filtered) : filtered
         tableView.sortDescriptors = sortMode.sortDescriptor.map { [$0] } ?? []
         let active = all.filter(\.enabled).count
         statsPill.update(text: loc.s("manager.stats", active, all.count), tint: DevTypeTheme.accent)

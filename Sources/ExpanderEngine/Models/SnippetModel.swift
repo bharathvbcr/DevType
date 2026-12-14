@@ -218,6 +218,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var usageCount: Int
     /// §4.4: Free-form tags for organization / filtering. Backward-compatible (defaults to empty).
     public var tags: [String]
+    /// Explicitly pinned favorite snippet. Backward-compatible via `decodeIfPresent` (defaults to `false`).
+    public var isPinned: Bool
     /// §4.4: Bundle IDs this snippet is limited to. Empty = available everywhere.
     public var includeApps: [String]
     /// §4.4: Bundle IDs this snippet is suppressed in. Takes precedence over `includeApps`.
@@ -324,7 +326,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         aiTransform: String = "",
         isRegexTrigger: Bool = false,
         isSecret: Bool = false,
-        isParameterizedTrigger: Bool = false
+        isParameterizedTrigger: Bool = false,
+        isPinned: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -347,6 +350,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.updatedAt = updatedAt
         self.usageCount = usageCount
         self.tags = tags
+        self.isPinned = isPinned
         self.includeApps = includeApps
         self.excludeApps = excludeApps
         self.aiTransform = aiTransform
@@ -388,6 +392,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.updatedAt == rhs.updatedAt
             && lhs.usageCount == rhs.usageCount
             && lhs.tags == rhs.tags
+            && lhs.isPinned == rhs.isPinned
             && lhs.includeApps == rhs.includeApps
             && lhs.excludeApps == rhs.excludeApps
             && lhs.aiTransform == rhs.aiTransform
@@ -414,6 +419,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(updatedAt)
         hasher.combine(usageCount)
         hasher.combine(tags)
+        hasher.combine(isPinned)
         hasher.combine(includeApps)
         hasher.combine(excludeApps)
         hasher.combine(aiTransform)
@@ -444,6 +450,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isSecret
         // Parameterized triggers — absent in every library written before them.
         case isParameterizedTrigger
+        // Pinned favorites — absent in every library written before them.
+        case isPinned
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -481,6 +489,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(isSecret ? false : isRegexTrigger, forKey: .isRegexTrigger)
         try c.encode(isSecret, forKey: .isSecret)
         try c.encode(isSecret ? false : isParameterizedTrigger, forKey: .isParameterizedTrigger)
+        try c.encode(isPinned, forKey: .isPinned)
     }
 
     public init(from decoder: Decoder) throws {
@@ -512,6 +521,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }
         // Belt and braces against a library written by a build that did not redact, or edited by
@@ -599,6 +609,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// configured on the group.
     public var expansionPolicy: ExpansionPolicy?
     public var snippets: [SnippetModel]
+    /// Optional parent group ID for hierarchical sidebar nesting while keeping `SnippetDocument.groups` flat.
+    /// Backward-compatible via `decodeIfPresent` (defaults to `nil`, meaning a root group).
+    public var parentID: UUID?
 
     /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
     public var effectiveExpansionPolicy: ExpansionPolicy {
@@ -614,7 +627,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeApps: [String] = [],
         excludeApps: [String] = [],
         expansionPolicy: ExpansionPolicy? = nil,
-        snippets: [SnippetModel] = []
+        snippets: [SnippetModel] = [],
+        parentID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -625,10 +639,11 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.excludeApps = excludeApps
         self.expansionPolicy = expansionPolicy
         self.snippets = snippets
+        self.parentID = parentID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, symbol, colorHex, includeApps, excludeApps, expansionPolicy, snippets
+        case id, name, enabled, symbol, colorHex, includeApps, excludeApps, expansionPolicy, snippets, parentID
     }
 
     public init(from decoder: Decoder) throws {
@@ -642,6 +657,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         excludeApps = try c.decodeIfPresent([String].self, forKey: .excludeApps) ?? []
         expansionPolicy = try c.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
+        parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
     }
 }
 

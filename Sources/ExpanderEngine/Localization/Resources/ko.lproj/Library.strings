@@ -690,3 +690,33 @@
 "editor.script.revoke" = "승인 취소";
 "editor.script.testRun" = "테스트 실행";
 "editor.script.testing" = "실행 중…";
+
+/* Group Tree, Pinned Favorites & Bulk Tag Management */
+"manager.sidebar.section.smartViews" = "스마트 보기";
+"manager.sidebar.section.tags" = "태그";
+"manager.sidebar.pinned" = "고정됨";
+"manager.group.addSubgroup" = "새 하위 그룹…";
+"manager.snippet.pin" = "스니펫 고정";
+"manager.snippet.unpin" = "스니펫 고정 해제";
+"manager.undo.pin" = "스니펫 고정";
+"manager.undo.unpin" = "스니펫 고정 해제";
+"ax.snippetRow.pin" = "%@ 고정";
+"ax.snippetRow.unpin" = "%@ 고정 해제";
+"ax.pinned" = "고정됨";
+"ax.notPinned" = "고정되지 않음";
+"manager.bulk.pin" = "고정";
+"manager.bulk.unpin" = "고정 해제";
+"manager.bulk.manageTags" = "태그 관리…";
+"manager.bulk.tags.title" = "태그 관리";
+"manager.bulk.tags.subtitle" = "선택한 스니펫에 쉼표로 구분된 태그를 추가하거나 제거합니다.";
+"manager.bulk.tags.addLabel" = "태그 추가";
+"manager.bulk.tags.addPlaceholder" = "예: work, template";
+"manager.bulk.tags.removeLabel" = "태그 제거";
+"manager.bulk.tags.removePlaceholder" = "예: draft, legacy";
+"manager.bulk.tags.existing" = "현재 태그: %@";
+"manager.bulk.tags.apply.other" = "%d개 스니펫에 적용";
+"manager.bulk.tags.applyDisabled" = "적용";
+"manager.bulk.tags.summary.other" = "%d개 스니펫이 업데이트됩니다.";
+"manager.bulk.tags.noChanges" = "변경되는 스니펫이 없습니다.";
+"manager.bulk.tags.ax.add" = "추가할 태그";
+"manager.bulk.tags.ax.remove" = "제거할 태그";

@@ -690,3 +690,33 @@
 "editor.script.revoke" = "取り消す";
 "editor.script.testRun" = "テスト実行";
 "editor.script.testing" = "実行中…";
+
+/* Group Tree, Pinned Favorites & Bulk Tag Management */
+"manager.sidebar.section.smartViews" = "スマートビュー";
+"manager.sidebar.section.tags" = "タグ";
+"manager.sidebar.pinned" = "ピン留め";
+"manager.group.addSubgroup" = "新規サブグループ…";
+"manager.snippet.pin" = "ピン留め";
+"manager.snippet.unpin" = "ピン留めを解除";
+"manager.undo.pin" = "スニペットをピン留め";
+"manager.undo.unpin" = "スニペットのピン留めを解除";
+"ax.snippetRow.pin" = "%@ をピン留め";
+"ax.snippetRow.unpin" = "%@ のピン留めを解除";
+"ax.pinned" = "ピン留め済み";
+"ax.notPinned" = "ピン留めなし";
+"manager.bulk.pin" = "ピン留め";
+"manager.bulk.unpin" = "ピン留めを解除";
+"manager.bulk.manageTags" = "タグを管理…";
+"manager.bulk.tags.title" = "タグを管理";
+"manager.bulk.tags.subtitle" = "選択したスニペットに対して、カンマ区切りでタグを追加または削除します。";
+"manager.bulk.tags.addLabel" = "タグを追加";
+"manager.bulk.tags.addPlaceholder" = "例: work, template";
+"manager.bulk.tags.removeLabel" = "タグを削除";
+"manager.bulk.tags.removePlaceholder" = "例: draft, legacy";
+"manager.bulk.tags.existing" = "現在のタグ: %@";
+"manager.bulk.tags.apply.other" = "%d 件のスニペットに適用";
+"manager.bulk.tags.applyDisabled" = "適用";
+"manager.bulk.tags.summary.other" = "%d 件のスニペットが更新されます。";
+"manager.bulk.tags.noChanges" = "変更されるスニペットはありません。";
+"manager.bulk.tags.ax.add" = "追加するタグ";
+"manager.bulk.tags.ax.remove" = "削除するタグ";
