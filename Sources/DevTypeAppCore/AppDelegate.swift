@@ -24,11 +24,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var onboardingWindowController: NSWindowController?
     var statusToggleMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
+    var pauseResumeSpeakingMenuItem: NSMenuItem?
+    /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
     /// True while DevType is actively speaking playback audio. Main-thread only.
     var isSpeaking = false
+    /// True while active speech playback is paused. Main-thread only.
+    var isSpeechPaused = false
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
+    /// Invoked when the user pauses or resumes active speech from the menu bar or global hotkey.
+    var togglePauseSpeakingHandler: (() -> Void)?
     /// Shown only while `lastRecordedInjectOutcome` is a refuse/failure. See `refreshStatusItemUI`.
     var restartEngineMenuItem: NSMenuItem?
     /// Shown only while `VaultHealthMonitor.shared.condition` is non-nil. See `refreshStatusItemUI`.
@@ -63,7 +69,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
-    var speechController: SpeechPlaybackControlling = SpeechPlaybackController.shared
+    var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
+    /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
+    var speechObserverToken: UUID?
+    /// Privacy-aware admission gate enforced before Speak Selection playback.
+    var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
+    /// Selection reader closure used by Speak Selection triggers (injectable for tests).
+    var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Error toast presenter used by Speak Selection triggers (injectable for tests).
+    var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol)
+    }
+    /// Live frontmost PID lookup used when waiting for focus return after palette dismissal.
+    var frontmostPIDProvider: () -> pid_t? = {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
@@ -95,7 +117,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     let loc = LocalizationManager.shared
     /// Strong owner of the weakly registered `ThemeEngine` subscription.
     private var themeBinding: AnyObject?
-    /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
+    /// Cancels active voice dictation and speech playback on system sleep, display sleep,
+    /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
@@ -150,6 +173,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bindSnippetStore()
         bindSecretClipboard()
+        bindSpeechController()
         bindSecretAccessCoordinator()
         wireExpansionUsage()
         wireRepetitionSuggestions()
@@ -208,8 +232,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             ThemeEngine.shared.register(binding, applyImmediately: false)
         }
 
-        voiceLifecycleObserver = VoiceSystemLifecycleObserver {
+        voiceLifecycleObserver = VoiceSystemLifecycleObserver { [weak self] in
             VoiceDictationController.shared.cancelDictation()
+            DispatchQueue.main.async {
+                self?.speechSelectionGeneration &+= 1
+                self?.speechController.stop()
+                self?.stopSpeaking(nil)
+                PreferencesWindowController.shared.stopSpeechPreview()
+            }
         }
 
         PermissionCoordinator.shared.start(
@@ -267,10 +297,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
         VoiceDictationController.shared.cancelForTermination()
+        VoiceSpeechController.shared.stopForTermination()
+        PreferencesWindowController.shared.stopSpeechPreview()
 
         // A server DevType spawned must not outlive it.
         WhisperServerController.shared.stopIfManaged()
+        speechSelectionGeneration &+= 1
         speechController.stop()
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
         // its clear timer, which dies with the process. Still guarded by change-count ownership,
@@ -324,6 +361,7 @@ extension AppDelegate {
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
+    var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }

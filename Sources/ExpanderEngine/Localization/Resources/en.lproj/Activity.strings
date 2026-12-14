@@ -297,7 +297,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "Speak Selection";
+"menu.pauseSpeaking" = "Pause Speaking";
+"menu.resumeSpeaking" = "Resume Speaking";
 "home.hotkeys.speakSelection" = "Speak Selection";
+"home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";

@@ -288,7 +288,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "選択テキストを読み上げ";
+"menu.pauseSpeaking" = "読み上げを一時停止";
+"menu.resumeSpeaking" = "読み上げを再開";
 "home.hotkeys.speakSelection" = "選択テキストを読み上げ";
+"home.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";

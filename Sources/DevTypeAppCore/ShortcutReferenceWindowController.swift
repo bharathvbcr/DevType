@@ -72,7 +72,8 @@ enum ShortcutReferenceCatalog {
         inlineSearch: DevTypeShortcut?,
         aiPalette: DevTypeShortcut?,
         voice: DevTypeShortcut?,
-        speakSelection: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut
+        speakSelection: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut,
+        pauseResumeSpeech: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
     ) -> [ShortcutReferenceEntry] {
         let noneCap = [loc.s("shortcut.none")]
         return [
@@ -80,6 +81,7 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.pauseResumeSpeech"), keyCaps: pauseResumeSpeech?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -347,7 +349,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             inlineSearch: HotkeyPreferences.inlineSearchShortcut,
             aiPalette: HotkeyPreferences.aiPaletteShortcut,
             voice: HotkeyPreferences.voiceShortcut,
-            speakSelection: HotkeyPreferences.speakSelectionShortcut
+            speakSelection: HotkeyPreferences.speakSelectionShortcut,
+            pauseResumeSpeech: HotkeyPreferences.pauseResumeSpeechShortcut
         )
     }
 

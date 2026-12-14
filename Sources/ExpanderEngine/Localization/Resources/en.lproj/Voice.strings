@@ -91,6 +91,8 @@
 "voice.hud.lock.tooltip" = "Lock into hands-free mode so you can release the key";
 "voice.hud.escHint" = "Esc";
 "voice.hud.stopSpeaking" = "Stop Speaking";
+"voice.hud.pauseSpeaking" = "Pause Speaking";
+"voice.hud.resumeSpeaking" = "Resume Speaking";
 "voice.hud.status.speaking" = "Speaking";
 "voice.hud.status.paused" = "Paused";
 "voice.error.synthesisDisabled" = "Read Aloud is disabled in Voice preferences";
@@ -104,3 +106,6 @@
 "voice.hud.announced.speechStopped" = "Speech stopped";
 "voice.hud.announced.actionAvailable" = "%@ available";
 "voice.recovery.announced.discarded" = "Transcript discarded";
+"voice.speech.macro.clipboard" = "clipboard";
+"voice.speech.macro.uuid" = "UUID";
+"voice.speech.macro.random" = "random value";
