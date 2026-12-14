@@ -268,5 +268,9 @@
 /* Speech Triggers */
 "palette.speech.speak" = "선택 항목 말하기";
 "palette.speech.speak.detail" = "선택한 텍스트를 음성으로 읽기";
+"palette.speech.togglePause" = "말하기 일시정지 / 재개";
+"palette.speech.togglePause.detail" = "재생 중인 말하기를 일시정지하거나 이어서 재생";
 "palette.speech.stop" = "말하기 중지";
 "palette.speech.stop.detail" = "음성 읽기를 즉시 중지";
+"palette.voice.transcriptionStudio" = "전사 스튜디오";
+"palette.voice.transcriptionStudio.detail" = "오디오 및 비디오 파일을 일괄 전사하고 자막으로 내보내기";

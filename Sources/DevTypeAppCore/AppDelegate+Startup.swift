@@ -322,8 +322,16 @@ extension AppDelegate {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed after live status refresh"
             )
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshPermissionState()
+            }
+        }
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+            recovery.applyCoordinatorStatus(status)
         }
         refreshStatusItemUI()
+        NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {
@@ -339,6 +347,9 @@ extension AppDelegate {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
             )
+            if PreferencesWindowController.shared.window?.isVisible == true {
+                PreferencesWindowController.shared.refreshPermissionState()
+            }
         }
         let onboardingDone = ProcessIdentity.isOnboardingCompleted()
         let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()

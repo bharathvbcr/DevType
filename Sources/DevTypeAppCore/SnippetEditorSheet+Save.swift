@@ -7,13 +7,15 @@ extension SnippetEditorController {
         guard !isSaving else { return }
         let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
         let replacement = replacementView.string
-        let isCustomAITransform = AITransformKind.named(selectedAITransform) == .custom
+        let aiTransformKind = selectedAITransformKind
+        let isBuiltInAI = aiTransformKind != nil && aiTransformKind != .custom
+        let isCustomAI = aiTransformKind == .custom
         dispatch(
             .submitAttempted(
                 triggerValidation: evaluateTriggerValidation(),
                 hasImage: hasImage,
                 replacement: replacement,
-                isCustomAITransform: isCustomAITransform
+                aiTransformKind: aiTransformKind
             )
         )
         guard formState.isSaving else { return }
@@ -28,7 +30,11 @@ extension SnippetEditorController {
             replacementText: replacement
         )
         snippet.title = title.isEmpty
-            ? Self.derivedTitle(from: replacement, localization: loc)
+            ? Self.derivedTitle(
+                from: replacement,
+                aiTransformKind: aiTransformKind,
+                localization: loc
+            )
             : title
         snippet.triggerKeyword = trigger
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
@@ -48,7 +54,13 @@ extension SnippetEditorController {
         snippet.includeApps = appScope.includeApps
         snippet.excludeApps = appScope.excludeApps
 
-        if hasImage {
+        if isBuiltInAI {
+            snippet.imagePath = ""
+            snippet.replacementText = ""
+        } else if isCustomAI {
+            snippet.imagePath = ""
+            snippet.replacementText = replacement
+        } else if hasImage {
             // A picked file is copied by `SnippetEditTransaction`; until the host library save
             // lands, the old stored attachment remains intact and this model carries no path.
             snippet.imagePath = pickedImageURL == nil ? attachedImagePath : ""
@@ -72,7 +84,7 @@ extension SnippetEditorController {
         resourceTransaction.saveAsync(
             snippet: snippet,
             existing: existing,
-            pickedImageURL: pickedImageURL,
+            pickedImageURL: (isBuiltInAI || isCustomAI) ? nil : pickedImageURL,
             secretIntent: .remove,
             groupID: selectedGroupID,
             persist: persist

@@ -14,8 +14,17 @@ import Foundation
 public final class SelectionMonitor {
     public static let shared = SelectionMonitor()
 
-    /// Prefs key owned by the AI tab (`devtype.ai.*`). Default off.
-    public static let featureEnabledDefaultsKey = "devtype.ai.enabled"
+    /// Prefs key for the master AI transforms switch (`devtype.ai.enabled`). Defaults on when unset.
+    public static let aiEnabledDefaultsKey = "devtype.ai.enabled"
+
+    /// Prefs key that opts typed AI triggers into passive background selection caching. Default off:
+    /// the passive monitor reads the focused element's selected text on every AX focus or
+    /// selection change, and that must stay something a user explicitly turns on rather than
+    /// something every fresh install runs.
+    public static let typedTriggersEnabledDefaultsKey = "devtype.ai.typedTriggersEnabled"
+
+    /// Alias for `typedTriggersEnabledDefaultsKey` retained for existing callers and tests.
+    public static let featureEnabledDefaultsKey = typedTriggersEnabledDefaultsKey
 
     /// Prefs key that opts speech triggers into background selection caching. Default off:
     /// the passive monitor reads the focused element's selected text on every AX focus or
@@ -206,8 +215,25 @@ public final class SelectionMonitor {
 
     // MARK: - Feature gate
 
+    private var isAIEnabled: Bool {
+        guard defaults.object(forKey: Self.aiEnabledDefaultsKey) != nil else {
+            return true
+        }
+        return defaults.bool(forKey: Self.aiEnabledDefaultsKey)
+    }
+
+    /// Whether typed AI triggers opt into passive background selection caching. `false` when unset,
+    /// so fresh installs never observe selections in other apps in the background.
+    public var isTypedTriggersEnabled: Bool {
+        get { defaults.bool(forKey: Self.typedTriggersEnabledDefaultsKey) }
+        set {
+            defaults.set(newValue, forKey: Self.typedTriggersEnabledDefaultsKey)
+            syncWithPreferences()
+        }
+    }
+
     /// Whether speech triggers keep the background selection cache active. `false` when unset,
-    /// so the passive monitor runs only for a user who opted in (AI, or this key).
+    /// so the passive monitor runs only for a user who opted in (typed AI triggers, or this key).
     public var isSpeechTriggersEnabled: Bool {
         get { defaults.bool(forKey: Self.speechTriggersEnabledDefaultsKey) }
         set {
@@ -216,14 +242,14 @@ public final class SelectionMonitor {
         }
     }
 
-    /// True whenever either AI or speech triggers require background selection caching.
+    /// True whenever either typed AI triggers (with AI enabled) or speech triggers require
+    /// background selection caching.
     public var isFeatureEnabled: Bool {
         get {
-            defaults.bool(forKey: Self.featureEnabledDefaultsKey) || isSpeechTriggersEnabled
+            (isAIEnabled && isTypedTriggersEnabled) || isSpeechTriggersEnabled
         }
         set {
-            defaults.set(newValue, forKey: Self.featureEnabledDefaultsKey)
-            syncWithPreferences()
+            isTypedTriggersEnabled = newValue
         }
     }
 

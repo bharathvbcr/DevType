@@ -21,7 +21,7 @@ import OSLog
 /// `.private` come back as `<private>`, which is the redaction doing its job. This type adds no
 /// new content and never writes to disk; it is a debugging aid, not telemetry, and dies with the
 /// process.
-public final class DevLogMirror {
+public final class DevLogMirror: ResourceGovernorParticipant {
     public static let shared = DevLogMirror()
 
     /// Most recent lines retained. The independent byte cap handles unexpectedly large entries.
@@ -348,6 +348,71 @@ public final class DevLogMirror {
         lastSuccessfulPollAt = nil
         lastFailureKind = nil
         lock.unlock()
+    }
+
+    // MARK: - Resource Governance
+
+    public var resourceParticipantName: String { "DevLogMirror" }
+
+    @discardableResult
+    public func registerWithResourceGovernor(_ governor: ResourceGovernor = .shared) -> UUID {
+        governor.register(self)
+    }
+
+    /// Trims retained log lines under OS memory pressure while keeping `pollCursor` and
+    /// eviction accounting (`Health.unaccountedEntryCount == 0`) exact.
+    public func handleMemoryPressure(
+        _ level: ResourceGovernor.MemoryPressureLevel
+    ) -> ResourceGovernor.EvictionOutcome {
+        guard level != .normal else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: resourceParticipantName,
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "normal"
+            )
+        }
+
+        let (evictedCount, reclaimedBytes): (Int, Int) = lock.withLock {
+            let beforeBytes = retainedLines.statistics.retainedUTF8Bytes
+            let targetCount: Int
+            let targetBytes: Int
+            switch level {
+            case .normal:
+                return (0, 0)
+            case .warning:
+                targetCount = min(256, max(1, capacity / 4))
+                targetBytes = min(128 * 1_024, max(1, byteCapacity / 4))
+            case .critical:
+                targetCount = 0
+                targetBytes = 0
+            }
+
+            let evicted = retainedLines.trim(maxCount: targetCount, maxBytes: targetBytes)
+            for line in evicted {
+                knownIdentities.remove(line.deduplicationIdentity)
+            }
+            let afterBytes = retainedLines.statistics.retainedUTF8Bytes
+            return (evicted.count, max(0, beforeBytes - afterBytes))
+        }
+
+        return ResourceGovernor.EvictionOutcome(
+            participantName: resourceParticipantName,
+            evictedItems: evictedCount,
+            reclaimedBytesEstimate: reclaimedBytes,
+            skippedReason: evictedCount == 0 ? "already-within-budget" : nil
+        )
+    }
+
+    public func resourceMetricsSnapshot() -> ResourceGovernor.ParticipantMetrics {
+        let stats = lock.withLock { (retainedLines.statistics, started) }
+        let state = stats.1 ? "polling" : "stopped"
+        return ResourceGovernor.ParticipantMetrics(
+            name: resourceParticipantName,
+            itemCount: stats.0.retainedCount,
+            estimatedBytes: stats.0.retainedUTF8Bytes,
+            state: state
+        )
     }
 
     // MARK: - Test seams

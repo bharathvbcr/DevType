@@ -58,6 +58,10 @@ public final class ProcessIdentity {
         Self.isPackagedAppBundle(bundlePath: bundlePath)
     }
 
+    public var isInstalledAtPreferredPath: Bool {
+        Self.isInstalledAtPreferredPath(bundlePath: bundlePath)
+    }
+
     /// Cached CDHash if already resolved for the current path; nil until async load finishes.
     public var cachedCodeDirectoryHash: String? {
         cacheLock.lock()
@@ -248,6 +252,11 @@ public final class ProcessIdentity {
         return (trimmed as NSString).pathExtension == "app"
             || bundlePath.hasSuffix(".app")
             || bundlePath.hasSuffix(".app/")
+    }
+
+    public static func isInstalledAtPreferredPath(bundlePath: String) -> Bool {
+        guard !bundlePath.isEmpty else { return false }
+        return normalizedBundlePath(bundlePath) == normalizedBundlePath(preferredInstalledAppPath)
     }
 
     public static func normalizedBundlePath(_ path: String) -> String {

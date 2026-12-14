@@ -3,7 +3,7 @@ import ExpanderEngine
 
 /// Streaming preview for an AI transform result.
 ///
-/// Spinner until the first non-nil snapshot (~1.4s prefill), then streamed text.
+/// Spinner until the first non-nil snapshot (measured via `AIDiagnosticsStore.TransformRun.timeToFirstTokenMilliseconds`), then streamed text.
 /// Buttons: Replace / Copy / Retry / Diff / Cancel. Diff is one word-level control
 /// for every kind.
 ///
@@ -36,6 +36,7 @@ enum AIPreviewPanel {
     /// Erased typed trigger to reinject when the panel is cancelled / dismissed.
     private static var pendingRestoreOnCancel: String?
     private static var pendingRestoreSourceApp: NSRunningApplication?
+    private static var pendingOnCancel: (() -> Void)?
 
     static var isOpen: Bool { panel?.isVisible == true }
 
@@ -50,11 +51,14 @@ enum AIPreviewPanel {
         sourceApp: NSRunningApplication?,
         customInstructions: String? = nil,
         restoreOnCancel: String? = nil,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
+        aboveWindow: NSWindow? = nil,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
         },
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
+        onCancel: (() -> Void)? = nil,
         generationRunner: AIPreviewGenerationRunner? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
@@ -65,9 +69,12 @@ enum AIPreviewPanel {
             sourceApp: sourceApp,
             customInstructions: customInstructions,
             restoreOnCancel: restoreOnCancel,
+            modelAvailable: modelAvailable,
             loc: loc,
+            aboveWindow: aboveWindow,
             clipboardWriter: clipboardWriter,
             onReplace: onReplace,
+            onCancel: onCancel,
             generationRunner: generationRunner,
             onAnnouncement: onAnnouncement
         )
@@ -79,6 +86,7 @@ enum AIPreviewPanel {
     /// next transform the user asked for was refused `.busy`. Once the user has taken an
     /// answer, the rest of that generation is dead work in every case.
     static func close(resumeMatching: Bool = true) {
+        pendingOnCancel = nil
         let token = UUID()
         generationToken = token
         if let abandoned = controller?.teardown() {
@@ -100,9 +108,12 @@ enum AIPreviewPanel {
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
         restoreOnCancel: String?,
+        modelAvailable: Bool?,
         loc: LocalizationManager,
+        aboveWindow: NSWindow?,
         clipboardWriter: @escaping (String) -> Bool,
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
+        onCancel: (() -> Void)?,
         generationRunner: AIPreviewGenerationRunner?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
@@ -111,6 +122,7 @@ enum AIPreviewPanel {
         generationToken = token
         pendingRestoreOnCancel = restoreOnCancel
         pendingRestoreSourceApp = sourceApp
+        pendingOnCancel = onCancel
 
         let panel = FormKeyablePanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
@@ -121,6 +133,10 @@ enum AIPreviewPanel {
         panel.keyboardPolicy = .aiPreview
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
+        if let aboveWindow {
+            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        }
 
         // Consumed once: the request the previous panel abandoned, so this one queues
         // behind its unwind instead of colliding with it.
@@ -133,6 +149,7 @@ enum AIPreviewPanel {
             sourceApp: sourceApp,
             customInstructions: customInstructions,
             superseding: inherited,
+            modelAvailable: modelAvailable,
             loc: loc,
             isCurrent: { token == Self.generationToken && Self.panel != nil },
             clipboardWriter: clipboardWriter,
@@ -140,6 +157,7 @@ enum AIPreviewPanel {
                 // Successful replace — do not reinject the typed trigger.
                 pendingRestoreOnCancel = nil
                 pendingRestoreSourceApp = nil
+                pendingOnCancel = nil
                 AIUndoStore.stash(input, sourcePID: (app ?? sourceApp)?.processIdentifier)
                 ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
                 close(resumeMatching: true)
@@ -184,8 +202,10 @@ enum AIPreviewPanel {
     private static func restoreErasedTriggerAndClose() {
         let trigger = pendingRestoreOnCancel
         let app = pendingRestoreSourceApp
+        let cancelCallback = pendingOnCancel
         pendingRestoreOnCancel = nil
         pendingRestoreSourceApp = nil
+        pendingOnCancel = nil
         close(resumeMatching: true)
         if let trigger, !trigger.isEmpty {
             EventTapEngine.shared.injectAITransformResult(
@@ -197,6 +217,7 @@ enum AIPreviewPanel {
         } else {
             app?.activate()
         }
+        cancelCallback?()
     }
 
     private static func installDismissWatchers(for panel: NSPanel) {
@@ -559,6 +580,7 @@ private final class AIPreviewController: NSViewController {
     private let sourceApp: NSRunningApplication?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
+    private let modelAvailable: Bool
     /// The tone menu's preset, if any. Kept apart from `authoredInstructions` so choosing a
     /// tone refines the request instead of replacing it — this used to be one stored property,
     /// and picking a tone silently discarded whatever the user had typed.
@@ -645,6 +667,7 @@ private final class AIPreviewController: NSViewController {
         sourceApp: NSRunningApplication?,
         customInstructions: String?,
         superseding: AITransformDiscardHandle?,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager,
         isCurrent: @escaping () -> Bool,
         clipboardWriter: @escaping (String) -> Bool,
@@ -657,6 +680,8 @@ private final class AIPreviewController: NSViewController {
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
+        self.modelAvailable = modelAvailable
+            ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
         self.supersededHandle = superseding
         self.loc = loc
         self.isCurrent = isCurrent
@@ -753,19 +778,25 @@ private final class AIPreviewController: NSViewController {
         tonePopup.target = self
         tonePopup.action = #selector(toneChanged)
         tonePopup.setAccessibilityLabel(loc.s("ai.preview.tone.label"))
+        syncTonePopupAvailability()
 
         kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
         kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
-        for k in AITransformKind.builtInPalette {
+        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if !availableKinds.contains(kind) {
+            availableKinds.insert(kind, at: 0)
+        }
+        for k in availableKinds {
             let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
             item.representedObject = k.rawValue
             kindPopup.menu?.addItem(item)
         }
-        if let idx = AITransformKind.builtInPalette.firstIndex(of: kind) {
+        if let idx = availableKinds.firstIndex(of: kind) {
             kindPopup.selectItem(at: idx)
         }
+        kindPopup.isEnabled = availableKinds.count > 1
         kindPopup.target = self
         kindPopup.action = #selector(kindChanged)
 
@@ -1243,21 +1274,15 @@ private final class AIPreviewController: NSViewController {
             )
             return
         }
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            discardHandle = AITextTransformer.shared.transformStreaming(
-                kind: kind,
-                input: input,
-                customInstructions: customInstructions,
-                after: superseded,
-                onPartial: publishPartial,
-                completionQueue: .main,
-                completion: publishCompletion
-            )
-            return
-        }
-        #endif
-        applyCompletion(.failure(.unavailable(.unsupportedOS)), generation: generation)
+        discardHandle = AITransformRouter.shared.transformStreaming(
+            kind: kind,
+            input: input,
+            customInstructions: customInstructions,
+            after: superseded,
+            onPartial: publishPartial,
+            completionQueue: .main,
+            completion: publishCompletion
+        )
     }
 
     /// Whether a callback still speaks for what the panel is showing. Both halves matter:
@@ -1471,15 +1496,21 @@ private final class AIPreviewController: NSViewController {
         }
     }
 
+    private func syncTonePopupAvailability() {
+        tonePopup.isEnabled = kind.requiresModel
+    }
+
     @objc private func kindChanged() {
         guard let raw = kindPopup.selectedItem?.representedObject as? String,
               let next = AITransformKind.named(raw),
               next != kind else { return }
         kind = next
+        syncTonePopupAvailability()
         beginTransform()
     }
 
     @objc private func toneChanged() {
+        guard kind.requiresModel else { return }
         switch tonePopup.indexOfSelectedItem {
         case 1: toneInstruction = "Maintain a formal, authoritative, and professional tone."
         case 2: toneInstruction = "Maintain a friendly, conversational, and casual tone."
@@ -1499,7 +1530,12 @@ private final class AIPreviewController: NSViewController {
         let didWrite = clipboardWriter(resultText)
         onReplace(resultText, sourceApp)
         if !didWrite {
-            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+            ToastPanel.show(
+                loc.s("clipboard.write.failed"),
+                symbol: "xmark.circle.fill",
+                tone: .error,
+                preempt: true
+            )
         }
     }
 
@@ -1508,7 +1544,12 @@ private final class AIPreviewController: NSViewController {
         if clipboardWriter(resultText) {
             ToastPanel.show(loc.s("ai.preview.copy"), symbol: "doc.on.doc.fill")
         } else {
-            ToastPanel.show(loc.s("clipboard.write.failed"), symbol: "xmark.circle.fill", preempt: true)
+            ToastPanel.show(
+                loc.s("clipboard.write.failed"),
+                symbol: "xmark.circle.fill",
+                tone: .error,
+                preempt: true
+            )
         }
     }
 
