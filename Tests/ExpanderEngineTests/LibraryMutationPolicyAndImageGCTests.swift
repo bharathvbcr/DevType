@@ -249,7 +249,7 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertTrue(restored.didRestore, "\(restored.outcome)")
         let restoredSnippet = try XCTUnwrap(store.loadSnippets().first { $0.triggerKeyword == ":logo" })
         XCTAssertEqual(restoredSnippet.imagePath, imageName)
-        XCTAssertNotNil(imageStore.loadImage(from: restoredSnippet.imagePath))
+        XCTAssertNotNil(imageStore.loadImage(path: restoredSnippet.imagePath))
     }
 
     func testPruneTriggersDeferredImageGCOnceNoBackupReferencesImage() throws {
