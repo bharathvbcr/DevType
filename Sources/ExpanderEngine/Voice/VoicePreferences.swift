@@ -281,8 +281,10 @@ public enum VoicePreferences {
     /// User-selected dictation language (`auto`, `system`, or an explicit locale identifier).
     public static var dictationLanguage: DictationLanguage {
         get {
+            // Only curated options reach the recognizers; anything else stored here (a hand-edited
+            // default, a removed option) falls back to the system language.
             guard let raw = UserDefaults.standard.string(forKey: dictationLanguageKey),
-                  let language = DictationLanguage(rawValue: raw) else {
+                  let language = DictationLanguage.curated(rawValue: raw) else {
                 return .system
             }
             return language

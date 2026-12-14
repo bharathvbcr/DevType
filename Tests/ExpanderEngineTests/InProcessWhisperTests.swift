@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Speech
 import XCTest
 @testable import ExpanderEngine
 
@@ -408,5 +409,69 @@ final class InProcessWhisperTests: XCTestCase {
         let diagnostic = VoiceTerminalDiagnostic(failure: failure, snapshot: snapshot)
         XCTAssertEqual(diagnostic.provider, .whisperCpp)
         XCTAssertEqual(diagnostic.locality, .onDevice)
+    }
+    // MARK: - Dictation language options (integration fixes)
+
+    func testEveryCuratedLanguageResolvesToARegionQualifiedLocaleAppleSpeechSupports() {
+        let supported = Set(SFSpeechRecognizer.supportedLocales().map {
+            $0.identifier.replacingOccurrences(of: "_", with: "-").lowercased()
+        })
+        XCTAssertFalse(supported.isEmpty, "SFSpeechRecognizer reported no supported locales")
+        for option in DictationLanguage.curatedOptions {
+            guard case .locale = option else { continue }
+            let locale = option.resolvedLocale(systemLocale: Locale(identifier: "en_US"))
+            XCTAssertNotNil(locale.region, "\(option.rawValue) must carry a region for Apple Speech")
+            let normalized = locale.identifier.replacingOccurrences(of: "_", with: "-").lowercased()
+            XCTAssertTrue(supported.contains(normalized), "\(option.rawValue) is not an Apple Speech locale")
+            let whisperCode = option.whisperLanguageCode()
+            XCTAssertEqual(whisperCode.count, 2, "\(option.rawValue) must still give Whisper an ISO-639-1 code")
+            XCTAssertFalse(whisperCode.contains("-"))
+        }
+    }
+
+    func testStoredDictationLanguageIsValidatedAgainstCuratedOptions() {
+        defer { VoicePreferences.resetAllForTesting() }
+        VoicePreferences.dictationLanguage = .locale("ja-JP")
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .locale("ja-JP"))
+        VoicePreferences.dictationLanguage = .auto
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .auto)
+
+        // Anything outside the curated list falls back to the system language.
+        VoicePreferences.dictationLanguage = .locale("xx-not-a-language")
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .system)
+        VoicePreferences.dictationLanguage = .locale("../../etc")
+        XCTAssertEqual(VoicePreferences.dictationLanguage, .system)
+
+        // A bare code stored by an earlier build maps to its region-qualified option.
+        XCTAssertEqual(DictationLanguage.curated(rawValue: "ja"), .locale("ja-JP"))
+        XCTAssertEqual(DictationLanguage.curated(rawValue: "KO"), .locale("ko-KR"))
+        XCTAssertNil(DictationLanguage.curated(rawValue: "ja-XX"))
+        XCTAssertNil(DictationLanguage.curated(rawValue: ""))
+    }
+
+    func testDictationLanguageEncodesAsItsRawStringAndLegacyManifestsDecodeToSystem() throws {
+        struct Box: Codable { let language: DictationLanguage }
+        for option in DictationLanguage.curatedOptions {
+            let data = try JSONEncoder().encode(Box(language: option))
+            let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+            XCTAssertEqual(json, "{\"language\":\"\(option.rawValue)\"}", "\(option) must encode as its raw string")
+            XCTAssertEqual(try JSONDecoder().decode(Box.self, from: data).language, option)
+        }
+
+        let snapshot = VoiceSessionSnapshotFactory.make(
+            bundleIdentifier: "com.test",
+            processIdentifier: 42,
+            generation: SessionGeneration(rawValue: 1),
+            engine: .whisperLocal,
+            dictationLanguage: .locale("ja-JP")
+        )
+        let encoded = try JSONEncoder().encode(snapshot)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["dictationLanguage"] as? String, "ja-JP")
+
+        object.removeValue(forKey: "dictationLanguage")
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(VoiceSessionSnapshot.self, from: legacy)
+        XCTAssertEqual(decoded.dictationLanguage, .system)
     }
 }

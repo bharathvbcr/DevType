@@ -242,21 +242,60 @@ public enum DictationLanguage: RawRepresentable, Codable, Equatable, Hashable, I
 
     public var id: String { rawValue }
 
+    // Explicit single-value coding: an enum with an associated value would otherwise get
+    // synthesized keyed coding ({"locale":{"_0":"ja-JP"}}) instead of the raw string.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let value = DictationLanguage(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Empty dictation language identifier"
+            )
+        }
+        self = value
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
     /// Curated options shown in the Voice Preferences dictation language picker.
+    /// Explicit options are region-qualified BCP-47 identifiers: `resolvedLocale` feeds them to
+    /// SpeechAnalyzer / SFSpeechRecognizer, which recognise `ja-JP` but not a bare `ja`.
+    /// `whisperLanguageCode` still derives the ISO-639-1 code Whisper expects.
     public static let curatedOptions: [DictationLanguage] = [
         .auto,
         .system,
-        .locale("en"),
-        .locale("ja"),
-        .locale("ko"),
-        .locale("es"),
-        .locale("fr"),
-        .locale("de"),
-        .locale("zh"),
-        .locale("pt"),
-        .locale("it"),
-        .locale("ru")
+        .locale("en-US"),
+        .locale("ja-JP"),
+        .locale("ko-KR"),
+        .locale("es-ES"),
+        .locale("fr-FR"),
+        .locale("de-DE"),
+        .locale("zh-CN"),
+        .locale("pt-BR"),
+        .locale("it-IT"),
+        .locale("ru-RU")
     ]
+
+    /// Maps a stored raw value onto a curated option, or `nil` when it is not one. A bare
+    /// language code stored by an earlier build ("ja") maps to its region-qualified option.
+    public static func curated(rawValue: String) -> DictationLanguage? {
+        guard let parsed = DictationLanguage(rawValue: rawValue) else { return nil }
+        if let exact = curatedOptions.first(where: { $0.rawValue.caseInsensitiveCompare(parsed.rawValue) == .orderedSame }) {
+            return exact
+        }
+        guard case .locale(let identifier) = parsed,
+              !identifier.contains("-"), !identifier.contains("_") else {
+            return nil
+        }
+        return curatedOptions.first { option in
+            guard case .locale(let curatedID) = option else { return false }
+            return curatedID.lowercased().hasPrefix(identifier.lowercased() + "-")
+        }
+    }
 
     /// Localization key for non-locale modes (`auto` and `system`), or `nil` for explicit locales.
     public var localizationKey: String? {
