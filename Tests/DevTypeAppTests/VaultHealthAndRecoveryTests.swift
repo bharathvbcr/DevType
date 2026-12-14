@@ -176,6 +176,34 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         XCTAssertEqual(recoveryOpened, 0)
     }
 
+    /// The secret manager has one banner slot above the search field: a vault-health / recovery
+    /// banner outranks the setup banner, and the setup banner comes back once the vault is healthy.
+    func testVaultHealthBannerTakesTheSingleBannerSlotFromTheSetupBanner() throws {
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        let library = SnippetStore(fileURL: tempDirectory.appendingPathComponent("snippets.json"))
+        let monitor = VaultHealthMonitor(store: SecretStore(backing: InMemorySecretBackingStore()))
+        let controller = SecretManagerViewController(
+            store: library,
+            vaultMonitor: monitor,
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = controller.view
+        XCTAssertTrue(controller.isSetupBannerVisibleForTesting)
+        XCTAssertFalse(controller.isVaultBannerVisibleForTesting)
+
+        monitor.applySnapshotForTesting(
+            VaultHealthSnapshot(masterKeyACLMismatch: true, totalAccountsNeedingAuthorization: 1)
+        )
+        XCTAssertTrue(controller.isVaultBannerVisibleForTesting)
+        XCTAssertFalse(controller.isSetupBannerVisibleForTesting, "Only one banner may occupy the slot")
+
+        monitor.applySnapshotForTesting(.healthy)
+        XCTAssertFalse(controller.isVaultBannerVisibleForTesting)
+        XCTAssertTrue(controller.isSetupBannerVisibleForTesting)
+    }
+
     func testVaultRecoverySheetDisplaysValueFreeMetadataAndSanitizedDiagnostics() {
         let backing = MasterKeyMismatchBackingStore()
         let quarantinedURL = tempDirectory.appendingPathComponent("secrets.enc.unreadable")
