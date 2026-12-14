@@ -173,6 +173,15 @@
 "home.try.action.enableListening" = "Enable Listening";
 "home.try.aiAction" = "Try AI on text";
 "home.try.aiSample" = "**DevType** keeps your snippets and on-device writing tools fast, private, and local.";
+"home.aiSandbox.title" = "AI Transform Sandbox";
+"home.aiSandbox.subtitle" = "Test local and on-device Apple Intelligence transforms on any text. No keyboard listening permission required.";
+"home.aiSandbox.action.transform" = "Try AI Transform";
+"home.aiSandbox.action.resetSample" = "Reset Sample";
+"home.aiSandbox.action.copy" = "Copy";
+"home.aiSandbox.action.done" = "Done";
+"home.aiSandbox.status.transformed" = "Transformed locally in sandbox";
+"home.aiSandbox.status.copied" = "Copied to clipboard";
+"home.aiSandbox.editor.axLabel" = "AI Transform Sandbox text editor";
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
 "home.checklist.dismiss" = "Dismiss";

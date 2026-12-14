@@ -133,6 +133,9 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
     func testHomeChecklistShowsAIReadinessForMacOS14AndRunsSandboxTransform() throws {
         _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-home-ai-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -177,12 +180,31 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         )
         tryAIButton.performClick(nil)
 
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(sheet.editorTextView.string, loc.s("home.try.aiSample"))
+
+        let transformBtn = try XCTUnwrap(
+            descendants(of: sheet.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        transformBtn.performClick(nil)
+
         XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
+        XCTAssertEqual(sheet.editorTextView.string, "DevType keeps your snippets local.")
         XCTAssertTrue(checklistStore.isAITransformCompleted)
 
         let updatedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertTrue(updatedLabels.contains("DevType keeps your snippets local."))
         XCTAssertTrue(updatedLabels.contains(loc.s("home.checklist.progress", 1, 5)))
+        AISandboxSheet.dismiss()
+
+        // When listening is active and scratchField has user text, opening the sandbox
+        // pre-seeds the sheet editor with scratchField without modifying scratchField.
+        let scratchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        scratchField.stringValue = "Draft paragraph from scratchpad"
 
         let shortcutLauncher = try XCTUnwrap(
             descendants(of: controller.view).compactMap { $0 as? HomeShortcutPillButton }.first {
@@ -190,16 +212,25 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             }
         )
         shortcutLauncher.performClick(nil)
+
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let seededSheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(seededSheet.editorTextView.string, "Draft paragraph from scratchpad")
+        seededSheet.tryTransformTapped()
         XCTAssertEqual(capturedInputs.count, 2)
-        XCTAssertEqual(capturedInputs.last, "DevType keeps your snippets local.")
+        XCTAssertEqual(capturedInputs.last, "Draft paragraph from scratchpad")
+        XCTAssertEqual(scratchField.stringValue, "Draft paragraph from scratchpad")
+        AISandboxSheet.dismiss()
     }
 
-    /// The Home scratchpad only accepts input while keyboard listening is live; #124's AI
-    /// sandbox writes into it, so with listening off the AI milestone row and the shortcut
-    /// launcher must route to recovery instead of filling the disabled field or running a
-    /// transform, and must not mark the milestone complete.
-    func testHomeAISandboxRespectsScratchpadListeningGate() throws {
+    /// All three Home AI entry points open the dedicated always-editable `AISandboxSheet`
+    /// even when keyboard listening is inactive (Limited Mode, Accessibility-only, paused),
+    /// without calling `openPermissionRecovery` or touching the disabled `scratchField`.
+    func testHomeAISandboxOpensAcrossAllTriggersWhenListeningIsInactive() throws {
         _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-home-ai-gate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -225,7 +256,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             aiAvailabilityProvider: { .available },
             launchAISandbox: { input, onComplete in
                 capturedInputs.append(input)
-                onComplete("transformed")
+                onComplete("transformed: \(input)")
             },
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { tapRunning },
@@ -244,36 +275,149 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             }
         )
         XCTAssertTrue(
-            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.try.action.enableListening")),
-            "with listening off the AI row offers recovery, like the live-expansion row"
+            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.checklist.action.tryNow")),
+            "the AI checklist row always offers Try Now when incomplete, even with listening off"
         )
+
+        // 1. Getting Started AI row opens AISandboxSheet in Accessibility-only mode.
         aiRow.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        let firstSheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertTrue(firstSheet.editorTextView.isEditable)
+        XCTAssertEqual(firstSheet.editorTextView.string, loc.s("home.try.aiSample"))
+        firstSheet.editorTextView.string = "Custom Limited Mode draft"
+        firstSheet.updateActionStates()
+        firstSheet.tryTransformTapped()
+        XCTAssertEqual(capturedInputs, ["Custom Limited Mode draft"])
+        XCTAssertEqual(firstSheet.editorTextView.string, "transformed: Custom Limited Mode draft")
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+        XCTAssertEqual(scratchField.stringValue, "")
+        XCTAssertFalse(scratchField.isEnabled)
+        AISandboxSheet.dismiss()
+
+        // 2. Try AI on text button opens AISandboxSheet in Limited Mode (no permissions).
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        controller.refresh()
+        let tryAIButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiAction")
+            }
+        )
+        tryAIButton.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        AISandboxSheet.dismiss()
+
+        // 3. Active Shortcuts AI launcher opens AISandboxSheet when paused.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        engine.isEnabled = false
+        tapRunning = false
+        controller.refresh()
         let launcher = try XCTUnwrap(
-            views.compactMap { $0 as? HomeShortcutPillButton }.first {
+            descendants(of: controller.view).compactMap { $0 as? HomeShortcutPillButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
             }
         )
         launcher.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        AISandboxSheet.dismiss()
+    }
 
-        XCTAssertTrue(capturedInputs.isEmpty, "no transform may run into a disabled scratchpad")
-        XCTAssertEqual(scratchField.stringValue, "")
-        XCTAssertFalse(checklistStore.isAITransformCompleted)
-        XCTAssertEqual(openRecoveryCalls, 2)
+    func testAISandboxSheetControlsWhitespaceGatingResetCopyCancelAndElevatedPanelLevel() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
 
-        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
-        tapRunning = true
-        controller.refresh()
-        XCTAssertTrue(scratchField.isEnabled)
-        let liveAIRow = try XCTUnwrap(
-            descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+        let suiteName = "com.devtype.tests.aiSandboxSheet.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+
+        var copiedValues: [String] = []
+        var capturedAboveWindow: NSWindow?
+        var shouldCancelNextTransform = true
+
+        AISandboxSheet.present(
+            from: nil,
+            initialText: "Initial text",
+            readinessText: "Apple Intelligence ready on this Mac",
+            checklistStore: checklistStore,
+            clipboardWriter: { value in
+                copiedValues.append(value)
+                return true
+            },
+            launchTransform: { input, aboveWindow, onComplete, onCancel in
+                capturedAboveWindow = aboveWindow
+                if shouldCancelNextTransform {
+                    onCancel()
+                } else {
+                    onComplete("Edited: \(input)")
+                }
             }
         )
-        liveAIRow.performClick(nil)
-        XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
-        XCTAssertEqual(scratchField.stringValue, "transformed")
+
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        let sheetViews = descendants(of: sheet.view)
+
+        let transformBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        let copyBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+            }
+        )
+        let resetBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+            }
+        )
+        let doneBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.done")
+            }
+        )
+
+        // Whitespace-only text disables Try AI Transform and Copy.
+        sheet.editorTextView.string = "   \n\t  "
+        sheet.updateActionStates()
+        XCTAssertFalse(transformBtn.isEnabled)
+        XCTAssertFalse(copyBtn.isEnabled)
+
+        // Reset Sample restores home.try.aiSample and re-enables actions.
+        resetBtn.performClick(nil)
+        XCTAssertEqual(sheet.editorTextView.string, LocalizationManager.shared.s("home.try.aiSample"))
+        XCTAssertTrue(transformBtn.isEnabled)
+        XCTAssertTrue(copyBtn.isEnabled)
+
+        // Canceling a transform keeps the sheet open and does not mark the milestone complete.
+        transformBtn.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertNotNil(capturedAboveWindow)
+        XCTAssertFalse(checklistStore.isAITransformCompleted)
+
+        // Elevated floating panel level sits strictly above the modal sheet window level.
+        let elevated = FloatingPanelChrome.elevatedLevel(above: capturedAboveWindow)
+        XCTAssertGreaterThan(elevated.rawValue, NSWindow.Level.modalPanel.rawValue)
+        XCTAssertGreaterThan(elevated.rawValue, (capturedAboveWindow?.level.rawValue ?? 0))
+
+        // Completing a transform updates the editor, marks the milestone, and Copy copies the result.
+        shouldCancelNextTransform = false
+        transformBtn.performClick(nil)
         XCTAssertTrue(checklistStore.isAITransformCompleted)
-        XCTAssertEqual(openRecoveryCalls, 2)
+        XCTAssertTrue(sheet.editorTextView.string.hasPrefix("Edited: "))
+
+        copyBtn.performClick(nil)
+        XCTAssertEqual(copiedValues, [sheet.editorTextView.string])
+
+        // Done dismisses the sheet.
+        doneBtn.performClick(nil)
+        XCTAssertFalse(AISandboxSheet.isOpen)
     }
 
     func testHomeQuickActionAndVaultChecklistOpenSecretManager() throws {
