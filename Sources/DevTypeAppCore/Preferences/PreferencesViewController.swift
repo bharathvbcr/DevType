@@ -132,6 +132,10 @@ final class PreferencesViewController: NSViewController {
         voice.stopSpeechPreview()
     }
 
+    func stopSpeechPreview() {
+        voice.stopSpeechPreview()
+    }
+
     // MARK: Layout
 
     override func loadView() {

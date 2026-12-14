@@ -109,7 +109,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     let loc = LocalizationManager.shared
     /// Strong owner of the weakly registered `ThemeEngine` subscription.
     private var themeBinding: AnyObject?
-    /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
+    /// Cancels active voice dictation and speech playback on system sleep, display sleep,
+    /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
@@ -222,8 +223,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             ThemeEngine.shared.register(binding, applyImmediately: false)
         }
 
-        voiceLifecycleObserver = VoiceSystemLifecycleObserver {
+        voiceLifecycleObserver = VoiceSystemLifecycleObserver { [weak self] in
             VoiceDictationController.shared.cancelDictation()
+            VoiceSpeechController.shared.stop()
+            DispatchQueue.main.async {
+                self?.speechSelectionGeneration &+= 1
+                self?.speechController.stop()
+                self?.stopSpeaking(nil)
+                PreferencesWindowController.shared.stopSpeechPreview()
+            }
         }
 
         PermissionCoordinator.shared.start(
@@ -281,9 +289,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
         VoiceDictationController.shared.cancelForTermination()
+        VoiceSpeechController.shared.stopForTermination()
+        PreferencesWindowController.shared.stopSpeechPreview()
 
         // A server DevType spawned must not outlive it.
         WhisperServerController.shared.stopIfManaged()
+        speechSelectionGeneration &+= 1
         speechController.stop()
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
