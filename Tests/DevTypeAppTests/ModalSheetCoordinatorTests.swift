@@ -14,17 +14,30 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         }
     }
 
+    private final class DirtyProbeController: ModalSheetDirtyStateChecking {
+        var hasUnsavedChanges: Bool
+
+        init(hasUnsavedChanges: Bool) {
+            self.hasUnsavedChanges = hasUnsavedChanges
+        }
+    }
+
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
     }
 
     override func tearDown() {
+        DevTypeAlert.presenterOverride = nil
         FillInBuilderSheet.dismiss()
         SnippetAppScopeSheet.dismiss()
         GroupEditorSheet.dismiss()
+        SnippetEditorSheet.dismiss()
+        SecretEditorSheet.dismiss()
         MacroPalettePanel.dismiss()
         SnippetConflictResolverSheet.dismiss()
+        SnippetImportPreviewSheet.dismiss()
+        SnippetTemplatePanel.dismiss()
         super.tearDown()
     }
 
@@ -67,6 +80,23 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         host.makeKeyAndOrderFront(nil)
         host.makeFirstResponder(focusView)
         return host
+    }
+
+    private func makeImportPreview() throws -> SnippetStore.ImportPreview {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-import-preview-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let yaml = """
+        matches:
+          - trigger: ":hello"
+            replace: "Hello world"
+        """
+        let source = dir.appendingPathComponent("sample.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: source)
+        return SnippetStore.previewImport(plan, against: [])
     }
 
     // MARK: - ModalSheetKeyboardPolicy unit tests
@@ -229,6 +259,105 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertEqual(submitCount, 1)
     }
 
+    func testFormTextViewTabCommandNavigatesLoopInsertsOptionTabAndDefersToIME() {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let firstField = NSTextField(frame: NSRect(x: 0, y: 180, width: 200, height: 24))
+        let editor = MarkedTextStubView(frame: NSRect(x: 0, y: 60, width: 200, height: 100))
+        editor.isEditable = true
+        editor.string = "Hello"
+        let lastField = NSTextField(frame: NSRect(x: 0, y: 10, width: 200, height: 24))
+
+        root.addSubview(firstField)
+        root.addSubview(editor)
+        root.addSubview(lastField)
+
+        let coordinator = KeyViewLoopCoordinator()
+        coordinator.update(sections: [[firstField, editor, lastField]], in: panel, preferredInitialFirstResponder: firstField)
+
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+
+        // Active IME composition takes precedence over Tab, Shift-Tab, and Option-Tab.
+        editor.simulatedHasMarkedText = true
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: []
+            )
+        )
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertBacktab(_:)),
+                in: editor,
+                modifierFlags: .shift
+            )
+        )
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+                in: editor,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertTrue(panel.firstResponder === editor)
+        XCTAssertEqual(editor.string, "Hello")
+
+        // Plain Tab advances to lastField without inserting a tab character.
+        editor.simulatedHasMarkedText = false
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === lastField)
+        XCTAssertEqual(editor.string, "Hello")
+
+        // Shift-Tab reverses to firstField.
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertBacktab(_:)),
+                in: editor,
+                modifierFlags: .shift
+            )
+        )
+        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === firstField)
+        XCTAssertEqual(editor.string, "Hello")
+
+        // Option-Tab inserts a literal tab character.
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+                in: editor,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(editor.string, "Hello\t")
+
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(editor.string, "Hello\t\t")
+    }
+
     // MARK: - ModalSheetPresenter focus capture & restoration
 
     func testPresenterRestoresHostFocusOnCancelAndSkipsWhenCommitMovesFocus() {
@@ -344,8 +473,18 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(savedTokens.isEmpty)
         XCTAssertEqual(areaView.string, "Line 1\n")
 
+        var discardPrompts = 0
+        DevTypeAlert.presenterOverride = { _, _, style, buttons, window, handler in
+            discardPrompts += 1
+            XCTAssertEqual(style, .warning)
+            XCTAssertEqual(buttons.count, 2)
+            XCTAssertTrue(window === panel, "Discard prompt must attach to FillInBuilderSheet panel")
+            handler?(0)
+        }
+
         host.makeFirstResponder(host)
         XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(discardPrompts, 1, "Dirty FillInBuilderSheet must prompt before discarding")
         XCTAssertFalse(FillInBuilderSheet.isOpen)
         XCTAssertTrue(host.firstResponder === replacementView, "Cancelling FillInBuilderSheet must restore host focus")
     }
@@ -488,6 +627,665 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(host.firstResponder === replacementView, "Cancelling MacroPalettePanel must restore host focus")
     }
 
+    func testFillInPanelMultilineTabNavigationAndEscapeReleasesSuspension() throws {
+        let fields = [
+            FillField(id: 1, name: "Name", kind: .text, defaultValue: "Alex"),
+            FillField(id: 2, name: "Notes", kind: .area, defaultValue: "Body"),
+            FillField(id: 3, name: "Email", kind: .text, defaultValue: "alex@example.com")
+        ]
+        var completionValues: [[Int: String]?] = []
+        let panel = FillInPanel.present(title: "Fill Test", fields: fields) { values in
+            completionValues.append(values)
+        }
+        defer { panel.close() }
+
+        XCTAssertTrue(EventTapEngine.shared.matchingSuspended)
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let textFields = views.compactMap { $0 as? GlassTextField }
+        XCTAssertEqual(textFields.count, 2)
+        let nameField = textFields[0]
+        let emailField = textFields[1]
+        let notesView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
+
+        XCTAssertTrue(panel.makeFirstResponder(notesView))
+        notesView.setSelectedRange(NSRange(location: 4, length: 0))
+        notesView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === emailField,
+            "Tab inside FillInPanel multiline area must advance to the next field"
+        )
+        XCTAssertEqual(notesView.string, "Body")
+
+        XCTAssertTrue(panel.makeFirstResponder(notesView))
+        notesView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nameField,
+            "Shift-Tab inside FillInPanel multiline area must reverse to the previous field"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(notesView))
+        notesView.setSelectedRange(NSRange(location: 4, length: 0))
+        notesView.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertEqual(notesView.string, "Body\t", "Option-Tab must insert a literal tab")
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(EventTapEngine.shared.matchingSuspended, "Escape in FillInPanel must release EventTapEngine suspension")
+        XCTAssertEqual(completionValues.count, 1)
+        XCTAssertNil(completionValues[0])
+    }
+
+    func testFillInBuilderSheetMultilineEditorsTabWithoutTrapping() throws {
+        FillInBuilderSheet.present(
+            from: nil,
+            initial: FillInSpec(kind: .popup, name: "Priority", defaultValue: "Low", options: ["Low", "High"]),
+            isEditing: false,
+            onSave: { _ in }
+        )
+        defer { FillInBuilderSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let optionsView = try XCTUnwrap(
+            views.compactMap { $0 as? FormMultilineTextView }.first { $0.string == "Low\nHigh" }
+        )
+        let fields = views.compactMap { $0 as? GlassTextField }
+        let nameField = try XCTUnwrap(fields.first { $0.stringValue == "Priority" })
+        let popupDefaultField = try XCTUnwrap(fields.first { $0.stringValue == "Low" })
+
+        XCTAssertTrue(panel.makeFirstResponder(optionsView))
+        optionsView.setSelectedRange(NSRange(location: optionsView.string.count, length: 0))
+        optionsView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === popupDefaultField,
+            "Tab inside popupOptionsView must advance to popupDefaultField"
+        )
+        XCTAssertEqual(optionsView.string, "Low\nHigh")
+
+        XCTAssertTrue(panel.makeFirstResponder(optionsView))
+        optionsView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nameField,
+            "Shift-Tab inside popupOptionsView must reverse to nameField"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(optionsView))
+        optionsView.setSelectedRange(NSRange(location: optionsView.string.count, length: 0))
+        optionsView.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertEqual(optionsView.string, "Low\nHigh\t")
+    }
+
+    func testFourModalSheetsSetImmediateInitialFirstResponderOnPresent() throws {
+        // 1. SnippetAppScopeSheet
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped) { _ in }
+        let appScopePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+        )
+        XCTAssertNotNil(
+            ModalSheetKeyboardPolicy.focusedControl(in: appScopePanel),
+            "SnippetAppScopeSheet must set initial first responder immediately"
+        )
+        SnippetAppScopeSheet.dismiss()
+
+        // 2. SnippetConflictResolverSheet
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-focus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        SnippetConflictResolverSheet.present(from: nil, store: store)
+        let conflictWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetConflictResolverSheet }
+        )
+        XCTAssertTrue(
+            conflictWindow.firstResponder is NSTableView,
+            "SnippetConflictResolverSheet must focus its table immediately"
+        )
+        SnippetConflictResolverSheet.dismiss()
+
+        // 3. SnippetImportPreviewSheet
+        let preview = try makeImportPreview()
+        SnippetImportPreviewSheet.present(from: nil, preview: preview, onConfirm: { _ in })
+        let importWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
+        )
+        XCTAssertTrue(
+            importWindow.firstResponder is NSTableView,
+            "SnippetImportPreviewSheet must focus its table immediately"
+        )
+        SnippetImportPreviewSheet.dismiss()
+
+        // 4. SnippetTemplatePanel
+        SnippetTemplatePanel.present(from: nil) { _ in }
+        let templatePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SnippetTemplateKeyablePanel }.first
+        )
+        XCTAssertTrue(
+            templatePanel.firstResponder is NSTableView,
+            "SnippetTemplatePanel must focus its table immediately"
+        )
+        SnippetTemplatePanel.dismiss()
+    }
+
+    func testImportPreviewAndTemplatePanelRestoreHostFocusOnDismiss() throws {
+        let hostFocusView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 160))
+        hostFocusView.isEditable = true
+        let host = makeHostWindow(withFocusView: hostFocusView)
+        defer { host.close() }
+
+        // SnippetImportPreviewSheet
+        let preview = try makeImportPreview()
+        var cancelCount = 0
+        SnippetImportPreviewSheet.present(
+            from: host,
+            preview: preview,
+            onConfirm: { _ in },
+            onCancel: { cancelCount += 1 }
+        )
+        defer { SnippetImportPreviewSheet.dismiss() }
+
+        let importWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
+        )
+        host.makeFirstResponder(host)
+        XCTAssertTrue(importWindow.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(SnippetImportPreviewSheet.isOpen)
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertTrue(
+            host.firstResponder === hostFocusView,
+            "Dismissing SnippetImportPreviewSheet must restore host focus"
+        )
+
+        // SnippetTemplatePanel
+        SnippetTemplatePanel.present(from: host) { _ in }
+        defer { SnippetTemplatePanel.dismiss() }
+
+        let templatePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SnippetTemplateKeyablePanel }.first
+        )
+        host.makeFirstResponder(host)
+        XCTAssertTrue(templatePanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(SnippetTemplatePanel.isOpen)
+        XCTAssertTrue(
+            host.firstResponder === hostFocusView,
+            "Dismissing SnippetTemplatePanel must restore host focus"
+        )
+    }
+
+    // MARK: - Dirty-state dismissal guard tests
+
+    func testPresenterRequestCancelDismissesCleanSheetImmediatelyAndGuardsDirtySheet() {
+        let hostFocus = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let host = makeHostWindow(withFocusView: hostFocus)
+        defer { host.close() }
+
+        let presenter = ModalSheetPresenter(context: "DirtyGuardTest")
+
+        // 1. Clean sheet dismisses immediately with zero alerts.
+        var alertCount = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            alertCount += 1
+        }
+        let cleanPanel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 280, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let cleanController = DirtyProbeController(hasUnsavedChanges: false)
+        XCTAssertTrue(presenter.present(window: cleanPanel, controller: cleanController, from: host))
+        host.makeFirstResponder(host)
+        var afterDismissCount = 0
+        presenter.requestCancel { afterDismissCount += 1 }
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertEqual(afterDismissCount, 1)
+        XCTAssertFalse(presenter.isOpen)
+        XCTAssertTrue(host.firstResponder === hostFocus)
+
+        // 2. Dirty sheet shows alert, blocks re-entrant calls, restores editor focus on Keep Editing,
+        // and runs canDiscard + dismisses + restores host focus on Discard Changes.
+        let dirtyPanel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 280, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let editorField = NSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 24))
+        dirtyPanel.contentView?.addSubview(editorField)
+        let dirtyController = DirtyProbeController(hasUnsavedChanges: true)
+        XCTAssertTrue(presenter.present(window: dirtyPanel, controller: dirtyController, from: host))
+        dirtyPanel.makeFirstResponder(editorField)
+
+        var pendingHandler: ((Int) -> Void)?
+        var capturedTitle: String?
+        var capturedButtons: [String] = []
+        var capturedWindow: NSWindow?
+        DevTypeAlert.presenterOverride = { title, _, style, buttons, window, handler in
+            alertCount += 1
+            capturedTitle = title
+            capturedButtons = buttons
+            capturedWindow = window
+            XCTAssertEqual(style, .warning)
+            pendingHandler = handler
+        }
+
+        var canDiscardCount = 0
+        presenter.requestCancel(
+            canDiscard: {
+                canDiscardCount += 1
+                return true
+            },
+            afterDismiss: { afterDismissCount += 1 }
+        )
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(presenter.isConfirmingDiscard)
+        XCTAssertTrue(presenter.isOpen)
+        XCTAssertEqual(canDiscardCount, 0)
+        XCTAssertEqual(capturedTitle, LocalizationManager.shared.s("editor.discardConfirm.title"))
+        XCTAssertEqual(
+            capturedButtons,
+            [
+                LocalizationManager.shared.s("editor.discardConfirm.confirm"),
+                LocalizationManager.shared.s("editor.discardConfirm.cancel")
+            ]
+        )
+        XCTAssertTrue(capturedWindow === dirtyPanel)
+
+        // Re-entrant cancel while alert is active must not stack another alert.
+        presenter.requestCancel()
+        XCTAssertEqual(alertCount, 1)
+
+        // Simulate focus moving off editorField while alert was open, then choose Keep Editing.
+        dirtyPanel.makeFirstResponder(dirtyPanel)
+        pendingHandler?(1)
+        XCTAssertFalse(presenter.isConfirmingDiscard)
+        XCTAssertTrue(presenter.isOpen)
+        XCTAssertEqual(canDiscardCount, 0)
+        XCTAssertEqual(afterDismissCount, 1)
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: dirtyPanel) === editorField,
+            "Choosing Keep Editing must restore focus to the active editor field"
+        )
+
+        // Request cancel again and choose Discard Changes.
+        host.makeFirstResponder(host)
+        presenter.requestCancel(
+            canDiscard: {
+                canDiscardCount += 1
+                return true
+            },
+            afterDismiss: { afterDismissCount += 1 }
+        )
+        XCTAssertEqual(alertCount, 2)
+        pendingHandler?(0)
+        XCTAssertFalse(presenter.isConfirmingDiscard)
+        XCTAssertFalse(presenter.isOpen)
+        XCTAssertEqual(canDiscardCount, 1)
+        XCTAssertEqual(afterDismissCount, 2)
+        XCTAssertTrue(host.firstResponder === hostFocus)
+    }
+
+    func testDirtySheetEscapeDefersToIMEMarkedTextWithoutShowingDiscardAlert() throws {
+        var alertCount = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            alertCount += 1
+        }
+
+        FillInBuilderSheet.present(
+            from: nil,
+            initial: FillInSpec(kind: .text, name: "Name", defaultValue: ""),
+            isEditing: false,
+            onSave: { _ in }
+        )
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first
+        )
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let nameField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.stringValue == "Name" }
+        )
+        nameField.stringValue = "Edited"
+
+        let imeView = MarkedTextStubView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+        imeView.simulatedHasMarkedText = true
+        panel.contentView?.addSubview(imeView)
+        XCTAssertTrue(panel.makeFirstResponder(imeView))
+
+        let escape = try keyEvent(keyCode: 53, characters: "\u{1b}")
+        XCTAssertFalse(panel.performKeyEquivalent(with: escape), "Active IME marked text must receive Escape")
+        XCTAssertEqual(alertCount, 0, "IME Escape must not open discard confirmation")
+        XCTAssertTrue(FillInBuilderSheet.isOpen)
+    }
+
+    func testGroupEditorSheetCleanAndDirtyDismissal() throws {
+        var alertCount = 0
+        var pendingHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            pendingHandler = handler
+        }
+
+        // Clean dismissal closes immediately with no prompt.
+        var completions: [GroupDraft?] = []
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work"),
+            validate: { _ in nil },
+            completion: { completions.append($0) }
+        )
+        let cleanPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+        )
+        XCTAssertTrue(cleanPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(completions.count, 1)
+        XCTAssertNil(completions[0])
+
+        // Dirty dismissal prompts; Keep Editing preserves edits, Discard closes and calls completion(nil).
+        GroupEditorSheet.present(
+            from: nil,
+            existing: SnippetGroup(name: "Work"),
+            validate: { _ in nil },
+            completion: { completions.append($0) }
+        )
+        let dirtyPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
+        )
+        let views = descendants(of: try XCTUnwrap(dirtyPanel.contentView))
+        let nameField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.stringValue == "Work" }
+        )
+        nameField.stringValue = "Personal"
+
+        XCTAssertTrue(dirtyPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(GroupEditorSheet.isOpen)
+        XCTAssertEqual(completions.count, 1)
+
+        pendingHandler?(1)
+        XCTAssertTrue(GroupEditorSheet.isOpen)
+        XCTAssertEqual(nameField.stringValue, "Personal")
+        XCTAssertEqual(completions.count, 1)
+
+        XCTAssertTrue(dirtyPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 2)
+        pendingHandler?(0)
+        XCTAssertFalse(GroupEditorSheet.isOpen)
+        XCTAssertEqual(completions.count, 2)
+        XCTAssertNil(completions[1])
+    }
+
+    func testSnippetAppScopeSheetCleanAndDirtyDismissal() throws {
+        var alertCount = 0
+        var pendingHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            pendingHandler = handler
+        }
+
+        var completions: [SnippetAppScope?] = []
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped) { completions.append($0) }
+        let cleanPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+        )
+        XCTAssertTrue(cleanPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertFalse(SnippetAppScopeSheet.isOpen)
+        XCTAssertEqual(completions.count, 1)
+
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped) { completions.append($0) }
+        let dirtyPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first { $0.isVisible }
+        )
+        let views = descendants(of: try XCTUnwrap(dirtyPanel.contentView))
+        let placeholder = LocalizationManager.shared.s("appscope.bundleID.placeholder")
+        let bundleField = try XCTUnwrap(
+            views.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.placeholderString == placeholder }
+        )
+        XCTAssertTrue(dirtyPanel.makeFirstResponder(bundleField))
+        bundleField.stringValue = "com.apple.Safari"
+        XCTAssertTrue(dirtyPanel.performKeyEquivalent(with: try keyEvent(keyCode: 36, characters: "\r")))
+
+        XCTAssertTrue(dirtyPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(SnippetAppScopeSheet.isOpen)
+
+        pendingHandler?(1)
+        XCTAssertTrue(SnippetAppScopeSheet.isOpen)
+
+        XCTAssertTrue(dirtyPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 2)
+        pendingHandler?(0)
+        XCTAssertFalse(SnippetAppScopeSheet.isOpen)
+        XCTAssertEqual(completions.count, 2)
+        XCTAssertNil(completions[1])
+    }
+
+    func testSnippetEditorDirtyDetectionAndNestedFillInBuilderCancel() throws {
+        var alertCount = 0
+        var lastAlertWindow: NSWindow?
+        var pendingHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, window, handler in
+            alertCount += 1
+            lastAlertWindow = window
+            pendingHandler = handler
+        }
+
+        let groupA = SnippetGroup(name: "General")
+        let groupB = SnippetGroup(name: "Work")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [groupA, groupB],
+            currentGroupID: groupA.id,
+            loc: .shared,
+            announcement: { _ in },
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.titleField.stringValue = "Greeting"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.titleField.stringValue = ""
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.triggerField.stringValue = ":hi"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.triggerField.stringValue = ""
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.replacementView.string = "Hello"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.replacementView.string = ""
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.enabledChip.isOn.toggle()
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.enabledChip.isOn.toggle()
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.appScope = SnippetAppScope(includeApps: ["com.apple.Safari"], excludeApps: [])
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.appScope = .unscoped
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        controller.attachedImagePath = "sample.png"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.attachedImagePath = ""
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        // Nested FillInBuilderSheet inside SnippetEditorSheet evaluates only its own dirty state.
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [groupA, groupB],
+            currentGroupID: groupA.id,
+            completion: { _, _ in .refused(.failed("test")) }
+        )
+        let editorPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first { $0.isVisible }
+        )
+        FillInBuilderSheet.present(
+            from: editorPanel,
+            initial: FillInSpec(kind: .text, name: "Field", defaultValue: ""),
+            isEditing: false,
+            onSave: { _ in }
+        )
+        let nestedPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first
+        )
+        let nestedViews = descendants(of: try XCTUnwrap(nestedPanel.contentView))
+        let nestedName = try XCTUnwrap(
+            nestedViews.compactMap { $0 as? NSTextField }.first { $0.isEditable && $0.stringValue == "Field" }
+        )
+        nestedName.stringValue = "Changed"
+
+        XCTAssertTrue(nestedPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(lastAlertWindow === nestedPanel, "Nested discard alert must attach to the nested sheet")
+        XCTAssertTrue(FillInBuilderSheet.isOpen)
+        XCTAssertTrue(SnippetEditorSheet.isOpen)
+
+        pendingHandler?(0)
+        XCTAssertFalse(FillInBuilderSheet.isOpen)
+        XCTAssertTrue(SnippetEditorSheet.isOpen, "Dismissing nested sheet must leave SnippetEditorSheet open")
+
+        // Clean SnippetEditorSheet dismisses immediately on Escape.
+        XCTAssertTrue(editorPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertFalse(SnippetEditorSheet.isOpen)
+    }
+
+    func testSecretEditorSheetDirtyGuardTouchIDLoadAndDelayedClear() throws {
+        var alertCount = 0
+        var pendingHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            pendingHandler = handler
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-secret-dirty-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = tempDir.appendingPathComponent("library.json")
+        let existingSecret = SecretModel(title: "API Key")
+        try JSONEncoder().encode(
+            SnippetDocument(groups: [SnippetGroup(name: "General")], secrets: [existingSecret])
+        ).write(to: fileURL)
+        let suite = "ModalSheetCoordinatorTests.Secret.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = SnippetStore(
+            location: .init(fileURL: fileURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: tempDir,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let noopResources = SnippetEditResourceAccess(
+            importImage: { _ in .failure(.unavailable) },
+            deleteImage: { _ in .failure(.unavailable) },
+            readSecret: { _ in .missing },
+            storeSecret: { _, _ in .success(()) },
+            removeSecret: { _ in .success(()) },
+            protectSecretFromOrphanPurge: { _ in nil }
+        )
+
+        // 1. Existing secret loaded via Touch ID without editing stays clean.
+        let controller = SecretEditorController(
+            existing: existingSecret,
+            store: store,
+            resources: noopResources,
+            revealStoredValue: { _, completion in completion(.success("stored-token-value")) },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        _ = controller.view
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        let showTitle = LocalizationManager.shared.s("secrets.value.show")
+        let revealButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first { $0.title == showTitle }
+        )
+        revealButton.performClick(nil)
+        XCTAssertEqual(controller.secretValue, "stored-token-value")
+        XCTAssertFalse(
+            controller.hasUnsavedChanges,
+            "Inspecting a Touch-ID-loaded secret without modifying it must not mark the sheet dirty"
+        )
+
+        controller.revealedField.stringValue = "modified-token-value"
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.revealedField.stringValue = "stored-token-value"
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        // 2. Presented SecretEditorSheet clears secret fields ONLY after discard is confirmed.
+        let host = makeHostWindow(withFocusView: NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 50)))
+        defer { host.close() }
+
+        SecretEditorSheet.present(
+            from: host,
+            existing: nil,
+            store: store,
+            resources: noopResources,
+            revealStoredValue: { _, completion in completion(.failure(.authenticationCancelled)) }
+        )
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SecretEditorKeyablePanel }.first
+        )
+        let sheetController = try XCTUnwrap(panel.contentViewController as? SecretEditorController)
+        sheetController.valueField.stringValue = "synthetic-unsaved-secret"
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(SecretEditorSheet.isOpen)
+        XCTAssertEqual(
+            sheetController.valueField.stringValue,
+            "synthetic-unsaved-secret",
+            "Secret fields must not be cleared before discard is confirmed"
+        )
+
+        pendingHandler?(1)
+        XCTAssertTrue(SecretEditorSheet.isOpen)
+        XCTAssertEqual(
+            sheetController.valueField.stringValue,
+            "synthetic-unsaved-secret",
+            "Choosing Keep Editing must keep secret value intact"
+        )
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 2)
+        pendingHandler?(0)
+        XCTAssertFalse(SecretEditorSheet.isOpen)
+        XCTAssertTrue(sheetController.valueField.stringValue.isEmpty)
+        XCTAssertTrue(sheetController.revealedField.stringValue.isEmpty)
+    }
+
+    func testDiscardConfirmationStringsExistAcrossAllLanguages() {
+        let keys = [
+            "editor.discardConfirm.title",
+            "editor.discardConfirm.message",
+            "editor.discardConfirm.confirm",
+            "editor.discardConfirm.cancel"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                let value = table[key]
+                XCTAssertNotNil(value, "Missing key \(key) for \(language)")
+                XCTAssertFalse(value?.isEmpty ?? true, "Empty value for \(key) in \(language)")
+            }
+        }
+    }
+
     // MARK: - Source-contract tests
 
     func testAllFiveModalSheetsEnforceSharedKeyboardPolicyAndPresenterContract() throws {
@@ -495,8 +1293,12 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             "Sources/DevTypeAppCore/FillInBuilderSheet.swift",
             "Sources/DevTypeAppCore/SnippetAppScopeSheet.swift",
             "Sources/DevTypeAppCore/GroupEditorSheet.swift",
+            "Sources/DevTypeAppCore/SnippetEditorSheet.swift",
+            "Sources/DevTypeAppCore/SecretEditorSheet.swift",
             "Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift",
-            "Sources/DevTypeAppCore/MacroPalettePanel.swift"
+            "Sources/DevTypeAppCore/MacroPalettePanel.swift",
+            "Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift",
+            "Sources/DevTypeAppCore/SnippetTemplatePanel.swift"
         ]
 
         for path in modalSheetFiles {
@@ -510,6 +1312,28 @@ final class ModalSheetCoordinatorTests: XCTestCase {
                 "\(path) must declare its keyboard behavior via ModalSheetKeyboardPolicy"
             )
         }
+
+        let authoringSheetFiles = [
+            "Sources/DevTypeAppCore/SnippetEditorSheet.swift",
+            "Sources/DevTypeAppCore/GroupEditorSheet.swift",
+            "Sources/DevTypeAppCore/FillInBuilderSheet.swift",
+            "Sources/DevTypeAppCore/SnippetAppScopeSheet.swift",
+            "Sources/DevTypeAppCore/SecretEditorSheet.swift"
+        ]
+        for path in authoringSheetFiles {
+            let source = try SourceTree.text(path)
+            XCTAssertTrue(
+                source.contains("ModalSheetDirtyStateChecking"),
+                "\(path) must conform to ModalSheetDirtyStateChecking"
+            )
+            XCTAssertTrue(
+                source.contains("presenter.requestCancel("),
+                "\(path) must route cancellation through ModalSheetPresenter.requestCancel"
+            )
+        }
+
+        let secretEditor = try SourceTree.text("Sources/DevTypeAppCore/SecretEditorSheet.swift")
+        XCTAssertTrue(secretEditor.contains("SecretEditorKeyablePanel: FormKeyablePanel"))
 
         let fillIn = try SourceTree.text("Sources/DevTypeAppCore/FillInBuilderSheet.swift")
         XCTAssertTrue(fillIn.contains("FillInBuilderKeyablePanel: FormKeyablePanel"))
@@ -540,6 +1364,148 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.contains("hasMarkedText()"))
         XCTAssertTrue(coordinator.contains("weak var hostWindow: NSWindow?"))
         XCTAssertTrue(coordinator.contains("weak var previousFirstResponder: NSResponder?"))
+    }
+
+    func testInlineSearchPolicyTrapsPopoverKeysAndRespectsIME() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = MarkedTextStubView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+        textView.isEditable = true
+        textView.simulatedHasMarkedText = true
+        panel.contentView = textView
+        panel.makeFirstResponder(textView)
+
+        var popoverOpen = false
+        var dismissedPopover = 0
+        var popoverMoves: [Int] = []
+        var popoverCommits = 0
+        var shortcuts: [ModalSheetShortcut] = []
+
+        let handlers = ModalSheetKeyboardHandlers(
+            shortcut: { shortcut, _ in
+                shortcuts.append(shortcut)
+                return true
+            },
+            isModalPopoverOpen: { popoverOpen },
+            dismissModalPopover: {
+                popoverOpen = false
+                dismissedPopover += 1
+            },
+            moveModalPopoverSelection: { popoverMoves.append($0) },
+            commitModalPopoverSelection: { popoverCommits += 1 }
+        )
+
+        // Active IME composition defers Return, Escape, Up, Down, and Command+digit.
+        for (code, chars, mods) in [
+            (UInt16(36), "\r", NSEvent.ModifierFlags()),
+            (UInt16(53), "\u{1b}", NSEvent.ModifierFlags()),
+            (UInt16(126), "", NSEvent.ModifierFlags()),
+            (UInt16(125), "", NSEvent.ModifierFlags()),
+            (UInt16(18), "1", NSEvent.ModifierFlags.command)
+        ] {
+            XCTAssertEqual(
+                ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                    try keyEvent(keyCode: code, characters: chars, modifiers: mods),
+                    in: panel,
+                    handlers: handlers
+                ),
+                .deferToTextInput
+            )
+        }
+
+        // Open modal popover: unhandled keys are trapped, arrows/Return/shortcuts route to popover.
+        textView.simulatedHasMarkedText = false
+        popoverOpen = true
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 0, characters: "a"),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 125, characters: ""),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 36, characters: "\r"),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 51, characters: "\u{7f}", modifiers: .command),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
+                try keyEvent(keyCode: 53, characters: "\u{1b}"),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(popoverMoves, [1])
+        XCTAssertEqual(popoverCommits, 1)
+        XCTAssertEqual(shortcuts, [.deleteItem])
+        XCTAssertEqual(dismissedPopover, 1)
+        XCTAssertFalse(popoverOpen)
+    }
+
+    func testAllThreeFloatingPanelsUseFormKeyablePanelPolicyAndKeyViewLoopWithoutKeyMonitors() throws {
+        let floatingPanelFiles = [
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
+            "Sources/DevTypeAppCore/AIActionPanel.swift",
+            "Sources/DevTypeAppCore/InlineSearchPanel.swift"
+        ]
+
+        for path in floatingPanelFiles {
+            let source = try SourceTree.text(path)
+            XCTAssertTrue(
+                source.contains("FormKeyablePanel("),
+                "\(path) must instantiate FormKeyablePanel"
+            )
+            XCTAssertTrue(
+                source.contains(".keyboardPolicy ="),
+                "\(path) must declare its keyboard policy via ModalSheetKeyboardPolicy"
+            )
+            XCTAssertTrue(
+                source.contains("KeyViewLoopCoordinator()"),
+                "\(path) must manage Tab traversal via KeyViewLoopCoordinator"
+            )
+            XCTAssertFalse(
+                source.contains("NSEvent.addLocalMonitorForEvents(matching: .keyDown)"),
+                "\(path) must not install a local .keyDown NSEvent monitor"
+            )
+            XCTAssertFalse(
+                source.contains("installKeyMonitor"),
+                "\(path) must not define installKeyMonitor"
+            )
+        }
+
+        let inlineSearch = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
+        XCTAssertTrue(inlineSearch.contains("DTMakeKeyAndOrderFrontCatchingException(panel)"))
+        XCTAssertTrue(inlineSearch.contains("setAccessibilityExpanded("))
+        XCTAssertTrue(inlineSearch.contains("setAccessibilityRole(.menu)"))
+        XCTAssertTrue(inlineSearch.contains("setAccessibilitySelected("))
+
+        let actionPanel = try SourceTree.text("Sources/DevTypeAppCore/AIActionPanel.swift")
+        XCTAssertTrue(actionPanel.contains("VoiceOverAnnouncementCoordinator("))
     }
 }
 
