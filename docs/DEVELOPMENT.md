@@ -54,7 +54,9 @@ flowchart TD
 | **Build Application** | `./Scripts/build_app.sh [release\|debug]` | Thin wrapper delegating to `package-app.sh`. |
 | **Install Application** | `./Scripts/install-app.sh [release\|debug]` | Packages if needed, validates and recoverably swaps the canonical copy into `/Applications` (falls back to `~/Applications`), then quarantines stale build artifacts and a same-bundle copy at the other canonical path. |
 | **Installer Regression** | `./Scripts/test-install-app.sh` | Hermetically exercises staged-bundle validation, rollback, quarantine uniqueness, and canonical-path cleanup entirely under a temporary directory. |
-| **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: stale module-cache purge, optional DevCouncil spec gate (`Scripts/verify-specs.sh`; auto-runs when `devcouncil` is on `PATH`, skips with a `SKIPPED:` notice otherwise, or enforces with `DEVTYPE_REQUIRE_DEVCOUNCIL=1`), script syntax lint, plist lint, publication/installer fixtures, unit tests, optional release benchmark gate (`DEVTYPE_BENCH=1`), debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
+| **Local CI Verification** | `./Scripts/ci-local.sh` | Full validation pipeline: stale module-cache purge, optional DevCouncil spec gate (`Scripts/verify-specs.sh`; auto-runs when `devcouncil` is on `PATH`, skips with a `SKIPPED:` notice otherwise, or enforces with `DEVTYPE_REQUIRE_DEVCOUNCIL=1`), script syntax lint, plist lint, publication/installer fixtures, unit tests (including always-on algorithmic checks), optional release benchmark gate (`DEVTYPE_BENCH=1` via `Scripts/run-benchmarks.sh` + `Scripts/check-benchmark-baseline.py`), debug + release builds, packaging, bundle-ID/version verification (fails if placeholder versions survive), and codesign verification. |
+| **Release Benchmarks** | `./Scripts/run-benchmarks.sh [--output <path>]` | Runs all seven `DEVTYPE_BENCH=1` suites (plus `BenchmarkGateSelfTests`) in release mode, rejects skipped tests, and emits a machine-readable JSON timing report. |
+| **Benchmark Baseline Check** | `python3 ./Scripts/check-benchmark-baseline.py --baseline docs/benchmarks/release-baseline.json --current <report.json>` | Compares release benchmark JSON timings against the committed baseline, failing on regressions beyond the allowed factor or absolute ceiling and optionally writing a Markdown summary table. |
 | **Verify Specifications** | `./Scripts/verify-specs.sh` | Runs `devcouncil spec validate --all --strict` when `devcouncil` is on `PATH`. Prints a `SKIPPED:` notice when absent unless `DEVTYPE_REQUIRE_DEVCOUNCIL=1` is set, in which case it exits non-zero. |
 | **Release fixtures** | `./Scripts/ci-release-fixtures.sh` | Signing, installer, DMG/asset/preflight/version, trust-boundary and publication tests. Shared by local CI, GitHub hygiene, and the Release job. |
 | **Reset Permissions** | `./Scripts/reset-tcc.sh` | Resets the macOS TCC database for `com.devtype.app` to test fresh onboarding flows. |
@@ -123,7 +125,7 @@ Tests live in `Tests/DevTypeCLITests/` and use a temporary directory plus `InMem
 
 ## 🧪 Testing Guidelines
 
-DevType maintains unit, fuzz, race, persistence, controller and stress tests, including `Tests/ExpanderEngineTests/`, `Tests/DevTypeAppTests/`, and `Tests/DevTypeCLITests/`. Read the actual test summary for the selected SDK and filter; skipped tests are not passing checks. The five audit performance tests require `DEVTYPE_BENCH=1`. Isolated native pasteboard/file-version tests do not replace physical cross-application focus, Secure Input or live iCloud validation.
+DevType maintains unit, fuzz, race, persistence, controller and stress tests, including `Tests/ExpanderEngineTests/`, `Tests/DevTypeAppTests/`, and `Tests/DevTypeCLITests/`. Read the actual test summary for the selected SDK and filter; skipped tests are not passing checks. Always-on algorithmic scaling and interleaved A/B checks run on every test job across all seven benchmarked subsystems with `DEVTYPE_BENCH` unset; the seven release timing suites require `DEVTYPE_BENCH=1` (via `Scripts/run-benchmarks.sh`). Isolated native pasteboard/file-version tests do not replace physical cross-application focus, Secure Input or live iCloud validation.
 
 **Test windows stay off your screen.** Every test target links `Tests/TestWindowShield`, which keeps each window, panel and sheet a test creates fully transparent at the WindowServer. The window's own state (`isVisible`, `alphaValue`, frame, key status) still reads as it would on screen, so the AppKit tests run, and are not skipped, while you keep working. `TestWindowShieldTests` checks this against the WindowServer and fails if any test target stops linking the shield. To watch the windows while debugging a test, set `DEVTYPE_TEST_SHOW_WINDOWS=1`.
 
@@ -389,16 +391,27 @@ The 2299.3 ms sample is one warm sanitized row after a two-minute failed call. I
 
 ## Benchmark regression gate
 
-`Tests/ExpanderEngineTests/AuditBenchmarkTests.swift` (P1-P6 plus B1, library save to snapshot rebuild at 2,000 snippets) asserts a documented ceiling per benchmark through `Tests/ExpanderEngineTests/BenchmarkGate.swift`: warmup, min-of-N timing, `XCTFail` with measured vs ceiling. Ceilings are about 10x the release-build numbers, so they catch algorithmic regressions (O(n²), main-thread I/O), not drift. `BenchmarkGateSelfTests` always runs and proves the gate flags a deliberately quadratic reference. New benchmarks should use `BenchmarkGate` (`requireBenchMode`, `measure`, `interleaved`, `assertWithin`) rather than local timers.
+DevType splits performance verification into two tiers powered by the shared `BenchmarkTestSupport` target (`Tests/BenchmarkTestSupport/BenchmarkGate.swift`):
+
+1. **Tier 1 — Always-on algorithmic & relative CI checks (`DEVTYPE_BENCH` unset).** Every pull request and local `./Scripts/test.sh` run executes hardware-independent growth-curve (`CLOCK_THREAD_CPUTIME_ID` via `BenchmarkGate.growthMinimums`) and interleaved thread-CPU A/B checks (`BenchmarkGate.interleavedThreadCPU`) across all seven benchmarked subsystems (`AuditBenchmarkTests`, `PaletteSearchBenchmarkTests`, `SelectionMonitorBenchmarkTests`, `TriggerConflictTests`, `VoiceStreamingBenchmarkTests`, `FollowThroughBenchmarkTests`, and `SnippetStoreAsyncMutationTests`), plus `BenchmarkGateSelfTests` and `TriggerPrefixScanTests`. Because these measure thread CPU scaling ratios or interleaved A/B speedups rather than raw wall-clock ceilings, they catch O(n²) and cache-bypass regressions without flaking on shared macOS CI VMs.
+2. **Tier 2 — Baseline-tracked release benchmarks (`DEVTYPE_BENCH=1`).** All seven suites emit structured `DEVTYPE_BENCH_RESULT <json>` metrics in release mode via `BenchmarkGate.recordMetric`. `Scripts/run-benchmarks.sh` runs all seven suites plus `BenchmarkGateSelfTests`, fails closed on any skipped test or missing suite, and writes a JSON report. `Scripts/check-benchmark-baseline.py` compares that report against the committed baseline (`docs/benchmarks/release-baseline.json`), failing if any metric regresses beyond its allowed multiplier (default 2.0x with a 1.0 ms sub-millisecond noise floor) or exceeds its absolute ceiling.
 
 ```sh
-# Release configuration (the one the ceilings are derived from)
-DEVTYPE_BENCH=1 swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AuditBenchmark|BenchmarkGateSelfTests|FollowThroughBenchmark|VoiceStreamingBenchmark'
+# Run all seven release benchmark suites and compare against the committed baseline
+./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
+python3 ./Scripts/check-benchmark-baseline.py \
+  --baseline docs/benchmarks/release-baseline.json \
+  --current .build/benchmark-report.json
+
+# Or run the full local CI pipeline including Tier 2 benchmarks
+DEVTYPE_BENCH=1 ./Scripts/ci-local.sh
 ```
 
-`-DDEBUG` is required because other test files use `#if DEBUG` hooks that a plain release test build drops.
+`-DDEBUG` is passed by `Scripts/run-benchmarks.sh` because other test files use `#if DEBUG` hooks that a plain release test build drops.
 
-**Why it is local-only.** `.github/workflows/ci.yml` does not run it. Hosted macOS runners are shared VMs with variable CPU allocation and throttling, and a release test build adds several minutes to a 30-minute job. A wall-clock gate that flakes gets disabled, which is worse than a gate that runs reliably on one machine. `Scripts/ci-local.sh` step 2 strips `DEVTYPE_BENCH` before the debug suite, so a debug timing run cannot fail that suite. Step 2b still sees the variable: it runs the release gate when `DEVTYPE_BENCH=1` and fails the script on any exceeded ceiling; without the variable it prints that the gate was skipped. The structural guarantee that does run in hosted CI is `BenchmarkGateSelfTests` plus `TriggerPrefixScanTests` (exhaustive parity with the naive algorithm).
+**Where each tier runs in CI.** `.github/workflows/ci.yml` strips `DEVTYPE_BENCH` in the `test` job (macOS 14 and macOS 26) so every PR runs Tier 1 algorithmic checks cleanly without wall-clock flake. The `benchmark` job (macOS 26) runs Tier 2 (`Scripts/run-benchmarks.sh` + `Scripts/check-benchmark-baseline.py`), posts a Markdown summary table, and uploads `benchmark-report-macos-26` on pushes to `main`, `workflow_call` from `.github/workflows/release.yml` (blocking releases on regressions), `workflow_dispatch`, and pull requests carrying the `run-benchmarks` label.
+
+**Updating the committed baseline.** Baseline updates must be explicit, reviewed commits — never automatic bot commits to `main`. When an intentional change shifts release timings (or adds a new metric), download the `benchmark-report-macos-26` artifact (or run `./Scripts/run-benchmarks.sh` locally in release mode), update the relevant `baseline_ms` / `ceiling_ms` entries in `docs/benchmarks/release-baseline.json` with a short rationale in the commit message, and verify with `python3 ./Scripts/test-benchmark-tooling.py`.
 
 ## Productivity release stress checks
 
