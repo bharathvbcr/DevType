@@ -182,6 +182,9 @@ extension SnippetStore {
     struct Loaded {
         var groups: [SnippetGroup] = []
         var digest: FileDigest = .absent
+        var fileDigests: [String: FileDigest] = [:]
+        var failedFiles: [String] = []
+        var hasUnreadableOrPartialFiles = false
         var loadIssue: LoadIssue?
         var blocked: SaveOutcome?
         /// §0.3: set when the bytes on disk could not be turned into a library.

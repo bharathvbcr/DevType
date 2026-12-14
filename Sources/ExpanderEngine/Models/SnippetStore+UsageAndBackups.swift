@@ -176,6 +176,45 @@ extension SnippetStore {
         }
     }
 
+    /// Retries writing a rolling backup of the active library after a `.savedWithoutBackup`
+    /// warning. Clears `lastBackupWarning` on success, or updates it with the new error on failure.
+    @discardableResult
+    public func retryRollingBackup() -> SaveOutcome {
+        withRMWLock {
+            let data: Data
+            do {
+                data = try Self.encodeLibrary(loadGroups())
+            } catch {
+                let reason = error.localizedDescription
+                return (.savedWithoutBackup(reason), recordBackupWarningNotification(reason))
+            }
+            do {
+                let copy = try backups.backUp(data, kind: .save)
+                if copy.created { backups.schedulePrune() }
+                return (.saved, recordBackupWarningNotification(nil))
+            } catch {
+                let reason = error.localizedDescription
+                return (.savedWithoutBackup(reason), recordBackupWarningNotification(reason))
+            }
+        }
+    }
+
+    /// Computes a snippet-level diff comparing the active library against a backup snapshot
+    /// before restoring it. Safe to call on a background queue.
+    public func previewBackupRestoreDiff(fromBackup url: URL) -> Result<LibraryDiff, Error> {
+        guard backups.entry(for: url) != nil else {
+            return .failure(CocoaError(.fileNoSuchFile))
+        }
+        do {
+            let document = try Self.decodeRestorableBackup(at: url)
+            let current = loadGroups()
+            let diff = LibraryDiff.compute(from: current, to: document.transactionGroups)
+            return .success(diff)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     /// The versioned decoder plus the checks conflict adoption applies: bounded size, and no
     /// schema newer than this build understands.
     private static func decodeRestorableBackup(at url: URL) throws -> SnippetDocument {
