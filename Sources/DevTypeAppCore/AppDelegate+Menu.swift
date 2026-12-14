@@ -559,6 +559,20 @@ extension AppDelegate {
     }
 
     /// Updates active speech playback status in the menu bar on the main thread.
+    /// Mirrors `speechController` playback into the menu-bar speaking status (icon and Stop
+    /// Speaking item), including the state it is already in. Rebinding replaces the previous
+    /// registration, so a swapped controller never drives the menu twice.
+    func bindSpeechController() {
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
+        speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
+            self?.setSpeakingStatus(isSpeaking) { [weak self] in self?.speechController.stop() }
+        }
+        setSpeakingStatus(speechController.isSpeaking) { [weak self] in self?.speechController.stop() }
+    }
+
     func setSpeakingStatus(_ speaking: Bool, onStop: (() -> Void)? = nil) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in

@@ -64,6 +64,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
+    /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
+    var speechObserverToken: UUID?
     /// Privacy-aware admission gate enforced before Speak Selection playback.
     var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
@@ -165,6 +167,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bindSnippetStore()
         bindSecretClipboard()
+        bindSpeechController()
         bindSecretAccessCoordinator()
         wireExpansionUsage()
         wireRepetitionSuggestions()
@@ -295,6 +298,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         WhisperServerController.shared.stopIfManaged()
         speechSelectionGeneration &+= 1
         speechController.stop()
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
         // its clear timer, which dies with the process. Still guarded by change-count ownership,

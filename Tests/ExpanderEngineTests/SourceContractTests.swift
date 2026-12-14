@@ -1917,6 +1917,13 @@ final class SourceContractTests: XCTestCase {
             appDelegate.contains("var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"),
             "AppDelegate.speechController must default to VoiceSpeechController.shared"
         )
+        let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: appDelegate)
+        XCTAssertTrue(
+            launchBody.contains("bindSpeechController()"),
+            "Launch must mirror speech playback into the menu-bar speaking status"
+        )
+        let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: appDelegate)
+        XCTAssertTrue(terminateBody.contains("speechController.removeStateObserver(speechObserverToken)"))
 
         let snippetEditor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
         XCTAssertTrue(

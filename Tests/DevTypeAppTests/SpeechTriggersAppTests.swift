@@ -80,6 +80,8 @@ final class SpeechTriggersAppTests: XCTestCase {
             setSpeaking(false)
         }
 
+        var observerCount: Int { observers.count }
+
         private func setSpeaking(_ speaking: Bool) {
             guard isSpeaking != speaking else { return }
             isSpeaking = speaking
@@ -533,5 +535,46 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertFalse(VoiceSpeechController.shared.isSpeaking)
         XCTAssertFalse(onEscapeKey(), "Escape must pass through when dictation and speech are idle")
         XCTAssertFalse(onEscapeKey(), "A second Escape must pass through as well")
+    }
+
+    func testBindSpeechControllerDrivesMenuBarSpeakingStatusAndStopsThroughTheController() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let stopMenuItem = try XCTUnwrap(delegate.stopSpeakingMenuItemForTesting)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopMenuItem.isHidden)
+
+        speech.speak("Menu bar speaking status check")
+        XCTAssertTrue(delegate.isSpeaking)
+        XCTAssertFalse(stopMenuItem.isHidden)
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(delegate.isSpeaking)
+        XCTAssertTrue(stopMenuItem.isHidden)
+
+        // Playback ending on its own (not via the menu) clears the status too.
+        speech.speak("Second utterance")
+        XCTAssertTrue(delegate.isSpeaking)
+        speech.stop()
+        XCTAssertFalse(delegate.isSpeaking)
+    }
+
+    func testBindSpeechControllerSyncsAlreadyActivePlaybackAndRebindingDoesNotDoubleRegister() {
+        let speech = MockSpeechPlaybackController()
+        speech.speak("Already speaking before launch finished")
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+
+        delegate.bindSpeechController()
+        XCTAssertTrue(delegate.isSpeaking, "The initial sync must reflect playback already in progress")
+
+        delegate.bindSpeechController()
+        XCTAssertEqual(speech.observerCount, 1, "Rebinding must replace, not add, the observer")
     }
 }
