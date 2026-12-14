@@ -139,7 +139,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     // MARK: - Source-contract tests
 
     func testCustomInteractiveControlsDoNotSuppressFocusRingWithoutCustomDrawing() throws {
-        let interactiveBaseClasses: Set<String> = ["NSButton", "NSControl", "NSTextField"]
+        let interactiveBaseClasses: Set<String> = ["NSButton", "NSControl", "NSTextField", "ThemedTextField"]
         let focusRingPattern = try NSRegularExpression(pattern: #"(?<![.\w])(?:self\.)?focusRingType\s*=\s*\.none\b"#)
         let borderlessPattern = try NSRegularExpression(pattern: #"(?<![.\w])(?:self\.)?isBordered\s*=\s*false\b"#)
         let wantsLayerPattern = try NSRegularExpression(pattern: #"(?<![.\w])(?:self\.)?wantsLayer\s*=\s*true\b"#)
@@ -401,7 +401,8 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         panel.contentView = root
         defer { panel.close() }
 
-        let field = GlassTextField(frame: NSRect(x: 16, y: 20, width: 180, height: 24))
+        let field = GlassTextField()
+        field.frame = NSRect(x: 16, y: 20, width: 180, height: 24)
         let fallback = NSTextField(frame: NSRect(x: 16, y: 80, width: 120, height: 24))
         var focusCount = 0
         field.onFocus = { focusCount += 1 }
