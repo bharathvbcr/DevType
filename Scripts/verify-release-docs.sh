@@ -44,6 +44,8 @@ MANIFEST="${ROOT}/docs/capabilities.json"
 [[ -f "${MANIFEST}" ]] || die "capabilities manifest not found: ${MANIFEST}"
 
 python3 - "${ROOT}" "${TAG}" <<'PY'
+from __future__ import annotations
+
 import json
 import pathlib
 import re
