@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -42,11 +43,96 @@ final class AuditBenchmarkTests: XCTestCase {
         return [SnippetGroup(name: "All", snippets: snippets)]
     }
 
+    // MARK: - Tier 1: Always-on algorithmic and interleaved A/B checks (no DEVTYPE_BENCH)
+
+    func testAlgorithmicP1TriggerConflictsScalesSubQuadratically() {
+        let base = library(250)
+        let scaled = library(1_000)
+        let growth = BenchmarkGate.growthMinimums(rounds: 5, base: base, scaled: scaled) { groups in
+            _ = SnippetStore.triggerConflicts(in: groups)
+        }
+        let ratio = growth.scaled / growth.base
+        XCTAssertLessThan(
+            ratio,
+            10.0,
+            "4x library size must scale sub-quadratically for triggerConflicts (\(growth.base)s -> \(growth.scaled)s, ratio \(ratio)x)"
+        )
+    }
+
+    func testAlgorithmicP2PrefixIndexBuildScalesSubQuadratically() {
+        let base = library(250)[0].snippets
+        let scaled = library(1_000)[0].snippets
+        let growth = BenchmarkGate.growthMinimums(rounds: 5, base: base, scaled: scaled) { snippets in
+            _ = TriggerPrefixIndex(snippets: snippets)
+        }
+        let ratio = growth.scaled / growth.base
+        XCTAssertLessThan(
+            ratio,
+            10.0,
+            "4x library size must scale sub-quadratically for TriggerPrefixIndex (\(growth.base)s -> \(growth.scaled)s, ratio \(ratio)x)"
+        )
+    }
+
+    func testAlgorithmicB6ClipboardPreviewWindowBeatsFullFold() {
+        let text = String(repeating: "line\n", count: 100_000)
+        let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 5, {
+            _ = CommandPaletteCatalog.clippedClipboardPreview(text)
+        }, {
+            let folded = text.replacingOccurrences(of: "\n", with: " ")
+            _ = folded.count > 80 ? String(folded.prefix(77)) + "…" : folded
+        })
+        XCTAssertLessThan(
+            pair.a,
+            pair.b,
+            "clipping the window (\(pair.a) ms) must beat folding the whole paste (\(pair.b) ms)"
+        )
+    }
+
+    func testAlgorithmicB8ConflictScanOnceBeatsRepeatedScan() {
+        let groups = library(200)
+        let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 3, {
+            _ = SnippetStore.triggerConflicts(in: groups)
+        }, {
+            for _ in 0..<20 { _ = SnippetStore.triggerConflicts(in: groups) }
+        })
+        XCTAssertLessThan(
+            pair.a,
+            pair.b,
+            "single conflict scan (\(pair.a) ms) must beat repeated per-row scans (\(pair.b) ms)"
+        )
+    }
+
+    func testAlgorithmicB5UsageSortHoistBeatsPerCompareLock() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AuditBenchmark-algo-usage-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = SnippetStore(fileURL: directory.appendingPathComponent("library.json"))
+        let snippets = library(500)[0].snippets
+        let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 3, {
+            let counts = store.usageCountsByID()
+            _ = snippets.sorted { (counts[$0.id] ?? 0) > (counts[$1.id] ?? 0) }
+        }, {
+            _ = snippets.sorted { store.usageCount(for: $0) > store.usageCount(for: $1) }
+        })
+        XCTAssertLessThan(
+            pair.a,
+            pair.b,
+            "hoisted usage sort (\(pair.a) ms) must beat per-compare locking (\(pair.b) ms)"
+        )
+    }
+
+    // MARK: - Tier 2: Release benchmarks (DEVTYPE_BENCH=1)
+
     func testP1ConflictDetection() throws {
         try BenchmarkGate.requireBenchMode()
         for size in [500, 1_000, 2_000] {
             let groups = library(size)
-            BenchmarkGate.assertWithin("P1 triggerConflicts @ \(size)", ceilingMs: Ceiling.p1TriggerConflicts2000) {
+            BenchmarkGate.assertWithin(
+                "P1 triggerConflicts @ \(size)",
+                metricID: "audit.p1_trigger_conflicts_\(size)",
+                ceilingMs: Ceiling.p1TriggerConflicts2000
+            ) {
                 _ = SnippetStore.triggerConflicts(in: groups)
             }
         }
@@ -56,7 +142,11 @@ final class AuditBenchmarkTests: XCTestCase {
         try BenchmarkGate.requireBenchMode()
         for size in [500, 1_000, 2_000] {
             let snippets = library(size)[0].snippets
-            BenchmarkGate.assertWithin("P2 TriggerPrefixIndex @ \(size)", ceilingMs: Ceiling.p2PrefixIndex2000) {
+            BenchmarkGate.assertWithin(
+                "P2 TriggerPrefixIndex @ \(size)",
+                metricID: "audit.p2_prefix_index_\(size)",
+                ceilingMs: Ceiling.p2PrefixIndex2000
+            ) {
                 _ = TriggerPrefixIndex(snippets: snippets)
             }
         }
@@ -124,7 +214,11 @@ final class AuditBenchmarkTests: XCTestCase {
         ))
         let matcher = AbbreviationMatcher(snippets: snippets)
         let chars = Array("hello world this is what a user types while working ok now!")
-        BenchmarkGate.assertWithin("P3 matcher x20k keystrokes (longest 61)", ceilingMs: Ceiling.p3Matcher20kKeystrokes) {
+        BenchmarkGate.assertWithin(
+            "P3 matcher x20k keystrokes (longest 61)",
+            metricID: "audit.p3_matcher_20k",
+            ceilingMs: Ceiling.p3Matcher20kKeystrokes
+        ) {
             for _ in 0..<20_000 { _ = matcher.match(characters: chars) }
         }
     }
@@ -167,7 +261,9 @@ final class AuditBenchmarkTests: XCTestCase {
             SnippetSearch.invalidateIndexCache()
             _ = SnippetSearch.run(query: "trigger1", in: groups, limit: 40, revision: 7, libraryID: libraryID)
             BenchmarkGate.assertWithin(
-                "P4 cached search x1k keystrokes @ \(size)", ceilingMs: Ceiling.p4CachedSearch1kKeystrokes2000
+                "P4 cached search x1k keystrokes @ \(size)",
+                metricID: "audit.p4_cached_search_\(size)",
+                ceilingMs: Ceiling.p4CachedSearch1kKeystrokes2000
             ) {
                 for index in 0..<1_000 {
                     _ = SnippetSearch.run(
@@ -181,7 +277,11 @@ final class AuditBenchmarkTests: XCTestCase {
     func testP6LocalizationLookup() throws {
         try BenchmarkGate.requireBenchMode()
         let loc = LocalizationManager()
-        BenchmarkGate.assertWithin("P6 loc.s x200k", ceilingMs: Ceiling.p6Localization200k) {
+        BenchmarkGate.assertWithin(
+            "P6 loc.s x200k",
+            metricID: "audit.p6_localization_200k",
+            ceilingMs: Ceiling.p6Localization200k
+        ) {
             for _ in 0..<200_000 { _ = loc.s("common.cancel") }
         }
     }
@@ -222,7 +322,10 @@ final class AuditBenchmarkTests: XCTestCase {
         var groups = library(2_000)
         var toggle = false
         let ms = BenchmarkGate.assertWithin(
-            "B1 save -> listener -> snapshot @ 2000", ceilingMs: Ceiling.b1SaveToSnapshot2000, runs: 7
+            "B1 save -> listener -> snapshot @ 2000",
+            metricID: "audit.b1_save_to_snapshot_2000",
+            ceilingMs: Ceiling.b1SaveToSnapshot2000,
+            runs: 7
         ) {
             toggle.toggle()
             groups[0].snippets[0].enabled = toggle
@@ -249,6 +352,12 @@ final class AuditBenchmarkTests: XCTestCase {
             _ = folded.count > 80 ? String(folded.prefix(77)) + "…" : folded
         })
         print(String(format: "  B6 clip window %8.2f ms vs full fold %8.2f ms", pair.a, pair.b))
+        BenchmarkGate.recordMetric(
+            id: "audit.b6_clip_window",
+            suite: "AuditBenchmarkTests",
+            measuredMs: pair.a,
+            ceilingMs: 15
+        )
         XCTAssertLessThan(pair.a, pair.b, "clipping the window should beat folding the whole paste")
         let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: 15)
         if !result.passed {
@@ -268,6 +377,12 @@ final class AuditBenchmarkTests: XCTestCase {
             for _ in 0..<40 { _ = SnippetStore.triggerConflicts(in: groups) }
         })
         print(String(format: "  B8 one scan %8.2f ms vs 40 scans %8.2f ms", pair.a, pair.b))
+        BenchmarkGate.recordMetric(
+            id: "audit.b8_conflict_scan_once",
+            suite: "AuditBenchmarkTests",
+            measuredMs: pair.a,
+            ceilingMs: 50
+        )
         XCTAssertLessThan(pair.a, pair.b)
         let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: 50)
         if !result.passed {
@@ -286,7 +401,11 @@ final class AuditBenchmarkTests: XCTestCase {
         for character in "abcdefghijklmnopqrstuvwxyz0123456789" {
             ring.append(character)
         }
-        BenchmarkGate.assertWithin("B11 7 locks + ring copy x1000 (stand-in)", ceilingMs: 20) {
+        BenchmarkGate.assertWithin(
+            "B11 7 locks + ring copy x1000 (stand-in)",
+            metricID: "audit.b11_lock_and_ring_1000",
+            ceilingMs: 20
+        ) {
             for _ in 0..<1_000 {
                 for lock in locks {
                     lock.lock()
@@ -315,6 +434,12 @@ final class AuditBenchmarkTests: XCTestCase {
             _ = snippets.sorted { store.usageCount(for: $0) > store.usageCount(for: $1) }
         })
         print(String(format: "  B5 hoisted sort %8.2f ms vs per-compare %8.2f ms", pair.a, pair.b))
+        BenchmarkGate.recordMetric(
+            id: "audit.b5_usage_sort_hoisted",
+            suite: "AuditBenchmarkTests",
+            measuredMs: pair.a,
+            ceilingMs: 50
+        )
         XCTAssertLessThan(pair.a, pair.b)
         let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: 50)
         if !result.passed {

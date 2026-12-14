@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# Shared release benchmark runner for local CI (`DEVTYPE_BENCH=1 ./Scripts/ci-local.sh`)
+# and hosted CI release/main benchmark jobs.
+#
+# Runs all seven DEVTYPE_BENCH-gated suites (plus BenchmarkGateSelfTests) in release mode,
+# fails closed if any test is skipped or no tests ran, verifies all seven suites emitted
+# metrics, and writes a machine-readable JSON report.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+
+OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
+SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
+DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests'
+FILTER="${DEFAULT_FILTER}"
+CUSTOM_FILTER=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./Scripts/run-benchmarks.sh [--output <path>] [--filter <regex>]
+
+Options:
+  --output <path>   Destination JSON report path (default: .build/benchmark-report.json).
+  --filter <regex>  Override the SwiftPM --filter regex (disables 7-suite completeness check).
+  -h, --help        Show this help message.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --output requires a path argument" >&2
+        exit 2
+      fi
+      OUTPUT_PATH="$2"
+      shift 2
+      ;;
+    --output=*)
+      OUTPUT_PATH="${1#--output=}"
+      shift
+      ;;
+    --filter)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --filter requires a regex argument" >&2
+        exit 2
+      fi
+      FILTER="$2"
+      CUSTOM_FILTER=1
+      shift 2
+      ;;
+    --filter=*)
+      FILTER="${1#--filter=}"
+      CUSTOM_FILTER=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "${DEVELOPER_DIR:-}" ]]; then
+  if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+  fi
+fi
+
+mkdir -p "$(dirname "${OUTPUT_PATH}")"
+
+LOG_FILE="$(mktemp "${TMPDIR:-/tmp}/devtype-bench-run.XXXXXX")"
+trap 'rm -f "${LOG_FILE}"' EXIT
+
+echo "==> Running release benchmark suites (DEVTYPE_BENCH=1)"
+set +e
+DEVTYPE_BENCH=1 "${SWIFT_BIN}" test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter "${FILTER}" 2>&1 | tee "${LOG_FILE}"
+SWIFT_STATUS=${PIPESTATUS[0]}
+set -e
+
+if [[ "${SWIFT_STATUS}" -ne 0 ]]; then
+  echo "error: release benchmark swift test exited with status ${SWIFT_STATUS}" >&2
+  exit "${SWIFT_STATUS}"
+fi
+
+GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+
+python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" <<'PY'
+import datetime
+import json
+import pathlib
+import re
+import sys
+
+log_path = pathlib.Path(sys.argv[1])
+output_path = pathlib.Path(sys.argv[2])
+git_sha = sys.argv[3]
+custom_filter = sys.argv[4] == "1"
+
+output = log_path.read_text(errors="replace")
+
+if "No matching test cases were run" in output:
+    sys.exit("error: benchmark run matched zero test cases")
+
+skipped_case = re.search(r"Test Case '([^']+)' skipped", output)
+if skipped_case is not None:
+    sys.exit(f"error: benchmark test was skipped: {skipped_case.group(1)}")
+
+summary_matches = re.findall(
+    r"Test Suite 'Selected tests' passed[^\n]*\n\s*Executed ([0-9]+) tests?, with (?:([0-9]+) tests? skipped and )?([0-9]+) failures? \(([0-9]+) unexpected\)",
+    output,
+)
+if not summary_matches:
+    sys.exit("error: benchmark run did not produce a passing XCTest 'Selected tests' summary")
+
+total_executed = 0
+for executed_str, skipped_str, failures_str, unexpected_str in summary_matches:
+    executed = int(executed_str)
+    skipped = int(skipped_str) if skipped_str else 0
+    failures = int(failures_str)
+    unexpected = int(unexpected_str)
+    if skipped > 0:
+        sys.exit(f"error: benchmark run skipped {skipped} test(s); skips are rejected")
+    if failures > 0 or unexpected > 0:
+        sys.exit(f"error: benchmark run reported {failures} failure(s) ({unexpected} unexpected)")
+    total_executed += executed
+
+if total_executed == 0:
+    sys.exit("error: benchmark run executed 0 tests")
+
+prefix = "DEVTYPE_BENCH_RESULT "
+metrics = {}
+suites_seen = set()
+
+for line_no, raw_line in enumerate(output.splitlines(), start=1):
+    idx = raw_line.find(prefix)
+    if idx == -1:
+        continue
+    payload_str = raw_line[idx + len(prefix):].strip()
+    try:
+        payload = json.loads(payload_str)
+    except json.JSONDecodeError as exc:
+        sys.exit(f"error: malformed DEVTYPE_BENCH_RESULT JSON on log line {line_no}: {exc}")
+    if not isinstance(payload, dict):
+        sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} is not a JSON object")
+    metric_id = payload.get("id")
+    suite = payload.get("suite")
+    measured_ms = payload.get("measured_ms")
+    ceiling_ms = payload.get("ceiling_ms")
+    if not isinstance(metric_id, str) or not metric_id:
+        sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} missing string 'id'")
+    if not isinstance(suite, str) or not suite:
+        sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} missing string 'suite'")
+    if not isinstance(measured_ms, (int, float)) or isinstance(measured_ms, bool):
+        sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} missing numeric 'measured_ms'")
+    if metric_id in metrics:
+        sys.exit(f"error: duplicate benchmark metric id '{metric_id}'")
+    entry = {
+        "suite": suite,
+        "measured_ms": float(measured_ms),
+    }
+    if ceiling_ms is not None:
+        if not isinstance(ceiling_ms, (int, float)) or isinstance(ceiling_ms, bool):
+            sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} has non-numeric 'ceiling_ms'")
+        entry["ceiling_ms"] = float(ceiling_ms)
+    metrics[metric_id] = entry
+    suites_seen.add(suite)
+
+if not metrics:
+    sys.exit("error: benchmark run emitted zero DEVTYPE_BENCH_RESULT metric lines")
+
+expected_suites = {
+    "AuditBenchmarkTests",
+    "FollowThroughBenchmarkTests",
+    "PaletteSearchBenchmarkTests",
+    "SelectionMonitorBenchmarkTests",
+    "SnippetStoreAsyncMutationTests",
+    "TriggerConflictTests",
+    "VoiceStreamingBenchmarkTests",
+}
+if not custom_filter:
+    missing_suites = sorted(expected_suites - suites_seen)
+    if missing_suites:
+        sys.exit(f"error: missing metrics from required benchmark suite(s): {', '.join(missing_suites)}")
+
+report = {
+    "schema_version": 1,
+    "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+    "git_sha": git_sha,
+    "configuration": "release",
+    "executed_tests": total_executed,
+    "suites": sorted(suites_seen),
+    "metrics": dict(sorted(metrics.items())),
+}
+
+output_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(f"==> Recorded {len(metrics)} release benchmark metrics across {len(suites_seen)} suites -> {output_path}")
+PY

@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import Carbon.HIToolbox
 import CoreGraphics
 import XCTest

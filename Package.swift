@@ -148,6 +148,12 @@ let package = Package(
             name: "SourceTreeTestSupport",
             path: "Tests/SourceTreeTestSupport"
         ),
+        // Test support, not product code: shared benchmark timing, thread-CPU growth curves, and
+        // structured JSON metric emission used by both `ExpanderEngineTests` and `DevTypeAppTests`.
+        .target(
+            name: "BenchmarkTestSupport",
+            path: "Tests/BenchmarkTestSupport"
+        ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
         // must install from a load-time constructor, before the first test. Every test target
@@ -161,7 +167,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ExpanderEngineTests",
-            dependencies: ["ExpanderEngine", "SourceTreeTestSupport", "TestWindowShield"],
+            dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
             resources: [
                 .copy("Fixtures")
             ]
@@ -176,7 +182,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DevTypeAppTests",
-            dependencies: ["DevTypeAppCore", "SourceTreeTestSupport", "TestWindowShield"]
+            dependencies: ["DevTypeAppCore", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"]
         ),
         .testTarget(
             name: "SafariHarnessCoreTests",

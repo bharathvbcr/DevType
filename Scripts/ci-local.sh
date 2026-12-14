@@ -45,16 +45,18 @@ echo "==> 2. Running SwiftPM Unit Tests"
 env -u DEVTYPE_BENCH -u DEVTYPE_AI_EVAL "${ROOT}/Scripts/test.sh" -v
 
 echo "==> 2b. Benchmark regression gate (release)"
-# Ceilings in Tests/ExpanderEngineTests/AuditBenchmarkTests.swift are ~10x the release numbers, so
-# this is the configuration they are meaningful in. Hosted runners share cores and throttle, so
-# the gate stays local (see docs/DEVELOPMENT.md "Benchmark regression gate"). A failed ceiling
-# fails this script; skipping is announced, never silent. -DDEBUG is needed because other test
-# files use `#if DEBUG` hooks that a release test build would otherwise drop.
+# Tier 1 always-on algorithmic checks ran in step 2. Step 2b runs all seven DEVTYPE_BENCH=1
+# release suites via Scripts/run-benchmarks.sh, emits a JSON report, and compares against
+# docs/benchmarks/release-baseline.json (see docs/DEVELOPMENT.md "Benchmark regression gate").
 if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
-  swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AuditBenchmark|BenchmarkGateSelfTests|ExpansionHotPathBenchmark|FollowThroughBenchmark|VoiceStreamingBenchmark'
+  BENCH_REPORT="${ROOT}/.build/benchmark-report.json"
+  "${ROOT}/Scripts/run-benchmarks.sh" --output "${BENCH_REPORT}"
+  python3 "${ROOT}/Scripts/check-benchmark-baseline.py" \
+    --baseline "${ROOT}/docs/benchmarks/release-baseline.json" \
+    --current "${BENCH_REPORT}"
 else
-  echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the performance gate did NOT run."
-  echo "  The release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."
+  echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the release benchmark gate did NOT run."
+  echo "  Always-on algorithmic checks ran in step 2; the full release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."
 fi
 
 echo "==> 2c. Apple Intelligence evaluation suite (opt-in)"
