@@ -12,10 +12,10 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ## What you can do
 
-- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander bundles or Espanso YAML; export to JSON, YAML, an Espanso folder, or CSV.
+- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, or Alfred snippets from **Preferences → Snippets**; export to DevType JSON, Espanso YAML, an Espanso folder, or CSV.
 - **Find it with `⌘/`.** Search snippets, calculate, insert dates, change case, format JSON, generate UUIDs, or run a custom AI instruction. Structured queries such as `group:"Client Work" -tag:draft` narrow your library.
 - **Work on selected text with `⌘⌥A`.** Proofread, rewrite, condense, translate, and use code-oriented actions through Apple Foundation Models. Remove Markdown and other deterministic text operations also work without an AI model.
-- **Dictate with `⌘⌥V`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end.
+- **Dictate with `⌘⌥V` and speak text with `⌘⌥S`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end. Press `⌘⌥S` to speak selected text aloud on-device.
 - **Keep secrets separate.** Add passwords in **Copy Secret → Manage Secrets…**, then deliberately copy and paste. Secrets have no typed trigger. Values live in encrypted storage, separate from snippet exports.
 - **Control where expansion happens.** Mute apps, pause during secure input, rebind global shortcuts, and choose whether Backspace reverses a recent expansion.
 
@@ -33,7 +33,7 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
    `shasum` confirms the download bytes match the release checksum, `spctl --assess` confirms Apple notarization and Developer ID signing, and `gh attestation verify` proves the artifact was built from the official tagged workflow in `bharathvbcr/DevType`.
 3. Follow the permission setup for **Accessibility** and **Input Monitoring**. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
 4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
-5. Open **Preferences → Hotkeys** to review the palette, AI, and voice shortcuts.
+5. Open **Preferences → Hotkeys** to review the palette, AI, voice, and Speak Selection shortcuts.
 
 See [installation help](docs/USER_GUIDE.md#installation) for more details.
 
@@ -56,8 +56,9 @@ App availability and model readiness are separate. Preferences reports the selec
 | `⌘/` | Command palette |
 | `⌘⌥A` | AI action palette for selected text |
 | `⌘⌥V` | Voice dictation |
+| `⌘⌥S` | Speak Selection |
 
-These shortcuts are configurable in **Preferences → Hotkeys**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
+These four global shortcuts are configurable in **Preferences → Hotkeys**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
 
 ## Privacy, with the boundaries explained
 

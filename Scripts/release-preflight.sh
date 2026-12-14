@@ -59,6 +59,11 @@ sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes().endswith(b"\n") else 1)
 
 python3 "${SCRIPT_DIR}/verify-doc-claims.py" --repo-root "${ROOT}" --release-tag "${TAG}" \
   || die "doc claims and devtype-claims.json verification failed for '${TAG}'"
+if [[ -f "${ROOT}/docs/capabilities.json" \
+  || -f "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
+  || -f "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" ]]; then
+  "${SCRIPT_DIR}/verify-release-docs.sh" --tag "${TAG}" "${ROOT}"
+fi
 
 echo "release preflight passed: ${TAG} at ${HEAD_COMMIT}"
 echo "release notes: ${NOTES}"

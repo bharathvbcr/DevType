@@ -87,6 +87,8 @@ echo "==> Release, installer, and publication fixtures"
 
 echo "==> Doc claims and capability contract"
 python3 "${ROOT}/Scripts/verify-doc-claims.py"
+echo "==> Release documentation and capability manifest"
+./Scripts/verify-release-docs.sh
 
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job

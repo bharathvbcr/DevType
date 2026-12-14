@@ -180,13 +180,45 @@ final class MenuBarOptionTests: XCTestCase {
         )
     }
 
+    // MARK: - Help submenu
+
+    func testHelpSubmenuWiresShortcutsGuideIssuesAndAbout() throws {
+        let source = try appSource("Sources/DevTypeAppCore/AppDelegate.swift")
+        XCTAssertTrue(
+            source.contains("ShortcutReferenceWindowController.show()"),
+            "Help submenu must expose the Keyboard Shortcuts window."
+        )
+        XCTAssertTrue(
+            source.contains("NSWorkspace.shared.open(SupportLinks.userGuideURL)"),
+            "Help > User Guide must open SupportLinks.userGuideURL (pinned to UpdateChecker's repository)."
+        )
+        XCTAssertTrue(
+            source.contains("SupportLinks.bugReportURL("),
+            "Help > Report an Issue must open SupportLinks' structured bug-report form."
+        )
+        XCTAssertTrue(
+            source.contains("NSApp.orderFrontStandardAboutPanel("),
+            "Help submenu must present the standard About panel."
+        )
+    }
+
     // MARK: - Localization
 
     /// Every new menu title ships in every language, or one locale gets a raw key in the menu.
     func testNewMenuTitlesAreLocalizedEverywhere() {
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
-            for key in ["menu.restartEngine", "menu.hotkeys.toggle", "menu.conflicts.toggle"] {
+            for key in [
+                "menu.restartEngine",
+                "menu.hotkeys.toggle",
+                "menu.conflicts.toggle",
+                "menu.help",
+                "menu.help.shortcuts",
+                "menu.help.userGuide",
+                "menu.help.reportIssue",
+                "menu.help.about",
+                "menu.help.about.credits",
+            ] {
                 XCTAssertNotNil(
                     table[key],
                     "\(language.rawValue) is missing \(key)"

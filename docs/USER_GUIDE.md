@@ -263,14 +263,18 @@ Values are AES-GCM encrypted with a master key in Keychain. Secret metadata occu
 ## 9. Importing & Exporting Libraries
 
 Easily migrate your entire snippet library:
-1. In DevType, open the menu bar icon and choose **Import Snippets…** (or use the button in Preferences → Snippets).
-2. Select your export file or folder:
+1. Open **Preferences → Snippets** (or use the Snippet Manager or Command Palette) and choose **Import Snippets…**.
+2. Select your export file or folder from any of the 6 supported formats:
    - **TextExpander**: a settings bundle (`.textexpandersettings`) or backup (`.textexpanderbackup`) — DevType auto-detects common sync locations.
    - **Espanso**: a config folder, `match` directory, package, or any `.yml` match file.
+   - **DevType JSON**: a native DevType library export (`.json`).
+   - **Raycast JSON**: exported Raycast snippet JSON files.
+   - **CSV**: comma-separated snippet tables with trigger and replacement columns.
+   - **Alfred**: Alfred snippet collections (`.alfredsnippets` or exported folders).
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
-Use **Export…** in the menu bar (or Preferences → Snippets) to save your library as:
+Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library as:
 - **DevType JSON**: Snippet groups and their metadata; device preferences and secret values are not included.
 - **Espanso YAML**: Standard YAML configuration compatible with Espanso.
 - **Espanso folder**: A `match/`-style directory containing one YAML file per group, written atomically.
@@ -287,15 +291,16 @@ failed relocation is reported without changing the active library.
 
 ## 10. Preferences & Customization
 
-Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 7 dedicated tabs:
+Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 8 dedicated tabs:
 
 1. 🏠 **Home**: First-class getting started dashboard displaying engine status, quick actions (New Snippet, Templates, Import), live scratchpad test field, active shortcuts summary, and top/recent snippets.
 2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), opt-in update check (at most once a day, zero telemetry), and the **Muted Apps** list (apps where DevType pauses expansion).
-3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, trigger-conflict detection, and detailed usage statistics.
-4. ⌨️ **Hotkeys**: Customizable shortcut recorders for Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), and hotkey macro actions.
-5. 🎙️ **Voice**: Speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, voice action triggers, and microphone permissions.
-6. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
-7. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.
+3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
+4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
+5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 4 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), and Speak Selection (`⌘⌥S`) — plus hotkey macro actions.
+6. 🎙️ **Voice**: Speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, on-device speech output for Speak Selection, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, voice action triggers, and microphone permissions.
+7. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
+8. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.
 
 Muted apps are also reachable straight from the menu bar (**Mute Frontmost App**, **Muted Apps…**).
 

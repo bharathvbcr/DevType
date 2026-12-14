@@ -37,9 +37,6 @@
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";
-"menu.userGuide" = "User Guide";
-"menu.supportFAQ" = "Support & FAQ";
-"menu.reportIssue" = "Report an Issue…";
 "menu.restartEngine" = "Expansion Failed — Restart Engine";
 "menu.hotkeys.toggle" = "Keyboard Shortcuts";
 "menu.conflicts.toggle" = "Trigger Conflict Warnings";
@@ -47,6 +44,12 @@
 "menu.mute.apps" = "Muted Apps…";
 "menu.quit" = "Quit DevType";
 "menu.checkForUpdates" = "Check for Updates…";
+"menu.help" = "Help";
+"menu.help.shortcuts" = "Keyboard Shortcuts…";
+"menu.help.userGuide" = "User Guide";
+"menu.help.reportIssue" = "Report an Issue…";
+"menu.help.about" = "About DevType";
+"menu.help.about.credits" = "Native macOS text expander, voice dictation, and on-device writing tools.\nhttps://github.com/bharathvbcr/DevType";
 "menu.textExpanderWarning" = "TextExpander is running — disable it to avoid conflicts.";
 "menu.espansoWarning" = "Espanso is running — disable it to avoid conflicts.";
 

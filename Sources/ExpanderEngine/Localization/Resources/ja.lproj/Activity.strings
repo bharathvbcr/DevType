@@ -37,9 +37,6 @@
 "menu.recovery" = "権限の復旧…";
 "menu.diagnostics" = "診断…";
 "menu.diagnoseSecure" = "セキュア入力を診断";
-"menu.userGuide" = "ユーザーガイド";
-"menu.supportFAQ" = "サポートと FAQ";
-"menu.reportIssue" = "問題を報告…";
 "menu.restartEngine" = "展開に失敗 — エンジンを再起動";
 "menu.hotkeys.toggle" = "キーボードショートカット";
 "menu.conflicts.toggle" = "トリガー競合の警告";
@@ -47,6 +44,12 @@
 "menu.mute.apps" = "ミュート中のアプリ…";
 "menu.quit" = "DevType を終了";
 "menu.checkForUpdates" = "アップデートを確認…";
+"menu.help" = "ヘルプ";
+"menu.help.shortcuts" = "キーボードショートカット…";
+"menu.help.userGuide" = "ユーザーガイド";
+"menu.help.reportIssue" = "問題を報告…";
+"menu.help.about" = "DevType について";
+"menu.help.about.credits" = "ネイティブ macOS テキスト展開、音声入力、オンデバイス文章作成ツール。\nhttps://github.com/bharathvbcr/DevType";
 "menu.textExpanderWarning" = "TextExpander が実行中です — 競合を避けるには無効にしてください。";
 "menu.espansoWarning" = "Espanso が実行中です — 競合を避けるには無効にしてください。";
 "status.active" = "動作中";
