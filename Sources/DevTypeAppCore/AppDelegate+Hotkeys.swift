@@ -324,7 +324,7 @@ extension AppDelegate {
         _ snippet: SnippetModel,
         action: InlineSearchPanel.SnippetAction,
         sourceApp: NSRunningApplication?,
-        selection: SelectionReader.Outcome = .failure(.noFocusedElement)
+        selection: SelectionReader.Outcome? = nil
     ) {
         switch action {
         case .expand:
