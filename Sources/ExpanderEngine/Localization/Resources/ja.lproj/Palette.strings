@@ -217,6 +217,7 @@
 "macro.keyPageUp" = "キー: Page Up";
 "macro.keyPageDown" = "キー: Page Down";
 "macro.key.detail" = "展開中にこの位置でキーを押します。イベント送信の権限が必要です。";
+"inject.refused.inlineKey" = "本文中のキーマクロには対応していません。DevType がキーを押せるのは、展開後のスニペットの末尾だけです。";
 "macro.nested.detail" = "トリガーで別のスニペットを挿入します。最大 10 段階までです。";
 "shortcut.record" = "クリックして記録";
 "shortcut.recording" = "キーを押してください…（esc でキャンセル）";
@@ -257,6 +258,7 @@
 "shortcuts.section.ai" = "AIアクション・プレビュー";
 "shortcuts.section.dictation" = "スマート音声入力";
 "shortcuts.section.editor" = "スニペットエディタ";
+"shortcuts.section.appAndWindow" = "アプリとウインドウ";
 "shortcuts.note.commandPrefix" = "クエリの先頭に > を入力";
 "shortcuts.note.mathPrefix" = "クエリの先頭に = を入力";
 "shortcuts.key.clickHUD" = "HUDをクリック";

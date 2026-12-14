@@ -217,6 +217,7 @@
 "macro.keyPageUp" = "Key: Page Up";
 "macro.keyPageDown" = "Key: Page Down";
 "macro.key.detail" = "Presses this key inline at this position during expansion. Needs the Post Events permission.";
+"inject.refused.inlineKey" = "Inline key macros are not supported — DevType presses a key only at the very end of a snippet, after it expands.";
 "macro.nested.detail" = "Inserts another snippet by its trigger, up to ten levels deep.";
 
 /* §4.2: shortcut recorder. */
@@ -259,6 +260,7 @@
 "shortcuts.section.ai" = "AI Actions & Preview";
 "shortcuts.section.dictation" = "Smart Dictation";
 "shortcuts.section.editor" = "Snippet Editor";
+"shortcuts.section.appAndWindow" = "App & Windows";
 "shortcuts.note.commandPrefix" = "Prefix a query with >";
 "shortcuts.note.mathPrefix" = "Prefix a query with =";
 "shortcuts.key.clickHUD" = "Click HUD";

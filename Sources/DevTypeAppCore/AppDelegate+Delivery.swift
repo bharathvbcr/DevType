@@ -101,12 +101,12 @@ extension AppDelegate {
         // `MacroRenderer`: a password containing `{{` or `%` is not a template, and expanding
         // one would corrupt it silently — or resolve a nested `{{snippet:…}}` inside it.
         if snippet.isSecret {
-            // Same gate as the copy path, and the same reason for it being in the resolver
-            // rather than here: a second surface reading secrets is a second place to forget.
-            SecretMenuFlow.resolve(snippet, loc: loc) { [weak self] result in
+            // Same gate and recovery coordinator as the copy path: a second surface reading
+            // secrets cannot drift on Touch ID, unlock, or migration recovery.
+            resolveWithSecretCoordinator(snippet) { [weak self] result in
                 guard let self else { return }
                 switch result {
-                case .success(let value):
+                case .success(.secret(let value)):
                     self.injectSearchExpansion(
                         snippet: snippet,
                         resolved: MacroExpansionResult(
@@ -118,14 +118,15 @@ extension AppDelegate {
                         ),
                         sourceApp: sourceApp
                     )
-                case .failure(.migrationRequired(let pendingCount)):
-                    self.offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
-                        self?.expandFromSearch(snippet, sourceApp: sourceApp)
-                    }
-                case .failure(.keychainLocked):
-                    self.offerKeychainUnlock { [weak self] in
-                        self?.expandFromSearch(snippet, sourceApp: sourceApp)
-                    }
+                case .success(.plainText):
+                    // Only reachable under `snippet.isSecret`: a resolver that hands back plain
+                    // text for a secret broke its contract. Fail closed and say so, never type
+                    // it and never drop the request silently.
+                    DevTypeLog.inject.error("[Secret] search expansion refused — resolver returned plain text for a secret")
+                    self.applyCopyResult(.failure(.secretUnavailable), for: snippet)
+                case .failure(.migrationRequired), .failure(.keychainLocked):
+                    // The coordinator already tried its one recovery; tell the user it did not take.
+                    self.applyCopyResult(result, for: snippet)
                 case .failure(.authenticationCancelled):
                     break
                 case .failure(.selectionChanged):
@@ -137,13 +138,20 @@ extension AppDelegate {
                         symbol: "exclamationmark.lock.fill"
                     )
                 case .failure:
+                    VaultHealthMonitor.shared.refresh()
                     DevTypeAlert.present(
                         title: self.loc.s("secret.missing.title"),
                         message: self.loc.s("secret.missing.message", snippet.displayTitle),
                         style: .warning,
-                        buttons: [self.loc.s("common.ok")],
-                        handler: nil
-                    )
+                        buttons: [self.loc.s("vault.recovery.open"), self.loc.s("secrets.manage"), self.loc.s("common.ok")]
+                    ) { [weak self] index in
+                        guard let self else { return }
+                        if index == 0 {
+                            self.openVaultRecovery(nil)
+                        } else if index == 1 {
+                            self.openSecretManager(nil)
+                        }
+                    }
                 }
             }
             return

@@ -72,6 +72,23 @@ final class MatchDropAbortTests: TapEventTestCase {
         XCTAssertEqual(engine.matchDropCounters.lastReason, "renderFailed")
     }
 
+    /// `MatchDropReason.inlineKeyRefused` is counted in its own telemetry bucket apart from
+    /// `renderFailed` so diagnostics never conflate it with a macro render failure.
+    func testAnInlineKeyRefusalIsCountedApartFromRenderFailures() {
+        engine.recordMatchDrop(
+            reason: EventTapEngine.MatchDropReason.inlineKeyRefused.rawValue,
+            trigger: ";form",
+            bundleID: "com.apple.Notes"
+        )
+
+        XCTAssertEqual(engine.matchDropCounters.inlineKeyRefused, 1)
+        XCTAssertEqual(engine.matchDropCounters.renderFailed, 0)
+        XCTAssertEqual(engine.matchDropCounters.lastReason, "inlineKeyRefused")
+        let report = engine.matchDropDiagnostics().joined(separator: "\n")
+        XCTAssertTrue(report.contains("inline-key-refused=1"), report)
+        XCTAssertTrue(report.contains("render-failed=0"), report)
+    }
+
     /// The report line never carries the trigger itself, only its shape.
     func testTheDropCarriesNoTriggerTextAndNamesTheApp() {
         let armed = InputQuiescenceGuard(armedAt: 0)

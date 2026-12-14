@@ -128,6 +128,11 @@ extension AppDelegate {
                 message: self.loc.s(messageKey)
             )
         }
+        EventTapEngine.shared.presentScriptMacroHint = { [weak self] titleKey, messageKey in
+            guard let self else { return }
+            let message = "\(self.loc.s(titleKey)): \(self.loc.s(messageKey))"
+            ToastPanel.show(message, symbol: "exclamationmark.triangle.fill", preempt: true)
+        }
         EventTapEngine.shared.onEscapeKey = {
             VoiceDictationController.shared.cancelActiveDictationIfNeeded()
         }
@@ -204,7 +209,7 @@ extension AppDelegate {
 
     func syncVoiceEventTapConfiguration() {
         EventTapEngine.shared.configureVoiceTrigger(
-            modifier: HotkeyPreferences.voiceShortcut.modifierOnly,
+            modifier: HotkeyPreferences.voiceShortcut?.modifierOnly,
             activationMode: VoicePreferences.activationMode,
             shortcutsDisabled: HotkeyPreferences.shortcutsDisabled
         )

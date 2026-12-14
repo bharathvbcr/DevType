@@ -44,6 +44,8 @@ public enum MacroToken: Equatable {
     case counter(name: String, step: Int)
     case caseStart(TextCaseTransform)
     case caseEnd
+    case shell(command: String)
+    case script(command: String)
 }
 
 /// A fill-in field presented to the user before expansion.
@@ -74,6 +76,8 @@ public struct RenderResult: Equatable {
     /// Key names (e.g. "enter") to press after inserting the text.
     public var trailingKeys: [String]
     public var failure: MacroRenderFailure? = nil
+    /// True when any `%key:` token appeared before trailing position (preceding text or cursor).
+    public var hasInlineKey: Bool = false
 }
 
 public enum MacroParser {
@@ -85,6 +89,8 @@ public enum MacroParser {
         "filltext", "fillarea", "fillpopup", "fillpart", "snippet", "key", "date",
         // §3.5
         "random", "counter", "case", "uuid",
+        // Opt-in approved shell & script macros
+        "shell", "script",
     ]
 
     /// Keywords using the bare `%keyword%` shape (no body).
@@ -187,7 +193,8 @@ public enum MacroParser {
     private static func scanBody(
         _ rest: Substring,
         from bodyStart: Substring.Index,
-        allowance: inout Int
+        allowance: inout Int,
+        honorsEscapes: Bool = true
     ) -> ScannedBody? {
         var body = ""
         var index = bodyStart
@@ -197,7 +204,7 @@ public enum MacroParser {
             let character = rest[index]
             if character == "%" {
                 let next = rest.index(after: index)
-                if next < rest.endIndex, rest[next] == "%" {
+                if honorsEscapes, next < rest.endIndex, rest[next] == "%" {
                     body.append("%")
                     index = rest.index(after: next)
                     continue
@@ -242,7 +249,15 @@ public enum MacroParser {
             let prefix = "%\(keyword):"
             guard rest.hasPrefix(prefix) else { continue }
             let bodyStart = rest.index(rest.startIndex, offsetBy: prefix.count)
-            guard let scanned = scanBody(rest, from: bodyStart, allowance: &allowance) else { return nil }
+            // A key name never contains `%`, and TextExpander writes consecutive macros back to
+            // back (`%key:tab%%key:enter%`, `%key:tab%%clipboard%`). Reading `%%` as an
+            // escaped percent there swallowed the next macro into the key name.
+            guard let scanned = scanBody(
+                rest,
+                from: bodyStart,
+                allowance: &allowance,
+                honorsEscapes: keyword != "key"
+            ) else { return nil }
             guard let token = makeToken(keyword: keyword, body: scanned.text) else { return nil }
             return (token, scanned.consumed)
         }
@@ -270,6 +285,10 @@ public enum MacroParser {
         case "case":
             guard let transform = TextCaseTransform.named(body) else { return nil }
             return .caseStart(transform)
+        case "shell":
+            return .shell(command: body)
+        case "script":
+            return .script(command: body)
         case "filltext", "fillarea", "fillpopup", "fillpart":
             var name = ""
             var defaultValue = ""
@@ -439,33 +458,103 @@ public enum MacroParser {
             return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform): return "%case:\(transform.rawValue)%"
         case .caseEnd: return "%caseend%"
+        case .shell(let command): return "%shell:\(command)%"
+        case .script(let command): return "%script:\(command)%"
         }
     }
 
     // MARK: - Fill-in fields
 
-    public static func fillFields(in tokens: [MacroToken]) -> [FillField] {
-        var fields: [FillField] = []
-        var id = 0
-        for token in tokens {
-            switch token {
-            case .fillText(let name, let def):
-                fields.append(FillField(id: id, name: name, kind: .text, defaultValue: def))
-                id += 1
-            case .fillArea(let name, let def):
-                fields.append(FillField(id: id, name: name, kind: .area, defaultValue: def))
-                id += 1
-            case .fillPopup(let name, let options, let def):
-                fields.append(FillField(id: id, name: name, kind: .popup(options: options), defaultValue: def))
-                id += 1
-            case .fillPartStart(let name, let on):
-                fields.append(FillField(id: id, name: name, kind: .part, defaultValue: on ? "yes" : "no"))
-                id += 1
-            default:
-                break
+    /// Repeated fill-ins share one field only when both the name and the kind (text, area, popup,
+    /// part) agree; repeated popups still share the first one's options, as #147 intends. A name
+    /// reused with another kind is a different question for the user: collapsing it let the first
+    /// occurrence win, so a popup reusing a text field's name lost its options.
+    private enum FillFieldKindClass: Hashable {
+        case text, area, popup, part
+
+        init(_ kind: FillField.Kind) {
+            switch kind {
+            case .text: self = .text
+            case .area: self = .area
+            case .popup: self = .popup
+            case .part: self = .part
             }
         }
-        return fields
+    }
+
+    private struct FillFieldKey: Hashable {
+        let kind: FillFieldKindClass
+        let name: String
+    }
+
+    struct FillFieldPlan {
+        let fields: [FillField]
+        /// Maps each fill-in token index in `tokens` to its canonical `FillField.id`.
+        let tokenFieldIDs: [Int: Int]
+    }
+
+    static func fillFieldPlan(in tokens: [MacroToken]) -> FillFieldPlan {
+        var fields: [FillField] = []
+        var tokenFieldIDs: [Int: Int] = [:]
+        var canonicalIDByKey: [FillFieldKey: Int] = [:]
+
+        for (index, token) in tokens.enumerated() {
+            let descriptor: (name: String, kind: FillField.Kind, defaultValue: String)
+            switch token {
+            case .fillText(let name, let def):
+                descriptor = (name, .text, def)
+            case .fillArea(let name, let def):
+                descriptor = (name, .area, def)
+            case .fillPopup(let name, let options, let def):
+                descriptor = (name, .popup(options: options), def)
+            case .fillPartStart(let name, let on):
+                descriptor = (name, .part, on ? "yes" : "no")
+            default:
+                continue
+            }
+
+            let trimmedName = descriptor.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                let key = FillFieldKey(kind: FillFieldKindClass(descriptor.kind), name: trimmedName)
+                if let existingID = canonicalIDByKey[key] {
+                    tokenFieldIDs[index] = existingID
+                    continue
+                }
+                let id = fields.count
+                fields.append(FillField(
+                    id: id,
+                    name: descriptor.name,
+                    kind: descriptor.kind,
+                    defaultValue: descriptor.defaultValue
+                ))
+                canonicalIDByKey[key] = id
+                tokenFieldIDs[index] = id
+            } else {
+                let id = fields.count
+                fields.append(FillField(
+                    id: id,
+                    name: descriptor.name,
+                    kind: descriptor.kind,
+                    defaultValue: descriptor.defaultValue
+                ))
+                tokenFieldIDs[index] = id
+            }
+        }
+
+        return FillFieldPlan(fields: fields, tokenFieldIDs: tokenFieldIDs)
+    }
+
+    private static func canonicalDefaultValue(for field: FillField) -> String {
+        switch field.kind {
+        case .text, .area, .part:
+            return field.defaultValue
+        case .popup(let options):
+            return field.defaultValue.isEmpty ? (options.first ?? "") : field.defaultValue
+        }
+    }
+
+    public static func fillFields(in tokens: [MacroToken]) -> [FillField] {
+        fillFieldPlan(in: tokens).fields
     }
 
     public static func hasFillIns(_ tokens: [MacroToken]) -> Bool {
@@ -475,6 +564,42 @@ public enum MacroParser {
             default: return false
             }
         }
+    }
+
+    /// The one owner of "this token puts content (or the caret) where a `%key:` would no
+    /// longer be trailing". Decided by the token's kind, never by what it rendered to: a
+    /// `%clipboard%` or a fill field after a key is inline whether or not it happens to be empty
+    /// this time, so the import diagnostic and the runtime refusal cannot disagree on it.
+    static func placesContentAfterKey(_ token: MacroToken) -> Bool {
+        switch token {
+        case .text(let s):
+            return !s.isEmpty
+        case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+             .cursor, .date, .uuid, .random, .counter, .shell, .script:
+            return true
+        case .key, .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
+            return false
+        }
+    }
+
+    /// Returns `true` when any `.key` token precedes a content-producing token in `tokens`.
+    /// Keys appearing only at the end of the token stream (followed at most by other `.key`
+    /// tokens or structural markers) are trailing and return `false`.
+    ///
+    /// Static, so it cannot know which optional fill parts the user will switch off: content
+    /// inside a `%fillpart%` counts here, while the render path (`renderDocument`) skips a part
+    /// that is off. The import diagnostic is therefore a superset of runtime refusals, never
+    /// a subset. Every other token is judged by `placesContentAfterKey` on both paths.
+    public static func hasInlineKey(in tokens: [MacroToken]) -> Bool {
+        var sawKey = false
+        for token in tokens {
+            if case .key = token {
+                sawKey = true
+            } else if sawKey, placesContentAfterKey(token) {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Rendering
@@ -506,26 +631,29 @@ public enum MacroParser {
             document.text.count - (document.text as NSString).substring(to: $0).count
         } ?? 0
         return RenderResult(text: document.failure == nil ? document.text : "", cursorOffsetFromEnd: offset,
-                            trailingKeys: document.orderedKeyNames(), failure: document.failure)
+                            trailingKeys: document.orderedKeyNames(), failure: document.failure,
+                            hasInlineKey: prepared.hasInlineKey)
     }
 
     static func renderDocument(
         tokens: [MacroToken], fillValues: [Int: String], clipboard: String, now: Date,
         environment: MacroEnvironment
-    ) -> (document: MacroDocument, trailingKeys: [String]) {
+    ) -> (document: MacroDocument, trailingKeys: [String], hasInlineKey: Bool) {
         var out = MacroDocument()
         guard tokens.count <= MacroDocument.maximumOperations else {
             out.failure = .workLimit
-            return (out, [])
+            return (out, [], false)
         }
-        var fieldID = 0
+        let fieldPlan = fillFieldPlan(in: tokens)
+        var sawKey = false
+        var hasInlineKey = false
         var skipDepth = 0
         var activePartStack: [(fieldID: Int, start: Int)] = []
         var volatileOccurrence = 0
         // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
 
-        for token in tokens {
+        for (tokenIndex, token) in tokens.enumerated() {
             guard out.failure == nil else { break }
             if case .fillPartEnd = token {
                 if skipDepth > 0 {
@@ -535,44 +663,42 @@ public enum MacroParser {
                 }
                 continue
             }
-            if case .fillPartStart(_, let defaultOn) = token {
+            if case .fillPartStart = token {
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
                 if skipDepth > 0 {
                     // Inside an already-skipped block: track nesting depth but
                     // don't re-evaluate fill values.
                     skipDepth += 1
                 } else {
-                    let value = fillValues[fieldID] ?? (defaultOn ? "yes" : "no")
+                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
                     if value.lowercased() == "no" {
                         skipDepth = 1
                     } else {
-                        activePartStack.append((fieldID: fieldID, start: out.length))
+                        activePartStack.append((fieldID: canonicalID, start: out.length))
                     }
                 }
-                fieldID += 1
                 continue
             }
             if skipDepth > 0 {
-                switch token {
-                case .fillText, .fillArea, .fillPopup: fieldID += 1
-                default: break
-                }
                 continue
+            }
+            if sawKey, placesContentAfterKey(token) {
+                hasInlineKey = true
             }
             switch token {
             case .text(let s):
                 out.append(s)
-            case .fillText(_, let def), .fillArea(_, let def):
-                out.append(fillValues[fieldID] ?? def, literal: true, fieldID: fieldID)
-                fieldID += 1
-            case .fillPopup(_, let options, let def):
-                out.append(fillValues[fieldID] ?? (def.isEmpty ? (options.first ?? "") : def), literal: true, fieldID: fieldID)
-                fieldID += 1
+            case .fillText, .fillArea, .fillPopup:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
+                let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                out.append(value, literal: true, fieldID: canonicalID)
             case .snippet(let abbrev):
                 out.append("%snippet:\(abbrev)%", literal: true)
             case .clipboard:
                 out.append(clipboard, literal: true)
             case .key(let k):
                 out.key(k)
+                sawKey = true
             case .cursor:
                 out.cursor()
             case .date(let format):
@@ -597,6 +723,36 @@ public enum MacroParser {
             case .caseEnd:
                 guard let open = caseStack.popLast() else { break }
                 out.addCase(open.transform, from: open.start)
+            case .shell(let command):
+                guard let resolver = environment.scriptResolver else {
+                    if environment.rendersScriptPlaceholders {
+                        out.append("%shell:\(command)%", literal: true)
+                    } else {
+                        out.failure = .scriptExecutionFailed
+                    }
+                    break
+                }
+                switch resolver(.shell, command) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure:
+                    out.failure = .scriptExecutionFailed
+                }
+            case .script(let command):
+                guard let resolver = environment.scriptResolver else {
+                    if environment.rendersScriptPlaceholders {
+                        out.append("%script:\(command)%", literal: true)
+                    } else {
+                        out.failure = .scriptExecutionFailed
+                    }
+                    break
+                }
+                switch resolver(.script, command) {
+                case .success(let output):
+                    out.append(output, literal: true)
+                case .failure:
+                    out.failure = .scriptExecutionFailed
+                }
             case .fillPartStart, .fillPartEnd:
                 break
             }
@@ -605,6 +761,6 @@ public enum MacroParser {
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
-        return (out, out.orderedKeyNames())
+        return (out, out.orderedKeyNames(), hasInlineKey)
     }
 }

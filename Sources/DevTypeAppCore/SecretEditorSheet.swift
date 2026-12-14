@@ -1,5 +1,10 @@
 import AppKit
+import CryptoKit
 import ExpanderEngine
+
+final class SecretEditorKeyablePanel: FormKeyablePanel {
+    override var canBecomeMain: Bool { false }
+}
 
 /// Secret mutations delegate to the existing atomic library and resource transactions.
 /// The compatibility snippet is confined to that seam; the editor handles SecretModel only.
@@ -26,12 +31,18 @@ enum SecretLibraryEdit {
     }
 }
 
-final class SecretEditorController: NSViewController, NSTextFieldDelegate {
+final class SecretEditorController: NSViewController, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
+    private struct MetadataSnapshot: Equatable {
+        let name: String
+        let tags: [String]
+        let enabled: Bool
+    }
+
     /// Fetching a stored secret so it can be shown is a read of secret material, so it takes the
     /// same Touch ID gate as the copy flow. Injected only so tests can drive the gate's outcomes
     /// without a prompt — the default is the one gated resolver, never `SecretStore` directly.
     typealias GatedSecretRead =
-        (SnippetModel, @escaping (Result<String, SecretMenuFlow.ResolveFailure>) -> Void) -> Void
+        (SnippetModel, @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void) -> Void
     typealias AccessibilityAnnouncer = (String, NSAccessibilityPriorityLevel) -> Void
 
     let nameField = NSTextField()
@@ -48,21 +59,36 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     private let revealNotice = NSTextField(wrappingLabelWithString: "")
     private let unchangedHint = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
-    private let enabledButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let recoveryButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+    let enabledButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let existing: SecretModel?
     private let draft: SecretModel
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let biometricGate: BiometricGate
+    private let defaults: UserDefaults
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
     private let announce: AccessibilityAnnouncer
     private let notificationCenter: NotificationCenter
+    private let secretAccessCoordinator: SecretAccessCoordinator
     private let onDismiss: () -> Void
+    var onRequestCancel: (() -> Void)?
+    private var initialMetadataSnapshot: MetadataSnapshot?
+    /// Digest of the Touch-ID-loaded secret value. Dirty checks use it to detect edits, and a
+    /// lock or deactivation uses it to tell an unmodified cached value (purged) from unsaved
+    /// user-typed edits (kept, concealed), all without a plaintext copy of secret material.
+    private var loadedValueDigest: SHA256.Digest?
     private var resignActiveObserver: NSObjectProtocol?
-    /// Fetched at most once per editor: a second Show must not ask for Touch ID again, and
-    /// clearing the field is an edit rather than a request to re-read what is stored.
+    private var biometricLockObserver: UUID?
+    /// Fetched at most once per unlock window: a second Show while unlocked does not ask for
+    /// Touch ID again, while a lock or deactivation purges an unmodified stored value so the next
+    /// Show re-authenticates.
     private var hasLoadedStoredValue = false
+    /// Recoverable failure (`.keychainLocked` or `.migrationRequired`) currently offered via
+    /// `recoveryButton`.
+    private var pendingRecoveryFailure: SecretMenuFlow.ResolveFailure?
     /// A prompt is already on screen; a second click must not stack another one behind it.
     private var isAuthenticating = false
     /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
@@ -74,18 +100,24 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
          checklistStore: OnboardingChecklistStore = .shared,
+         biometricGate: BiometricGate = .shared,
+         defaults: UserDefaults = .standard,
          announce: @escaping AccessibilityAnnouncer = { DevTypeAccessibility.announce($0, priority: $1) },
          notificationCenter: NotificationCenter = .default,
+         secretAccessCoordinator: SecretAccessCoordinator = .shared,
          onDismiss: @escaping () -> Void) {
         self.existing = existing
         self.draft = existing ?? SecretModel(title: "")
         self.store = store
         self.checklistStore = checklistStore
+        self.biometricGate = biometricGate
+        self.defaults = defaults
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
         self.announce = announce
         self.notificationCenter = notificationCenter
+        self.secretAccessCoordinator = secretAccessCoordinator
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
@@ -121,6 +153,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         errorLabel.textColor = .systemRed
         errorLabel.dtBindFont(style: .caption2)
         errorLabel.maximumNumberOfLines = 3
+
+        recoveryButton.identifier = .init("secret.recovery")
+        recoveryButton.target = self
+        recoveryButton.action = #selector(recoveryTapped)
+        recoveryButton.isHidden = true
 
         // Shown only while the value is on screen, so the state is never ambiguous.
         revealNotice.stringValue = loc.s("secrets.value.revealed")
@@ -221,6 +258,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
 
         stack.addArrangedSubview(enabledButton)
         stack.addArrangedSubview(errorLabel)
+        stack.addArrangedSubview(recoveryButton)
         stack.setCustomSpacing(14, after: errorLabel)
         stack.addArrangedSubview(buttons)
 
@@ -238,6 +276,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
         ])
         rebuildKeyViewLoop()
+        initialMetadataSnapshot = currentMetadataSnapshot()
     }
 
     override func viewDidLoad() {
@@ -247,7 +286,10 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.concealIfRevealed()
+            self?.handleSecurityLockTransition()
+        }
+        biometricLockObserver = secretAccessCoordinator.addLockObserver { [weak self] in
+            self?.handleSecurityLockTransition()
         }
     }
 
@@ -255,15 +297,69 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         if let resignActiveObserver {
             notificationCenter.removeObserver(resignActiveObserver)
         }
+        if let biometricLockObserver {
+            secretAccessCoordinator.removeLockObserver(biometricLockObserver)
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) {
         applyRevealState()
     }
 
-    private func concealIfRevealed() {
-        guard isRevealed else { return }
-        swapValueTwins()
+    /// Responds to app deactivation or any `BiometricGate` lock transition (invalidation or
+    /// reuse-window expiry): conceals any revealed value, purges an unmodified cached stored
+    /// value so the next Show requires fresh authentication, and preserves unsaved user-typed
+    /// edits in a concealed state.
+    private func handleSecurityLockTransition() {
+        let shouldPurgeUnmodifiedStoredValue = hasLoadedStoredValue
+            && loadedValueDigest == Self.digest(secretValue)
+        if isRevealed {
+            swapValueTwins()
+        }
+        if shouldPurgeUnmodifiedStoredValue {
+            clearValueFields()
+            hasLoadedStoredValue = false
+            applyRevealState()
+        }
+    }
+
+    private static func digest(_ value: String) -> SHA256Digest {
+        SHA256.hash(data: Data(value.utf8))
+    }
+
+    private func clearRecoveryAction() {
+        pendingRecoveryFailure = nil
+        if !recoveryButton.isHidden {
+            recoveryButton.isHidden = true
+            recoveryButton.nextKeyView = nil
+            rebuildKeyViewLoop()
+        }
+    }
+
+    private func configureRecoveryAction(for failure: SecretMenuFlow.ResolveFailure) {
+        switch failure {
+        case .keychainLocked:
+            pendingRecoveryFailure = failure
+            recoveryButton.title = loc.s("secret.keychainLocked.unlock")
+            recoveryButton.setSymbol("lock.open")
+            recoveryButton.isHidden = false
+            rebuildKeyViewLoop()
+        case .migrationRequired:
+            pendingRecoveryFailure = failure
+            recoveryButton.title = loc.s("secret.migrate.continue")
+            recoveryButton.setSymbol("arrow.triangle.2.circlepath")
+            recoveryButton.isHidden = false
+            rebuildKeyViewLoop()
+        default:
+            clearRecoveryAction()
+        }
+    }
+
+    @objc private func recoveryTapped() {
+        guard let existing, let failure = pendingRecoveryFailure, !isAuthenticating else { return }
+        secretAccessCoordinator.recover(from: failure, for: existing.snippetAdapter) { [weak self] in
+            self?.authenticateThenReveal()
+        }
     }
 
     private func setError(_ message: String) {
@@ -297,21 +393,28 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         guard let existing, !isAuthenticating else { return }
         isAuthenticating = true
         setError("")
+        clearRecoveryAction()
         applyRevealState()
         revealStoredValue(existing.snippetAdapter) { [weak self] result in
             guard let self else { return }
             self.isAuthenticating = false
             switch result {
-            case .success(let value):
+            case .success(.secret(let value)):
                 self.hasLoadedStoredValue = true
+                self.loadedValueDigest = Self.digest(value)
+                self.clearRecoveryAction()
                 // The concealed twin is the installed one here, so the swap carries it across.
                 self.valueField.stringValue = value
                 self.swapValueTwins()
+            case .success(.plainText):
+                self.applyRevealState()
+                self.setError(self.loc.s("editor.transaction.secretReadFailed"))
             case .failure(let failure):
                 self.applyRevealState()
                 // A dismissed prompt is the user's own decision, already visible to them.
                 guard !failure.isSilent else { return }
                 self.setError(self.revealFailureMessage(failure))
+                self.configureRecoveryAction(for: failure)
             }
         }
     }
@@ -366,7 +469,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     }
 
     private func rebuildKeyViewLoop() {
-        var chain: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton]
+        var chain: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton, recoveryButton]
         if let cancelButton { chain.append(cancelButton) }
         if let saveButton { chain.append(saveButton) }
         KeyViewLoop.connect(chain)
@@ -430,11 +533,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
             self.saveButton?.isEnabled = true
             switch outcome {
             case .committed:
-                self.checklistStore.markSecretVaultConfigured()
+                self.markSecretVaultConfiguredIfEligible()
                 self.clearValueFields()
                 self.onDismiss()
             case .committedWithWarning:
-                self.checklistStore.markSecretVaultConfigured()
+                self.markSecretVaultConfiguredIfEligible()
                 self.setError(self.loc.s("editor.transaction.commitWarning.message"))
             case .failed(let failure):
                 let key: String
@@ -450,14 +553,66 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
         }
     }
 
+    private func currentMetadataSnapshot() -> MetadataSnapshot {
+        MetadataSnapshot(
+            name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            tags: tagsField.stringValue.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty },
+            enabled: enabledButton.state == .on
+        )
+    }
+
+    private var hasModifiedSecretValue: Bool {
+        let current = secretValue
+        if let loadedValueDigest {
+            return SHA256.hash(data: Data(current.utf8)) != loadedValueDigest
+        }
+        return !current.isEmpty
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded else { return false }
+        if let initialMetadataSnapshot, currentMetadataSnapshot() != initialMetadataSnapshot {
+            return true
+        }
+        return hasModifiedSecretValue
+    }
+
     @objc func cancelTapped() {
         guard !isSaving else { return }
-        guard transaction.cancel() == .clean else {
-            setError(loc.s("editor.transaction.rollbackFailed"))
+        if let onRequestCancel {
+            onRequestCancel()
             return
         }
+        if prepareForDiscard() {
+            onDismiss()
+        }
+    }
+
+    func prepareForDiscard() -> Bool {
+        guard !isSaving else { return false }
+        guard transaction.cancel() == .clean else {
+            setError(loc.s("editor.transaction.rollbackFailed"))
+            return false
+        }
         clearValueFields()
-        onDismiss()
+        return true
+    }
+
+    private func markSecretVaultConfiguredIfEligible() {
+        let availability = biometricGate.availability()
+        let requireBiometry = SecretPreferences.requireBiometry(
+            defaults: defaults,
+            availability: availability
+        )
+        if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+            hasSecrets: true,
+            availability: availability,
+            requireBiometry: requireBiometry
+        ) {
+            checklistStore.markSecretVaultConfigured()
+        }
     }
 
     /// Both twins, always: the hidden one still holds whatever was typed before the last toggle
@@ -466,21 +621,74 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate {
     private func clearValueFields() {
         valueField.stringValue = ""
         revealedField.stringValue = ""
+        loadedValueDigest = nil
     }
 }
 
 enum SecretEditorSheet {
-    static func present(from host: NSWindow, existing: SecretModel?, store: SnippetStore = .shared) {
-        guard host.attachedSheet == nil else { return }
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
-                            styleMask: [.titled], backing: .buffered, defer: false)
-        let controller = SecretEditorController(existing: existing, store: store) { [weak host, weak panel] in
-            guard let panel else { return }
-            host?.endSheet(panel)
-            panel.close()
+    private static let presenter = ModalSheetPresenter(context: "SecretEditor")
+
+    static var isOpen: Bool { presenter.isOpen }
+
+    static func present(
+        from host: NSWindow?,
+        existing: SecretModel?,
+        store: SnippetStore = .shared,
+        resources: SnippetEditResourceAccess = .live,
+        loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        biometricGate: BiometricGate = .shared,
+        defaults: UserDefaults = .standard,
+        secretAccessCoordinator: SecretAccessCoordinator = .shared,
+        revealStoredValue: @escaping SecretEditorController.GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) }
+    ) {
+        if presenter.isOpen { return }
+        if let host, host.attachedSheet != nil { return }
+        let panel = SecretEditorKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        panel.keyboardPolicy = .form
+        let controller = SecretEditorController(
+            existing: existing,
+            store: store,
+            resources: resources,
+            loc: loc,
+            revealStoredValue: revealStoredValue,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            defaults: defaults,
+            secretAccessCoordinator: secretAccessCoordinator,
+            onDismiss: {
+                presenter.dismiss()
+            }
+        )
+        controller.onRequestCancel = { [weak controller] in
+            presenter.requestCancel(
+                loc: loc,
+                canDiscard: { controller?.prepareForDiscard() ?? true }
+            )
         }
         panel.contentViewController = controller
-        host.beginSheet(panel)
-        panel.makeFirstResponder(controller.nameField)
+        panel.submitHandler = { [weak controller] in
+            controller?.saveTapped()
+        }
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelTapped()
+        }
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: host,
+            initialFocus: {
+                panel.makeFirstResponder(controller.nameField)
+            }
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 }

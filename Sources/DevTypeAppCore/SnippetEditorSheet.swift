@@ -48,8 +48,9 @@ enum SnippetEditorSheet {
     static let panelWidth: CGFloat = 520
     static let panelHeight: CGFloat = 690
 
-    private static var activePanel: NSPanel?
-    private static var activeController: SnippetEditorController?
+    private static let presenter = ModalSheetPresenter(context: "SnippetEditor")
+
+    static var isOpen: Bool { presenter.isOpen }
 
     static func present(
         from hostWindow: NSWindow?,
@@ -67,13 +68,14 @@ enum SnippetEditorSheet {
             (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
             return
         }
-        if activePanel != nil { return }
+        if presenter.isOpen { return }
         let panel = EditorKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
 
         let snippetGroups = SnippetDocument(groups: groups).groups
@@ -85,18 +87,15 @@ enum SnippetEditorSheet {
             loc: loc,
             persist: completion,
             onDismiss: {
-                // §2: a macro palette or fill-in builder left open would outlive its host sheet.
-                MacroPalettePanel.dismiss()
-                FillInBuilderSheet.dismiss()
-                activeController?.stopAuditionSpeechIfNeeded()
-                if let host = hostWindow, panel.isSheet {
-                    host.endSheet(panel)
-                }
-                panel.close()
-                activePanel = nil
-                activeController = nil
+                presenter.dismiss()
             }
         )
+        controller.onRequestCancel = { [weak controller] in
+            presenter.requestCancel(
+                loc: loc,
+                canDiscard: { controller?.prepareForDiscard() ?? true }
+            )
+        }
         panel.contentView = controller.view
         // This panel is a fixed-size, non-resizable sheet, and nothing inside it may change that.
         // A window under Auto Layout holds its size only at priority 500, below every label's
@@ -112,24 +111,51 @@ enum SnippetEditorSheet {
         panel.saveHandler = { [weak controller] in
             controller?.saveFromKeyboard()
         }
-
-        activePanel = panel
-        activeController = controller
-
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "SnippetEditor")
-            NSApp.activate(ignoringOtherApps: true)
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelTapped()
         }
-        controller.focusInitialField()
+
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                // §2: a macro palette or fill-in builder left open would outlive its host sheet.
+                MacroPalettePanel.dismiss()
+                FillInBuilderSheet.dismiss()
+                controller?.stopAuditionSpeechIfNeeded()
+            },
+            initialFocus: {
+                controller.focusInitialField()
+            }
+        )
+    }
+
+    static func dismiss() {
+        presenter.dismiss()
     }
 }
 
 // MARK: - Controller
 
-final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate {
+final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
+    private struct DraftSnapshot: Equatable {
+        let title: String
+        let trigger: String
+        let groupID: UUID?
+        let body: String
+        let enabled: Bool
+        let isCaseSensitive: Bool
+        let propagateCase: Bool
+        let isPlainText: Bool
+        let aiTransform: String
+        let delimiterModeOverride: ExpansionDelimiterMode?
+        let tags: [String]
+        let appScope: SnippetAppScope
+        let attachedImagePath: String
+        let pickedImageURL: URL?
+    }
+
     let existing: SnippetModel?
     /// Prefill for a new snippet (e.g. Add from Template). Never treated as an edit.
     private let draft: SnippetModel?
@@ -137,9 +163,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let loc: LocalizationManager
     let persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
     let onDismiss: () -> Void
+    var onRequestCancel: (() -> Void)?
     let announcement: (String) -> Void
     let speechController: SpeechPlaybackControlling
     let resourceTransaction = SnippetEditTransaction()
+    private var initialSnapshot: DraftSnapshot?
 
     /// Values shown in the form: edit target, or template draft, or blank.
     var seed: SnippetModel? { existing ?? draft }
@@ -150,6 +178,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let aiTransformPopup = NSPopUpButton()
     let delimiterModePopup = NSPopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
+    let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = NSTextView()
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
@@ -157,6 +186,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// Enhancement plan 1.4. Shown only while Case Sensitive is off: a case-sensitive trigger
     /// matches one spelling, so how it was typed carries no request for the output.
     var propagateCaseChip: ToggleChip!
+    var regexChip: ToggleChip!
     var plainChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
@@ -176,6 +206,18 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var bodyErrorStrip: NSView?
     var bodyErrorHeightConstraint: NSLayoutConstraint?
     var bodyErrorTopConstraint: NSLayoutConstraint?
+    var scriptTrustCard: NSView?
+    var scriptTrustHeightConstraint: NSLayoutConstraint?
+    var scriptTrustTopConstraint: NSLayoutConstraint?
+    weak var scriptTrustIconView: NSImageView?
+    weak var scriptTrustTitleLabel: NSTextField?
+    weak var scriptTrustDetailLabel: NSTextField?
+    weak var scriptTrustCommandLabel: NSTextField?
+    weak var scriptTrustActionButton: CapsuleButton?
+    var pendingApprovedScriptHash: String?
+    var lastTestedScriptHash: String?
+    var lastTestRunOutput: String?
+    var isTestRunningScript = false
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     var macroButton: NSButton!
@@ -186,6 +228,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var listenButton: ComposerPillButton?
     private(set) var isAuditioningSpeech = false
     private var speechObserverToken: UUID?
+    private var imageMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -246,6 +289,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// In-flight suggestion. Cancelled on every keystroke and when the sheet closes, so a
     /// result for a body the user has since rewritten can never land.
     var suggestionTask: Task<Void, Never>?
+    /// Pending debounced preview refresh scheduled while typing in `replacementView`.
+    /// Cancelled whenever a newer edit arrives, an immediate refresh runs, or the sheet closes.
+    var previewRefreshWorkItem: DispatchWorkItem?
+    static let previewDebounceInterval: TimeInterval = 0.06
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
     var suggestionChips: [ToggleChip] = []
@@ -310,12 +357,16 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
         }
+        if let imageMaterializationObserver {
+            NotificationCenter.default.removeObserver(imageMaterializationObserver)
+        }
         if isAuditioningSpeech {
             speechController.stop()
         }
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
+        previewRefreshWorkItem?.cancel()
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()
@@ -351,6 +402,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(badge)
         root.addSubview(headerLabel)
+        scriptStatusBadge.translatesAutoresizingMaskIntoConstraints = false
+        scriptStatusBadge.isHidden = true
+        root.addSubview(scriptStatusBadge)
 
         // §1: the "?" affordance — dismissing the guide is never permanent.
         if isNew {
@@ -364,11 +418,19 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             root.addSubview(button)
             NSLayoutConstraint.activate([
                 button.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+                scriptStatusBadge.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -8),
+                scriptStatusBadge.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                scriptStatusBadge.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                scriptStatusBadge.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
             ])
         }
 
         // Expansion stage (live simulation hero)
+        stage.onTestRun = { [weak self] in self?.runScriptTestFromStage() }
         root.addSubview(stage)
 
         // §1: new-snippet guide — trigger rule, live, plus one-click starters.
@@ -437,11 +499,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.editorContainer = editorContainer
         let bodyErrorStrip = makeBodyErrorStrip()
         self.bodyErrorStrip = bodyErrorStrip
+        let scriptTrustCard = makeScriptTrustCard()
+        self.scriptTrustCard = scriptTrustCard
         let imageBar = makeImagePreviewBar()
         self.imagePreviewBar = imageBar
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
         root.addSubview(bodyErrorStrip)
+        root.addSubview(scriptTrustCard)
         root.addSubview(imageBar)
 
         let aiTransformRaw = seed?.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -490,6 +555,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             target: self, action: #selector(chipTapped(_:))
         )
         propagateCaseChip.isHidden = caseChip.isOn
+        regexChip = ToggleChip(
+            title: loc.s("editor.regex"), symbol: "asterisk",
+            isOn: seed?.isRegexTrigger ?? false,
+            help: loc.s("editor.regex.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
@@ -499,7 +570,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, plainChip])
+        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, regexChip, plainChip])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
@@ -679,6 +750,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
         bodyErrorTopConstraint = bodyErrorTop
 
+        // Inline Trust Review card collapses to zero height for non-executable snippets.
+        let scriptTrustHeight = scriptTrustCard.heightAnchor.constraint(equalToConstant: 0)
+        scriptTrustHeightConstraint = scriptTrustHeight
+        let scriptTrustTop = scriptTrustCard.topAnchor.constraint(equalTo: bodyErrorStrip.bottomAnchor, constant: 0)
+        scriptTrustTopConstraint = scriptTrustTop
+
         // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
@@ -727,6 +804,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             editorMinHeight,
             bodyErrorHeight,
             bodyErrorTop,
+            scriptTrustHeight,
+            scriptTrustTop,
             errorHeight,
             chipsToError,
             errorBottom,
@@ -791,9 +870,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
+            scriptTrustCard.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            scriptTrustCard.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             // Bottom half, anchored UP from the footer: the composer's bottom
             // edge is whatever is left over.
-            bodyErrorStrip.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
+            scriptTrustCard.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
             delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
@@ -835,8 +917,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         applyGuideVisibility()
         updateImageUI()
         updateMarkdownBarVisibility()
+        refreshScriptTrustState()
         rebuildKeyViewLoop()
         view = glass
+        initialSnapshot = currentSnapshot()
     }
 
     /// Rebuilds the explicit closed key-view loop in reading order across all currently
@@ -844,7 +928,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     @discardableResult
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         guard enabledChip != nil else { return [] }
-        let headerSection: [NSView] = [helpButton].compactMap { $0 }
+        let headerSection: [NSView] = [helpButton, stage.testRunButton].compactMap { $0 }
+        var guideSection: [NSView] = []
+        if let guideView {
+            guideSection.append(guideView.hideButton)
+            guideSection.append(contentsOf: guideView.starterButtons)
+        }
         let formTopSection: [NSView] = [titleField, triggerField, groupPopup, aiTransformPopup]
         var composerSection: [NSView] = []
         composerSection.append(contentsOf: markdownFormatButtons)
@@ -858,10 +947,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if let imageButton { composerSection.append(imageButton) }
         if let listenButton { composerSection.append(listenButton) }
         if let removeImageButton { composerSection.append(removeImageButton) }
+        if let scriptTrustActionButton { composerSection.append(scriptTrustActionButton) }
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, plainChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, plainChip
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -870,6 +960,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         return keyViewLoopCoordinator.update(
             sections: [
                 headerSection,
+                guideSection,
                 formTopSection,
                 composerSection,
                 delimiterSection,
@@ -883,6 +974,20 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        if imageMaterializationObserver == nil {
+            imageMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: ImageAttachmentStore.didMaterializeImageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      self.pickedImageURL == nil,
+                      !self.attachedImagePath.isEmpty,
+                      let path = notification.userInfo?["path"] as? String,
+                      path == self.attachedImagePath else { return }
+                self.updateImageUI()
+            }
+        }
         triggerDidChange()
     }
 
@@ -892,6 +997,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     // MARK: Live preview
 
     func textDidChange(_ notification: Notification) {
+        // The controller also delegates the read-only Markdown preview; only edits to the
+        // replacement body drive placeholder tracking, dirty state and preview refresh.
+        guard (notification.object as? NSTextView) === replacementView else { return }
         // §2: keep the pending placeholder ranges aligned with the edit that just
         // happened, so typing over one placeholder does not desynchronise the
         // rest of the just-inserted token.
@@ -909,7 +1017,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
                 }
             }
         }
-        refreshPreview()
+        syncEditorMetadata()
+        schedulePreviewRefresh()
         dispatch(.bodyEdited)
         scheduleTagSuggestion()
     }
@@ -972,9 +1081,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity and enabled state change what counts as a conflict — re-run live.
+        // Case sensitivity, regex mode, and enabled state change validation and conflicts — re-run live.
         // The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip {
+        if sender === caseChip || sender === enabledChip || sender === regexChip {
             triggerDidChange()
         }
         rebuildKeyViewLoop()
@@ -988,13 +1097,52 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         }
     }
 
+    private func currentSnapshot() -> DraftSnapshot {
+        DraftSnapshot(
+            title: titleField.stringValue,
+            trigger: triggerField.stringValue,
+            groupID: selectedGroupID,
+            body: replacementView.string,
+            enabled: enabledChip.isOn,
+            isCaseSensitive: caseChip.isOn,
+            propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
+            isPlainText: plainChip.isOn,
+            aiTransform: selectedAITransform,
+            delimiterModeOverride: selectedDelimiterModeOverride,
+            tags: SnippetTagAssembly.finalTags(
+                kept: keptExistingTags,
+                accepted: acceptance?.tagsToApply ?? []
+            ),
+            appScope: appScope,
+            attachedImagePath: attachedImagePath,
+            pickedImageURL: pickedImageURL
+        )
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded, let initialSnapshot else { return false }
+        return currentSnapshot() != initialSnapshot
+    }
+
     @objc func cancelTapped() {
         guard !isSaving else { return }
+        if let onRequestCancel {
+            onRequestCancel()
+            return
+        }
+        if prepareForDiscard() {
+            onDismiss()
+        }
+    }
+
+    func prepareForDiscard() -> Bool {
+        guard !isSaving else { return false }
         switch resourceTransaction.cancel() {
         case .clean:
-            onDismiss()
+            return true
         case .rollbackFailed:
             dispatch(.rollbackFailed(loc.s("editor.transaction.rollbackFailed")))
+            return false
         }
     }
 

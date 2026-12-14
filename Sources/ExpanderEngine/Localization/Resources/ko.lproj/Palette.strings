@@ -217,6 +217,7 @@
 "macro.keyPageUp" = "키: Page Up";
 "macro.keyPageDown" = "키: Page Down";
 "macro.key.detail" = "확장 중 이 위치에서 키를 누릅니다. 이벤트 전송 권한이 필요합니다.";
+"inject.refused.inlineKey" = "본문 중간의 키 매크로는 지원되지 않습니다. DevType은 확장 후 스니펫 맨 끝에서만 키를 누릅니다.";
 "macro.nested.detail" = "트리거로 다른 스니펫을 삽입합니다. 최대 10단계까지 가능합니다.";
 "shortcut.record" = "클릭하여 기록";
 "shortcut.recording" = "키를 누르세요… (esc로 취소)";
@@ -257,6 +258,7 @@
 "shortcuts.section.ai" = "AI 작업 및 미리보기";
 "shortcuts.section.dictation" = "스마트 음성 입력";
 "shortcuts.section.editor" = "스니펫 편집기";
+"shortcuts.section.appAndWindow" = "앱 및 윈도우";
 "shortcuts.note.commandPrefix" = "검색어 앞에 > 입력";
 "shortcuts.note.mathPrefix" = "검색어 앞에 = 입력";
 "shortcuts.key.clickHUD" = "HUD 클릭";

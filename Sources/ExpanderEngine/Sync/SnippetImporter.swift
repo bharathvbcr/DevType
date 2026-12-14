@@ -72,6 +72,7 @@ public enum SnippetImporter {
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case devTypeArchive = "DevType Archive"
         case devTypeJSON = "DevType JSON"
         case raycastJSON = "Raycast JSON"
         case csv = "CSV"
@@ -96,6 +97,7 @@ public enum SnippetImporter {
         case secretSnippetSkipped(Int)
         case externalImageCleared(Int)
         case dynamicPlaceholderNotAdapted(Int)
+        case executableSnippetsRequireApproval(Int)
     }
 
     /// Severity classification for per-item import diagnostics surfaced in the preview workbench.
@@ -106,6 +108,8 @@ public enum SnippetImporter {
         case downgraded
         /// Item was imported with automatic translation into native DevType behavior.
         case translated
+        /// Item was imported as an executable snippet that requires explicit user approval before running.
+        case needsReview
     }
 
     /// Structured, content-free reason for a per-item import diagnostic.
@@ -128,12 +132,16 @@ public enum SnippetImporter {
         case scriptImportedLiterally
         case markdownImportedLiterally
         case uppercaseStyleNotAdapted
+        case inlineKeyMacro
         case unsupportedKeyMacro
         // Translated
         case formTranslated
         case variableTranslated
         case matchReferenceTranslated
         case caseAdaptationPreserved
+        case regexTriggerTranslated
+        // Needs Review
+        case executableRequiresApproval
 
         public var localizationKey: String {
             switch self {
@@ -153,11 +161,14 @@ public enum SnippetImporter {
             case .scriptImportedLiterally: return "import.diagnostic.reason.scriptImportedLiterally"
             case .markdownImportedLiterally: return "import.diagnostic.reason.markdownImportedLiterally"
             case .uppercaseStyleNotAdapted: return "import.diagnostic.reason.uppercaseStyleNotAdapted"
+            case .inlineKeyMacro: return "import.diagnostic.reason.inlineKeyMacro"
             case .unsupportedKeyMacro: return "import.diagnostic.reason.unsupportedKeyMacro"
             case .formTranslated: return "import.diagnostic.reason.formTranslated"
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
             case .caseAdaptationPreserved: return "import.diagnostic.reason.caseAdaptationPreserved"
+            case .regexTriggerTranslated: return "import.diagnostic.reason.regexTriggerTranslated"
+            case .executableRequiresApproval: return "import.diagnostic.reason.executableRequiresApproval"
             }
         }
 
@@ -313,7 +324,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, or an Alfred .alfredsnippets archive."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, or an Alfred .alfredsnippets archive."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -530,6 +541,8 @@ public enum SnippetImporter {
                 return .espanso
             case "csv":
                 return .csv
+            case "devtypelib":
+                return .devTypeArchive
             case "alfredsnippets":
                 return .alfred
             case "json":
@@ -651,7 +664,69 @@ public enum SnippetImporter {
         ).result
     }
 
+    /// Every importer's result passes through here, so a key-macro problem is reported the same
+    /// way whatever the source format: TextExpander, Espanso, DevType JSON, Raycast, CSV, Alfred.
     private static func parseImport(
+        from url: URL,
+        imageStore: ImageAttachmentStore,
+        budget: ResourceBudget,
+        stageAttachments: Bool
+    ) throws -> (result: ImportResult, stagedAttachments: [StagedAttachment]) {
+        let parsed = try parseImportSource(
+            from: url,
+            imageStore: imageStore,
+            budget: budget,
+            stageAttachments: stageAttachments
+        )
+        return (addingKeyMacroDiagnostics(to: parsed.result), parsed.stagedAttachments)
+    }
+
+    /// The import-time warning for snippets whose `%key:` macro names a key or chord that
+    /// DevType cannot press (`!HIDKeyPoster.isSupportedKeyName`). One owner for every importer;
+    /// a diagnostic an importer already raised for the same snippet is not repeated.
+    public static func keyMacroDiagnostics(for snippet: SnippetModel, groupName: String) -> [ImportDiagnostic] {
+        guard !snippet.isSecret, snippet.replacementText.contains("%key:") else { return [] }
+        let tokens = MacroParser.parse(snippet.replacementText)
+        let hasUnsupportedKey = tokens.contains { token in
+            guard case .key(let keyName) = token else { return false }
+            return !HIDKeyPoster.isSupportedKeyName(keyName)
+        }
+        guard hasUnsupportedKey else { return [] }
+        return [
+            ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .unsupportedKeyMacro
+            )
+        ]
+    }
+
+    static func addingKeyMacroDiagnostics(to result: ImportResult) -> ImportResult {
+        var diagnostics = result.diagnostics
+        for group in result.groups {
+            for snippet in group.snippets {
+                for diagnostic in keyMacroDiagnostics(for: snippet, groupName: group.name)
+                where !diagnostics.contains(diagnostic) {
+                    diagnostics.append(diagnostic)
+                }
+            }
+        }
+        guard diagnostics.count != result.diagnostics.count else { return result }
+        return ImportResult(
+            kind: result.kind,
+            groups: result.groups,
+            snippetCount: result.snippetCount,
+            imageCount: result.imageCount,
+            sourcePath: result.sourcePath,
+            notes: result.notes,
+            diagnostics: diagnostics,
+            skippedOversized: result.skippedOversized
+        )
+    }
+
+    private static func parseImportSource(
         from url: URL,
         imageStore: ImageAttachmentStore,
         budget: ResourceBudget,
@@ -672,9 +747,9 @@ public enum SnippetImporter {
             if result.richTextCount > 0 {
                 notes.append(.richTextDowngraded(result.richTextCount))
             }
-            // §3.8
+            // Executable scripts are imported unapproved and require explicit review.
             if result.scriptCount > 0 {
-                notes.append(.scriptImportedLiterally(result.scriptCount))
+                notes.append(.executableSnippetsRequireApproval(result.scriptCount))
             }
             if result.skippedEmptyAbbrev > 0 {
                 notes.append(.missingAbbreviationSkipped(result.skippedEmptyAbbrev))
@@ -723,6 +798,9 @@ public enum SnippetImporter {
             if result.uppercaseStyleNotAdaptedCount > 0 {
                 notes.append(.uppercaseStyleNotAdapted(result.uppercaseStyleNotAdaptedCount))
             }
+            if result.executableCount > 0 {
+                notes.append(.executableSnippetsRequireApproval(result.executableCount))
+            }
             let nonImageSkipped = result.skippedVars + result.skippedForm + result.skippedHtml
                 + result.skippedMarkdown + result.skippedRegex + result.skippedEmptyTrigger
                 + result.skippedUnsafeImports + result.skippedParseFailed
@@ -734,6 +812,43 @@ public enum SnippetImporter {
             }
             return (ImportResult(
                 kind: .espanso,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: result.imageCount,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                diagnostics: result.diagnostics,
+                skippedOversized: result.skippedOversized
+            ), result.stagedAttachments)
+
+        case .devTypeArchive:
+            let result = try DevTypeArchiveImporter.importArchive(
+                url,
+                imageStore: imageStore,
+                budget: budget,
+                stageAttachments: stageAttachments
+            )
+            var notes: [ImportNote] = []
+            if result.imageCount > 0 {
+                notes.append(.imageMatchImported(result.imageCount))
+            }
+            if result.skippedImage > 0 {
+                notes.append(.imageMatchSkipped(result.skippedImage))
+            }
+            if result.skippedSecrets > 0 {
+                notes.append(.secretSnippetSkipped(result.skippedSecrets))
+            }
+            if result.clearedImagePaths > 0 {
+                notes.append(.externalImageCleared(result.clearedImagePaths))
+            }
+            if result.skippedEmptyTrigger > 0 {
+                notes.append(.missingAbbreviationSkipped(result.skippedEmptyTrigger))
+            }
+            if result.skippedOversized > 0 {
+                notes.append(.oversizedItemSkipped(result.skippedOversized))
+            }
+            return (ImportResult(
+                kind: .devTypeArchive,
                 groups: result.groups,
                 snippetCount: result.snippetCount,
                 imageCount: result.imageCount,
@@ -887,6 +1002,7 @@ public enum SnippetImporter {
                 case .skipped: severityLabel = loc.s("import.preview.filter.skipped")
                 case .downgraded: severityLabel = loc.s("import.preview.filter.downgraded")
                 case .translated: severityLabel = loc.s("import.preview.filter.translated")
+                case .needsReview: severityLabel = loc.s("import.preview.filter.needsReview")
                 }
                 let triggerPart = item.trigger.isEmpty
                     ? loc.s("import.diagnostic.noTrigger")

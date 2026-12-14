@@ -2474,9 +2474,16 @@ public final class TextInjectionPipeline {
         }
     }
 
+    /// Refusal reason kept for compatibility with structured refusal telemetry (`InjectRefusalKind`).
+    public static var inlineKeyRefusalMessage: String {
+        LocalizationManager.shared.s(inlineKeyRefusalMessageKey)
+    }
+
+    static let inlineKeyRefusalMessageKey = "inject.refused.inlineKey"
+
     /// Renders the snippet (unless the caller already did) and refuses an inject that cannot
     /// proceed: a macro failure, a fill-in that was never presented, or an empty body with no
-    /// caret marker. `nil` means the inject was refused and `completion` already ran.
+    /// caret marker or key segments. `nil` means the inject was refused and `completion` already ran.
     private func resolveText(
         context: InjectContext,
         completion: @escaping InjectionCompletion

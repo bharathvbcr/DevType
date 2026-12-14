@@ -372,7 +372,7 @@ public final class HIDKeyPoster: BackspacePosting {
         case "left", "leftarrow", "left-arrow": return CGKeyCode(kVK_LeftArrow)
         case "right", "rightarrow", "right-arrow": return CGKeyCode(kVK_RightArrow)
         case "backspace", "delete": return CGKeyCode(kVK_Delete)
-        case "forward-delete", "forwarddelete", "del", "fwd-delete": return CGKeyCode(kVK_ForwardDelete)
+        case "forward-delete", "forwarddelete", "del", "fwd-delete", "fwddelete": return CGKeyCode(kVK_ForwardDelete)
         case "home": return CGKeyCode(kVK_Home)
         case "end": return CGKeyCode(kVK_End)
         case "pageup", "page-up", "pgup": return CGKeyCode(kVK_PageUp)

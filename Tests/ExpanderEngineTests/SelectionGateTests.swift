@@ -487,6 +487,7 @@ final class SelectionGateTests: XCTestCase {
         let failures: [SelectionReader.Failure] = [
             .accessibilityUntrusted,
             .secureInputActive,
+            .concealedSelection,
             .appMuted("com.apple.Safari"),
             .noFocusedElement,
             .noSourceSelection,
