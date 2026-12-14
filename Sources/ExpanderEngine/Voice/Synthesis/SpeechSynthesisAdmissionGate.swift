@@ -73,6 +73,14 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         return validate(text: rendered)
     }
 
+    /// Refuses any selection carrying concealed clipboard markers, then validates the selection text.
+    public func validate(selection: SelectionReader.Result) -> Result<String, SpeechSynthesisFailure> {
+        guard !selection.clipboardPrivacyMarkers.isConcealed else {
+            return .failure(.secretRefused)
+        }
+        return validate(text: selection.text)
+    }
+
     /// Validates raw text against secure input state, emptiness, and the UTF-8 byte ceiling.
     public func validate(text: String) -> Result<String, SpeechSynthesisFailure> {
         if isSecureContext() {

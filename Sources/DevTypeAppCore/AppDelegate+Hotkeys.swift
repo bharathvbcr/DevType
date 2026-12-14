@@ -228,18 +228,36 @@ extension AppDelegate {
             return
         }
         let generation = speechSelectionGeneration
-        SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+        speakSelectionReader { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
-            switch outcome {
-            case .selection(let resolved):
-                guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-                self.speechController.speak(resolved.text)
-            case .failure(let failure):
-                ToastPanel.show(
-                    failure.message(loc: self.loc),
-                    symbol: "exclamationmark.triangle.fill"
-                )
-            }
+            self.handleSpeakSelectionOutcome(outcome)
+        }
+    }
+
+    func handleSpeakSelectionOutcome(_ outcome: SelectionReader.Outcome) {
+        switch outcome {
+        case .selection(let resolved):
+            speakAdmittedSelection(resolved)
+        case .failure(let failure):
+            speakSelectionToastPresenter(
+                failure.message(loc: loc),
+                "exclamationmark.triangle.fill"
+            )
+        }
+    }
+
+    func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
+        switch speechAdmissionGate.validate(selection: resolved) {
+        case .success(let validatedText):
+            guard !SelectionReader.isBlankSelection(validatedText) else { return }
+            speechController.speak(validatedText)
+        case .failure(.emptyText):
+            return
+        case .failure(let failure):
+            speakSelectionToastPresenter(
+                loc.s(failure.localizationKey),
+                "exclamationmark.triangle.fill"
+            )
         }
     }
 

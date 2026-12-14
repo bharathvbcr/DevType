@@ -401,4 +401,110 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertEqual(backend.spokenTexts, [expected])
         XCTAssertEqual(hud.accessibilityValue() as? String, expected)
     }
+
+    func testToggleSpeakSelectionRefusesConcealedSelectionAndShowsErrorToast() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "super-secret-password",
+                bundleID: "com.example.vault",
+                isWeakAX: true,
+                source: .clipboard,
+                via: .clipboardCopy,
+                clipboardPrivacyMarkers: [.concealed]
+            )))
+        }
+
+        delegate.toggleSpeakSelection(nil)
+
+        XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
+    func testRetryPaletteSpeechSelectionAfterFocusRefusesConcealedSelectionAndShowsErrorToast() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+        let sourceApp = NSRunningApplication.current
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.frontmostPIDProvider = { sourceApp.processIdentifier }
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "palette-secret-value",
+                bundleID: "com.example.vault",
+                isWeakAX: true,
+                source: .clipboard,
+                via: .clipboardCopy,
+                clipboardPrivacyMarkers: [.concealed]
+            )))
+        }
+
+        delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+
+        XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
+    func testRunPaletteSpeakSelectionRefusesConcealedAndAdmitsNonConcealedSelection() {
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+
+        let concealed = SelectionReader.Result(
+            text: "secret-from-palette",
+            bundleID: "com.example.vault",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.concealed]
+        )
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(concealed))
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s("voice.error.synthesisSecretRefused")
+        )
+
+        let allowed = SelectionReader.Result(
+            text: "Normal selection text",
+            bundleID: "com.example.editor",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+        XCTAssertEqual(speech.spokenTexts, ["Normal selection text"])
+        XCTAssertEqual(shownToasts.count, 1)
+    }
 }

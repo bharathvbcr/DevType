@@ -176,6 +176,33 @@ public actor SpeechSynthesisCoordinator {
         }
     }
 
+    /// Speaks a resolved selection after enforcing clipboard privacy markers, secure input,
+    /// preferences, privacy route, and voice filtering.
+    @discardableResult
+    public func speak(
+        selection: SelectionReader.Result,
+        voiceIdentifier: String? = nil,
+        rate: Float? = nil,
+        pitchMultiplier: Float? = nil,
+        volume: Float? = nil,
+        privacyRoute: PrivacyRoute = .onDeviceOnly
+    ) async throws -> SessionGeneration {
+        switch admissionGate.validate(selection: selection) {
+        case .failure(let failure):
+            recordFailure(failure)
+            throw failure
+        case .success(let validatedText):
+            return try await speakValidated(
+                text: validatedText,
+                voiceIdentifier: voiceIdentifier,
+                rate: rate,
+                pitchMultiplier: pitchMultiplier,
+                volume: volume,
+                privacyRoute: privacyRoute
+            )
+        }
+    }
+
     /// Speaks plain text after enforcing preferences, privacy route, admission gate, and voice filtering.
     @discardableResult
     public func speak(

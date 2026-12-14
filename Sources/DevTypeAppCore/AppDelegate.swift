@@ -64,6 +64,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
+    /// Privacy-aware admission gate enforced before Speak Selection playback.
+    var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
+    /// Selection reader closure used by Speak Selection triggers (injectable for tests).
+    var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Error toast presenter used by Speak Selection triggers (injectable for tests).
+    var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol)
+    }
+    /// Live frontmost PID lookup used when waiting for focus return after palette dismissal.
+    var frontmostPIDProvider: () -> pid_t? = {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
