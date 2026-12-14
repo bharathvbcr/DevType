@@ -75,20 +75,27 @@ public enum MarkdownImportConverter {
         }
 
         // Links
+        let convertLink: ([String]) -> String = { groups in
+            let rawHref = groups[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            let decodedHref = decodeHTMLEntities(rawHref)
+            let label = groups[2]
+            guard MarkdownLinkPolicy.isAllowed(decodedHref) else {
+                return label
+            }
+            return "[\(label)](\(rawHref))"
+        }
         result = replaceMatches(
             pattern: #"<a\b[^>]*\bhref\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)</a>"#,
             in: result,
-            options: [.caseInsensitive]
-        ) { groups in
-            "[\(groups[2])](\(groups[1]))"
-        }
+            options: [.caseInsensitive],
+            transform: convertLink
+        )
         result = replaceMatches(
             pattern: #"<a\b[^>]*\bhref\s*=\s*'([^']+)'[^>]*>([\s\S]*?)</a>"#,
             in: result,
-            options: [.caseInsensitive]
-        ) { groups in
-            "[\(groups[2])](\(groups[1]))"
-        }
+            options: [.caseInsensitive],
+            transform: convertLink
+        )
 
         // Inline formatting
         result = replaceMatches(
@@ -183,10 +190,10 @@ public enum MarkdownImportConverter {
             let isItalic = traits.contains(.italicFontMask)
             let isCode = traits.contains(.fixedPitchFontMask)
             let linkString: String?
-            if let url = attrs[.link] as? URL {
+            if let url = attrs[.link] as? URL, MarkdownLinkPolicy.isAllowed(url) {
                 linkString = url.absoluteString
-            } else if let str = attrs[.link] as? String, !str.isEmpty {
-                linkString = str
+            } else if let str = attrs[.link] as? String, MarkdownLinkPolicy.isAllowed(str) {
+                linkString = str.trimmingCharacters(in: .whitespacesAndNewlines)
             } else {
                 linkString = nil
             }
