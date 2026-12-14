@@ -1,0 +1,329 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+/// Tests for per-group directory library layout, verified migration, differential writes,
+/// direct disk reload, retryable backup warnings, multi-provider conflict detection &
+/// resolution, LibraryDiff computation (with secret masking), and SecretCleanupHold.
+final class PerGroupLibraryDirectoryTests: XCTestCase {
+
+    private var root: URL!
+    private var support: URL!
+    private var file: URL!
+    private var defaultsSuite: String!
+    private var defaults: UserDefaults!
+
+    override func setUpWithError() throws {
+        root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-dir-lib-\(UUID().uuidString)", isDirectory: true)
+        support = root.appendingPathComponent("support", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        file = support.appendingPathComponent("snippets.json")
+        defaultsSuite = "devtype.dirlib.tests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: defaultsSuite)
+    }
+
+    override func tearDownWithError() throws {
+        defaults.removePersistentDomain(forName: defaultsSuite)
+        if let walker = FileManager.default.enumerator(atPath: root.path) {
+            for case let relative as String in walker {
+                try? FilePermissions.setPOSIX(root.appendingPathComponent(relative), 0o700)
+            }
+        }
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeStore(at url: URL? = nil, expectsExisting: Bool = false) -> SnippetStore {
+        SnippetStore(
+            location: .init(fileURL: url ?? file, expectsExistingLibrary: expectsExisting),
+            deviceDefaults: defaults,
+            localSupportDirectory: support,
+            watcherFactory: { _ in nil }
+        )
+    }
+
+    private func sampleGroups() -> [SnippetGroup] {
+        [
+            SnippetGroup(name: "Engineering", snippets: [
+                SnippetModel(title: "PR Template", triggerKeyword: ":pr", replacementText: "## Summary\n"),
+                SnippetModel(title: "LGTM", triggerKeyword: ":lgtm", replacementText: "Looks good to me!")
+            ]),
+            SnippetGroup(name: "Personal", snippets: [
+                SnippetModel(title: "Email", triggerKeyword: ":eml", replacementText: "dev@example.com")
+            ])
+        ]
+    }
+
+    // MARK: - Migration & Directory Layout
+
+    func testMigrateMonolithicLibraryToPerGroupDirectoryCreatesBackupAndPreservesOriginal() throws {
+        let store = makeStore()
+        let initial = sampleGroups()
+        XCTAssertTrue(store.saveGroups(initial).didSave)
+        let originalData = try Data(contentsOf: file)
+
+        let destination = root.appendingPathComponent("Library", isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: destination)
+
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+        XCTAssertEqual(migration.directoryURL?.standardizedFileURL, destination.standardizedFileURL)
+        XCTAssertNotNil(migration.preMigrationBackupURL)
+        if let backupURL = migration.preMigrationBackupURL {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+            XCTAssertTrue(backupURL.lastPathComponent.contains("pre-migration"))
+        }
+
+        // Original monolithic file remains untouched on disk.
+        XCTAssertEqual(try Data(contentsOf: file), originalData)
+
+        // Manifest and one file per group exist under destination.
+        let manifestURL = destination.appendingPathComponent(LibraryDirectoryFormat.manifestFileName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path))
+        let groupsDir = destination.appendingPathComponent(
+            LibraryDirectoryFormat.groupsDirectoryName,
+            isDirectory: true
+        )
+        let groupFiles = try FileManager.default.contentsOfDirectory(
+            at: groupsDir,
+            includingPropertiesForKeys: nil
+        ).filter { $0.pathExtension == "json" }
+        XCTAssertEqual(groupFiles.count, 2)
+
+        // Fresh store pointing at the directory loads identical groups.
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        XCTAssertEqual(loaded.map(\.name), initial.map(\.name))
+        XCTAssertEqual(
+            loaded.flatMap(\.snippets).map(\.triggerKeyword),
+            initial.flatMap(\.snippets).map(\.triggerKeyword)
+        )
+    }
+
+    // MARK: - Differential Writes
+
+    func testEditingSingleGroupLeavesUntouchedGroupFilesUnmodified() throws {
+        let store = makeStore()
+        var groups = sampleGroups()
+        XCTAssertTrue(store.saveGroups(groups).didSave)
+
+        let destination = root.appendingPathComponent("LibraryDiffWrite", isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: destination)
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        XCTAssertEqual(loaded.count, 2)
+
+        let groupsDir = destination.appendingPathComponent(
+            LibraryDirectoryFormat.groupsDirectoryName,
+            isDirectory: true
+        )
+        let untouchedFile = groupsDir.appendingPathComponent(
+            LibraryDirectoryFormat.fileName(for: loaded[1])
+        )
+        let modifiedFile = groupsDir.appendingPathComponent(
+            LibraryDirectoryFormat.fileName(for: loaded[0])
+        )
+
+        let beforeUntouchedAttr = try FileManager.default.attributesOfItem(atPath: untouchedFile.path)
+        let beforeUntouchedMtime = beforeUntouchedAttr[.modificationDate] as? Date
+        let beforeModifiedData = try Data(contentsOf: modifiedFile)
+
+        // Advance clock slightly so a rewrite would produce a distinct mtime.
+        Thread.sleep(forTimeInterval: 0.05)
+
+        groups = loaded
+        groups[0].snippets[0].replacementText = "## Updated Summary\n"
+        XCTAssertTrue(dirStore.saveGroups(groups).didSave)
+
+        let afterUntouchedAttr = try FileManager.default.attributesOfItem(atPath: untouchedFile.path)
+        let afterUntouchedMtime = afterUntouchedAttr[.modificationDate] as? Date
+        let afterModifiedData = try Data(contentsOf: modifiedFile)
+
+        XCTAssertEqual(beforeUntouchedMtime, afterUntouchedMtime)
+        XCTAssertNotEqual(beforeModifiedData, afterModifiedData)
+    }
+
+    // MARK: - Direct Disk Reload & Per-File Failures
+
+    func testReloadLibraryFromDiskBypassesCacheAndReportsPerFileFailures() throws {
+        let store = makeStore()
+        let initial = sampleGroups()
+        XCTAssertTrue(store.saveGroups(initial).didSave)
+
+        let destination = root.appendingPathComponent("LibraryReload", isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: destination)
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        XCTAssertEqual(loaded.count, 2)
+
+        // Externally edit one group file on disk.
+        let groupsDir = destination.appendingPathComponent(
+            LibraryDirectoryFormat.groupsDirectoryName,
+            isDirectory: true
+        )
+        let firstFile = groupsDir.appendingPathComponent(
+            LibraryDirectoryFormat.fileName(for: loaded[0])
+        )
+        var editedGroup = loaded[0]
+        editedGroup.snippets[0].replacementText = "External disk edit"
+        let encoder = LibraryDirectoryFormat.deterministicEncoder()
+        try encoder.encode(editedGroup).write(to: firstFile)
+
+        // reloadLibraryFromDisk reads directly from disk without using _cachedGroups.
+        let reloaded = dirStore.reloadLibraryFromDisk()
+        guard case .reloaded(let refreshedGroups) = reloaded else {
+            return XCTFail("Expected .reloaded, got \(reloaded)")
+        }
+        XCTAssertEqual(refreshedGroups[0].snippets[0].replacementText, "External disk edit")
+
+        // Corrupt the second group file and confirm reloadLibraryFromDisk reports the failing file
+        // and holds secret cleanup.
+        let secondFile = groupsDir.appendingPathComponent(
+            LibraryDirectoryFormat.fileName(for: loaded[1])
+        )
+        try Data("{ invalid json".utf8).write(to: secondFile)
+
+        let partial = dirStore.reloadLibraryFromDisk()
+        guard case .failed(_, let failedFiles) = partial else {
+            return XCTFail("Expected .failed with per-file list, got \(partial)")
+        }
+        XCTAssertTrue(failedFiles.contains { $0.contains(secondFile.lastPathComponent) })
+        XCTAssertTrue(dirStore.isSecretCleanupHeld)
+    }
+
+    // MARK: - Retry Rolling Backup
+
+    func testRetryRollingBackupClearsSavedWithoutBackupWarning() throws {
+        let store = makeStore()
+        XCTAssertTrue(store.saveGroups(sampleGroups()).didSave)
+
+        // Block the Backups directory by replacing it with a regular file.
+        let backups = support.appendingPathComponent("Backups", isDirectory: true)
+        try? FileManager.default.removeItem(at: backups)
+        try Data("blocker".utf8).write(to: backups)
+
+        var updated = sampleGroups()
+        updated[0].snippets[0].replacementText = "Changed"
+        let outcome = store.saveGroups(updated)
+        guard case .savedWithoutBackup = outcome else {
+            return XCTFail("Expected .savedWithoutBackup, got \(outcome)")
+        }
+        XCTAssertNotNil(store.lastBackupWarning)
+
+        // Restore writability and retry backup.
+        try FileManager.default.removeItem(at: backups)
+        let retryOutcome = store.retryRollingBackup()
+        XCTAssertEqual(retryOutcome, .saved)
+        XCTAssertNil(store.lastBackupWarning)
+    }
+
+    // MARK: - Multi-Provider Conflict Detection & Resolution
+
+    func testDetectsAndResolvesDropboxSyncthingOneDriveAndGitConflicts() throws {
+        let store = makeStore()
+        let initial = sampleGroups()
+        XCTAssertTrue(store.saveGroups(initial).didSave)
+
+        let destination = root.appendingPathComponent("LibraryConflicts", isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: destination)
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        let groupsDir = destination.appendingPathComponent(
+            LibraryDirectoryFormat.groupsDirectoryName,
+            isDirectory: true
+        )
+        let firstGroupFile = groupsDir.appendingPathComponent(
+            LibraryDirectoryFormat.fileName(for: loaded[0])
+        )
+        let stem = firstGroupFile.deletingPathExtension().lastPathComponent
+
+        var remoteGroup = loaded[0]
+        remoteGroup.snippets.append(
+            SnippetModel(title: "Remote Snippet", triggerKeyword: ":rem", replacementText: "from remote")
+        )
+        let encoder = LibraryDirectoryFormat.deterministicEncoder()
+        let remoteData = try encoder.encode(remoteGroup)
+
+        // Dropbox conflict sibling
+        let dropboxFile = groupsDir.appendingPathComponent("\(stem) (WorkMac's conflicted copy 2026-01-01).json")
+        try remoteData.write(to: dropboxFile)
+
+        // Syncthing conflict sibling
+        let syncthingFile = groupsDir.appendingPathComponent("\(stem).sync-conflict-20260101-120000-ABC.json")
+        try remoteData.write(to: syncthingFile)
+
+        // OneDrive conflict sibling
+        let onedriveFile = groupsDir.appendingPathComponent("\(stem)-Copy.json")
+        try remoteData.write(to: onedriveFile)
+
+        let detected = dirStore.pendingConflicts()
+        let sources = Set(detected.map(\.source))
+        XCTAssertTrue(sources.contains(.dropbox))
+        XCTAssertTrue(sources.contains(.syncthing))
+        XCTAssertTrue(sources.contains(.oneDrive))
+
+        // Secret cleanup must stay held while conflicts exist.
+        _ = dirStore.reloadLibraryFromDisk()
+        XCTAssertTrue(dirStore.isSecretCleanupHeld)
+
+        // Preview diff shows the remote addition.
+        let diff = dirStore.previewConflictDiff()
+        XCTAssertNotNil(diff)
+        XCTAssertEqual(diff?.addedCount, 1)
+
+        // Merge resolution preserves both local and remote snippets and cleans up conflict files.
+        let resolution = dirStore.resolveConflicts(keeping: .merge)
+        XCTAssertTrue(resolution.didAdopt)
+        XCTAssertTrue(dirStore.pendingConflicts().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropboxFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: syncthingFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: onedriveFile.path))
+
+        let mergedSnippets = dirStore.loadGroups().flatMap(\.snippets)
+        XCTAssertTrue(mergedSnippets.contains { $0.triggerKeyword == ":pr" })
+        XCTAssertTrue(mergedSnippets.contains { $0.triggerKeyword == ":rem" })
+
+        // Git merge conflict markers in a group file are detected and resolvable.
+        let localJSON = String(decoding: try encoder.encode(loaded[0]), as: UTF8.self)
+        let remoteJSON = String(decoding: remoteData, as: UTF8.self)
+        let gitConflicted = "<<<<<<< HEAD\n\(localJSON)\n=======\n\(remoteJSON)\n>>>>>>> origin/main\n"
+        try Data(gitConflicted.utf8).write(to: firstGroupFile)
+
+        let gitConflicts = dirStore.pendingConflicts()
+        XCTAssertTrue(gitConflicts.contains { $0.source == .git })
+        let gitResolution = dirStore.resolveConflicts(keeping: .local)
+        XCTAssertTrue(gitResolution.didAdopt)
+        XCTAssertTrue(dirStore.pendingConflicts().isEmpty)
+    }
+
+    // MARK: - LibraryDiff & Secret Masking
+
+    func testLibraryDiffComputesChangesAndMasksSecrets() {
+        let baseSecret = SnippetModel(
+            title: "Prod Key",
+            triggerKeyword: "",
+            replacementText: "should-never-appear-1",
+            isSecret: true
+        )
+        var updatedSecret = baseSecret
+        updatedSecret.title = "Prod Key Rotated"
+        updatedSecret.replacementText = "should-never-appear-2"
+
+        let baseline = [SnippetGroup(name: "Vault", snippets: [baseSecret])]
+        let candidate = [SnippetGroup(name: "Vault", snippets: [updatedSecret])]
+
+        let diff = LibraryDiff.compute(from: baseline, to: candidate)
+        XCTAssertEqual(diff.modifiedCount, 1)
+        let change = diff.allChanges.first
+        XCTAssertEqual(change?.isSecret, true)
+        XCTAssertEqual(change?.beforeSummary, SnippetModel.maskedReplacement)
+        XCTAssertEqual(change?.afterSummary, SnippetModel.maskedReplacement)
+        XCTAssertFalse(change?.beforeSummary?.contains("should-never-appear") ?? false)
+        XCTAssertFalse(change?.afterSummary?.contains("should-never-appear") ?? false)
+    }
+}

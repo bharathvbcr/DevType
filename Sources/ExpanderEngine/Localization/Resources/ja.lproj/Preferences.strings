@@ -102,6 +102,7 @@
 "prefs.snippets.restore.kind.pre-save-as" = "ライブラリの移動前";
 "prefs.snippets.restore.kind.pre-stop-sync" = "同期の停止前";
 "prefs.snippets.restore.kind.local-before-link" = "既存のライブラリへのリンク前";
+"prefs.snippets.restore.kind.pre-migration" = "ディレクトリ移行前";
 "prefs.snippets.restore.kind.corrupted" = "読み込めないライブラリファイル";
 "prefs.snippets.conflicts" = "トリガーの競合";
 "prefs.snippets.conflicts.none" = "競合するトリガーはありません。";

@@ -300,16 +300,78 @@ public final class SnippetStore {
         case refused(SaveOutcome)
     }
 
-    /// §1.13: one iCloud conflict version, surfaced instead of being silently overwritten.
+    /// Storage layout for the active library.
+    public enum LibraryLayoutMode: Equatable {
+        case monolithicFile
+        case directory
+    }
+
+    /// Result of migrating a monolithic `snippets.json` into a per-group plain-text directory.
+    public struct DirectoryMigrationResult: Equatable {
+        public let success: Bool
+        public let directoryURL: URL?
+        public let preMigrationBackupURL: URL?
+        public let message: String?
+
+        public init(
+            success: Bool,
+            directoryURL: URL?,
+            preMigrationBackupURL: URL?,
+            message: String?
+        ) {
+            self.success = success
+            self.directoryURL = directoryURL
+            self.preMigrationBackupURL = preMigrationBackupURL
+            self.message = message
+        }
+    }
+
+    /// Result of `reloadLibraryFromDisk()`, which always reads directly from disk under `rmwLock`
+    /// and validates all group files before clearing any failure latches.
+    public enum ReloadResult: Equatable {
+        case reloaded(groups: [SnippetGroup])
+        case conflicted(versions: [ConflictVersion])
+        case empty
+        case failed(reason: String, failedFiles: [String])
+
+        public var succeeded: Bool {
+            if case .reloaded = self { return true }
+            return false
+        }
+    }
+
+    /// §1.13: one unresolved sync conflict version (iCloud, Dropbox, Syncthing, OneDrive, or Git),
+    /// surfaced instead of being silently overwritten.
     public struct ConflictVersion: Equatable {
+        public enum Source: String, Codable, Equatable, CaseIterable {
+            case iCloud
+            case dropbox
+            case syncthing
+            case oneDrive
+            case git
+        }
+
         public let url: URL
         public let modificationDate: Date?
         public let deviceName: String?
+        public let source: Source
+        public let groupName: String?
+        public let targetFileURL: URL?
 
-        public init(url: URL, modificationDate: Date?, deviceName: String?) {
+        public init(
+            url: URL,
+            modificationDate: Date?,
+            deviceName: String?,
+            source: Source = .iCloud,
+            groupName: String? = nil,
+            targetFileURL: URL? = nil
+        ) {
             self.url = url
             self.modificationDate = modificationDate
             self.deviceName = deviceName
+            self.source = source
+            self.groupName = groupName
+            self.targetFileURL = targetFileURL
         }
     }
 
@@ -648,6 +710,9 @@ public final class SnippetStore {
     var watcher: StoreWatching?
     let digestLock = NSLock()
     var savedDigest: FileDigest = .absent
+    /// Per-file SHA-256 digests keyed by relative path for directory-backed libraries.
+    /// Guarded by `digestLock`.
+    var savedFileDigests: [String: FileDigest] = [:]
     /// The orphan-secret cleanup hold (`SnippetStore+SecretCleanupHold.swift`). Guarded by
     /// `digestLock`; changed only through `updateCleanupHold`.
     var cleanupHold = SecretCleanupHold()
@@ -742,6 +807,10 @@ public final class SnippetStore {
 
     public var activeLocationURL: URL { fileURL }
 
+    public var layoutMode: LibraryLayoutMode {
+        LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) ? .directory : .monolithicFile
+    }
+
     public var isUsingConfiguredLocation: Bool { expectsExistingLibrary }
 
     public var allSnippets: [SnippetModel] {
@@ -773,6 +842,15 @@ public final class SnippetStore {
     }
 
     static func defaultWatcherFactory(_ fileURL: URL) -> StoreWatching? {
+        if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+            let rootWatcher = DirectoryWatcher(directoryURL: fileURL)
+            let groupsWatcher = DirectoryWatcher(directoryURL: LibraryDirectoryFormat.groupsDirectoryURL(in: fileURL))
+            var watchers: [StoreWatching] = [rootWatcher, groupsWatcher]
+            if isUbiquitousLocation(fileURL) {
+                watchers.append(MetadataQueryWatcher(fileURL: fileURL))
+            }
+            return CompositeWatcher(watchers)
+        }
         let directoryWatcher = DirectoryWatcher(directoryURL: fileURL.deletingLastPathComponent())
         guard isUbiquitousLocation(fileURL) else { return directoryWatcher }
         return CompositeWatcher([directoryWatcher, MetadataQueryWatcher(fileURL: fileURL)])

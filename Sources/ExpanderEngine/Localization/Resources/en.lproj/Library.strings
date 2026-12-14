@@ -426,11 +426,23 @@
 "library.backup.banner" = "Saved, but the automatic backup could not be written.";
 "library.backup.title" = "Backup Could Not Be Written";
 "library.backup.body" = "Your library changes were saved, but DevType could not write a rolling backup: %@";
+"library.backup.retry" = "Retry Backup";
 "library.conflict.title" = "iCloud Sync Conflict";
 "library.conflict.body" = "iCloud reports %d unresolved version(s) of your snippet library. Choose which one wins.";
 "library.conflict.banner" = "iCloud conflict — %d unresolved version(s).";
 "library.conflict.keepLocal" = "Keep This Mac’s Copy";
 "library.conflict.keepRemote" = "Keep the Other Copy";
+"library.conflict.merge" = "Merge Both";
+"library.diff.conflict.title" = "Review Sync Conflict";
+"library.diff.conflict.subtitle" = "%d unresolved conflict(s) detected via %@. Review changes before choosing how to resolve.";
+"library.diff.restore.title" = "Review Backup Restore";
+"library.diff.restore.subtitle" = "Preview changes from backup taken %@ before restoring.";
+"library.diff.summary" = "+%d added · ~%d modified · −%d removed";
+"library.diff.empty" = "No snippet differences detected.";
+"library.diff.filter.all" = "All";
+"library.diff.filter.added" = "Added";
+"library.diff.filter.modified" = "Modified";
+"library.diff.filter.removed" = "Removed";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 

@@ -494,7 +494,7 @@ enum LibraryHealthPresenter {
         ) { index in
             guard index == 0 else { return }
             store.acknowledgeSaveFailure()
-            store.reloadFromDisk()
+            _ = store.reloadLibraryFromDisk()
             LibraryHealthMonitor.shared.refresh()
         }
     }
@@ -509,17 +509,68 @@ enum LibraryHealthPresenter {
             title: loc.s("library.backup.title"),
             message: loc.s("library.backup.body", reason),
             style: .warning,
-            buttons: [loc.s("common.ok"), loc.s("prefs.snippets.restore.reveal")],
+            buttons: [
+                loc.s("common.ok"),
+                loc.s("library.backup.retry"),
+                loc.s("prefs.snippets.restore.reveal")
+            ],
             window: window
         ) { index in
-            if index == 1 {
+            switch index {
+            case 1:
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome = store.retryRollingBackup()
+                    DispatchQueue.main.async {
+                        LibraryHealthMonitor.shared.refresh()
+                        if case .savedWithoutBackup(let retryReason) = outcome {
+                            DevTypeAlert.warn(
+                                title: loc.s("library.backup.title"),
+                                message: loc.s("library.backup.body", retryReason),
+                                window: window
+                            )
+                        }
+                    }
+                }
+            case 2:
                 NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
+            default:
+                break
             }
         }
     }
 
-    // §1.13: keep-mine / keep-theirs instead of a silent overwrite.
+    // §1.13: preview diff and choose Keep Local / Keep Remote / Merge instead of blind overwrite.
     private static func presentConflicts(
+        _ versions: [SnippetStore.ConflictVersion],
+        window: NSWindow?,
+        store: SnippetStore
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let diff = store.previewConflictDiff()
+            DispatchQueue.main.async {
+                if let diff {
+                    LibraryDiffReviewSheet.present(
+                        from: window,
+                        mode: .conflictResolution(versions: versions),
+                        diff: diff
+                    ) { action in
+                        let choice: SnippetStore.ConflictChoice
+                        switch action {
+                        case .keepLocal: choice = .local
+                        case .keepRemote: choice = .remote
+                        case .merge: choice = .merge
+                        case .restore, .cancel: return
+                        }
+                        applyConflictChoice(choice, window: window, store: store)
+                    }
+                } else {
+                    presentConflictsAlertFallback(versions, window: window, store: store)
+                }
+            }
+        }
+    }
+
+    private static func presentConflictsAlertFallback(
         _ versions: [SnippetStore.ConflictVersion],
         window: NSWindow?,
         store: SnippetStore
@@ -532,7 +583,8 @@ enum LibraryHealthPresenter {
         for version in versions {
             let device = version.deviceName ?? "—"
             let date = version.modificationDate.map { formatter.string(from: $0) } ?? "—"
-            detail += "\n• \(device) — \(date)"
+            let groupSuffix = version.groupName.map { " (\($0))" } ?? ""
+            detail += "\n• \(device)\(groupSuffix) — \(date)"
         }
         DevTypeAlert.present(
             title: loc.s("library.conflict.title"),
@@ -541,6 +593,7 @@ enum LibraryHealthPresenter {
             buttons: [
                 loc.s("library.conflict.keepLocal"),
                 loc.s("library.conflict.keepRemote"),
+                loc.s("library.conflict.merge"),
                 loc.s("common.cancel")
             ],
             window: window
@@ -549,24 +602,34 @@ enum LibraryHealthPresenter {
             switch index {
             case 0: choice = .local
             case 1: choice = .remote
+            case 2: choice = .merge
             default: return
             }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let outcome = store.resolveConflicts(keeping: choice)
-                DispatchQueue.main.async {
-                    LibraryHealthMonitor.shared.refresh()
-                    let message: String
-                    switch outcome {
-                    case .adopted: return
-                    case .adoptionFailed(let reason, _): message = reason
-                    case .adoptedCleanupPending(let reason, let recoveryURL):
-                        message = reason + "\n\nRecovery copies: " + recoveryURL.path
-                    }
-                    DevTypeAlert.present(
-                        title: loc.s("library.conflict.title"), message: message, style: .warning,
-                        buttons: [loc.s("common.ok")], window: window
-                    ) { _ in }
+            applyConflictChoice(choice, window: window, store: store)
+        }
+    }
+
+    private static func applyConflictChoice(
+        _ choice: SnippetStore.ConflictChoice,
+        window: NSWindow?,
+        store: SnippetStore
+    ) {
+        let loc = LocalizationManager.shared
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = store.resolveConflicts(keeping: choice)
+            DispatchQueue.main.async {
+                LibraryHealthMonitor.shared.refresh()
+                let message: String
+                switch outcome {
+                case .adopted: return
+                case .adoptionFailed(let reason, _): message = reason
+                case .adoptedCleanupPending(let reason, let recoveryURL):
+                    message = reason + "\n\nRecovery copies: " + recoveryURL.path
                 }
+                DevTypeAlert.present(
+                    title: loc.s("library.conflict.title"), message: message, style: .warning,
+                    buttons: [loc.s("common.ok")], window: window
+                ) { _ in }
             }
         }
     }
@@ -575,23 +638,29 @@ enum LibraryHealthPresenter {
 
     private static func retryRead(window: NSWindow?, store: SnippetStore) {
         let loc = LocalizationManager.shared
-        store.reloadFromDisk()
+        let result = store.reloadLibraryFromDisk()
         LibraryHealthMonitor.shared.refresh()
-        if store.isLibraryReadFailed {
-            DevTypeAlert.warn(
-                title: loc.s("library.blocked.title"),
-                message: loc.s(
-                    "library.retry.failed",
-                    store.libraryReadFailureReason ?? store.activeLocationURL.path
-                ),
-                window: window
-            )
-        } else {
+        switch result {
+        case .reloaded:
             DevTypeAlert.info(
                 title: loc.s("library.blocked.title"),
                 message: loc.s("library.retry.ok"),
                 window: window
             )
+        case .failed(let reason, _):
+            DevTypeAlert.warn(
+                title: loc.s("library.blocked.title"),
+                message: loc.s("library.retry.failed", reason),
+                window: window
+            )
+        case .empty:
+            DevTypeAlert.warn(
+                title: loc.s("library.empty.title"),
+                message: loc.s("library.empty.body", store.activeLocationURL.path),
+                window: window
+            )
+        case .conflicted(let versions):
+            presentConflicts(versions, window: window, store: store)
         }
     }
 

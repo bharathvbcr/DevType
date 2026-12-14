@@ -104,6 +104,7 @@
 "prefs.snippets.restore.kind.pre-save-as" = "before Move Library";
 "prefs.snippets.restore.kind.pre-stop-sync" = "before Stop Syncing";
 "prefs.snippets.restore.kind.local-before-link" = "before Link to Existing";
+"prefs.snippets.restore.kind.pre-migration" = "before directory migration";
 "prefs.snippets.restore.kind.corrupted" = "unreadable library file";
 "prefs.snippets.conflicts" = "Trigger Conflicts";
 "prefs.snippets.conflicts.none" = "No conflicting triggers.";

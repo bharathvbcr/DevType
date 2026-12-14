@@ -102,6 +102,7 @@
 "prefs.snippets.restore.kind.pre-save-as" = "라이브러리 이동 전";
 "prefs.snippets.restore.kind.pre-stop-sync" = "동기화 중지 전";
 "prefs.snippets.restore.kind.local-before-link" = "기존 라이브러리에 연결 전";
+"prefs.snippets.restore.kind.pre-migration" = "디렉터리 마이그레이션 전";
 "prefs.snippets.restore.kind.corrupted" = "읽을 수 없는 라이브러리 파일";
 "prefs.snippets.conflicts" = "트리거 충돌";
 "prefs.snippets.conflicts.none" = "충돌하는 트리거가 없습니다.";

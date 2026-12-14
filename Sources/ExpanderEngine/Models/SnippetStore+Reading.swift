@@ -164,6 +164,9 @@ extension SnippetStore {
         maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes,
         statedByteCount: ((URL) -> Int?)? = nil
     ) -> Loaded {
+        if LibraryDirectoryFormat.isDirectoryLibrary(at: location.fileURL) {
+            return loadFromDirectory(location, maximumBytes: maximumBytes)
+        }
         var out = Loaded()
         let url = location.fileURL
 
@@ -187,6 +190,8 @@ extension SnippetStore {
                 "[Store] Failed to read snippets \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
             out.digest = .unreadable
+            out.failedFiles = [url.lastPathComponent]
+            out.hasUnreadableOrPartialFiles = true
             out.loadIssue = .unreadable(path: url.path, reason: error.localizedDescription)
             out.hardFailure = .failed("Could not read \(url.path): \(error.localizedDescription)")
             return out
@@ -218,6 +223,8 @@ extension SnippetStore {
             DevTypeLog.store.error(
                 "[Store] Failed to decode snippets \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
+            out.failedFiles = [url.lastPathComponent]
+            out.hasUnreadableOrPartialFiles = true
             // §0.3: timestamped and never overwritten (the old single `.bak` was deleted by
             // the next failed load). Identical bytes from a repeated failed load reuse the
             // existing copy rather than adding one per watcher event.
@@ -227,6 +234,67 @@ extension SnippetStore {
                 out.loadIssue = .unreadable(path: url.path, reason: error.localizedDescription)
             }
             out.hardFailure = .failed("Could not decode \(url.path): \(error.localizedDescription)")
+        }
+        return out
+    }
+
+    private static func loadFromDirectory(
+        _ location: Location,
+        maximumBytes: Int
+    ) -> Loaded {
+        var out = Loaded()
+        let root = location.fileURL
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
+            if location.expectsExistingLibrary {
+                out.blocked = .failed("Library directory not available at configured location")
+            }
+            return out
+        }
+
+        out.conflicts = unresolvedConflicts(at: root)
+        if !out.conflicts.isEmpty {
+            out.loadIssue = .conflicted(path: root.path, versionCount: out.conflicts.count)
+        }
+
+        let read = LibraryDirectoryFormat.readDirectory(at: root, maximumBytes: maximumBytes)
+        out.fileWasPresent = read.directoryWasPresent
+        out.fileDigests = read.fileDigests
+        out.digest = read.compositeDigest
+        out.hasUnreadableOrPartialFiles = read.hasPartialOrUnreadableFiles
+        out.failedFiles = read.failures.map(\.relativePath)
+
+        guard read.directoryWasPresent else {
+            if location.expectsExistingLibrary {
+                out.blocked = .failed("Library directory at \(root.path) is empty")
+            }
+            return out
+        }
+
+        if !read.failures.isEmpty {
+            let summary = read.failures
+                .map { "\($0.relativePath): \($0.reason)" }
+                .joined(separator: "\n")
+            DevTypeLog.store.error(
+                "[Store] Directory library read failed for \(read.failures.count, privacy: .public) file(s)"
+            )
+            out.loadIssue = out.loadIssue ?? .unreadable(path: root.path, reason: summary)
+            out.hardFailure = .failed("Could not read library directory \(root.path):\n\(summary)")
+            return out
+        }
+
+        guard let document = read.document else {
+            out.hasUnreadableOrPartialFiles = true
+            out.loadIssue = out.loadIssue ?? .unreadable(path: root.path, reason: "Library directory decoded no document.")
+            out.hardFailure = .failed("Could not decode library directory \(root.path)")
+            return out
+        }
+
+        out.groups = document.transactionGroups
+        out.decodeSucceeded = true
+        if document.schemaVersion > SnippetDocument.currentSchemaVersion {
+            out.blocked = .blockedByNewerSchema
         }
         return out
     }

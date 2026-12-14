@@ -38,6 +38,8 @@ public final class LibraryBackupStore {
         case preStopSync = "pre-stop-sync"
         /// The library shown before Link to Existing switched away from it.
         case localBeforeLink = "local-before-link"
+        /// The monolithic snippets.json preserved before migrating to a per-group directory library.
+        case preMigration = "pre-migration"
         /// A library file that could not be decoded at load.
         case corrupted
 

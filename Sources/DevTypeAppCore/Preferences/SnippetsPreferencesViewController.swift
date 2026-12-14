@@ -402,9 +402,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     @objc private func libraryLinkClicked() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.json]
+        panel.allowedContentTypes = [.json, .folder]
         panel.title = loc.s("prefs.snippets.library.link")
         panel.message = loc.s("prefs.snippets.library.link.message")
         panel.prompt = loc.s("prefs.snippets.library.link")
@@ -657,7 +657,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             case .alertFirstButtonReturn:
                 let index = popup.indexOfSelectedItem
                 guard backups.indices.contains(index) else { return }
-                self.restore(backups[index], store: store)
+                self.previewAndRestore(backups[index], store: store)
             case .alertThirdButtonReturn:
                 NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
             default:
@@ -678,6 +678,32 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             return loc.s("prefs.snippets.restore.item.unreadable", date, reason)
         }
         return loc.s("prefs.snippets.restore.item", date, count, reason)
+    }
+
+    private func previewAndRestore(_ backup: SnippetStore.LibraryBackup, store: SnippetStore) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let diffResult = store.previewBackupRestoreDiff(fromBackup: backup.url)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch diffResult {
+                case .success(let diff):
+                    LibraryDiffReviewSheet.present(
+                        from: self.view.window,
+                        mode: .backupRestore(backup: backup),
+                        diff: diff
+                    ) { [weak self] action in
+                        guard let self, action == .restore else { return }
+                        self.restore(backup, store: store)
+                    }
+                case .failure(let error):
+                    DevTypeAlert.warn(
+                        title: self.loc.s("prefs.snippets.restore.failed.title"),
+                        message: error.localizedDescription,
+                        window: self.view.window
+                    )
+                }
+            }
+        }
     }
 
     private func restore(_ backup: SnippetStore.LibraryBackup, store: SnippetStore) {
