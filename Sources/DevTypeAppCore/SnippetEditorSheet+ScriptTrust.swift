@@ -109,7 +109,7 @@ extension SnippetEditorController {
     }
 
     func refreshScriptTrustState() {
-        let content = hasImage ? "" : replacementView.string
+        let content = (hasImage || selectedAITransformKind != nil) ? "" : replacementView.string
         let commands = ScriptMacroExtractor.extract(from: content)
         let currentHash = ScriptMacroExtractor.contentHash(for: commands)
 

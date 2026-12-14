@@ -157,6 +157,9 @@ final class KeyViewLoopCoordinator {
         if let textView = view as? NSTextView, !textView.isSelectable && !textView.isEditable {
             return false
         }
+        if !(view is NSControl), !(view is NSTextView), !view.acceptsFirstResponder {
+            return false
+        }
         return true
     }
 
@@ -310,6 +313,17 @@ enum FloatingPanelChrome {
             panel.animator().alphaValue = 1
             panel.animator().setFrame(finalFrame, display: true)
         }
+    }
+
+    /// Returns a window level strictly above `window` (and above `.modalPanel`) when a
+    /// floating panel is presented over a window-modal sheet, or `defaultLevel` otherwise.
+    static func elevatedLevel(
+        above window: NSWindow?,
+        defaultLevel: NSWindow.Level = .floating
+    ) -> NSWindow.Level {
+        guard let window else { return defaultLevel }
+        let minimumBase = max(defaultLevel.rawValue, NSWindow.Level.modalPanel.rawValue)
+        return NSWindow.Level(rawValue: max(minimumBase, window.level.rawValue) + 1)
     }
 
     /// Upper third of whichever screen the pointer is on — Spotlight's placement, and the
