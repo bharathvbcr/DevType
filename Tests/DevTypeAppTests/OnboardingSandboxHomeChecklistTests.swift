@@ -158,7 +158,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             aiAvailabilityProvider: { .unavailable(.unsupportedOS) },
             biometricAvailabilityProvider: { .biometry("Touch ID") },
             requireBiometryProvider: { _ in true },
-            launchAISandbox: { input, onComplete in
+            launchAISandbox: { input, _, onComplete, _ in
                 capturedInputs.append(input)
                 onComplete("DevType keeps your snippets local.")
             },
@@ -254,7 +254,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             engine: engine,
             resumeTap: {},
             aiAvailabilityProvider: { .available },
-            launchAISandbox: { input, onComplete in
+            launchAISandbox: { input, _, onComplete, _ in
                 capturedInputs.append(input)
                 onComplete("transformed: \(input)")
             },
@@ -928,5 +928,54 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         let onboardingSource = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
         XCTAssertTrue(onboardingSource.contains("checklistStore: checklistStore"))
         XCTAssertTrue(onboardingSource.contains("inSetup: true"))
+    }
+
+    func testHomeAISandboxCancelledRunEndsTheTransformSession() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-ai-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.aiCancel.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        var cancelledInputs: [String] = []
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: try makeListeningEngine(),
+            resumeTap: {},
+            aiAvailabilityProvider: { .available },
+            launchAISandbox: { input, _, _, onCancel in
+                cancelledInputs.append(input)
+                onCancel()
+            },
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {}
+        )
+
+        let tryAIButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        tryAIButton.performClick(nil)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        sheet.tryTransformTapped()
+
+        XCTAssertEqual(cancelledInputs.count, 1)
+        XCTAssertFalse(
+            sheet.hasActiveTransformSessionForTesting,
+            "a cancelled injected run must end the sheet's transform session"
+        )
+        XCTAssertFalse(checklistStore.isAITransformCompleted)
     }
 }

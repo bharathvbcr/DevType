@@ -22,7 +22,7 @@ final class HomeViewController: NSViewController {
     private let aiAvailabilityProvider: () -> AIModelAvailability
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
-    private let launchAISandbox: ((String, @escaping (String) -> Void) -> Void)?
+    private let launchAISandbox: AISandboxSheet.SandboxTransformRunner?
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
     private let openOnboarding: () -> Void
@@ -103,7 +103,7 @@ final class HomeViewController: NSViewController {
         requireBiometryProvider: @escaping (BiometricGate.Availability) -> Bool = { availability in
             SecretPreferences.requireBiometry(availability: availability)
         },
-        launchAISandbox: ((String, @escaping (String) -> Void) -> Void)? = nil,
+        launchAISandbox: AISandboxSheet.SandboxTransformRunner? = nil,
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = {
             PermissionProbe().snapshot()
         },
@@ -854,19 +854,13 @@ final class HomeViewController: NSViewController {
             ? scratchField.stringValue
             : loc.s("home.try.aiSample")
 
-        let customRunner: AISandboxSheet.SandboxTransformRunner? = launchAISandbox.map { launcher in
-            { input, _, onComplete, _ in
-                launcher(input, onComplete)
-            }
-        }
-
         AISandboxSheet.present(
             from: view.window,
             initialText: initialText,
             readinessText: aiReadinessSubtitle(),
             loc: loc,
             checklistStore: checklistStore,
-            launchTransform: customRunner,
+            launchTransform: launchAISandbox,
             onTransformCompleted: { [weak self] in
                 self?.refreshChecklist()
             }

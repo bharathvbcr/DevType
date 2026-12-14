@@ -27,6 +27,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
 
     static var isOpen: Bool { presenter.isOpen }
     static var activeControllerForTesting: AISandboxSheet? { activeController }
+    var hasActiveTransformSessionForTesting: Bool { hasActiveTransformSession }
 
     static func present(
         from hostWindow: NSWindow?,
