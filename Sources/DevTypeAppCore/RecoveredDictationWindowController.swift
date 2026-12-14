@@ -26,15 +26,15 @@ struct RecoveredDictationPresentation: Equatable {
     }
 }
 
-/// Explicit review surface for a retained, undelivered voice session.
+/// Explicit review surface for a retained voice session (delivered or undelivered).
 ///
-/// Activity history stores only an opaque session id and character count. The dictated text is
-/// read from its protected session directory only after the user chooses Review, and remains
-/// there until they explicitly delete it.
+/// Activity history stores only an opaque session id and character count for undelivered sessions.
+/// The dictated text is read from its protected session directory only after the user chooses
+/// Review, and remains there until they explicitly delete it.
 final class RecoveredDictationWindowController: NSWindowController {
     private static var controllers: [String: RecoveredDictationWindowController] = [:]
 
-    static func show(referenceID: String, activityEventID: UUID) {
+    static func show(referenceID: String, activityEventID: UUID? = nil) {
         if let existing = controllers[referenceID] {
             AppActivationPolicyCoordinator.shared.trackWindow(existing.window)
             WindowOrdering.makeKeyAndOrderFront(existing.window, context: "RecoveredDictation")
@@ -42,10 +42,16 @@ final class RecoveredDictationWindowController: NSWindowController {
             return
         }
 
+        let capturedTargetApp = resolvePreviousExternalApp()
+
         guard let session = VoiceRecoveryService.shared
-            .recoverableUndelivered()
-            .first(where: { $0.id.description == referenceID }) else {
-            _ = ActivityHistoryStore.shared.remove(id: activityEventID)
+            .scanRecoverableSessions()
+            .first(where: {
+                $0.id.description == referenceID && !VoiceRecoveryService.recoveredText($0).isEmpty
+            }) else {
+            if let activityEventID {
+                _ = ActivityHistoryStore.shared.remove(id: activityEventID)
+            }
             DevTypeAlert.info(
                 title: LocalizationManager.shared.s("activity.recovery.unavailable.title"),
                 message: LocalizationManager.shared.s("activity.recovery.unavailable.message")
@@ -55,7 +61,8 @@ final class RecoveredDictationWindowController: NSWindowController {
 
         let controller = RecoveredDictationWindowController(
             session: session,
-            activityEventID: activityEventID
+            activityEventID: activityEventID,
+            targetApp: capturedTargetApp
         )
         controllers[referenceID] = controller
         AppActivationPolicyCoordinator.shared.trackWindow(controller.window)
@@ -64,15 +71,29 @@ final class RecoveredDictationWindowController: NSWindowController {
     }
 
     private let session: RecoverableVoiceSession
-    private let activityEventID: UUID
+    private let activityEventID: UUID?
     private let text: String
     private let loc = LocalizationManager.shared
+    private let capturedTargetApp: NSRunningApplication?
+    private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
+    private let onInsertAction: (@MainActor (RecoverableVoiceSession, String) -> Void)?
 
     /// Internal so the AppKit contract can be exercised without scanning or mutating the real
     /// recovery directory. Production construction remains centralized in `show`.
-    init(session: RecoverableVoiceSession, activityEventID: UUID) {
+    init(
+        session: RecoverableVoiceSession,
+        activityEventID: UUID? = nil,
+        targetApp: NSRunningApplication? = nil,
+        preflightEvaluator: @escaping () -> VoiceRecoveryInsertPreflight = {
+            VoiceRecoveryInsertPreflight.evaluate()
+        },
+        onInsert: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil
+    ) {
         self.session = session
         self.activityEventID = activityEventID
+        self.capturedTargetApp = targetApp
+        self.preflightEvaluator = preflightEvaluator
+        self.onInsertAction = onInsert
         self.text = VoiceRecoveryService.recoveredText(session)
         let presentation = RecoveredDictationPresentation(
             characterCount: text.count,
@@ -83,9 +104,12 @@ final class RecoveredDictationWindowController: NSWindowController {
         let controller = NSViewController()
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
 
+        let subtitleKey = session.isDelivered
+            ? "activity.recovery.subtitle.delivered"
+            : "activity.recovery.subtitle"
         let header = DevTypeTheme.makeBrandHeader(
             title: LocalizationManager.shared.s("activity.recovery.title"),
-            subtitle: LocalizationManager.shared.s("activity.recovery.subtitle"),
+            subtitle: LocalizationManager.shared.s(subtitleKey),
             logoSize: 36
         )
         let guidance = DevTypeTheme.makeLabel(
@@ -144,6 +168,13 @@ final class RecoveredDictationWindowController: NSWindowController {
             target: nil,
             action: nil
         )
+        let insert = CapsuleButton(
+            title: LocalizationManager.shared.s("activity.recovery.insertPreviousApp"),
+            symbol: "text.insert",
+            style: .secondary,
+            target: nil,
+            action: nil
+        )
         let delete = CapsuleButton(
             title: LocalizationManager.shared.s("common.delete"),
             symbol: "trash",
@@ -157,7 +188,7 @@ final class RecoveredDictationWindowController: NSWindowController {
             target: nil,
             action: nil
         )
-        let buttons = NSStackView(views: [delete, close, copy])
+        let buttons = NSStackView(views: [delete, close, insert, copy])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         buttons.translatesAutoresizingMaskIntoConstraints = false
@@ -185,7 +216,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 600, height: 460))
-        window.minSize = NSSize(width: 460, height: 340)
+        window.minSize = NSSize(width: 520, height: 340)
         DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("activity.recovery.title"))
         window.center()
         window.isReleasedWhenClosed = false
@@ -194,6 +225,8 @@ final class RecoveredDictationWindowController: NSWindowController {
         copy.target = self
         copy.action = #selector(copyTranscript)
         copy.keyEquivalent = "\r"
+        insert.target = self
+        insert.action = #selector(insertIntoPreviousApp)
         delete.target = self
         delete.action = #selector(deleteTranscript)
         close.target = self
@@ -225,6 +258,77 @@ final class RecoveredDictationWindowController: NSWindowController {
         }
     }
 
+    @objc private func insertIntoPreviousApp() {
+        let preflight = preflightEvaluator()
+        if let refusal = preflight.refusalMessage(localization: loc) {
+            ToastPanel.show(refusal, symbol: "exclamationmark.triangle.fill", preempt: true)
+            return
+        }
+
+        if let onInsertAction {
+            close()
+            onInsertAction(session, text)
+            return
+        }
+
+        guard let targetApp = Self.resolvePreviousExternalApp(fallback: capturedTargetApp) else {
+            ToastPanel.show(
+                loc.s("activity.recovery.noPreviousApp"),
+                symbol: "exclamationmark.triangle.fill",
+                preempt: true
+            )
+            return
+        }
+
+        let session = self.session
+        let text = self.text
+        let loc = self.loc
+        close()
+
+        if targetApp.processIdentifier != NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            targetApp.activate()
+        }
+
+        let lease = TargetLease(
+            bundleIdentifier: targetApp.bundleIdentifier,
+            processIdentifier: targetApp.processIdentifier
+        )
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            VoiceInsertionService.shared.beginSession(targetLease: lease)
+            let receipt = await VoiceInsertionService.shared.deliver(
+                text: text,
+                targetLease: lease,
+                sessionID: session.id,
+                generation: session.snapshot.generation
+            )
+            switch receipt.evidenceQuality {
+            case .verifiedDirectAX, .settledUnverifiedPaste, .clipboardOnly:
+                if !session.isDelivered {
+                    do {
+                        try VoiceSessionStore.shared.saveDeliveryReceipt(receipt, for: session.id)
+                    } catch {
+                        DevTypeLog.store.error(
+                            "[Voice] could not persist recovery delivery receipt \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                        )
+                    }
+                    Self.removeActivityEvents(for: session.id)
+                }
+                ToastPanel.show(
+                    loc.s("activity.recovery.inserted"),
+                    symbol: "checkmark.circle.fill"
+                )
+            case .targetMismatch, .secureInputRefused, .permissionDenied, .timedOut, .cancelled, .failed:
+                ToastPanel.show(
+                    loc.s("voice.recovery.insertFailed"),
+                    symbol: "exclamationmark.triangle.fill",
+                    preempt: true
+                )
+            }
+        }
+    }
+
     @objc private func deleteTranscript() {
         DevTypeAlert.confirm(
             title: loc.s("activity.recovery.delete.title"),
@@ -244,7 +348,11 @@ final class RecoveredDictationWindowController: NSWindowController {
                 )
                 return
             }
-            _ = ActivityHistoryStore.shared.remove(id: self.activityEventID)
+            if let activityEventID = self.activityEventID {
+                _ = ActivityHistoryStore.shared.remove(id: activityEventID)
+            } else {
+                Self.removeActivityEvents(for: self.session.id)
+            }
             self.close()
         }
     }
@@ -253,5 +361,32 @@ final class RecoveredDictationWindowController: NSWindowController {
 
     @objc private func windowDidClose() {
         Self.controllers.removeValue(forKey: session.id.description)
+    }
+
+    private static func resolvePreviousExternalApp(
+        fallback: NSRunningApplication? = nil
+    ) -> NSRunningApplication? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ownPID,
+           !frontmost.isTerminated {
+            return frontmost
+        }
+        if let fallback, fallback.processIdentifier != ownPID, !fallback.isTerminated {
+            return fallback
+        }
+        if let descriptor = LastExternalAppTracker.shared.lastExternalApp {
+            return NSRunningApplication
+                .runningApplications(withBundleIdentifier: descriptor.bundleIdentifier)
+                .first(where: { !$0.isTerminated && $0.processIdentifier != ownPID })
+        }
+        return nil
+    }
+
+    private static func removeActivityEvents(for sessionID: VoiceSessionID) {
+        let reference = sessionID.description
+        for event in ActivityHistoryStore.shared.recentEvents() where event.referenceID == reference {
+            _ = ActivityHistoryStore.shared.remove(id: event.id)
+        }
     }
 }

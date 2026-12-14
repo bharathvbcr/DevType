@@ -354,6 +354,48 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         XCTAssertFalse(managed.isModelButtonEnabled)
     }
 
+    func testWhisperModelManagerPresentationStates() {
+        let checking = WhisperModelManagerPresentation.resolve(
+            modelStatus: nil,
+            isDownloading: false,
+            hasFileOnDisk: false
+        )
+        XCTAssertEqual(checking.engineStatusKey, "status.checking")
+        XCTAssertTrue(checking.isDownloadButtonHidden)
+        XCTAssertTrue(checking.isDeleteButtonHidden)
+
+        let missing = WhisperModelManagerPresentation.resolve(
+            modelStatus: .missing,
+            isDownloading: false,
+            hasFileOnDisk: false
+        )
+        XCTAssertEqual(missing.engineStatusKey, "prefs.voice.speechModels.status.needsModel")
+        XCTAssertFalse(missing.isDownloadButtonHidden)
+        XCTAssertTrue(missing.isDownloadButtonEnabled)
+        XCTAssertEqual(missing.downloadButtonTitleKey, "prefs.voice.whisper.download")
+        XCTAssertTrue(missing.isDeleteButtonHidden)
+
+        let downloading = WhisperModelManagerPresentation.resolve(
+            modelStatus: .missing,
+            isDownloading: true,
+            hasFileOnDisk: false
+        )
+        XCTAssertEqual(downloading.engineStatusKey, "prefs.voice.whisper.downloading")
+        XCTAssertEqual(downloading.downloadButtonTitleKey, "common.cancel")
+        XCTAssertTrue(downloading.isDownloadButtonEnabled)
+        XCTAssertFalse(downloading.isModelPopupEnabled)
+
+        let corrupt = WhisperModelManagerPresentation.resolve(
+            modelStatus: .digestMismatch,
+            isDownloading: false,
+            hasFileOnDisk: true
+        )
+        XCTAssertEqual(corrupt.engineStatusKey, "prefs.voice.speechModels.status.modelCorrupt")
+        XCTAssertEqual(corrupt.downloadButtonTitleKey, "prefs.voice.whisper.redownload")
+        XCTAssertFalse(corrupt.isDeleteButtonHidden)
+        XCTAssertTrue(corrupt.isDeleteButtonEnabled)
+    }
+
     func testPreferencesUsesGenerationGatesAtBothAsyncEndpointCallSites() throws {
         let source = try PreferencesSource.read()
 
@@ -362,14 +404,10 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         XCTAssertTrue(source.contains("geminiKeyValidationLifecycle.claim("))
         XCTAssertTrue(source.contains("prepareForLocalizationReplacement()"))
         XCTAssertTrue(source.contains("invalidateGeminiKeyValidation(resetPresentation: true)"))
-        XCTAssertTrue(source.contains("whisperActionLifecycle.claimCompletion("))
         XCTAssertTrue(source.contains("operationCenter.startWhisperModelDownload("))
-        XCTAssertTrue(source.contains("whisperActionLifecycle.begin(.serverStart)"))
-        XCTAssertTrue(source.contains("WhisperControlsPresentation.resolve("))
-        XCTAssertTrue(source.contains("WhisperServerToggleDecision.resolve("))
+        XCTAssertTrue(source.contains("WhisperModelManagerPresentation.resolve("))
         XCTAssertTrue(source.contains("operationCenter.hasPreferencesLocalizationBlockingOperation"))
-        XCTAssertTrue(source.contains("whisperServerStartTask = Task { @MainActor [weak self] in"))
-        XCTAssertTrue(source.contains("WhisperServerSetup.detect(endpoint: endpoint)"))
+        XCTAssertTrue(source.contains("WhisperServerSetup.inspectModel(selectedModelID)"))
         XCTAssertTrue(source.contains("applyWhisperReadinessPresentation()"))
         XCTAssertTrue(
             source.contains("guard !geminiKeyValidationLifecycle.isActive else { return }"),
@@ -381,7 +419,7 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         )
         XCTAssertTrue(
             source.contains("current.blocksLocalizationReplacement"),
-            "Controller replacement must wait while its Gemini, Whisper, or coordinator-owned operation owns the UI."
+            "Controller replacement must wait while its Gemini or coordinator-owned operation owns the UI."
         )
         XCTAssertTrue(
             source.contains("retryDeferredLocalizationRefresh()"),
@@ -389,35 +427,8 @@ final class PreferencesAsyncRefreshTests: XCTestCase {
         )
         XCTAssertEqual(
             source.components(separatedBy: "onLocalizationBlockingOperationDidEnd?()").count - 1,
-            6,
-            "Gemini, Whisper server start, and coordinator-owned download/install completion paths must all release the deferred rebuild."
-        )
-
-        let toggleStart = try XCTUnwrap(source.range(of: "@objc private func toggleWhisperServer()"))
-        let invalidationStart = try XCTUnwrap(
-            source.range(
-                of: "func invalidateWhisperActions()",
-                range: toggleStart.upperBound..<source.endIndex
-            )
-        )
-        let toggleBody = source[toggleStart.lowerBound..<invalidationStart.lowerBound]
-        let cancelPending = try XCTUnwrap(toggleBody.range(of: "cancelPendingWhisperServerStart()"))
-        let stop = try XCTUnwrap(toggleBody.range(of: "controller.stop()"))
-        XCTAssertLessThan(
-            cancelPending.lowerBound,
-            stop.lowerBound,
-            "Stop must retire the active startup request before terminating its child."
-        )
-        let startRequest = try XCTUnwrap(toggleBody.range(of: "begin(.serverStart)"))
-        let startTask = try XCTUnwrap(toggleBody.range(of: "whisperServerStartTask = Task"))
-        let pendingStartPresentation = toggleBody[startRequest.lowerBound..<startTask.lowerBound]
-        XCTAssertTrue(
-            pendingStartPresentation.contains("applyWhisperReadinessPresentation()"),
-            "The initial pending state must use the same cancelable projection as later readiness reloads."
-        )
-        XCTAssertFalse(
-            pendingStartPresentation.contains("whisperServerButton.isEnabled = false"),
-            "Starting the server must not disable its only Cancel action."
+            3,
+            "Gemini validation and coordinator-owned download/install completion paths must all release the deferred rebuild."
         )
 
         // The Voice pane owns its operations; the host's teardown retires them.
