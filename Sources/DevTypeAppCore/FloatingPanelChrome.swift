@@ -224,6 +224,142 @@ final class KeyViewLoopCoordinator {
     }
 }
 
+/// Coordinates floating-panel accessibility lifecycle alongside `KeyViewLoopCoordinator`
+/// and `VoiceOverAnnouncementCoordinator`:
+/// - assigns and updates `accessibilityTitle` on the panel,
+/// - hands first responder from a temporary fallback control (such as `tonePopup`) to a
+///   preferred content view once async loading reveals it, without overriding manual user
+///   navigation performed while loading, and
+/// - routes panel announcements through `VoiceOverAnnouncementCoordinator`.
+final class FloatingPanelAccessibilityCoordinator {
+    let keyViewLoopCoordinator: KeyViewLoopCoordinator
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+
+    private weak var pendingPreferredResponder: NSView?
+    private weak var fallbackResponderAtDeferral: NSView?
+    private(set) var currentTitle = ""
+
+    init(
+        keyViewLoopCoordinator: KeyViewLoopCoordinator = KeyViewLoopCoordinator(),
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
+    ) {
+        self.keyViewLoopCoordinator = keyViewLoopCoordinator
+        self.announcementCoordinator = announcementCoordinator
+    }
+
+    var activeViews: [NSView] {
+        keyViewLoopCoordinator.activeViews
+    }
+
+    func updateTitle(_ title: String, on window: NSWindow?) {
+        currentTitle = title
+        window?.setAccessibilityTitle(title)
+    }
+
+    @discardableResult
+    func updateKeyViewLoop(
+        sections: [[NSView]],
+        in window: NSWindow? = nil,
+        preferredInitialFirstResponder: NSView? = nil,
+        allowAsyncFocusHandoff: Bool = true
+    ) -> [NSView] {
+        let active = keyViewLoopCoordinator.update(
+            sections: sections,
+            in: window,
+            preferredInitialFirstResponder: preferredInitialFirstResponder
+        )
+        if !currentTitle.isEmpty {
+            window?.setAccessibilityTitle(currentTitle)
+        }
+
+        if let preferred = preferredInitialFirstResponder {
+            let preferredEligible = active.contains { $0 === preferred }
+            if preferredEligible {
+                if let pending = pendingPreferredResponder, pending === preferred {
+                    pendingPreferredResponder = nil
+                    let fallback = fallbackResponderAtDeferral
+                    fallbackResponderAtDeferral = nil
+                    if let window, shouldHandOffFocus(in: window, fallback: fallback) {
+                        window.makeFirstResponder(preferred)
+                    }
+                }
+            } else if allowAsyncFocusHandoff {
+                pendingPreferredResponder = preferred
+                if fallbackResponderAtDeferral == nil {
+                    fallbackResponderAtDeferral = active.first
+                }
+            }
+        }
+
+        if let window,
+           let responderView = window.firstResponder as? NSView,
+           responderView.isHiddenOrHasHiddenAncestor,
+           let fallback = active.first {
+            window.makeFirstResponder(fallback)
+            if pendingPreferredResponder != nil {
+                fallbackResponderAtDeferral = fallback
+            }
+        }
+
+        return active
+    }
+
+    func applyInitialFocus(in window: NSWindow) {
+        if !currentTitle.isEmpty {
+            window.setAccessibilityTitle(currentTitle)
+        }
+        let target = window.initialFirstResponder ?? keyViewLoopCoordinator.activeViews.first
+        if let target {
+            window.makeFirstResponder(target)
+        }
+        if pendingPreferredResponder != nil {
+            fallbackResponderAtDeferral = target
+        }
+    }
+
+    func announceImmediate(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel = .medium,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = true
+    ) {
+        announcementCoordinator.announceImmediate(
+            message,
+            priority: priority,
+            allowDuringVoiceCapture: allowDuringVoiceCapture,
+            deduplicate: deduplicate
+        )
+    }
+
+    func announceCoalesced(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel = .medium,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = true
+    ) {
+        announcementCoordinator.announceCoalesced(
+            message,
+            priority: priority,
+            allowDuringVoiceCapture: allowDuringVoiceCapture,
+            deduplicate: deduplicate
+        )
+    }
+
+    func resetAnnouncements(clearHistory: Bool = false) {
+        announcementCoordinator.reset(clearHistory: clearHistory)
+    }
+
+    private func shouldHandOffFocus(in window: NSWindow, fallback: NSView?) -> Bool {
+        guard let current = window.firstResponder else { return true }
+        if current === window { return true }
+        if let fallback, current === fallback { return true }
+        if let currentView = current as? NSView, currentView.isHiddenOrHasHiddenAncestor {
+            return true
+        }
+        return false
+    }
+}
+
 /// Top-left origin, so a stack laid out inside a scroll view reads top-to-bottom.
 ///
 /// Four files declared their own one-line copy of this (`FillInFlippedDocumentView`,

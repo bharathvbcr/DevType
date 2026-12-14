@@ -232,17 +232,19 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let allActions: [AITransformKind]
     private var filteredActions: [AITransformKind] = []
     private var selection = 0
-    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var hasLoadedInitialProjection = false
-    private lazy var announcementCoordinator = VoiceOverAnnouncementCoordinator(
-        post: { [weak self] message, priority, allowDuringVoiceCapture in
-            self?.onAnnouncement?(message, priority)
-            DevTypeAccessibility.announce(
-                message,
-                priority: priority,
-                allowDuringVoiceCapture: allowDuringVoiceCapture
-            )
-        }
+    private lazy var accessibilityCoordinator = FloatingPanelAccessibilityCoordinator(
+        keyViewLoopCoordinator: KeyViewLoopCoordinator(),
+        announcementCoordinator: VoiceOverAnnouncementCoordinator(
+            post: { [weak self] message, priority, allowDuringVoiceCapture in
+                self?.onAnnouncement?(message, priority)
+                DevTypeAccessibility.announce(
+                    message,
+                    priority: priority,
+                    allowDuringVoiceCapture: allowDuringVoiceCapture
+                )
+            }
+        )
     )
 
     private let searchField = NSSearchField()
@@ -368,6 +370,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
         // Search Field
         searchField.placeholderString = loc.s("ai.panel.searchPlaceholder")
+        searchField.setAccessibilityLabel(loc.s("ai.panel.searchLabel"))
+        if let reason = modelUnavailable {
+            searchField.setAccessibilityHelp(AITransformFlow.localizedAvailability(reason, loc: loc))
+        }
         searchField.dtBindFont(style: .footnote)
         searchField.focusRingType = .default
         searchField.delegate = self
@@ -403,6 +409,14 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.placeholderString = modelUnavailable == nil
             ? loc.s("ai.palette.hint.pick") + " / " + loc.s("ai.panel.customPrompt")
             : loc.s("ai.palette.customUnavailable")
+        customField.setAccessibilityLabel(loc.s("ai.panel.customPromptLabel"))
+        if let reason = modelUnavailable {
+            customField.setAccessibilityHelp(
+                "\(loc.s("ai.palette.customUnavailable")). \(AITransformFlow.localizedAvailability(reason, loc: loc))"
+            )
+        } else {
+            customField.setAccessibilityHelp(loc.s("ai.palette.hint.pick"))
+        }
         customField.isEnabled = modelUnavailable == nil
         customField.focusRingType = .default
         customField.delegate = self
@@ -549,9 +563,14 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         emptyState.addSubview(stack)
-        emptyState.setAccessibilityElement(true)
-        emptyState.setAccessibilityRole(.group)
-        emptyState.setAccessibilityLabel(loc.s("ai.palette.empty"))
+        let emptyTitle = loc.s("ai.palette.empty")
+        let emptyHint = loc.s("ai.palette.emptyHint")
+        emptyState.dtHideSubviewsFromAccessibility()
+        emptyState.dtApplyAccessibility(
+            role: .group,
+            label: emptyHint.isEmpty ? emptyTitle : "\(emptyTitle). \(emptyHint)",
+            help: emptyHint
+        )
         root.addSubview(emptyState)
 
         NSLayoutConstraint.activate([
@@ -577,7 +596,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        announcementCoordinator.reset(clearHistory: true)
+        accessibilityCoordinator.resetAnnouncements(clearHistory: true)
     }
 
     func focusSearch() {
@@ -591,9 +610,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     @discardableResult
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
+        accessibilityCoordinator.updateTitle(loc.s("ai.palette.title"), on: targetPanel)
         let tableSection: [NSView] = filteredActions.isEmpty ? [] : [tableView]
         let footerSection: [NSView] = [saveSelectionButton].compactMap { $0 }
-        return keyViewLoopCoordinator.update(
+        return accessibilityCoordinator.updateKeyViewLoop(
             sections: [
                 [searchField],
                 tableSection,
@@ -601,7 +621,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
                 footerSection
             ],
             in: targetPanel,
-            preferredInitialFirstResponder: searchField
+            preferredInitialFirstResponder: searchField,
+            allowAsyncFocusHandoff: false
         )
     }
 
@@ -689,9 +710,9 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
                 let title = loc.s("ai.palette.empty")
                 let subtitle = loc.s("ai.palette.emptyHint")
                 let emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
-                announcementCoordinator.announceCoalesced(emptyAnnouncement)
+                accessibilityCoordinator.announceCoalesced(emptyAnnouncement)
             } else {
-                announcementCoordinator.announceCoalesced(
+                accessibilityCoordinator.announceCoalesced(
                     VoiceOverAnnouncementCoordinator.resultsCountMessage(projection.actions.count, localization: loc)
                 )
             }

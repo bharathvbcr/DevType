@@ -56,6 +56,11 @@ enum DevTypeAccessibility {
     @MainActor
     static var isVoiceCaptureActive = false
 
+    /// Internal test observer invoked on the main actor before the VoiceOver enabled gate so
+    /// headless CI suites can verify emitted announcements routed through `DevTypeAccessibility`.
+    @MainActor
+    static var announcementObserverForTesting: ((String, NSAccessibilityPriorityLevel) -> Void)?
+
     /// Pure guard deciding whether an announcement should be posted given VoiceOver and
     /// voice capture state. Urgent (`.high`) announcements bypass the capture suppression.
     static func shouldPostAnnouncement(
@@ -115,6 +120,7 @@ enum DevTypeAccessibility {
         priority: NSAccessibilityPriorityLevel,
         allowDuringVoiceCapture: Bool
     ) {
+        announcementObserverForTesting?(message, priority)
         guard shouldPostAnnouncement(
             message,
             priority: priority,

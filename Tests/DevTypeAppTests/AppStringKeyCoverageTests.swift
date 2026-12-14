@@ -286,7 +286,16 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "ai.preview.diff.announced.unified",
             "ai.preview.diff.announced.split",
             "ai.preview.announce.showingDiff",
-            "ai.preview.announce.showingResult"
+            "ai.preview.announce.showingResult",
+            "ai.preview.copied",
+            "ai.preview.diff.hunk.badge",
+            "ai.preview.diff.hunk.axInsertion",
+            "ai.preview.diff.hunk.axDeletion",
+            "ai.preview.diff.hunk.axReplacement",
+            "ai.panel.searchLabel",
+            "ai.panel.customPromptLabel",
+            "ai.undo.restored",
+            "ai.undo.empty"
         ] {
             assertResolves(key, origin: "AIPreviewPanel")
         }

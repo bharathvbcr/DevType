@@ -155,3 +155,12 @@
 "ai.palette.row.axLabel" = "%@, %@";
 "ai.palette.row.axHelp" = "Press Return to run. Press %@ for quick pick.";
 "ai.palette.row.axHelpNoShortcut" = "Press Return to run.";
+"ai.preview.copied" = "Copied";
+"ai.preview.diff.hunk.badge" = "Change %d of %d";
+"ai.preview.diff.hunk.axInsertion" = "Change %d of %d. Added: %@";
+"ai.preview.diff.hunk.axDeletion" = "Change %d of %d. Removed: %@";
+"ai.preview.diff.hunk.axReplacement" = "Change %d of %d. Removed: %@. Added: %@";
+"ai.panel.searchLabel" = "Search AI transforms";
+"ai.panel.customPromptLabel" = "Custom AI instruction";
+"ai.undo.restored" = "Restored original text";
+"ai.undo.empty" = "Nothing to undo";

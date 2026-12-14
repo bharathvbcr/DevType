@@ -424,10 +424,19 @@ extension AppDelegate {
     func performUndoLastAI(sourceApp: NSRunningApplication?) {
         guard let original = AIUndoStore.consume() else {
             refreshStatusItemUI()
+            ToastPanel.show(
+                LocalizationManager.shared.s("ai.undo.empty"),
+                symbol: "arrow.uturn.backward.circle",
+                preempt: true
+            )
             sourceApp?.activate()
             return
         }
         refreshStatusItemUI()
+        ToastPanel.show(
+            LocalizationManager.shared.s("ai.undo.restored"),
+            symbol: "arrow.uturn.backward.circle"
+        )
         injectPaletteText(original, sourceApp: sourceApp)
     }
 
