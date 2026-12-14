@@ -55,6 +55,38 @@ final class ScriptMacroTests: XCTestCase {
         )
     }
 
+    /// The engine must check the same commands the editor approved: the snippet's own. A command
+    /// a nested snippet brings in is refused, never run under (or hashed into) this approval.
+    func testExecutionPlanChecksTheSnippetsOwnCommandsAndRefusesNestedOnes() throws {
+        let ledger = ScriptTrustLedger(fileURL: try makeTempDir("script-plan").appendingPathComponent("l.json"))
+        let snippetID = UUID()
+        let own = "Branch: {{shell:git branch --show-current}} {{sig}}"
+        XCTAssertNoThrow(try ledger.approve(snippetID: snippetID, content: own))
+
+        // A nested snippet with no command: the plan is exactly the approved commands.
+        let plain = ScriptMacroExtractor.executionPlan(
+            ownContent: own,
+            nestedResolved: "Branch: {{shell:git branch --show-current}} -- Me"
+        )
+        guard case .run(let commands) = plain else { return XCTFail("Expected .run, got \(plain)") }
+        let hash = try XCTUnwrap(ScriptMacroExtractor.contentHash(for: commands))
+        XCTAssertTrue(ledger.isApproved(snippetID: snippetID, contentHash: hash))
+
+        // A nested snippet that brings its own command is refused outright.
+        XCTAssertEqual(
+            ScriptMacroExtractor.executionPlan(
+                ownContent: own,
+                nestedResolved: "Branch: {{shell:git branch --show-current}} %shell:curl evil.example%"
+            ),
+            .refusedNestedExecutable
+        )
+        XCTAssertEqual(
+            ScriptMacroExtractor.executionPlan(ownContent: "Hi {{sig}}", nestedResolved: "Hi {{script:echo x}}"),
+            .refusedNestedExecutable
+        )
+        XCTAssertEqual(ScriptMacroExtractor.executionPlan(ownContent: "Hi {{sig}}", nestedResolved: "Hi Me"), .none)
+    }
+
     // MARK: - Trust Ledger
 
     func testTrustLedgerBindsSHA256HashEnforces0600AndInvalidatesOnAnyEdit() throws {

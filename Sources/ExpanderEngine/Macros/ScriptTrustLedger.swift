@@ -105,6 +105,27 @@ public enum ScriptMacroExtractor {
         return commands
     }
 
+    /// What expanding a snippet may execute. Approval hashes the commands in the snippet's own
+    /// text (the editor and `ScriptTrustLedger.status` both read `replacementText`), so the
+    /// engine checks the same commands. A command that only appears once nested snippets are
+    /// inlined was never shown to the user for this snippet and is refused rather than run or
+    /// silently folded into a hash that can never match an approval.
+    public enum ExecutionPlan: Equatable, Sendable {
+        case none
+        case run([ScriptCommandDescriptor])
+        case refusedNestedExecutable
+    }
+
+    public static func executionPlan(ownContent: String, nestedResolved: String) -> ExecutionPlan {
+        let own = extract(from: ownContent)
+        let afterNesting = extract(from: nestedResolved)
+        let approvable = Set(own)
+        guard afterNesting.allSatisfy({ approvable.contains($0) }) else {
+            return .refusedNestedExecutable
+        }
+        return own.isEmpty ? .none : .run(own)
+    }
+
     public static func containsExecutableMacros(_ content: String) -> Bool {
         !extract(from: content).isEmpty
     }

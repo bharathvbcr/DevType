@@ -691,6 +691,7 @@
 "script.error.secretBlocked" = "Shell and script macros cannot run inside Secret snippets.";
 "script.error.secureInput" = "Shell and script macros are paused while Secure Input is active.";
 "script.error.unapproved" = "Approve this snippet's script in the editor before expanding it.";
+"script.error.nested" = "A nested snippet contains a shell or script command. Commands run only from the snippet that was approved, so move the command into this snippet and approve it there.";
 "script.error.empty" = "Script command is empty.";
 "script.error.spawnFailed" = "Could not launch the script process.";
 "script.error.timedOut" = "The script exceeded its execution timeout and was stopped.";

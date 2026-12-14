@@ -125,7 +125,22 @@ extension EventTapEngine {
             lookup: lookup,
             budget: nestedBudget
         )
-        let scriptCommands = ScriptMacroExtractor.extract(from: nestedResolved)
+        let scriptCommands: [ScriptCommandDescriptor]
+        switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
+        case .none:
+            scriptCommands = []
+        case .run(let commands):
+            scriptCommands = commands
+        case .refusedNestedExecutable:
+            refuseAfterSwallow(
+                reason: "Shell/script macro comes from a nested snippet",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.nested")
+            return
+        }
         if !scriptCommands.isEmpty {
             guard validateScriptExecutionAllowed(
                 snippet: snippet,

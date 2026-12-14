@@ -664,6 +664,7 @@
 "script.error.secretBlocked" = "비밀 스니펫 내에서는 셸 및 스크립트 매크로를 실행할 수 없습니다.";
 "script.error.secureInput" = "보안 입력이 활성화된 동안 셸 및 스크립트 매크로가 일시 중지됩니다.";
 "script.error.unapproved" = "확장하기 전에 편집기에서 이 스니펫의 스크립트를 승인하세요.";
+"script.error.nested" = "중첩된 스니펫에 셸 또는 스크립트 명령이 있습니다. 명령은 승인된 스니펫에서만 실행되므로 명령을 이 스니펫으로 옮긴 후 승인하세요.";
 "script.error.empty" = "스크립트 명령이 비어 있습니다.";
 "script.error.spawnFailed" = "스크립트 프로세스를 시작할 수 없습니다.";
 "script.error.timedOut" = "스크립트가 실행 시간 제한을 초과하여 중지되었습니다.";
