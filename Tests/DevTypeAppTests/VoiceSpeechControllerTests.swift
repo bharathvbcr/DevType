@@ -746,6 +746,32 @@ final class VoiceSpeechControllerTests: XCTestCase {
         )
     }
 
+    func testHUDSuppressedPreviewStillMarksSpeechPlaybackActiveForVoiceOver() async {
+        _ = NSApplication.shared
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        await speechController.speak("Preferences preview sample", suppressHUD: true).value
+        let generation = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.didStart, generation: generation)
+        await yieldMainActor(for: 0.05)
+        XCTAssertTrue(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "VoiceOver announcements must not talk over a preview just because its HUD is hidden"
+        )
+
+        await coordinator.handleDelegateEvent(.didFinish, generation: generation)
+        await yieldMainActor(for: 0.05)
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+    }
+
     func testSystemLifecycleObserverStopsActiveVoiceSpeechOnSleepAndLock() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()

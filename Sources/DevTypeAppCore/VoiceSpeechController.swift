@@ -398,10 +398,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
             if didBecomeActive {
                 notifyStateObservers(true)
             }
+            // VoiceOver suppression follows playback, not the HUD: a HUD-suppressed Preferences
+            // preview is still audio that announcements would talk over.
+            Task { @MainActor in
+                DevTypeAccessibility.setSpeechPlaybackActive(true, source: Self.accessibilityPlaybackSource)
+            }
             if shouldUpdateHUD {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    DevTypeAccessibility.setSpeechPlaybackActive(true, source: Self.accessibilityPlaybackSource)
                     guard let hud = self.hudProvider() else { return }
                     hud.onStopSpeaking = { [weak self] in self?.stop() }
                     hud.updateState(.speaking(
@@ -423,10 +427,12 @@ public final class VoiceSpeechController: @unchecked Sendable {
             if didBecomeActive {
                 notifyStateObservers(true)
             }
+            Task { @MainActor in
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+            }
             if shouldUpdateHUD {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
                     guard let hud = self.hudProvider() else { return }
                     hud.onStopSpeaking = { [weak self] in self?.stop() }
                     hud.updateState(.speaking(
