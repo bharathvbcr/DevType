@@ -1209,6 +1209,8 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     private var glowActive = true
     private var lastMaskSize: CGSize?
     private var lastMaskRasterizedAt: CFTimeInterval?
+    /// Audio level the installed mask was rasterized at; nil when no mask is cached.
+    private var lastMaskLevel: CGFloat?
 
     override convenience init(frame frameRect: NSRect) {
         self.init(frame: frameRect, prefersLiquidGlass: true, nowProvider: CACurrentMediaTime)
@@ -1340,6 +1342,28 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
     private func resetMaskCache() {
         lastMaskSize = nil
         lastMaskRasterizedAt = nil
+        lastMaskLevel = nil
+    }
+
+    /// Whether the installed visual-effect mask can stay. A zero level reuses it only when it
+    /// was itself rasterized at zero: when the level falls to 0 (Reduce Motion, glow off) inside
+    /// the throttle window, the last wobbly mask must be replaced once by the still one.
+    static func canReuseMask(
+        hasValidMask: Bool,
+        level: CGFloat,
+        lastMaskLevel: CGFloat?,
+        now: CFTimeInterval,
+        lastRasterizedAt: CFTimeInterval?,
+        throttleInterval: CFTimeInterval = maskThrottleInterval
+    ) -> Bool {
+        guard hasValidMask else { return false }
+        if level == 0 {
+            return lastMaskLevel == 0
+        }
+        if let lastRasterizedAt, now - lastRasterizedAt < throttleInterval {
+            return true
+        }
+        return false
     }
 
     private func updateBlobPath() {
@@ -1374,14 +1398,14 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         let now = nowProvider()
         let size = bounds.size
         let hasValidMask = surfaceContainer.hasVisualEffectMask && lastMaskSize == size
-        if hasValidMask {
-            if level == 0 {
-                return
-            }
-            if let lastMaskRasterizedAt,
-               now - lastMaskRasterizedAt < Self.maskThrottleInterval {
-                return
-            }
+        if Self.canReuseMask(
+            hasValidMask: hasValidMask,
+            level: level,
+            lastMaskLevel: lastMaskLevel,
+            now: now,
+            lastRasterizedAt: lastMaskRasterizedAt
+        ) {
+            return
         }
 
         surfaceContainer.setVisualEffectMaskImage(
@@ -1389,6 +1413,7 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
         )
         lastMaskSize = size
         lastMaskRasterizedAt = now
+        lastMaskLevel = level
         maskRasterizationCount += 1
     }
 }

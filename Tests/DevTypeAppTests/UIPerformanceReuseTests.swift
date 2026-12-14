@@ -450,6 +450,23 @@ final class UIPerformanceReuseTests: XCTestCase {
         )
     }
 
+    func testVoiceHUDMaskRasterizesOnceWhenTheLevelFallsToZeroInsideTheThrottleWindow() {
+        typealias Blob = LiquidGlassBlobHUDView
+        // Wobbly mask installed 10 ms ago; the level now drops to 0 (Reduce Motion / glow off).
+        XCTAssertFalse(
+            Blob.canReuseMask(hasValidMask: true, level: 0, lastMaskLevel: 0.3, now: 100.01, lastRasterizedAt: 100.0),
+            "a stale non-zero mask must be replaced once the level reaches 0, even inside the throttle window"
+        )
+        // Once the still mask is installed, zero-level layouts reuse it indefinitely.
+        XCTAssertTrue(Blob.canReuseMask(hasValidMask: true, level: 0, lastMaskLevel: 0, now: 500, lastRasterizedAt: 100))
+        // Non-zero levels keep the 50 ms throttle.
+        XCTAssertTrue(Blob.canReuseMask(hasValidMask: true, level: 0.2, lastMaskLevel: 0.3, now: 100.01, lastRasterizedAt: 100))
+        XCTAssertFalse(Blob.canReuseMask(hasValidMask: true, level: 0.2, lastMaskLevel: 0.3, now: 100.06, lastRasterizedAt: 100))
+        // No valid mask (size change, rebuilt backdrop) always rasterizes.
+        XCTAssertFalse(Blob.canReuseMask(hasValidMask: false, level: 0, lastMaskLevel: 0, now: 100, lastRasterizedAt: 100))
+        XCTAssertFalse(Blob.canReuseMask(hasValidMask: true, level: 0, lastMaskLevel: nil, now: 100, lastRasterizedAt: nil))
+    }
+
     func testVoiceHUDMaskRebuildsImmediatelyOnBoundsAndSurfaceChanges() {
         _ = NSApplication.shared
         defer { ThemeEngine.shared.resetSimulation() }
