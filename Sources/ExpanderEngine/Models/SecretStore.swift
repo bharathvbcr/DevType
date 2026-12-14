@@ -505,7 +505,7 @@ extension SecretBackingStore {
     public func resetVault() -> Bool { true }
     public func vaultSyncStatus() -> VaultSyncStatus {
         VaultSyncStatus(
-            tier: .localFileKeychain,
+            tier: .localLoginKeychain,
             readiness: .unavailableUnprovisioned,
             keyEpochStatus: .empty,
             isSyncEnabled: false
@@ -646,10 +646,10 @@ public enum SecretVaultHealth: Equatable {
 /// Active Keychain tier backing `com.devtype.masterkey`.
 public enum SecretKeychainTier: String, Equatable {
     /// File-based login Keychain (`ThisDeviceOnly`). Always available, including self-signed builds.
-    case localFileKeychain = "local-keychain"
+    case localLoginKeychain = "local-login-keychain"
     /// macOS Data Protection Keychain with iCloud Keychain sync (`kSecUseDataProtectionKeychain`
     /// + `kSecAttrSynchronizable`). Available only on provisioned Developer ID builds with opt-in.
-    case iCloudDataProtection = "icloud-data-protection"
+    case iCloudDataProtectionKeychain = "icloud-data-protection-keychain"
 }
 
 /// Whether the running build can use iCloud Keychain via the Data Protection Keychain.
@@ -2246,13 +2246,13 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     }
 
     public var activeKeychainTier: SecretKeychainTier {
-        (syncBacking.isAvailable && isVaultSyncEnabled) ? .iCloudDataProtection : .localFileKeychain
+        (syncBacking.isAvailable && isVaultSyncEnabled) ? .iCloudDataProtectionKeychain : .localLoginKeychain
     }
 
     /// The stored master key text from the active tier: the synced item first when Vault Sync
     /// is on, then the local keychain item.
     private func storedMasterKeyFromActiveTiers() -> String? {
-        if activeKeychainTier == .iCloudDataProtection {
+        if activeKeychainTier == .iCloudDataProtectionKeychain {
             let synced = syncBacking.readSynchronizableMasterKey(account: masterAccount)
             if synced.status == errSecSuccess, let stored = synced.value { return stored }
         }
@@ -2261,7 +2261,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
 
     /// An item exists on an active tier, whether or not this identity can read it.
     private func hasAnyMasterKeyItem() -> Bool {
-        if activeKeychainTier == .iCloudDataProtection {
+        if activeKeychainTier == .iCloudDataProtectionKeychain {
             let synced = syncBacking.readSynchronizableMasterKey(account: masterAccount)
             if synced.status != errSecItemNotFound && synced.status != errSecMissingEntitlement {
                 return true
@@ -2305,7 +2305,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         let key = SymmetricKey(size: .bits256)
         let encoded = key.withUnsafeBytes { Data($0) }.base64EncodedString()
 
-        if activeKeychainTier == .iCloudDataProtection {
+        if activeKeychainTier == .iCloudDataProtectionKeychain {
             let syncStatus = syncBacking.writeSynchronizableMasterKey(encoded, account: masterAccount)
             diagnostics.note("master key created (iCloud Keychain)", syncStatus)
             if syncStatus == errSecSuccess {
@@ -2983,7 +2983,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         case .unavailableRuntime(let status): syncLabel = "unavailable (\(status))"
         }
         let keyEpoch = keyEpochStatusLocked(snapshot)
-        return "archive: \(archiveState), keychain-resident: \(keychainResident), master key: \(keyState), tier: \(activeKeychainTier.rawValue), sync: \(syncLabel), key-fingerprint: \(keyEpoch.diagnosticLabel)"
+        return "archive: \(archiveState), keychain-resident: \(keychainResident), master key: \(keyState), tier: \(activeKeychainTier.rawValue), sync: \(syncLabel), key guard: \(keyEpoch.diagnosticLabel)"
     }
 }
 

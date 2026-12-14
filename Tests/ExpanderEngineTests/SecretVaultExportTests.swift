@@ -508,10 +508,10 @@ final class SecretVaultExportTests: XCTestCase {
         let legacyJSON = #"{"version":1,"entries":{"\#(secretID)":"\#(blob)"}}"#
         let legacyData = Data(legacyJSON.utf8)
 
-        let decoded = try XCTUnwrap(EncryptedSecretArchive.decodeArchive(legacyData))
+        let decoded = try XCTUnwrap(EncryptedSecretArchive.decodeDocument(legacyData))
         XCTAssertEqual(decoded.version, EncryptedSecretArchive.legacyVersion)
         XCTAssertNil(decoded.keyFingerprint)
-        XCTAssertEqual(decoded.entries[secretID], blob)
+        XCTAssertEqual(decoded.entries[secretID]?.blob, blob)
 
         // Mount a store over the v1 archive with the matching master key.
         let tier = InMemorySecretBackingStore()
@@ -530,7 +530,7 @@ final class SecretVaultExportTests: XCTestCase {
         // Writing a new entry upgrades the on-disk archive to v2 with keyFingerprint.
         let secondID = UUID().uuidString
         XCTAssertEqual(store.set("new-v2-value", account: secondID), errSecSuccess)
-        let upgraded = try XCTUnwrap(EncryptedSecretArchive.decodeArchive(try Data(contentsOf: archiveURL)))
+        let upgraded = try XCTUnwrap(EncryptedSecretArchive.decodeDocument(try Data(contentsOf: archiveURL)))
         XCTAssertEqual(upgraded.version, EncryptedSecretArchive.version)
         XCTAssertEqual(upgraded.keyFingerprint, EncryptedSecretArchive.keyFingerprint(for: key))
         XCTAssertEqual(store.value(account: secretID), "legacy-value")

@@ -109,9 +109,12 @@ final class SecretVaultSyncTests: XCTestCase {
             .missingKeyWithSealedEntries
         )
 
-        // Attempting to write another secret must not overwrite the protected archive.
+        // Attempting to write another secret must not overwrite the protected archive: the value
+        // falls back to the keychain tier (#248's fail-closed contract, kept over #249's
+        // errSecAuthFailed) and secrets.enc stays byte-for-byte as it was.
         let otherID = UUID().uuidString
-        XCTAssertNotEqual(storeB.set("other-secret", account: otherID), errSecSuccess)
+        XCTAssertEqual(storeB.set("other-secret", account: otherID), errSecSuccess)
+        XCTAssertEqual(tierB.value(account: otherID), "other-secret")
         XCTAssertEqual(
             try Data(contentsOf: archiveURL),
             originalArchiveBytes,
@@ -136,9 +139,12 @@ final class SecretVaultSyncTests: XCTestCase {
         )
         let (storeB, _) = makeStore(tier: tierB)
 
-        XCTAssertNil(storeB.masterKey(createIfNeeded: true))
         XCTAssertEqual(storeB.vaultSyncStatus().keyEpochStatus, .keyFingerprintMismatch)
-        XCTAssertNotEqual(storeB.set("new-value", account: UUID().uuidString), errSecSuccess)
+        // Fail-closed for the archive (#248's contract, kept over #249's errSecAuthFailed): the
+        // value lands on the keychain tier, and secrets.enc is never rewritten under a foreign key.
+        let newID = UUID().uuidString
+        XCTAssertEqual(storeB.set("new-value", account: newID), errSecSuccess)
+        XCTAssertEqual(tierB.value(account: newID), "new-value")
         XCTAssertEqual(try Data(contentsOf: archiveURL), originalArchiveBytes)
     }
 
@@ -169,23 +175,22 @@ final class SecretVaultSyncTests: XCTestCase {
         XCTAssertFalse(description.contains(foreignKeyBase64))
         XCTAssertFalse(description.contains(foreignFingerprint))
 
+        // One report line carries tier, sync and key guard: the "Storage:" line.
         let lines = DiagnosticReport.captureSecretLines(
-            secretCount: 1,
-            biometryDescription: "available (Touch ID)",
-            requireAuthentication: true,
-            reuseWindowSeconds: 30,
-            clipboardAutoClearSeconds: 90,
-            lastOutcomeDescription: "ok",
-            pendingMigrationCount: 0,
-            accountsNeedingAuthorizationCount: 0,
-            pendingCleanupCount: 0,
-            keychainLocked: false,
+            snippets: [],
+            availability: .biometry("Touch ID"),
+            defaults: defaults,
+            accessDiagnostics: SecretAccessDiagnostics(),
+            pendingMigrationCount: { 0 },
+            pendingAuthorizationCount: { 0 },
+            pendingCleanupCount: { 0 },
+            keychainLocked: { false },
             storageDescription: { storeB.storageDescription() },
-            vaultSyncSummary: { storeB.vaultSyncDiagnosticLine() },
-            trail: []
+            vaultHealth: { storeB.vaultHealth() }
         )
         let joined = lines.joined(separator: "\n")
-        XCTAssertTrue(joined.contains("Vault sync: tier: local-login-keychain"))
+        XCTAssertTrue(joined.contains("tier: local-login-keychain"), joined)
+        XCTAssertEqual(lines.filter { $0.contains("key guard:") }.count, 1, joined)
         XCTAssertTrue(joined.contains("key guard: MISMATCH"))
         XCTAssertFalse(joined.contains(secretValue))
         XCTAssertFalse(joined.contains(secretUUID.uuidString))
@@ -386,9 +391,12 @@ final class SecretVaultSyncTests: XCTestCase {
 
         XCTAssertTrue(storeB.resetVault())
         let quarantined = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            .filter { $0.hasPrefix("secrets.enc.unreadable") }
+            .filter { $0.hasPrefix("secrets.enc.orphaned") }
         XCTAssertEqual(quarantined.count, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: archiveURL.path))
+        // #248's reset writes a fresh, empty v2 header sealed to the new key epoch.
+        let fresh = try XCTUnwrap(EncryptedSecretArchive.decodeDocument(try Data(contentsOf: archiveURL)))
+        XCTAssertTrue(fresh.entries.isEmpty)
+        XCTAssertNotNil(fresh.keyFingerprint)
 
         let freshID = UUID().uuidString
         XCTAssertEqual(storeB.set("fresh-secret", account: freshID), errSecSuccess)
