@@ -101,6 +101,7 @@ enum AITransformFlow {
                         sourceApp: sourceApp,
                         forcePreview: picked.requiresPreview,
                         replacing: selection.replacement,
+                        modelAvailable: modelUnavailable == nil,
                         nestedSnippetLookup: nestedSnippetLookup(),
                         loc: loc,
                         checklistStore: checklistStore,
@@ -132,6 +133,7 @@ enum AITransformFlow {
     /// safe prompt macro expansion, and `AIPromptLeakGuard` via `onInject`.
     static func presentFromDirectHotkey(
         selection picked: AIActionSelection,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
@@ -194,6 +196,7 @@ enum AITransformFlow {
                 sourceApp: frontmostApp,
                 forcePreview: picked.requiresPreview,
                 replacing: selection.replacement,
+                modelAvailable: modelAvailable,
                 nestedSnippetLookup: nestedSnippetLookup(),
                 loc: loc,
                 checklistStore: checklistStore,
@@ -225,6 +228,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        modelAvailable: Bool? = nil,
         nestedSnippetLookup: @escaping (String) -> String?,
         clipboardText: @autoclosure () -> String? = NSPasteboard.general.string(forType: .string),
         loc: LocalizationManager = .shared,
@@ -253,6 +257,7 @@ enum AITransformFlow {
                 forcePreview: shouldForcePreview,
                 restoreOnCancel: restoreOnCancel,
                 replacing: replacing,
+                modelAvailable: modelAvailable,
                 loc: loc,
                 checklistStore: checklistStore,
                 onInject: deliver
@@ -435,8 +440,9 @@ enum AITransformFlow {
             return
         }
 
+        let availability = modelAvailability()
         if picked.kind.requiresModel {
-            switch modelAvailability() {
+            switch availability {
             case .available:
                 break
             case .unavailable(let reason):
@@ -456,6 +462,7 @@ enum AITransformFlow {
                 sourceApp: targetApp,
                 forcePreview: picked.requiresPreview,
                 replacing: resolved.replacement,
+                modelAvailable: availability == .available,
                 nestedSnippetLookup: nestedSnippetLookup(),
                 loc: loc,
                 checklistStore: checklistStore,
@@ -660,6 +667,7 @@ enum AITransformFlow {
                     sourceApp: nil,
                     forcePreview: true,
                     replacing: nil,
+                    modelAvailable: modelUnavailable == nil,
                     nestedSnippetLookup: defaultNestedSnippetLookup(),
                     loc: loc,
                     checklistStore: checklistStore,

@@ -771,4 +771,30 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertTrue(modelTonePopup.isEnabled)
         XCTAssertEqual(modelRuns, 2)
     }
+
+    /// Integration (#165 + #228): `resolvePromptAndRun` is the coordinator every picker
+    /// now runs through, so it must forward the caller's model availability to the preview
+    /// rather than letting the panel fall back to a synchronous probe of its own.
+    func testPromptCoordinatorForwardsModelAvailabilityToPreviewMenus() throws {
+        LocalizationManager.shared.language = .en
+        let expectedLocalKinds = AITransformKind.palette(modelAvailable: false)
+
+        AITransformFlow.resolvePromptAndRun(
+            input: "# Heading\n\n**bold** body",
+            picked: AIActionSelection(kind: .removeMarkdown),
+            sourceApp: nil,
+            forcePreview: true,
+            replacing: nil,
+            modelAvailable: false,
+            nestedSnippetLookup: { _ in nil },
+            clipboardText: nil,
+            onInject: { _, _, _ in XCTFail("Presenting a preview must never replace on its own") }
+        )
+
+        let panel = try openPanel()
+        let (tonePopup, kindPopup) = try popups(in: panel)
+        let menuKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
+        XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
+        XCTAssertFalse(tonePopup.isEnabled)
+    }
 }
