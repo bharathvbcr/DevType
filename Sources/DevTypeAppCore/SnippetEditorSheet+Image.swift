@@ -63,10 +63,7 @@ extension SnippetEditorController {
         if has {
             stopAuditionSpeechIfNeeded()
         }
-        editorContainer?.isHidden = has
-        macroButton?.isHidden = has
-        fillInButton?.isHidden = has
-        imagePreviewBar?.isHidden = !has
+        updateComposerModeUI()
         if has {
             let image: NSImage?
             if let pickedImageURL {

@@ -10,7 +10,10 @@ final class AISnippetsPreferencesTests: XCTestCase {
 
     private let loc = LocalizationManager.shared
 
-    private var savedAIEnabled = false
+    private var savedAIEnabled = true
+    private var savedTypedTriggers = false
+    private var savedProviderMode: AIProviderMode = .automatic
+    private var savedLocalModelOverride: String?
     private var savedRemovesMarkdown = true
     private var savedSemanticRouting = false
     private var savedTagSuggestions = false
@@ -24,6 +27,9 @@ final class AISnippetsPreferencesTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         savedAIEnabled = AIPreferences.isEnabled
+        savedTypedTriggers = AIPreferences.isTypedTriggersEnabled
+        savedProviderMode = AIPreferences.providerMode
+        savedLocalModelOverride = AIPreferences.localModelOverride
         savedRemovesMarkdown = AIPreferences.removesMarkdown
         savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
         savedTagSuggestions = SnippetTagSuggester.isEnabled
@@ -44,6 +50,9 @@ final class AISnippetsPreferencesTests: XCTestCase {
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
         AIPreferences.isEnabled = savedAIEnabled
+        AIPreferences.isTypedTriggersEnabled = savedTypedTriggers
+        AIPreferences.providerMode = savedProviderMode
+        AIPreferences.localModelOverride = savedLocalModelOverride
         AIPreferences.removesMarkdown = savedRemovesMarkdown
         AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
         SnippetTagSuggester.isEnabled = savedTagSuggestions
@@ -87,9 +96,10 @@ final class AISnippetsPreferencesTests: XCTestCase {
             switchLabels,
             [
                 loc.s("prefs.ai.enable"),
+                loc.s("prefs.ai.typedTriggers"),
                 loc.s("prefs.ai.removeMarkdown"),
                 loc.s("prefs.ai.semanticRouting"),
-                loc.s("prefs.ai.tagSuggestions"),
+                loc.s("prefs.ai.tagSuggestions")
             ]
         )
         XCTAssertFalse(switchLabels.contains(loc.s("prefs.ai.lappiAsk")))
@@ -185,6 +195,66 @@ final class AISnippetsPreferencesTests: XCTestCase {
         XCTAssertTrue(SnippetTagSuggester.isEnabled)
     }
 
+    func testTypedTriggersSwitchPersistsAndFollowsMasterAIEnablement() throws {
+        AIPreferences.isEnabled = true
+        AIPreferences.isTypedTriggersEnabled = false
+
+        let pane = AIPreferencesViewController(featureAvailable: true, showExperimentalLappi: false)
+        _ = pane.view
+        pane.reload()
+
+        let switches = allSubviews(of: pane.view).compactMap { $0 as? NSSwitch }
+        let masterSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.enable") })
+        let typedTriggersSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.typedTriggers") })
+
+        XCTAssertEqual(masterSwitch.state, .on)
+        XCTAssertEqual(typedTriggersSwitch.state, .off)
+        XCTAssertTrue(typedTriggersSwitch.isEnabled)
+
+        typedTriggersSwitch.state = .on
+        trigger(typedTriggersSwitch)
+        XCTAssertTrue(AIPreferences.isTypedTriggersEnabled)
+
+        masterSwitch.state = .off
+        trigger(masterSwitch)
+        XCTAssertFalse(AIPreferences.isEnabled)
+        XCTAssertFalse(typedTriggersSwitch.isEnabled)
+    }
+
+    func testUnsupportedOSAIPaneIsVisibleInPreferencesAndShowsEnableAndShortcutControls() throws {
+        XCTAssertTrue(PreferencesTab.visibleCases.contains(.ai))
+
+        AIPreferences.isEnabled = true
+        let pane = AIPreferencesViewController(featureAvailable: false, showExperimentalLappi: false)
+        _ = pane.view
+        pane.reload()
+
+        let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
+        XCTAssertEqual(
+            cards.map { $0.accessibilityLabel() ?? "" },
+            [
+                loc.s("prefs.ai.enable.card"),
+                loc.s("prefs.ai.hotkey")
+            ]
+        )
+
+        let switches = allSubviews(of: pane.view).compactMap { $0 as? NSSwitch }
+        let enableSwitch = try XCTUnwrap(switches.first { $0.accessibilityLabel() == loc.s("prefs.ai.enable") })
+        XCTAssertEqual(switches.count, 1)
+        XCTAssertEqual(enableSwitch.state, .on)
+
+        enableSwitch.state = .off
+        trigger(enableSwitch)
+        XCTAssertFalse(AIPreferences.isEnabled)
+
+        let recorders = allSubviews(of: pane.view).compactMap { $0 as? ShortcutRecorderView }
+        XCTAssertEqual(recorders.count, 1)
+
+        let labels = allSubviews(of: pane.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(labels.contains(loc.s("ai.availability.requirement")))
+        XCTAssertTrue(labels.contains(loc.s("prefs.ai.localOnly.hint")))
+    }
+
     // MARK: - Output Mode per Action disclosure, grouping, summary, and restore defaults
 
     func testOutputModesStartsCollapsedExpandsAll24GroupedActionsAndUpdatesSummary() throws {
@@ -198,7 +268,10 @@ final class AISnippetsPreferencesTests: XCTestCase {
         let disclosure = try XCTUnwrap(buttons.first { $0.title == loc.s("prefs.ai.outputModes.showAll") })
         let restoreDefaults = try XCTUnwrap(buttons.first { $0.title == loc.s("prefs.ai.output.restoreDefaults") })
 
-        let popups = allSubviews(of: pane.view).compactMap { $0 as? NSPopUpButton }
+        let actionLabels = Set(AITransformKind.builtInPalette.map { loc.s($0.localizationKey) })
+        let popups = allSubviews(of: pane.view)
+            .compactMap { $0 as? NSPopUpButton }
+            .filter { actionLabels.contains($0.accessibilityLabel() ?? "") }
         XCTAssertEqual(popups.count, AITransformKind.builtInPalette.count)
         XCTAssertEqual(popups.count, 24)
 
@@ -249,6 +322,35 @@ final class AISnippetsPreferencesTests: XCTestCase {
         XCTAssertFalse(pane.isOutputModesExpanded)
         XCTAssertEqual(disclosure.title, loc.s("prefs.ai.outputModes.showAll"))
         XCTAssertTrue(isHiddenInHierarchy(rewritePopup))
+    }
+
+    func testDefaultAIPaneUnlocksFullControlsAndPersistsProviderMode() throws {
+        AIPreferences.providerMode = .automatic
+        let pane = AIPreferencesViewController()
+        _ = pane.view
+        pane.reload()
+
+        let cards = allSubviews(of: pane.view).compactMap { $0 as? GlassCardView }
+        XCTAssertEqual(cards.count, 5, "Default AI pane should unlock all 5 cards across macOS 14+")
+
+        let popups = allSubviews(of: pane.view).compactMap { $0 as? NSPopUpButton }
+        let providerPopup = try XCTUnwrap(popups.first { $0.accessibilityLabel() == loc.s("prefs.ai.provider") })
+        XCTAssertEqual(providerPopup.numberOfItems, AIProviderMode.allCases.count)
+
+        // Items carry their mode in representedObject (no tags are set), so select by mode.
+        func selectMode(_ mode: AIProviderMode) throws {
+            let index = try XCTUnwrap(providerPopup.itemArray.firstIndex {
+                ($0.representedObject as? String) == mode.rawValue
+            })
+            providerPopup.selectItem(at: index)
+        }
+        try selectMode(.localLLM)
+        trigger(providerPopup)
+        XCTAssertEqual(AIPreferences.providerMode, .localLLM)
+
+        try selectMode(.appleIntelligence)
+        trigger(providerPopup)
+        XCTAssertEqual(AIPreferences.providerMode, .appleIntelligence)
     }
 
     // MARK: - Snippets Typed Repetition card
@@ -304,6 +406,9 @@ final class AISnippetsPreferencesTests: XCTestCase {
     func testNewLocalizationKeysExistInAllShippedLanguages() {
         let keys = [
             "prefs.ai.behavior",
+            "prefs.ai.typedTriggers",
+            "prefs.ai.typedTriggers.hint",
+            "prefs.ai.localOnly.hint",
             "prefs.ai.outputModes.summary.default",
             "prefs.ai.outputModes.summary.custom",
             "prefs.ai.outputModes.showAll",
@@ -311,7 +416,7 @@ final class AISnippetsPreferencesTests: XCTestCase {
             "prefs.ai.outputModes.section.writing",
             "prefs.ai.outputModes.section.code",
             "prefs.ai.outputModes.section.formatTranslate",
-            "prefs.snippets.repetition.card",
+            "prefs.snippets.repetition.card"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)

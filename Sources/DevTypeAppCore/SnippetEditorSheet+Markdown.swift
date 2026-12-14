@@ -179,7 +179,7 @@ extension SnippetEditorController {
     @objc func applyMarkdownList(_ sender: Any?) { applyMarkdownFormat(.list) }
 
     private func applyMarkdownFormat(_ action: MarkdownFormatAction) {
-        guard !hasImage, !(plainChip?.isOn ?? true) else { return }
+        guard !hasImage, !isBuiltInAITransform, !(plainChip?.isOn ?? true) else { return }
         let result = MarkdownSyntaxHelper.apply(
             action,
             to: replacementView.string,

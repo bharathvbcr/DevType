@@ -77,6 +77,9 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .openTranscriptionStudio:
+            openTranscriptionStudio(nil)
+
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
@@ -155,17 +158,52 @@ extension AppDelegate {
         // The master AI switch above still does: this action lives on the AI surface, and
         // a user who turned that surface off should not find one of its rows still firing.
         if kind.requiresModel {
-            switch AITextTransformSupport.availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                DevTypeAlert.info(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: AITransformFlow.localizedAvailability(reason, loc: loc)
+            let syncAvailability = AITextTransformSupport.availability
+            if case .available = syncAvailability {
+                continuePaletteAI(
+                    kind: kind,
+                    customInstructions: customInstructions,
+                    sourceApp: sourceApp,
+                    selection: selection
                 )
                 return
             }
+            let generation = paletteAIGeneration
+            Task { @MainActor [weak self] in
+                let availability = await AITransformRouter.shared.availability()
+                guard let self, generation == self.paletteAIGeneration else { return }
+                switch availability {
+                case .available:
+                    self.continuePaletteAI(
+                        kind: kind,
+                        customInstructions: customInstructions,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                case .unavailable(let reason):
+                    DevTypeAlert.info(
+                        title: self.loc.s("ai.alert.unavailable.title"),
+                        message: AITransformFlow.localizedAvailability(reason, loc: self.loc)
+                    )
+                }
+            }
+            return
         }
+
+        continuePaletteAI(
+            kind: kind,
+            customInstructions: customInstructions,
+            sourceApp: sourceApp,
+            selection: selection
+        )
+    }
+
+    private func continuePaletteAI(
+        kind: AITransformKind,
+        customInstructions: String?,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
 
         switch selection {
         case .selection(let resolved):
@@ -258,17 +296,18 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) {
         let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
-        AITransformFlow.run(
+        AITransformFlow.resolvePromptAndRun(
             input: resolved.text,
-            kind: picked.kind,
+            picked: picked,
             sourceApp: sourceApp,
-            customInstructions: picked.customInstructions,
             forcePreview: picked.requiresPreview,
             replacing: resolved.replacement,
-            loc: loc
-        ) { [weak self] text, app, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-        }
+            nestedSnippetLookup: nestedSnippetLookup(),
+            loc: loc,
+            onInject: { [weak self] text, app, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+            }
+        )
     }
 
     private func presentPaletteSelectionFailure(
@@ -435,8 +474,16 @@ extension AppDelegate {
     }
 
     func presentAIPalette() {
-        AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
-        }
+        AITransformFlow.presentFromHotkey(
+            nestedSnippetLookup: { [weak self] in
+                self?.nestedSnippetLookup() ?? { _ in nil }
+            },
+            onSnippetUsed: { [weak self] snippetID in
+                self?.recordAISnippetUsed(snippetID: snippetID, fallback: nil)
+            },
+            onInject: { [weak self] text, sourceApp, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+            }
+        )
     }
 }

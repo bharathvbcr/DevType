@@ -111,6 +111,10 @@
 "prefs.hotkeys.macros.kind" = "動作";
 "prefs.hotkeys.macros.kind.insertText" = "テキストを挿入";
 "prefs.hotkeys.macros.kind.openURL" = "URL を開く";
+"prefs.hotkeys.macros.kind.aiTransform" = "AI 変換";
+"prefs.hotkeys.macros.aiTarget" = "AI コマンド";
+"prefs.hotkeys.macros.ai.savedItem" = "保存済み: %@";
+"prefs.hotkeys.macros.ai.stale" = "AI コマンドが見つからないか無効です — 削除して整理してください";
 "prefs.hotkeys.macros.argument" = "テキストまたは URL";
 "prefs.hotkeys.macros.shortcut" = "ショートカット";
 "prefs.hotkeys.failed.title" = "ショートカットを登録できませんでした";
@@ -155,8 +159,19 @@
 "prefs.advanced.reset.done" = "デフォルトのライブラリを復元しました。";
 "prefs.ai.enable.card" = "オンデバイス AI";
 "prefs.ai.enable" = "オンデバイス AI 変換を有効にする";
-"prefs.ai.privacy" = "有効にすると、入力型 AI トリガー用に最前面アプリの選択テキストを監視できます。テキストはこの Mac 内に留まり、クラウド API には送信されません。既定はオフです。";
+"prefs.ai.privacy" = "この Mac 上でローカルに実行されます。ショートカット、パレット、ホームのサンドボックス操作はすぐに利用できます。";
+"prefs.ai.typedTriggers" = "入力型トリガー用のバックグラウンド選択キャッシュ";
+"prefs.ai.typedTriggers.hint" = "任意。アクセシビリティ経由で選択テキストを監視し、入力型 AI トリガーが選択中のテキストを変換できるようにします。";
+"prefs.ai.localOnly.hint" = "Markdown の削除などのローカル変換はこの Mac ですぐに使えます。AI ショートカットとパレット操作を無効にするにはオフにしてください。";
 "prefs.ai.availability" = "モデルの状態: %@";
+"prefs.ai.provider" = "AI プロバイダ";
+"prefs.ai.provider.automatic" = "自動（Apple Intelligence → ローカル LLM）";
+"prefs.ai.provider.appleIntelligence" = "Apple Intelligence";
+"prefs.ai.provider.localLLM" = "ローカル LLM（Ollama / LM Studio）";
+"prefs.ai.localLLM.modelLabel" = "AI 変換モデル";
+"prefs.ai.localLLM.useSharedModel" = "音声モデルを使用（%@）";
+"prefs.ai.pill.localLLM" = "ローカル LLM";
+"prefs.ai.pill.onDevice" = "オンデバイス";
 "prefs.ai.unsupported.hint" = "オンデバイス AI 変換には Apple Intelligence 対応の macOS 26 以降が必要です。";
 "prefs.ai.hotkey" = "AI パレットのショートカット";
 "prefs.ai.hotkey.hint" = "現在の選択の上に AI アクションパレットを開きます。既定は ⌘⌥A です。";
@@ -234,6 +249,8 @@
 "prefs.voice.engine.whisper" = "ローカルWhisper（whisper.cpp）";
 "prefs.voice.speechModels.status.needsServer" = "ローカルサーバーが見つかりません";
 "prefs.voice.speechModels.status.needsSetup" = "セットアップが必要 — 音声設定を参照";
+"prefs.voice.speechModels.status.needsModel" = "モデルのダウンロードが必要";
+"prefs.voice.speechModels.status.modelCorrupt" = "モデルの検証に失敗";
 "prefs.voice.speechModels.source.cloud" = "クラウド";
 "prefs.voice.gemini.keyLabel" = "Gemini API キー（macOS キーチェーンに安全に保存）";
 "prefs.voice.gemini.placeholder.saved" = "キーを保存済み（••••••••••••••••）";
@@ -279,6 +296,9 @@
 "prefs.voice.localLLM.ultraFast" = "%@（1B — 超高速）";
 "prefs.voice.options.card" = "スマート音声入力の設定";
 "prefs.voice.tone" = "出力トーン";
+"prefs.voice.language" = "音声入力の言語";
+"prefs.voice.language.auto" = "自動検出";
+"prefs.voice.language.system" = "システムのデフォルト";
 "prefs.voice.verbatim" = "逐語モード (整形なしの生テキスト)";
 "prefs.voice.verbatim.hint" = "逐語モードはトーン設定より優先されます";
 "prefs.voice.perAppTone.card" = "アプリ別トーン設定";
@@ -306,6 +326,23 @@
 "prefs.voice.whisper.starting" = "起動中…";
 "prefs.voice.whisper.external" = "実行中 (DevType 外で起動)";
 "prefs.voice.whisper.failed" = "Whisper サーバーを起動できませんでした";
+"prefs.voice.whisper.model" = "Whisper モデル";
+"prefs.voice.whisper.download" = "ダウンロード";
+"prefs.voice.whisper.redownload" = "再ダウンロード";
+"prefs.voice.whisper.delete" = "削除";
+"prefs.voice.whisper.deleteFailed" = "モデルを削除できませんでした";
+"prefs.voice.whisper.modelStatus.installed" = "検証済み・利用可能";
+"prefs.voice.whisper.modelStatus.notDownloaded" = "未ダウンロード";
+"prefs.voice.whisper.modelStatus.corrupt" = "検証に失敗 — 再ダウンロードが必要です";
+"prefs.voice.whisper.diskUsageSummary" = "%@ — ディスク使用量 %@";
+"prefs.voice.whisper.model.tinyEn" = "最速の英語専用モデル (約78 MB)";
+"prefs.voice.whisper.model.tiny" = "最速の多言語モデル (約78 MB)";
+"prefs.voice.whisper.model.baseEn" = "バランス型の英語専用モデル (約148 MB)";
+"prefs.voice.whisper.model.base" = "バランス型の多言語モデル (約148 MB)";
+"prefs.voice.whisper.model.smallEn" = "高精度な英語専用モデル (約488 MB)";
+"prefs.voice.whisper.model.small" = "高精度な多言語モデル (約488 MB)";
+"prefs.voice.whisper.model.medium" = "さらに高精度な多言語モデル (約1.53 GB)";
+"prefs.voice.whisper.model.largeV3TurboQ5" = "量子化 Large v3 Turbo 多言語モデル (約574 MB)";
 "prefs.voice.tracing.reveal" = "ログファイルを表示…";
 "prefs.voice.tracing.delete" = "ログを削除";
 "prefs.voice.terminalDiagnostics.delete" = "結果履歴を消去";
@@ -399,6 +436,24 @@
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
 "prefs.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "再生中の読み上げを一時停止し、同じ位置から再開します。音声 HUD やメニューバーで操作する場合は未設定のままにしてください。";
+
+/* Voice History & Storage */
+"prefs.voice.history.card" = "ディクテーション履歴とストレージ";
+"prefs.voice.history.audioRetention" = "音声録音の保持期間";
+"prefs.voice.history.transcriptRetention" = "文字起こしの保持期間";
+"prefs.voice.history.diskCap" = "ストレージ上限";
+"prefs.voice.history.hint" = "期限切れの音声ファイルは自動的に削除され、文字起こしは独自の保持期間が終わるまで検索可能なまま残ります。容量上限に達すると古い音声録音から先に削除されます。";
+"prefs.voice.history.open" = "ディクテーション履歴を開く…";
+"prefs.voice.history.retention.1h" = "1 時間";
+"prefs.voice.history.retention.24h" = "24 時間";
+"prefs.voice.history.retention.3d" = "3 日間";
+"prefs.voice.history.retention.7d" = "7 日間";
+"prefs.voice.history.retention.30d" = "30 日間";
+"prefs.voice.history.retention.90d" = "90 日間";
+"prefs.voice.history.diskCap.100mb" = "100 MB";
+"prefs.voice.history.diskCap.250mb" = "250 MB";
+"prefs.voice.history.diskCap.500mb" = "500 MB";
+"prefs.voice.history.diskCap.1gb" = "1 GB";
 
 /* Vault Sync */
 "prefs.advanced.vaultSync.card" = "保管庫同期";

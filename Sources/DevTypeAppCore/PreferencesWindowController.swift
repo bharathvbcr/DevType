@@ -67,12 +67,10 @@ enum PreferencesTab: Int, CaseIterable {
         }
     }
 
-    /// AI requires macOS 26+; hide the tab on older systems.
+    /// Every tab is visible on macOS 14+: on macOS 14–25 the AI pane surfaces local-action
+    /// enablement, the palette shortcut, and the macOS 26 requirement for Apple Intelligence.
     static var visibleCases: [PreferencesTab] {
-        if #available(macOS 26.0, *) {
-            return Array(allCases)
-        }
-        return allCases.filter { $0 != .ai }
+        Array(allCases)
     }
 }
 

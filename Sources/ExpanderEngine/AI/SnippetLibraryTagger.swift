@@ -18,24 +18,57 @@ public enum SnippetLibraryTagger {
     /// half-hour of model time.
     public static let maximumBatchSize = 200
 
-    public struct Summary: Equatable, Sendable {
+    public struct Summary: Equatable, Sendable, Codable {
         /// Snippets that came back with at least one usable tag.
         public var tagged: Int = 0
-        /// Eligible, asked about, nothing usable returned.
+        /// Eligible, asked about, nothing usable returned (including timed-out items).
         public var noSuggestion: Int = 0
         /// Not eligible: already tagged, a secret, or too short to carry a topic.
         public var skipped: Int = 0
-        /// Eligible but beyond `maximumBatchSize`, or left when the run was cancelled.
+        /// Eligible but beyond `maximumBatchSize`, left when the run was cancelled, or refused
+        /// because the model was still busy with an earlier item that outlived its timeout.
         /// Non-zero means this run did **not** cover the library.
         public var notAttempted: Int = 0
+        /// Eligible snippets whose tag suggestion hit `SnippetTagSuggester.timeoutSeconds`.
+        public var timedOut: Int = 0
+        /// Total monotonic elapsed milliseconds across the batch run.
+        public var elapsedMs: Double = 0
 
         public var isComplete: Bool { notAttempted == 0 }
 
-        public init(tagged: Int = 0, noSuggestion: Int = 0, skipped: Int = 0, notAttempted: Int = 0) {
+        public init(
+            tagged: Int = 0,
+            noSuggestion: Int = 0,
+            skipped: Int = 0,
+            notAttempted: Int = 0,
+            timedOut: Int = 0,
+            elapsedMs: Double = 0
+        ) {
             self.tagged = tagged
             self.noSuggestion = noSuggestion
             self.skipped = skipped
             self.notAttempted = notAttempted
+            self.timedOut = timedOut
+            self.elapsedMs = elapsedMs
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case tagged
+            case noSuggestion
+            case skipped
+            case notAttempted
+            case timedOut
+            case elapsedMs
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            tagged = try container.decode(Int.self, forKey: .tagged)
+            noSuggestion = try container.decode(Int.self, forKey: .noSuggestion)
+            skipped = try container.decode(Int.self, forKey: .skipped)
+            notAttempted = try container.decode(Int.self, forKey: .notAttempted)
+            timedOut = try container.decodeIfPresent(Int.self, forKey: .timedOut) ?? 0
+            elapsedMs = try container.decodeIfPresent(Double.self, forKey: .elapsedMs) ?? 0
         }
     }
 
@@ -59,8 +92,10 @@ public enum SnippetLibraryTagger {
     public static func tagLibrary(
         _ groups: [SnippetGroup],
         engine: SnippetTagSuggester.TaggingEngine?,
+        timeout: Double = SnippetTagSuggester.timeoutSeconds,
         progress: (@Sendable (Int, Int) -> Void)? = nil
     ) async -> (groups: [SnippetGroup], summary: Summary) {
+        let startNs = DispatchTime.now().uptimeNanoseconds
         var summary = Summary()
         var updated = groups
 
@@ -96,22 +131,34 @@ public enum SnippetLibraryTagger {
             progress?(index, total)
 
             let snippet = updated[target.group].snippets[target.snippet]
-            let suggestion = await SnippetTagSuggester.suggest(
+            let result = await SnippetTagSuggester.suggestWithTelemetry(
                 title: snippet.title,
                 body: snippet.replacementText,
                 isSecret: snippet.isSecret,
                 existingTags: snippet.tags,
                 groupNames: groupNames,
-                engine: engine
+                engine: engine,
+                timeout: timeout
             )
-            if suggestion.tags.isEmpty {
+            if result.outcome == .busy {
+                // The model was never asked (the latch is still held by an earlier item whose
+                // engine outlived its timeout). Counting this as "no suggestion" would report
+                // a batch that skipped work as complete.
+                summary.notAttempted += 1
+                continue
+            }
+            if result.outcome == .timedOut {
+                summary.timedOut += 1
+            }
+            if result.suggestion.tags.isEmpty {
                 summary.noSuggestion += 1
             } else {
-                updated[target.group].snippets[target.snippet].tags = suggestion.tags
+                updated[target.group].snippets[target.snippet].tags = result.suggestion.tags
                 summary.tagged += 1
             }
         }
 
+        summary.elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
         // The group half of a suggestion is deliberately ignored here. Moving snippets between
         // groups during a batch is not a tagging decision, and an import has just placed them
         // where the source file said they go.

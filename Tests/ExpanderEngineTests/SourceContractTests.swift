@@ -784,14 +784,22 @@ final class SourceContractTests: XCTestCase {
     /// The authoring boundary: the snippet editor refuses to save a Custom snippet with no
     /// instructions, so the failure surfaces while the user is writing it rather than at the
     /// moment they type the trigger.
+    ///
+    /// The save-time validation lives in the editor's form state (`SnippetEditorSheet+FormState`)
+    /// since the editor's AI mode was unified; `SnippetEditorFormStateTests` drives it.
     func testSnippetEditorRefusesACustomSnippetWithNoInstructions() throws {
-        let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        let formState = try source("Sources/DevTypeAppCore/SnippetEditorSheet+FormState.swift")
+        guard let customCase = formState.range(of: "case .some(.custom):") else {
+            return XCTFail("The editor must recognise a Custom AI snippet when validating the body.")
+        }
+        let afterCustomCase = formState[customCase.upperBound...].prefix(400)
         XCTAssertTrue(
-            editor.contains("AITransformKind.named(selectedAITransform) == .custom"),
-            "The editor must recognise a Custom AI snippet when validating the body."
+            afterCustomCase.contains("AIActionSelection.normalized(replacement) == nil")
+                && afterCustomCase.contains("bodyValidation = .missingCustomInstructions"),
+            "A Custom AI snippet with a blank body must be refused at save time."
         )
         XCTAssertTrue(
-            editor.contains("editor.error.customInstructions"),
+            formState.contains("editor.error.customInstructions"),
             "A refused save must say why, in the user's language."
         )
     }
@@ -1972,24 +1980,35 @@ final class SourceContractTests: XCTestCase {
         )
 
         let dictation = try source("Sources/DevTypeAppCore/VoiceDictationController.swift")
-        for signature in [
-            "public func toggleDictation(",
-            "public func startHoldDictation(",
-            "public func startHandsFreeDictation("
+        // #212 moved the three entry points onto one path: beginDictationAttempt awaits the
+        // speech handoff and only then calls startDictation, and the entry points reach it
+        // (directly or via beginDictationIfIdle) without calling startDictation themselves.
+        let attempt = try SourceTree.functionBody("private func beginDictationAttempt(", in: dictation)
+        let handoff = try XCTUnwrap(
+            attempt.range(of: "await self.performSpeechHandoff()"),
+            "beginDictationAttempt must invoke and await performSpeechHandoff() before starting dictation"
+        )
+        let start = try XCTUnwrap(
+            attempt.range(of: "self.startDictation("),
+            "beginDictationAttempt must start dictation after speech handoff completes"
+        )
+        XCTAssertLessThan(
+            handoff.lowerBound,
+            start.lowerBound,
+            "beginDictationAttempt must await performSpeechHandoff() before calling startDictation"
+        )
+        let ifIdle = try SourceTree.functionBody("private func beginDictationIfIdle(", in: dictation)
+        XCTAssertTrue(ifIdle.contains("beginDictationAttempt("))
+        for (signature, route) in [
+            ("public func toggleDictation(", "beginDictationAttempt("),
+            ("public func startHoldDictation(", "beginDictationIfIdle("),
+            ("public func startHandsFreeDictation(", "beginDictationIfIdle(")
         ] {
             let body = try SourceTree.functionBody(signature, in: dictation)
-            let handoff = try XCTUnwrap(
-                body.range(of: "await self.performSpeechHandoff()"),
-                "\(signature) must invoke and await performSpeechHandoff() before starting dictation"
-            )
-            let start = try XCTUnwrap(
-                body.range(of: "self.startDictation("),
-                "\(signature) must start dictation after speech handoff completes"
-            )
-            XCTAssertLessThan(
-                handoff.lowerBound,
-                start.lowerBound,
-                "\(signature) must await performSpeechHandoff() before calling startDictation"
+            XCTAssertTrue(body.contains(route), "\(signature) must start through the handoff-awaiting path")
+            XCTAssertFalse(
+                body.contains("startDictation("),
+                "\(signature) must not call startDictation before the speech handoff"
             )
         }
     }

@@ -446,4 +446,153 @@ final class VoiceDictationLifecycleTests: XCTestCase {
             "Dictation sound cues must route through VoiceAudioArbitrator, not NSSound.beep() after capture starts."
         )
     }
+
+    // MARK: - Modal preflight guard & unified start flow
+
+    func testModalPreflightDefersHoldReleaseAndRestoresPreparingOnExit() {
+        var lifecycle = VoiceDictationLifecycle()
+
+        XCTAssertEqual(lifecycle.beginIfIdle(), 1)
+        XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .awaitingPreflight(attempt: 1, holdReleased: false))
+        XCTAssertFalse(lifecycle.isPreparing(attempt: 1))
+        XCTAssertNil(lifecycle.beginCoordinatorStart(attempt: 1))
+
+        XCTAssertEqual(lifecycle.requestHoldRelease(), .none)
+        XCTAssertEqual(lifecycle.phase, .awaitingPreflight(attempt: 1, holdReleased: true))
+
+        XCTAssertEqual(lifecycle.exitModalPreflight(attempt: 1), true)
+        XCTAssertEqual(lifecycle.phase, .preparing(attempt: 1))
+        XCTAssertTrue(lifecycle.isPreparing(attempt: 1))
+    }
+
+    func testModalPreflightExitWithoutHoldReleaseReturnsFalseAndRejectsMismatchedAttempt() {
+        var lifecycle = VoiceDictationLifecycle()
+
+        XCTAssertFalse(lifecycle.enterModalPreflight(attempt: 1))
+        XCTAssertEqual(lifecycle.beginIfIdle(), 1)
+        XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 1))
+        XCTAssertNil(lifecycle.exitModalPreflight(attempt: 2))
+        XCTAssertEqual(lifecycle.exitModalPreflight(attempt: 1), false)
+        XCTAssertEqual(lifecycle.phase, .preparing(attempt: 1))
+        XCTAssertNil(lifecycle.exitModalPreflight(attempt: 1))
+    }
+
+    func testExplicitCancelAndToggleAbortModalPreflightImmediately() {
+        var lifecycle = VoiceDictationLifecycle()
+
+        XCTAssertEqual(lifecycle.beginIfIdle(), 1)
+        XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 1))
+        XCTAssertEqual(lifecycle.requestHoldRelease(), .none)
+        XCTAssertEqual(lifecycle.toggle(), .cancelPreparation(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .idle)
+        XCTAssertNil(lifecycle.exitModalPreflight(attempt: 1))
+
+        XCTAssertEqual(lifecycle.beginIfIdle(), 2)
+        XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 2))
+        XCTAssertEqual(lifecycle.requestHoldRelease(), .none)
+        XCTAssertEqual(lifecycle.requestCancel(), .cancelPreparation(attempt: 2))
+        XCTAssertEqual(lifecycle.phase, .idle)
+    }
+
+    func testCancelDictationAndEscapeCancelAbortModalPreflightAndClearTapFlag() {
+        let probe = CancelProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            onCancelCoordinatorSession: { probe.recordCancel(attempt: $0) },
+            onHideHUD: { probe.recordHideHUD() }
+        )
+        defer { EventTapEngine.shared.setVoiceSessionActive(false) }
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.beginIfIdle(), 1)
+            XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 1))
+            XCTAssertEqual(lifecycle.requestHoldRelease(), .none)
+        }
+        EventTapEngine.shared.setVoiceSessionActive(true)
+
+        XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+        XCTAssertTrue(probe.cancelledAttempts.isEmpty)
+        XCTAssertEqual(probe.hideHUDCount, 1)
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.beginIfIdle(), 2)
+            XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 2))
+        }
+        EventTapEngine.shared.setVoiceSessionActive(true)
+
+        controller.cancelDictation()
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+    }
+
+    @MainActor
+    func testTerminationTeardownAbortsModalPreflightAndClearsTapFlag() {
+        let controller = VoiceDictationController.makeForTesting()
+        defer { EventTapEngine.shared.setVoiceSessionActive(false) }
+
+        controller.mutateLifecycleForTesting { lifecycle in
+            XCTAssertEqual(lifecycle.beginIfIdle(), 1)
+            XCTAssertTrue(lifecycle.enterModalPreflight(attempt: 1))
+        }
+        EventTapEngine.shared.setVoiceSessionActive(true)
+
+        XCTAssertTrue(controller.cancelForTermination(timeout: 1.0) { true })
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+    }
+
+    func testAllStartEntryPointsClearRecoveryStateAndCloseRecoveryPopover() {
+        VoicePreferences.resetAllForTesting()
+        VoicePreferences.transcriptionEngine = .appleSpeech
+        defer {
+            VoicePreferences.resetAllForTesting()
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+
+        let startActions: [(String, (VoiceDictationController) -> Void)] = [
+            ("toggleDictation", { $0.toggleDictation() }),
+            ("startHoldDictation", { $0.startHoldDictation() }),
+            ("startHandsFreeDictation", { $0.startHandsFreeDictation() })
+        ]
+
+        for (label, startAction) in startActions {
+            let popoverCloses = LockedCounter()
+            let controller = VoiceDictationController.makeForTesting(
+                onCloseRecoveryPopover: { popoverCloses.increment() },
+                onContinuePostConsent: { _, _, _ in }
+            )
+            controller.seedRecoveryStateForTesting()
+            controller.mutateAITransformLifecycleForTesting { aiLifecycle in
+                _ = aiLifecycle.begin()
+            }
+
+            XCTAssertTrue(controller.hasPendingRecoverableMetadataForTesting, label)
+            XCTAssertTrue(controller.hasLastRetryableAICommandForTesting, label)
+            XCTAssertNotNil(controller.activeAITransformOperationForTesting, label)
+
+            startAction(controller)
+
+            XCTAssertFalse(
+                controller.hasPendingRecoverableMetadataForTesting,
+                "\(label) must clear pendingRecoverableMetadata before preflight."
+            )
+            XCTAssertFalse(
+                controller.hasLastRetryableAICommandForTesting,
+                "\(label) must clear lastRetryableAICommand before preflight."
+            )
+            XCTAssertNil(
+                controller.activeAITransformOperationForTesting,
+                "\(label) must discard active AI transforms before preflight."
+            )
+            XCTAssertEqual(
+                popoverCloses.value,
+                1,
+                "\(label) must close the recovery popover before preflight."
+            )
+            XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive, label)
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+    }
 }
