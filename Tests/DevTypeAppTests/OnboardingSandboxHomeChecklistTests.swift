@@ -6,6 +6,14 @@ import SourceTreeTestSupport
 
 @MainActor
 final class OnboardingSandboxHomeChecklistTests: XCTestCase {
+    private final class MarkedTextStubView: NSTextView {
+        var simulatedHasMarkedText = false
+
+        override func hasMarkedText() -> Bool {
+            simulatedHasMarkedText
+        }
+    }
+
     private func descendants(of view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
@@ -593,6 +601,93 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(controller.sandboxChipsForTesting.allSatisfy(\.isEnabled))
         XCTAssertTrue(controller.sandboxActionsStackForTesting.isHidden)
         XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.hint"))
+    }
+
+    func testOnboardingSandboxConsumesReturnWithoutFinishingAndAllowsEscapeAndIME() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-onboarding-return-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let suiteName = "com.devtype.tests.onboardingSandboxReturn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var finishedCount = 0
+        let controller = PermissionOnboardingController(
+            store: store,
+            checklistStore: OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter()),
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+            },
+            isTapRunningProvider: { true },
+            onFinished: { _ in finishedCount += 1 }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let sandboxField = controller.sandboxFieldForTesting
+        XCTAssertTrue(sandboxField.delegate === controller)
+        XCTAssertEqual(controller.primaryButtonForTesting?.keyEquivalent, "\r")
+
+        let editor = MarkedTextStubView()
+        editor.simulatedHasMarkedText = false
+
+        // Return in sandboxField is consumed so Finish is not activated while verifying expansions.
+        XCTAssertTrue(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Escape and standard editing commands pass through.
+        XCTAssertFalse(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.cancelOperation(_:))
+            )
+        )
+        XCTAssertFalse(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.deleteBackward(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Active IME composition lets Return confirm the candidate text.
+        editor.simulatedHasMarkedText = true
+        XCTAssertFalse(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Unrelated text fields are ignored by the onboarding sandbox delegate guard.
+        editor.simulatedHasMarkedText = false
+        let otherField = NSTextField()
+        XCTAssertFalse(
+            controller.control(
+                otherField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
     }
 
     func testDeferredOnboardingRoutesToHomeAfterEndSetupActivationAndSkipsWizardOnRelaunch() throws {
