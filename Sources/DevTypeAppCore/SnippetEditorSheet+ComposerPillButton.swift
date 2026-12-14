@@ -9,13 +9,15 @@ import UniformTypeIdentifiers
 /// that used to hide in the caption row: bigger target, visible shortcut, and
 /// a hover wash, sitting where every chat/post composer has trained users to
 /// look for attachments and formatting.
-final class ComposerPillButton: NSButton {
+final class ComposerPillButton: NSButton, ThemeReactive {
     private var symbolName: String
     private let shortcutHint: String?
     private var hovering = false { didSet { needsDisplay = true } }
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    var activeBorderWidth: CGFloat { lastSnapshot.borderWidth }
 
     override var isEnabled: Bool {
         didSet {
@@ -36,13 +38,22 @@ final class ComposerPillButton: NSButton {
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(title)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
 
     func update(title: String, symbol: String) {
         guard self.title != title || self.symbolName != symbol else { return }
@@ -53,17 +64,19 @@ final class ComposerPillButton: NSButton {
         needsDisplay = true
     }
 
-    private var titleFont: NSFont { DevTypeTheme.font(.caption2, .semibold) }
-    private var hintFont: NSFont { DevTypeTheme.mono(.tiny, .medium) }
+    private var titleFont: NSFont { lastSnapshot.font(for: .caption2, weight: .semibold) }
+    private var hintFont: NSFont { lastSnapshot.font(for: .tiny, weight: .medium, family: .monospaced) }
 
     override var intrinsicContentSize: NSSize {
-        var width: CGFloat = 12 + 11 + 5 // leading pad + icon + gap
-        width += (title as NSString).size(withAttributes: [.font: titleFont]).width
+        let iconSlot = lastSnapshot.scaled(11)
+        let titleSize = (title as NSString).size(withAttributes: [.font: titleFont])
+        var width: CGFloat = 12 + iconSlot + 5 + titleSize.width // leading pad + icon + gap + title
         if let shortcutHint {
             width += 8 + (shortcutHint as NSString).size(withAttributes: [.font: hintFont]).width
         }
         width += 12 // trailing pad
-        return NSSize(width: ceil(width), height: 24)
+        let height = max(24, ceil(titleSize.height) + 10)
+        return NSSize(width: ceil(width), height: height)
     }
 
     override func updateTrackingAreas() {
@@ -103,17 +116,24 @@ final class ComposerPillButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let activeHover = isEnabled && hovering
         let alpha: CGFloat = isEnabled ? 1.0 : 0.45
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let lineWidth = activeBorderWidth
+        let inset = lineWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
         DevTypeTheme.accent.withAlphaComponent((activeHover ? 0.24 : 0.13) * alpha).setFill()
         path.fill()
-        DevTypeTheme.accent.withAlphaComponent((activeHover ? 0.58 : 0.32) * alpha).setStroke()
-        path.lineWidth = 1
+        if lastSnapshot.increaseContrast {
+            DevTypeTheme.accentBright.withAlphaComponent((activeHover ? 0.95 : 0.80) * alpha).setStroke()
+        } else {
+            DevTypeTheme.accent.withAlphaComponent((activeHover ? 0.58 : 0.32) * alpha).setStroke()
+        }
+        path.lineWidth = lineWidth
         path.stroke()
 
         var x: CGFloat = 12
+        let iconSlot = lastSnapshot.scaled(11)
         let foreground = DevTypeTheme.accentBright.withAlphaComponent(alpha)
-        if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10, weight: .bold, color: foreground) {
+        if let icon = DevTypeTheme.tintedSymbol(symbolName, size: lastSnapshot.scaled(10), weight: .bold, color: foreground) {
             icon.draw(
                 in: NSRect(x: x, y: (bounds.height - icon.size.height) / 2, width: icon.size.width, height: icon.size.height),
                 from: .zero,
@@ -123,7 +143,7 @@ final class ComposerPillButton: NSButton {
                 hints: nil
             )
         }
-        x += 11 + 5
+        x += iconSlot + 5
 
         let titleAttributes: [NSAttributedString.Key: Any] = [
             .font: titleFont,

@@ -683,18 +683,6 @@ enum DevTypeTheme {
         )
     }
 
-    static func makeLabel(
-        _ text: String,
-        font: NSFont,
-        color: NSColor,
-        wrapping: Bool = false
-    ) -> NSTextField {
-        let label = wrapping ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
-        label.font = font
-        label.textColor = color
-        return label
-    }
-
     /// The small semibold label above a field. Both editor sheets had a byte-identical
     /// private `caption(_:)`; it is one styling decision, not two.
     static func makeFieldCaption(_ text: String) -> NSTextField {

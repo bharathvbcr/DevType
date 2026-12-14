@@ -277,12 +277,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            previewBox.heightAnchor.constraint(equalToConstant: 32),
+            previewBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
             previewBox.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
 
             tokenPreviewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 10),
             tokenPreviewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -10),
             tokenPreviewLabel.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+            tokenPreviewLabel.topAnchor.constraint(greaterThanOrEqualTo: previewBox.topAnchor, constant: 6),
+            tokenPreviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: previewBox.bottomAnchor, constant: -6),
 
             hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -461,11 +463,15 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             toggleRow.topAnchor.constraint(equalTo: container.topAnchor),
             toggleRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             toggleRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            toggleRow.heightAnchor.constraint(equalToConstant: 24),
+            toggleRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
             toggleLabel.leadingAnchor.constraint(equalTo: toggleRow.leadingAnchor, constant: 2),
             toggleLabel.centerYAnchor.constraint(equalTo: toggleRow.centerYAnchor),
+            toggleLabel.topAnchor.constraint(greaterThanOrEqualTo: toggleRow.topAnchor, constant: 2),
+            toggleLabel.bottomAnchor.constraint(lessThanOrEqualTo: toggleRow.bottomAnchor, constant: -2),
             partIncludeSwitch.trailingAnchor.constraint(equalTo: toggleRow.trailingAnchor),
             partIncludeSwitch.centerYAnchor.constraint(equalTo: toggleRow.centerYAnchor),
+            partIncludeSwitch.topAnchor.constraint(greaterThanOrEqualTo: toggleRow.topAnchor),
+            partIncludeSwitch.bottomAnchor.constraint(lessThanOrEqualTo: toggleRow.bottomAnchor),
 
             contentCaption.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 8),
             contentCaption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),

@@ -23,7 +23,8 @@ extension VoicePreferencesViewController {
         let voiceRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.speech.voice"),
             control: voiceSpeechVoicePopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         let rateRow = makeSpeechSliderRow(

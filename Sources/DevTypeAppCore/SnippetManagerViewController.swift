@@ -46,7 +46,14 @@ final class KeyCommandOutlineView: NSOutlineView {
 
 // MARK: - Snippet Manager (Crimson Glass)
 
-final class SnippetManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+final class SnippetManagerViewController:
+    NSViewController,
+    NSTableViewDataSource,
+    NSTableViewDelegate,
+    NSOutlineViewDataSource,
+    NSOutlineViewDelegate,
+    NSMenuDelegate,
+    ThemeReactive {
     /// Tests point the manager at a temporary library. Production leaves this nil.
     static var libraryOverride: SnippetStore?
     var library: SnippetStore { Self.libraryOverride ?? .shared }
@@ -77,6 +84,8 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     var keyLoopSecretsButton: NSView?
     var keyLoopSettingsButton: NSView?
     var keyLoopAddGroupButton: NSView?
+    private var addGroupCaptionButtonWidthConstraint: NSLayoutConstraint?
+    private var addGroupCaptionButtonHeightConstraint: NSLayoutConstraint?
     var keyLoopNewGroupButton: NSView?
     var keyLoopAddSnippetButton: NSView?
     var keyLoopEditSnippetButton: NSView?
@@ -373,14 +382,19 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         newGroupBar.contentView.addSubview(newGroupButton)
         sidebarContent.addSubview(newGroupBar)
 
+        let addGroupCaptionWidth = addGroupCaptionButton.widthAnchor.constraint(equalToConstant: 18)
+        let addGroupCaptionHeight = addGroupCaptionButton.heightAnchor.constraint(equalToConstant: 18)
+        addGroupCaptionButtonWidthConstraint = addGroupCaptionWidth
+        addGroupCaptionButtonHeightConstraint = addGroupCaptionHeight
+
         NSLayoutConstraint.activate([
             groupsCaption.topAnchor.constraint(equalTo: sidebarContent.topAnchor, constant: 12),
             groupsCaption.leadingAnchor.constraint(equalTo: sidebarContent.leadingAnchor, constant: 16),
 
             addGroupCaptionButton.trailingAnchor.constraint(equalTo: sidebarContent.trailingAnchor, constant: -10),
             addGroupCaptionButton.centerYAnchor.constraint(equalTo: groupsCaption.centerYAnchor),
-            addGroupCaptionButton.widthAnchor.constraint(equalToConstant: 18),
-            addGroupCaptionButton.heightAnchor.constraint(equalToConstant: 18),
+            addGroupCaptionWidth,
+            addGroupCaptionHeight,
 
             groupScroll.topAnchor.constraint(equalTo: groupsCaption.bottomAnchor, constant: 6),
             groupScroll.leadingAnchor.constraint(equalTo: sidebarContent.leadingAnchor),
@@ -768,6 +782,13 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         reloadGroups()
         hasCompletedInitialLoad = true
         restoreLocalizationStateWhenLaidOut()
+        ThemeEngine.shared.register(self)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let side = max(18, snapshot.scaled(18))
+        addGroupCaptionButtonWidthConstraint?.constant = side
+        addGroupCaptionButtonHeightConstraint?.constant = side
     }
 
     override func viewWillAppear() {

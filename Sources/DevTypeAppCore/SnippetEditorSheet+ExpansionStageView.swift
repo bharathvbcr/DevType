@@ -6,9 +6,17 @@ import UniformTypeIdentifiers
 
 /// Live simulation strip: [:trigger]▎ → expansion preview. The trigger chip and
 /// caret react to the trigger field; the preview renders macros in real time.
-final class ExpansionStageView: NSView {
+final class ExpansionStageView: NSView, ThemeReactive {
     private let chip = NSView()
+    private let errorIconView = NSImageView()
     private let chipLabel: NSTextField
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+    private var caretHeightConstraint: NSLayoutConstraint?
+    private var arrowWidthConstraint: NSLayoutConstraint?
+    private var arrowHeightConstraint: NSLayoutConstraint?
+
+    var isShowingValidationErrorIcon: Bool { !errorIconView.isHidden }
+    var chipBorderWidthForTesting: CGFloat { chip.layer?.borderWidth ?? 0 }
     private let delimiterPlusLabel: NSTextField
     private let delimiterChip = ThemedSurfaceView(
         background: { DevTypeTheme.subtleControlFill },
@@ -62,10 +70,21 @@ final class ExpansionStageView: NSView {
         chip.translatesAutoresizingMaskIntoConstraints = false
         chip.layer?.cornerRadius = 7
         chip.layer?.borderWidth = 1
+        errorIconView.translatesAutoresizingMaskIntoConstraints = false
+        errorIconView.imageScaling = .scaleProportionallyUpOrDown
+        errorIconView.isHidden = true
+        errorIconView.setAccessibilityElement(false)
+        errorIconView.setContentHuggingPriority(.required, for: .horizontal)
+        errorIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         chipLabel.translatesAutoresizingMaskIntoConstraints = false
         chipLabel.lineBreakMode = .byTruncatingTail
         chipLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        chip.addSubview(chipLabel)
+        let chipContentStack = NSStackView(views: [errorIconView, chipLabel])
+        chipContentStack.orientation = .horizontal
+        chipContentStack.alignment = .centerY
+        chipContentStack.spacing = 5
+        chipContentStack.translatesAutoresizingMaskIntoConstraints = false
+        chip.addSubview(chipContentStack)
 
         delimiterPlusLabel.translatesAutoresizingMaskIntoConstraints = false
         delimiterPlusLabel.isHidden = true
@@ -131,14 +150,21 @@ final class ExpansionStageView: NSView {
         previewTrailingToEdgeConstraint = trailingToEdge
         previewTrailingToTestRunConstraint = trailingToTestRun
 
+        let caretHeight = caret.heightAnchor.constraint(equalToConstant: 16)
+        caretHeightConstraint = caretHeight
+        let arrowWidth = arrowView.widthAnchor.constraint(equalToConstant: 13)
+        let arrowHeight = arrowView.heightAnchor.constraint(equalToConstant: 13)
+        arrowWidthConstraint = arrowWidth
+        arrowHeightConstraint = arrowHeight
+
         NSLayoutConstraint.activate([
             triggerGroup.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             triggerGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            chipLabel.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 9),
-            chipLabel.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -9),
-            chipLabel.topAnchor.constraint(equalTo: chip.topAnchor, constant: 5),
-            chipLabel.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -5),
+            chipContentStack.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 9),
+            chipContentStack.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -9),
+            chipContentStack.topAnchor.constraint(equalTo: chip.topAnchor, constant: 5),
+            chipContentStack.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -5),
 
             delimiterChipLabel.leadingAnchor.constraint(equalTo: delimiterChip.leadingAnchor, constant: 6),
             delimiterChipLabel.trailingAnchor.constraint(equalTo: delimiterChip.trailingAnchor, constant: -6),
@@ -146,12 +172,12 @@ final class ExpansionStageView: NSView {
             delimiterChipLabel.bottomAnchor.constraint(equalTo: delimiterChip.bottomAnchor, constant: -4),
 
             caret.widthAnchor.constraint(equalToConstant: 2),
-            caret.heightAnchor.constraint(equalToConstant: 16),
+            caretHeight,
 
             arrowView.leadingAnchor.constraint(equalTo: triggerGroup.trailingAnchor, constant: 9),
             arrowView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            arrowView.widthAnchor.constraint(equalToConstant: 13),
-            arrowView.heightAnchor.constraint(equalToConstant: 13),
+            arrowWidth,
+            arrowHeight,
 
             previewGroup.leadingAnchor.constraint(equalTo: arrowView.trailingAnchor, constant: 9),
             previewGroup.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -178,12 +204,38 @@ final class ExpansionStageView: NSView {
         blink.repeatCount = .infinity
         caret.layer?.add(blink, forKey: "devtype.caret")
 
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
+
         updateTrigger("")
-        applyAppearance()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let chipFont = lastSnapshot.font(for: .footnote, weight: .bold, family: .monospaced)
+        let chipLineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: chipFont]).height)
+        let height = max(60, chipLineHeight + 28, lastSnapshot.controlHeight + 16)
+        return NSSize(width: NSView.noIntrinsicMetric, height: height)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        caretHeightConstraint?.constant = snapshot.scaled(16)
+        let arrowSide = snapshot.scaled(13)
+        arrowWidthConstraint?.constant = arrowSide
+        arrowHeightConstraint?.constant = arrowSide
+        arrowView.image = DevTypeTheme.tintedSymbol(
+            "arrow.right",
+            size: snapshot.scaled(11),
+            weight: .bold,
+            color: DevTypeTheme.accent
+        )
+        applyAppearance()
+        invalidateIntrinsicContentSize()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -301,7 +353,12 @@ final class ExpansionStageView: NSView {
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             layer?.backgroundColor = DevTypeTheme.editorWellBackgroundStrong.cgColor
-            layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
+            layer?.borderWidth = lastSnapshot.borderWidth
+            layer?.borderColor = (
+                lastSnapshot.increaseContrast
+                    ? DevTypeTheme.accentBright
+                    : DevTypeTheme.accent.withAlphaComponent(0.22)
+            ).cgColor
             caret.layer?.backgroundColor = DevTypeTheme.accentBright.cgColor
         }
         // swiftlint:enable no_raw_layer_cgcolor
@@ -309,19 +366,41 @@ final class ExpansionStageView: NSView {
     }
 
     private func applyChipAppearance() {
+        let showErrorIcon = currentlyInvalid && lastSnapshot.differentiateWithoutColor
+        errorIconView.isHidden = !showErrorIcon
+        if showErrorIcon {
+            errorIconView.image = DevTypeTheme.tintedSymbol(
+                "exclamationmark.triangle.fill",
+                size: lastSnapshot.scaled(11),
+                weight: .semibold,
+                color: DevTypeTheme.accentBright
+            )
+        }
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             if currentlyInvalid {
                 chip.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.26).cgColor
-                chip.layer?.borderColor = DevTypeTheme.accentBright.withAlphaComponent(0.75).cgColor
+                chip.layer?.borderWidth = lastSnapshot.strongBorderWidth
+                chip.layer?.borderColor = (
+                    lastSnapshot.increaseContrast
+                        ? DevTypeTheme.accentBright
+                        : DevTypeTheme.accentBright.withAlphaComponent(0.75)
+                ).cgColor
             } else {
                 let empty = currentTrigger.isEmpty
                 chip.layer?.backgroundColor = (
                     empty ? DevTypeTheme.subtleControlFill : DevTypeTheme.accent.withAlphaComponent(0.16)
                 ).cgColor
-                chip.layer?.borderColor = (
-                    empty ? DevTypeTheme.hairline : DevTypeTheme.accent.withAlphaComponent(0.45)
-                ).cgColor
+                chip.layer?.borderWidth = lastSnapshot.borderWidth
+                if lastSnapshot.increaseContrast {
+                    chip.layer?.borderColor = (
+                        empty ? DevTypeTheme.textSecondary : DevTypeTheme.accentBright
+                    ).cgColor
+                } else {
+                    chip.layer?.borderColor = (
+                        empty ? DevTypeTheme.hairline : DevTypeTheme.accent.withAlphaComponent(0.45)
+                    ).cgColor
+                }
             }
         }
         // swiftlint:enable no_raw_layer_cgcolor

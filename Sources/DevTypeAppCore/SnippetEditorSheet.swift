@@ -138,7 +138,7 @@ enum SnippetEditorSheet {
 
 // MARK: - Controller
 
-final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
+final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
     private struct DraftSnapshot: Equatable {
         let title: String
         let trigger: String
@@ -220,6 +220,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var isTestRunningScript = false
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
+    private var chipsRowHeightConstraint: NSLayoutConstraint?
+    private var chipsScrollHeightConstraint: NSLayoutConstraint?
     var macroButton: NSButton!
     var fillInButton: NSButton!
     /// The attach-image button, disabled while Secret is on: a snippet cannot be both.
@@ -632,6 +634,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         chipsScroll.documentView = chipsRow
         root.addSubview(chipsScroll)
 
+        let chipsRowHeight = chipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
+        chipsRowHeightConstraint = chipsRowHeight
+
         NSLayoutConstraint.activate([
             // Pin the row inside the clip view so the stack keeps its intrinsic width (that is
             // what there is to scroll) while its height matches the visible strip.
@@ -639,7 +644,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             chipsRow.topAnchor.constraint(equalTo: chipsScroll.contentView.topAnchor),
             // Height, not a bottom pin: pinned to the bottom the stack would stretch across the
             // scroller's band and put the pills back under it.
-            chipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight),
+            chipsRowHeight
         ])
 
         // Inline error
@@ -714,7 +719,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
         let savingStatusLabel = DevTypeTheme.makeLabel(
             loc.s("editor.saving"),
-            font: DevTypeTheme.font(.caption2, .medium),
+            style: .caption2,
+            weight: .medium,
             color: DevTypeTheme.textSecondary
         )
         savingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -799,6 +805,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             constant: 8
         )
 
+        let chipsScrollHeight = chipsScroll.heightAnchor.constraint(
+            equalToConstant: SnippetEditorSheet.chipRowHeight + SnippetEditorSheet.chipScrollerBand
+        )
+        chipsScrollHeightConstraint = chipsScrollHeight
+
         NSLayoutConstraint.activate(extraConstraints)
         NSLayoutConstraint.activate([
             editorMinHeight,
@@ -818,7 +829,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             stage.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 10),
             stage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             stage.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            stage.heightAnchor.constraint(equalToConstant: 60),
+            stage.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
 
             nameTopConstraint,
             nameCaption.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
@@ -885,9 +896,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             // The trailing edge is the whole point: without it the row had nothing telling it
             // where the panel ends, so it overflowed instead of scrolling.
             chipsScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
-            chipsScroll.heightAnchor.constraint(
-                equalToConstant: SnippetEditorSheet.chipRowHeight + SnippetEditorSheet.chipScrollerBand
-            ),
+            chipsScrollHeight,
 
             // §3: anchored UP from the divider rather than DOWN from the chips.
             // Top-anchored, a two-line error grew straight through the hairline
@@ -920,7 +929,19 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         refreshScriptTrustState()
         rebuildKeyViewLoop()
         view = glass
+        ThemeEngine.shared.register(self)
         initialSnapshot = currentSnapshot()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let chipFont = snapshot.font(for: .caption2, weight: .semibold)
+        let chipLineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: chipFont]).height)
+        let rowHeight = max(SnippetEditorSheet.chipRowHeight, chipLineHeight + 12)
+        chipsRowHeightConstraint?.constant = rowHeight
+        chipsScrollHeightConstraint?.constant = rowHeight + SnippetEditorSheet.chipScrollerBand
+        if !(plainChip?.isOn ?? true) {
+            markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
+        }
     }
 
     /// Rebuilds the explicit closed key-view loop in reading order across all currently
