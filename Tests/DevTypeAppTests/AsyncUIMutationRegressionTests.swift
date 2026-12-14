@@ -271,6 +271,47 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
         XCTAssertFalse(controller.snippetUndoManager.canRedo, "Rejected restore must clear optimistic redo actions")
     }
 
+    /// A single committed edit, then an external edit, then undo: the conditional restore is
+    /// rejected. The user sees the stale-action alert, and both stacks are empty, so neither
+    /// undo nor redo can replay a snapshot chain the external edit invalidated.
+    func testStaleUndoAfterExternalEditShowsStaleAlertAndEmptiesBothStacks() throws {
+        let snippet = SnippetModel(title: "Initial", triggerKeyword: ":hi", replacementText: "v0")
+        let (store, _) = try makeStore(snippets: [snippet])
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController()
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        _ = controller.view
+
+        var alertMessages: [String] = []
+        DevTypeAlert.presenterOverride = { _, message, _, _, _, handler in
+            alertMessages.append(message)
+            handler?(0)
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        commitMutation(on: controller, actionName: "Rename") { groups in
+            groups[0].snippets[0].title = "Mine"
+        }
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertTrue(alertMessages.isEmpty)
+
+        let externalResult = store.mutateGroups { groups in
+            groups[0].snippets[0].title = "External"
+            return true
+        }
+        guard case .saved = externalResult else {
+            return XCTFail("Expected external mutation to save, got \(externalResult)")
+        }
+
+        controller.snippetUndoManager.undo()
+        waitForMutationQueueAndMain(store, description: "stale single undo drained")
+
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "External", "A stale undo must not overwrite the external edit")
+        XCTAssertEqual(alertMessages, [LocalizationManager.shared.s("manager.action.stale.message")])
+        XCTAssertFalse(controller.snippetUndoManager.canUndo, "A stale undo must leave nothing to undo")
+        XCTAssertFalse(controller.snippetUndoManager.canRedo, "A stale undo must not leave its inverse on the redo stack")
+    }
+
     func testBulkImageDuplicationStagesImagesOutsideRmwLockAndCleansUpOnRejection() throws {
         let first = SnippetModel(title: "Img 1", triggerKeyword: ":img1", replacementText: "", imagePath: "src1.png")
         let second = SnippetModel(title: "Img 2", triggerKeyword: ":img2", replacementText: "", imagePath: "src2.png")
