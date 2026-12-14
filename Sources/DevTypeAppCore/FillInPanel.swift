@@ -7,7 +7,7 @@ private final class PanelCloseWatcher: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { onClose() }
 }
 
-private final class FillInTextView: NSTextView {
+private final class FillInTextView: FormMultilineTextView {
     var onFocus: (() -> Void)?
 
     override func becomeFirstResponder() -> Bool {
@@ -57,6 +57,7 @@ enum FillInPanel {
             backing: .buffered,
             defer: false
         )
+        panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
@@ -111,7 +112,10 @@ enum FillInPanel {
         panel.submitHandler = { [weak controller] in
             controller?.submitFromKeyboard()
         }
-        panel.initialFirstResponder = controller.firstFocusableControl
+        panel.cancelHandler = { [weak controller] in
+            controller?.cancelFromKeyboard()
+        }
+        controller.rebuildKeyViewLoop(in: panel)
         panel.center()
 
         NSApp.activate(ignoringOtherApps: true)
@@ -217,6 +221,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
     private var insertButton: CapsuleButton?
     private var formScrollTopToHeader: NSLayoutConstraint?
     private var formScrollTopToBanner: NSLayoutConstraint?
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
     private(set) var isPinned = false
     var hadRestoredDraft: Bool { restoredDraft != nil }
@@ -361,10 +366,8 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         root.addSubview(formScroll)
 
         // Optional right-hand live preview pane.
-        let verticalDivider = NSView()
-        verticalDivider.wantsLayer = true
-        verticalDivider.translatesAutoresizingMaskIntoConstraints = false
-        verticalDivider.layer?.backgroundColor = DevTypeTheme.hairline.cgColor
+        let verticalDivider = HairlineView(axis: .vertical)
+        verticalDivider.identifier = NSUserInterfaceItemIdentifier("fillin.verticalDivider")
 
         let previewCaption = DevTypeTheme.makeLabel(
             loc.s("fillin.preview"),
@@ -374,13 +377,15 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         previewCaption.translatesAutoresizingMaskIntoConstraints = false
         previewCaption.setAccessibilityElement(false)
 
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
+        let previewBox = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
         previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer?.cornerRadius = 10
-        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        previewBox.identifier = NSUserInterfaceItemIdentifier("fillin.previewBox")
 
         if showsPreview {
             let previewScroll = NSScrollView()
@@ -522,7 +527,6 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
                 verticalDivider.topAnchor.constraint(equalTo: headerHairline.bottomAnchor),
                 verticalDivider.bottomAnchor.constraint(equalTo: hairline.topAnchor),
                 verticalDivider.leadingAnchor.constraint(equalTo: formScroll.trailingAnchor, constant: 16),
-                verticalDivider.widthAnchor.constraint(equalToConstant: 1),
 
                 previewCaption.topAnchor.constraint(equalTo: headerHairline.bottomAnchor, constant: 14),
                 previewCaption.leadingAnchor.constraint(equalTo: verticalDivider.trailingAnchor, constant: 18),
@@ -581,6 +585,10 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
 
     func submitFromKeyboard() {
         submitTapped()
+    }
+
+    func cancelFromKeyboard() {
+        cancelTapped()
     }
 
     @objc private func submitTapped() { onSubmit(collectValues()) }
@@ -671,6 +679,10 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             activeFieldID = id
         }
         refreshPreview()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 
     private func refreshPreview() {
@@ -814,18 +826,20 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         return row
     }
 
-    private func rebuildKeyViewLoop() {
-        var loop: [NSView] = orderedControls
-        if let cancelButton { loop.append(cancelButton) }
-        if let insertButton { loop.append(insertButton) }
-        if let pinButton { loop.append(pinButton) }
-        if let clearDraftButton, draftBanner?.isHidden == false {
-            loop.append(clearDraftButton)
-        }
-        guard !loop.isEmpty else { return }
-        for index in loop.indices {
-            loop[index].nextKeyView = loop[(index + 1) % loop.count]
-        }
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let footerControls = [cancelButton, insertButton, pinButton].compactMap { $0 as NSView? }
+        let bannerControls = [clearDraftButton].compactMap { $0 as NSView? }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                orderedControls,
+                footerControls,
+                bannerControls
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: firstFocusableControl
+        )
     }
 
     private func makeFieldView(_ field: FillField, initialValue: String) -> NSView {

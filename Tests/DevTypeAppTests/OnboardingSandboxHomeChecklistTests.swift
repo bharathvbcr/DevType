@@ -325,6 +325,73 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(openVaultCount, 2)
     }
 
+    func testHomeVaultMilestoneRequiresBiometryWhenAvailableAndRoutesSetupOpener() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-vault-biometry-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let libraryURL = tempDir.appendingPathComponent("snippets.json")
+        let secret = SecretModel(title: "API Key")
+        try JSONEncoder().encode(
+            SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [])], secrets: [secret])
+        ).write(to: libraryURL)
+        let store = SnippetStore(fileURL: libraryURL)
+
+        let suiteName = "com.devtype.tests.homeChecklist.vaultBiometry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        var requireBiometry = false
+        var quickOpenCount = 0
+        var setupOpenCount = 0
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            openSecretManager: { quickOpenCount += 1 },
+            openSecretManagerForSetup: { setupOpenCount += 1 },
+            biometricAvailabilityProvider: { .biometry("Touch ID") },
+            requireBiometryProvider: { _ in requireBiometry }
+        )
+        _ = controller.view
+
+        XCTAssertFalse(
+            checklistStore.isSecretVaultConfigured,
+            "Saving a secret while Touch ID protection is off must not complete the vault milestone"
+        )
+
+        let views = descendants(of: controller.view)
+        let quickVaultButton = try XCTUnwrap(
+            views.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.quickActions.openVault")
+            }
+        )
+        quickVaultButton.performClick(nil)
+        XCTAssertEqual(quickOpenCount, 1)
+        XCTAssertEqual(setupOpenCount, 0)
+
+        let setUpVaultButton = try XCTUnwrap(
+            views.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
+            }
+        )
+        setUpVaultButton.performClick(nil)
+        XCTAssertEqual(quickOpenCount, 1)
+        XCTAssertEqual(setupOpenCount, 1)
+
+        requireBiometry = true
+        controller.refresh()
+        XCTAssertTrue(
+            checklistStore.isSecretVaultConfigured,
+            "Enabling Touch ID protection with an existing secret must complete the vault milestone"
+        )
+    }
+
     func testAITransformFlowRunMarksChecklistCompleteOnLocalTransform() throws {
         let suiteName = "com.devtype.tests.aiFlowChecklist.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
