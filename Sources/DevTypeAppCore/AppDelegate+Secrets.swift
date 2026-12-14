@@ -219,8 +219,10 @@ extension AppDelegate {
             window.setContentSize(NSSize(width: 620, height: 470))
             window.minSize = NSSize(width: 620, height: 470)
             window.dtRestoreFrame(named: "DevTypeSecretsWindow")
+            window.isReleasedWhenClosed = false
             secretWindowController = NSWindowController(window: window)
         }
+        AppActivationPolicyCoordinator.shared.trackWindow(secretWindowController?.window)
         NSApp.activate(ignoringOtherApps: true)
         WindowOrdering.makeKeyAndOrderFront(secretWindowController?.window, context: "Secrets")
     }

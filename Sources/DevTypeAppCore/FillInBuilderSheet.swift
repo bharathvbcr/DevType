@@ -46,7 +46,7 @@ enum FillInBuilderSheet {
                 }
             },
             onCancel: {
-                presenter.dismiss()
+                presenter.requestCancel(loc: loc)
             }
         )
         panel.contentView = controller.view
@@ -57,6 +57,7 @@ enum FillInBuilderSheet {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelTapped()
         }
+        controller.updateKeyViewLoop(in: panel)
 
         presenter.present(window: panel, controller: controller, from: hostWindow) {
             DispatchQueue.main.async { controller.focusNameField() }
@@ -70,8 +71,9 @@ enum FillInBuilderSheet {
 
 // MARK: - Controller
 
-final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate, ModalSheetDirtyStateChecking {
     private let initialSpec: FillInSpec
+    private var initialSnapshot: FillInSpec?
     private let isEditing: Bool
     private let loc: LocalizationManager
     private let onSave: (String) -> Void
@@ -82,11 +84,12 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     let kindControl = NSSegmentedControl()
     let nameField = GlassTextField()
     let defaultTextField = GlassTextField()
-    let defaultAreaView = NSTextView()
-    let popupOptionsView = NSTextView()
+    let defaultAreaView = FormMultilineTextView()
+    let popupOptionsView = FormMultilineTextView()
     let popupDefaultField = GlassTextField()
     let partIncludeSwitch = NSSwitch()
-    let partContentView = NSTextView()
+    let partContentView = FormMultilineTextView()
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     let warningLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2, weight: .medium,
@@ -207,13 +210,15 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         }
 
         // Token preview bar
-        let previewBox = NSView()
-        previewBox.wantsLayer = true
+        let previewBox = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 8,
+            observesDisplayOptions: true
+        )
         previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer?.cornerRadius = 8
-        previewBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        previewBox.layer?.borderWidth = 1
-        previewBox.layer?.borderColor = DevTypeTheme.hairline.cgColor
+        previewBox.identifier = NSUserInterfaceItemIdentifier("fillin.builder.previewBox")
 
         tokenPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
         tokenPreviewLabel.lineBreakMode = .byTruncatingTail
@@ -292,6 +297,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         view = glass
         applyKindVisibility()
         refreshState()
+        initialSnapshot = currentSpec
     }
 
     func focusNameField() {
@@ -302,6 +308,11 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         if saveButton?.isEnabled == true {
             saveTapped()
         }
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard isViewLoaded else { return false }
+        return currentSpec != (initialSnapshot ?? initialSpec)
     }
 
     /// Current `FillInSpec` constructed from the form controls.
@@ -476,13 +487,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         initialText: String,
         accessibilityLabel: String
     ) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
+        let box = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
         box.translatesAutoresizingMaskIntoConstraints = false
-        box.layer?.cornerRadius = 10
-        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = DevTypeTheme.hairline.cgColor
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -535,22 +547,22 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         updateKeyViewLoop()
     }
 
-    private func updateKeyViewLoop() {
-        var chain: [NSView] = [kindControl, nameField]
-        switch selectedKind {
-        case .text:
-            chain.append(defaultTextField)
-        case .area:
-            chain.append(defaultAreaView)
-        case .popup:
-            chain.append(contentsOf: [popupOptionsView, popupDefaultField])
-        case .part:
-            chain.append(contentsOf: [partIncludeSwitch, partContentView])
-        }
-        chain.append(contentsOf: [cancelButton, saveButton])
-        for index in chain.indices {
-            chain[index].nextKeyView = chain[(index + 1) % chain.count]
-        }
+    @discardableResult
+    func updateKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        guard cancelButton != nil, saveButton != nil else { return [] }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [kindControl, nameField],
+                [defaultTextField],
+                [defaultAreaView],
+                [popupOptionsView, popupDefaultField],
+                [partIncludeSwitch, partContentView],
+                [cancelButton, saveButton]
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: nameField
+        )
     }
 
     func refreshState() {
@@ -565,12 +577,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             saveButton.isEnabled = false
             tokenPreviewLabel.stringValue = warning
             tokenPreviewLabel.textColor = DevTypeTheme.accentBright
+            updateKeyViewLoop()
             return
         }
 
         warningLabel.stringValue = ""
         warningLabel.isHidden = true
         saveButton.isEnabled = true
+        updateKeyViewLoop()
 
         if let token = try? spec.buildToken() {
             tokenPreviewLabel.stringValue = token
@@ -611,5 +625,9 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     func textDidChange(_ notification: Notification) {
         refreshState()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 }
