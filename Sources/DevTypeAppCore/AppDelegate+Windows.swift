@@ -73,6 +73,21 @@ extension AppDelegate {
         DictationHistoryWindowController.show()
     }
 
+    @objc func openTranscriptionStudio(_ sender: Any?) {
+        openTranscriptionStudio(enqueueing: [])
+    }
+
+    func openTranscriptionStudio(enqueueing urls: [URL]) {
+        if transcriptionStudioWindowController == nil || transcriptionStudioWindowController?.window == nil {
+            transcriptionStudioWindowController = TranscriptionStudioWindowController()
+        }
+        guard let controller = transcriptionStudioWindowController else { return }
+        controller.showAndActivate()
+        if !urls.isEmpty {
+            controller.enqueueFiles(urls)
+        }
+    }
+
     /// Menu-bar "Diagnostics…": same window as Recovery, pre-selected on the
     /// Diagnostics tab so the OSLog dump is one click from the menu bar.
     @objc func openDiagnostics(_ sender: Any?) {

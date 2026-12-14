@@ -261,3 +261,5 @@
 "palette.speech.togglePause.detail" = "再生中の読み上げを一時停止または再開";
 "palette.speech.stop" = "読み上げを停止";
 "palette.speech.stop.detail" = "現在の音声読み上げをすぐに停止";
+"palette.voice.transcriptionStudio" = "文字起こしスタジオ";
+"palette.voice.transcriptionStudio.detail" = "音声や動画ファイルをまとめて文字起こし・字幕出力";

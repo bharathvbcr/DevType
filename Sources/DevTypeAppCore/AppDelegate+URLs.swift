@@ -31,14 +31,30 @@ extension AppDelegate {
         presentNewSnippet(draft: draft)
     }
 
-    /// `devtype://` entry point. Registered via `CFBundleURLTypes` only — there is
-    /// no `kAEGetURL` handler, which would run this a second time.
+    /// `devtype://` entry point and Finder "Open With" media file handler. Registered via
+    /// `CFBundleURLTypes` and `CFBundleDocumentTypes` — there is no `kAEGetURL` handler, which
+    /// would run `devtype://` URLs a second time.
     public func application(_ application: NSApplication, open urls: [URL]) {
         let origin = urlOriginBundleIdentifier()
+        var mediaFileURLs: [URL] = []
         var refused = false
-        for url in urls where !performDevTypeURL(url, origin: origin) {
-            refused = true
+
+        for url in urls {
+            if url.isFileURL {
+                if MediaAudioExtractor.isSupportedMediaURL(url) {
+                    mediaFileURLs.append(url)
+                } else {
+                    refused = true
+                }
+            } else if !performDevTypeURL(url, origin: origin) {
+                refused = true
+            }
         }
+
+        if !mediaFileURLs.isEmpty {
+            openTranscriptionStudio(enqueueing: mediaFileURLs)
+        }
+
         guard refused else { return }
         DevTypeAlert.warn(
             title: loc.s("url.refuse.unknown"),

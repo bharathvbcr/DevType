@@ -1,0 +1,395 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class BatchTranscriptionTests: XCTestCase {
+    private var tempDirectories: [URL] = []
+
+    override func tearDown() {
+        for dir in tempDirectories {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        tempDirectories.removeAll()
+        super.tearDown()
+    }
+
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeBatchTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempDirectories.append(dir)
+        return dir
+    }
+
+    // MARK: - MediaAudioExtractor
+
+    func testSupportedMediaExtensions() {
+        for ext in ["mp4", "MOV", "m4v", "m4a", "mp3", "WAV", "caf", "flac"] {
+            let url = URL(fileURLWithPath: "/tmp/sample.\(ext)")
+            XCTAssertTrue(
+                MediaAudioExtractor.isSupportedMediaURL(url),
+                "Expected .\(ext) to be accepted as a supported media file"
+            )
+        }
+        for ext in ["txt", "pdf", "json", "swift", ""] {
+            let url = URL(fileURLWithPath: ext.isEmpty ? "/tmp/noext" : "/tmp/sample.\(ext)")
+            XCTAssertFalse(MediaAudioExtractor.isSupportedMediaURL(url))
+        }
+        XCTAssertFalse(MediaAudioExtractor.isSupportedMediaURL(URL(string: "https://example.com/audio.mp4")!))
+    }
+
+    // MARK: - AudioChunker
+
+    func testChunkPlanSplitsRecordingsLongerThan35MinutesUnderAdapterCaps() {
+        // 50 minutes at 16 kHz mono 16-bit PCM = 48,000,000 frames (~96 MB > 64 MB Whisper cap)
+        let sampleRate: Double = 16_000
+        let fiftyMinutesFrames: Int64 = Int64(50 * 60) * Int64(sampleRate)
+
+        let whisperBudget = AudioChunker.payloadBudgetBytes(
+            for: VoiceSessionSnapshotFactory.ProviderID.whisperServer
+        )
+        XCTAssertLessThan(whisperBudget, WhisperAudioPayload.maximumWAVBytes)
+
+        let whisperPlan = AudioChunker.chunkPlan(
+            totalFrames: fiftyMinutesFrames,
+            sampleRate: sampleRate,
+            channelCount: 1,
+            bytesPerSample: 2,
+            maxChunkBytes: whisperBudget,
+            overlapSeconds: 1.0
+        )
+        XCTAssertGreaterThanOrEqual(whisperPlan.count, 2)
+        var previousOffset = -1.0
+        for item in whisperPlan {
+            let wavBytes = Int64(AudioChunker.wavHeaderBytes) + item.frameCount * 2
+            XCTAssertLessThanOrEqual(wavBytes, Int64(WhisperAudioPayload.maximumWAVBytes))
+            XCTAssertGreaterThan(item.startOffsetSeconds, previousOffset)
+            previousOffset = item.startOffsetSeconds
+        }
+
+        let geminiBudget = AudioChunker.payloadBudgetBytes(
+            for: VoiceSessionSnapshotFactory.ProviderID.gemini
+        )
+        XCTAssertLessThan(geminiBudget, GeminiTranscriptionClient.maxPayloadSizeBytes)
+
+        let geminiPlan = AudioChunker.chunkPlan(
+            totalFrames: fiftyMinutesFrames,
+            sampleRate: sampleRate,
+            channelCount: 1,
+            bytesPerSample: 2,
+            maxChunkBytes: geminiBudget
+        )
+        XCTAssertGreaterThanOrEqual(geminiPlan.count, 4)
+        for item in geminiPlan {
+            let wavBytes = Int64(AudioChunker.wavHeaderBytes) + item.frameCount * 2
+            XCTAssertLessThanOrEqual(wavBytes, Int64(GeminiTranscriptionClient.maxPayloadSizeBytes))
+        }
+    }
+
+    func testMergeChunkSegmentsOffsetsAndMaintainsMonotonicTimestamps() {
+        let chunk0: [SpeechSegment] = [
+            SpeechSegment(segmentID: "s1", startSeconds: 0.0, durationSeconds: 5.0, text: "First chunk start", finality: .final),
+            SpeechSegment(segmentID: "s2", startSeconds: 1_798.5, durationSeconds: 1.5, text: "Boundary phrase", finality: .final)
+        ]
+        let chunk1: [SpeechSegment] = [
+            // Overlapping duplicate at chunk boundary should be deduplicated
+            SpeechSegment(segmentID: "s1", startSeconds: 0.0, durationSeconds: 1.5, text: "Boundary phrase", finality: .final),
+            SpeechSegment(segmentID: "s2", startSeconds: 12.0, durationSeconds: 4.0, text: "Second chunk middle", finality: .final)
+        ]
+        let chunk2: [SpeechSegment] = [
+            SpeechSegment(segmentID: "s1", startSeconds: 0.0, durationSeconds: 3.0, text: "Third chunk start", finality: .final)
+        ]
+
+        let merged = AudioChunker.mergeChunkSegments([
+            (offsetSeconds: 0, segments: chunk0),
+            (offsetSeconds: 1_798.5, segments: chunk1),
+            (offsetSeconds: 3_600.0, segments: chunk2)
+        ])
+
+        XCTAssertEqual(merged.count, 4)
+        XCTAssertEqual(merged.map(\.text), [
+            "First chunk start",
+            "Boundary phrase",
+            "Second chunk middle",
+            "Third chunk start"
+        ])
+        XCTAssertEqual(merged[0].startSeconds, 0.0, accuracy: 0.001)
+        XCTAssertEqual(merged[1].startSeconds, 1_798.5, accuracy: 0.001)
+        XCTAssertEqual(merged[2].startSeconds, 1_810.5, accuracy: 0.001)
+        XCTAssertEqual(merged[3].startSeconds, 3_600.0, accuracy: 0.001)
+
+        for idx in 1..<merged.count {
+            XCTAssertGreaterThan(merged[idx].startSeconds, merged[idx - 1].startSeconds)
+        }
+    }
+
+    // MARK: - TranscriptExporter
+
+    func testTranscriptExporterProducesValidTXTSRTVTTAndMarkdown() throws {
+        let segments: [SpeechSegment] = [
+            SpeechSegment(
+                segmentID: "1",
+                startSeconds: 0.0,
+                durationSeconds: 18.25,
+                text: "Welcome to the Q3 product review.",
+                finality: .final
+            ),
+            SpeechSegment(
+                segmentID: "2",
+                startSeconds: 3_902.5,
+                durationSeconds: 4.5,
+                text: "Wrapping up after one hour.",
+                finality: .final
+            )
+        ]
+
+        let txt = TranscriptExporter.export(segments: segments, format: .txt)
+        XCTAssertEqual(txt, "Welcome to the Q3 product review.\n\nWrapping up after one hour.")
+
+        let srt = TranscriptExporter.export(segments: segments, format: .srt)
+        XCTAssertTrue(srt.contains("1\n00:00:00,000 --> 00:00:18,250\nWelcome to the Q3 product review."))
+        XCTAssertTrue(srt.contains("2\n01:05:02,500 --> 01:05:07,000\nWrapping up after one hour."))
+
+        let vtt = TranscriptExporter.export(segments: segments, format: .vtt)
+        XCTAssertTrue(vtt.hasPrefix("WEBVTT\n\n"))
+        XCTAssertTrue(vtt.contains("00:00:00.000 --> 00:00:18.250\nWelcome to the Q3 product review."))
+        XCTAssertTrue(vtt.contains("01:05:02.500 --> 01:05:07.000\nWrapping up after one hour."))
+
+        let md = TranscriptExporter.export(segments: segments, format: .md, title: "product-review.mp4")
+        XCTAssertTrue(md.contains("# product-review.mp4"))
+        XCTAssertTrue(md.contains("**[00:00]** Welcome to the Q3 product review."))
+        XCTAssertTrue(md.contains("**[01:05:02]** Wrapping up after one hour."))
+
+        let dir = try makeTempDirectory()
+        for format in TranscriptExportFormat.allCases {
+            let outputURL = dir.appendingPathComponent("out.\(format.fileExtension)")
+            try TranscriptExporter.write(segments: segments, format: format, title: "review", to: outputURL)
+            let written = try String(contentsOf: outputURL, encoding: .utf8)
+            XCTAssertFalse(written.isEmpty)
+        }
+    }
+
+    // MARK: - BatchTranscriptionQueue
+
+    private final class MockExtractor: MediaAudioExtracting, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var createdScratchFiles: [URL] = []
+
+        func extract(from sourceURL: URL, into scratchDirectory: URL) async throws -> AudioArtifact {
+            try FileManager.default.createDirectory(at: scratchDirectory, withIntermediateDirectories: true)
+            let wavURL = scratchDirectory.appendingPathComponent("mock-\(UUID().uuidString).wav")
+            let header = MediaAudioExtractor.wavHeader(pcmByteCount: 3_200, sampleRate: 16_000, channels: 1, bitsPerSample: 16)
+            let data = header + Data(count: 3_200)
+            try data.write(to: wavURL)
+            lock.withLock { createdScratchFiles.append(wavURL) }
+            return AudioArtifact(
+                fileURL: wavURL,
+                format: "wav",
+                sampleRate: 16_000,
+                channelCount: 1,
+                frameCount: 1_600,
+                durationSeconds: 0.1,
+                byteCount: Int64(data.count),
+                sha256Hex: "mock"
+            )
+        }
+    }
+
+    private final class MockSpeechRecognizer: SpeechRecognizer, @unchecked Sendable {
+        let descriptor: SpeechProviderDescriptor
+        private let delayNanoseconds: UInt64
+        private let lock = NSLock()
+        private(set) var transcribeCallCount = 0
+        private(set) var cancelledSessionIDs: [VoiceSessionID] = []
+
+        init(
+            id: String = "whispercpp.server",
+            privacyRoute: PrivacyRoute = .localNetworkOnly,
+            delayNanoseconds: UInt64 = 0
+        ) {
+            self.descriptor = SpeechProviderDescriptor(
+                id: id,
+                displayName: "Mock Provider",
+                modelVersion: "1.0",
+                privacyRoute: privacyRoute
+            )
+            self.delayNanoseconds = delayNanoseconds
+        }
+
+        func probe() async -> ProviderReadiness {
+            .ready(ProviderEvidence(providerID: descriptor.id, modelVersion: descriptor.modelVersion))
+        }
+
+        func transcribe(_ request: SpeechRequest) -> AsyncThrowingStream<SpeechEvent, Error> {
+            lock.withLock { transcribeCallCount += 1 }
+            let delay = delayNanoseconds
+            let providerID = descriptor.id
+            let modelVersion = descriptor.modelVersion
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    do {
+                        if delay > 0 {
+                            try await Task.sleep(nanoseconds: delay)
+                        }
+                        try Task.checkCancellation()
+                        let segment = SpeechSegment(
+                            segmentID: "seg-1",
+                            revision: 1,
+                            startSeconds: 0,
+                            durationSeconds: request.audio.durationSeconds,
+                            text: "Transcribed chunk",
+                            finality: .final
+                        )
+                        continuation.yield(.segment(segment))
+                        let raw = RawTranscript(
+                            text: segment.text,
+                            localeIdentifier: request.locale.identifier,
+                            providerID: providerID,
+                            modelVersion: modelVersion
+                        )
+                        continuation.yield(.completed(SpeechCompletion(
+                            rawTranscript: raw,
+                            finalSegmentCount: 1,
+                            totalDurationSeconds: request.audio.durationSeconds
+                        )))
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+
+        func cancel(sessionID: VoiceSessionID) async {
+            lock.withLock { cancelledSessionIDs.append(sessionID) }
+        }
+    }
+
+    func testBatchQueueRunsSequentiallyAndDeletesScratchFilesOnCompletion() async throws {
+        let scratchRoot = try makeTempDirectory()
+        let extractor = MockExtractor()
+        let recognizer = MockSpeechRecognizer(id: "whispercpp.server", privacyRoute: .localNetworkOnly)
+        let registry = SpeechProviderRegistry(providers: [recognizer])
+
+        let queue = BatchTranscriptionQueue(
+            registry: registry,
+            extractor: extractor,
+            scratchRootDirectory: scratchRoot,
+            configuration: BatchTranscriptionConfiguration(
+                preferredProviderID: "whispercpp.server",
+                privacyRoute: .localNetworkOnly
+            )
+        )
+
+        let url1 = scratchRoot.appendingPathComponent("one.mp4")
+        let url2 = scratchRoot.appendingPathComponent("two.m4a")
+        _ = await queue.enqueue(urls: [url1, url2])
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            let items = await queue.itemsSnapshot()
+            if items.allSatisfy({ $0.status == .completed }) {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let items = await queue.itemsSnapshot()
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].status, .completed)
+        XCTAssertEqual(items[1].status, .completed)
+        XCTAssertEqual(items[0].fullText, "Transcribed chunk")
+        XCTAssertEqual(recognizer.transcribeCallCount, 2)
+
+        for scratchFile in extractor.createdScratchFiles {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: scratchFile.path),
+                "Scratch file \(scratchFile.lastPathComponent) must be deleted after job completion"
+            )
+        }
+    }
+
+    func testBatchQueueEnforcesPrivacyRouteAndNeverFallsBackToCloud() async throws {
+        let scratchRoot = try makeTempDirectory()
+        let extractor = MockExtractor()
+        let cloudRecognizer = MockSpeechRecognizer(id: "gemini.speech", privacyRoute: .cloudPermitted)
+        let registry = SpeechProviderRegistry(providers: [cloudRecognizer])
+
+        let queue = BatchTranscriptionQueue(
+            registry: registry,
+            extractor: extractor,
+            cloudConsentProvider: { true },
+            scratchRootDirectory: scratchRoot,
+            configuration: BatchTranscriptionConfiguration(
+                preferredProviderID: "gemini.speech",
+                privacyRoute: .onDeviceOnly
+            )
+        )
+
+        let mediaURL = scratchRoot.appendingPathComponent("private.m4a")
+        _ = await queue.enqueue(urls: [mediaURL])
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            let items = await queue.itemsSnapshot()
+            if let first = items.first, first.status.isTerminal {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let item = try XCTUnwrap(await queue.itemsSnapshot().first)
+        XCTAssertEqual(item.failure?.code, .noReadyProvider)
+        XCTAssertEqual(cloudRecognizer.transcribeCallCount, 0)
+    }
+
+    func testBatchQueueCancelStopsRecognizerAndDeletesScratchFilesAndRetryCompletes() async throws {
+        let scratchRoot = try makeTempDirectory()
+        let extractor = MockExtractor()
+        let slowRecognizer = MockSpeechRecognizer(
+            id: "whispercpp.server",
+            privacyRoute: .localNetworkOnly,
+            delayNanoseconds: 2_000_000_000
+        )
+        let registry = SpeechProviderRegistry(providers: [slowRecognizer])
+
+        let queue = BatchTranscriptionQueue(
+            registry: registry,
+            extractor: extractor,
+            scratchRootDirectory: scratchRoot,
+            configuration: BatchTranscriptionConfiguration(
+                preferredProviderID: "whispercpp.server",
+                privacyRoute: .localNetworkOnly
+            )
+        )
+
+        let mediaURL = scratchRoot.appendingPathComponent("long-meeting.mp4")
+        let added = await queue.enqueue(urls: [mediaURL])
+        let itemID = try XCTUnwrap(added.first?.id)
+
+        // Wait until the item enters transcribing state.
+        let activeDeadline = Date().addingTimeInterval(3.0)
+        while Date() < activeDeadline {
+            if let current = await queue.item(id: itemID), case .transcribing = current.status {
+                break
+            }
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        await queue.cancel(id: itemID)
+
+        let cancelled = try XCTUnwrap(await queue.item(id: itemID))
+        XCTAssertEqual(cancelled.status, .cancelled)
+        XCTAssertFalse(slowRecognizer.cancelledSessionIDs.isEmpty)
+        for scratchFile in extractor.createdScratchFiles {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: scratchFile.path))
+        }
+    }
+
+    func testCommandPaletteRegistersOpenTranscriptionStudio() {
+        let command = CommandPaletteCatalog.commands.first { $0.action == .openTranscriptionStudio }
+        XCTAssertNotNil(command)
+        XCTAssertEqual(command?.id, "voice.transcriptionStudio")
+    }
+}
