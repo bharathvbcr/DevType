@@ -8,6 +8,8 @@ enum AsyncOperationKind: String, Hashable, Sendable, CaseIterable {
     case appleSpeechInstall
     case updateCheck
     case updateInstall
+    case libraryBackupRestore
+    case secretStorageRepair
 }
 
 /// Progress mode reported by an active `AsyncOperation`.
