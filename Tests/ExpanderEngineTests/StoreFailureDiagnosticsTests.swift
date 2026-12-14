@@ -9,6 +9,7 @@ final class StoreFailureDiagnosticsTests: XCTestCase {
 
     override func setUpWithError() throws {
         previousActiveLibraryDirectory = SnippetStore.activeLibraryDirectory
+        ImageAttachmentStore.shared.forgetAdoptedLibraryLocationForTesting()
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DevTypeStoreFailure-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

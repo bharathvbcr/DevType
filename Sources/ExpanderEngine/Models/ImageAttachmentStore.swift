@@ -234,6 +234,16 @@ public final class ImageAttachmentStore {
         return evicted
     }
 
+    /// Drops the directory adopted by `adoptLibraryLocation`, so the store follows
+    /// `SnippetStore.activeLibraryDirectory` again. Tests only: a relocation test leaves the shared
+    /// store adopted onto its temp directory, which every later `.shared` caller in the process
+    /// would otherwise inherit.
+    internal func forgetAdoptedLibraryLocationForTesting() {
+        lock.lock()
+        overrideDirectory = nil
+        lock.unlock()
+    }
+
     /// §3.7: point the store at the directory beside `libraryFileURL`, optionally
     /// copying any images that lived beside the previous library. Called by
     /// `SnippetStore.relocate` so images follow the library to and from iCloud.

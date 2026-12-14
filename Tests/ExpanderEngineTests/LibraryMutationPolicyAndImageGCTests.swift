@@ -20,6 +20,8 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         file = support.appendingPathComponent("snippets.json")
         imagesDir = support.appendingPathComponent("Images", isDirectory: true)
+        // The deferred sweep runs against `.shared`; make it follow this test's library.
+        ImageAttachmentStore.shared.forgetAdoptedLibraryLocationForTesting()
         defaultsSuite = "devtype.policy.gc.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: defaultsSuite)
     }
